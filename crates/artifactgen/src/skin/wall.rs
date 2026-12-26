@@ -6,6 +6,10 @@ use crate::util::*;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+#[path = "seat.rs"]
+mod seat;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WallParams {
@@ -138,6 +142,9 @@ impl Wall<'_> {
     fn face(&self, s: &Space, p: Vec3) -> Option<Block> {
         (self.plain(p) < 0.03).then(|| self.p.masonry.block(s, &self.spot(s, p, None)))
     }
+    fn laid<'a>(&self, face: &'a (dyn Fn(&Space, Vec3) -> Option<Block> + Sync)) -> Laid<'a> {
+        Laid { size: self.p.size, block: self.p.masonry.block, mortar: self.p.masonry.mortar, arch: self.arch.map(|a| (Vec2::new(a.0, a.2), a.1 + self.ring)), face }
+    }
 }
 /// Fine enough to give each joint a shadow of its own.
 fn grain(p: &WallParams) -> f32 {
@@ -154,7 +161,7 @@ pub(crate) fn come_down(p: &WallParams) -> (Piece, Vec<Loose>) {
     let cell = grain(p);
     let s = Space::solid(p.seed, cell * 2.0);
     let face = |s: &Space, v: Vec3| w.face(s, v);
-    let laid = Laid { size: p.size, block: m.block, mortar: m.mortar, face: &face };
+    let laid = w.laid(&face);
     let ruin = (p.broken > 0.0).then(|| Ruin::fall(&laid, &s, p.broken, p.seed));
     // Between two broken stones the packing sits back this far.
     let (gap, back) = ((m.block.y * 0.06).clamp(0.006, 0.014), (m.block.y * 0.22).clamp(0.015, 0.05));
@@ -214,9 +221,9 @@ fn inside(m: &Masonry, s: &Space, p: Vec3, id: u32) -> (Vec3, f32) {
 /// What came down of this wall, without making its mesh.
 fn came_down(p: &WallParams) -> Vec<Loose> {
     if p.broken <= 0.0 { return vec![] }
-    let (w, s, m) = (Wall::new(p), Space::solid(p.seed, grain(p) * 2.0), &p.masonry);
+    let (w, s) = (Wall::new(p), Space::solid(p.seed, grain(p) * 2.0));
     let face = |s: &Space, v: Vec3| w.face(s, v);
-    Ruin::fall(&Laid { size: p.size, block: m.block, mortar: m.mortar, face: &face }, &s, p.broken, p.seed).loose
+    Ruin::fall(&w.laid(&face), &s, p.broken, p.seed).loose
 }
 /// A wall that lost no face stone still gets rubble if you ask for it: stones like its own, from a neighbour that is gone.
 fn or_like_it(p: &WallParams, mut all: Vec<Loose>, count: u32) -> Vec<Loose> {
@@ -241,20 +248,47 @@ fn picked(p: &WallParams, all: &[Loose], count: u32) -> Vec<Loose> {
 /// in it, long ones snapped, worn the same. Each lies on y = 0. `fallen` also says where.
 pub fn fallen_blocks(p: &WallParams, count: u32) -> Vec<Piece> {
     use rayon::prelude::*;
-    picked(p, &or_like_it(p, came_down(p), count), count).into_par_iter().enumerate().map(|(i, l)| block(p, i as u64, l.size)).collect()
+    picked(p, &or_like_it(p, came_down(p), count), count).into_par_iter().enumerate().map(|(i, l)| block(p, &Lump::new(p, i as u64, l.size), glam::Quat::IDENTITY)).collect()
 }
-fn block(p: &WallParams, i: u64, size: Vec3) -> Piece {
+/// A fallen stone before it is carved: half its size, and how it was turned as it came down.
+struct Lump {
+    half: Vec3,
+    turn: glam::Quat,
+    /// Half its size as it lies, along itself, up and across, and which way it points.
+    lies: Vec3,
+    yaw: glam::Quat,
+    rng: Rng,
+}
+impl Lump {
+    fn new(p: &WallParams, i: u64, size: Vec3) -> Lump {
+        let mut r = Rng::new(p.seed as u64 * 7919 + i);
+        // No longer than a stone of its height can be without snapping when it lands.
+        let h = size.y.max(0.03);
+        let half = Vec3::new(size.x.min(h * r.range(1.6, 3.6)), h, size.z.min(h * 2.2)) * 0.5;
+        // A stone tumbles until it lies on a broad face. Where two are about as broad, either will do.
+        let ways = [glam::Quat::IDENTITY, glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2), glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)];
+        let tall = |k: usize| (ways[k] * half).y.abs();
+        let least = (0..3).map(tall).fold(f32::MAX, f32::min);
+        let fit: Vec<usize> = (0..3).filter(|k| tall(*k) < least * 1.12).collect();
+        let up = ways[fit[r.int(fit.len())]];
+        let yaw = glam::Quat::from_rotation_y(r.range(0.0, 6.28));
+        Lump { half, turn: yaw * up, lies: (up * half).abs(), yaw, rng: r }
+    }
+    /// The ends of its two middle lines, seen from above.
+    fn arms(&self) -> [Vec2; 2] {
+        [Vec3::X * self.lies.x, Vec3::Z * self.lies.z].map(|v| { let v = self.yaw * v; Vec2::new(v.x, v.z) })
+    }
+}
+/// `lean` tips it to the slope it lies on.
+fn block(p: &WallParams, l: &Lump, lean: glam::Quat) -> Piece {
     let m = &p.masonry;
     let clock = Clock::start();
-    let mut r = Rng::new(p.seed as u64 * 7919 + i);
-    // No longer than a stone of its height can be without snapping when it lands.
-    let h = size.y.max(0.03);
-    let half = Vec3::new(size.x.min(h * r.range(1.6, 3.6)), h, size.z.min(h * 2.2)) * 0.5;
+    let (half, h, mut r) = (l.half, l.half.y * 2.0, l.rng.clone());
     let id = r.u32();
     // Most lost a corner or two on the way down.
     let cuts: Vec<(Vec3, f32)> = (0..2 + r.int(4)).map(|_| { let n = (r.dir() / half.normalize()).normalize(); (n, (n.abs() * half).element_sum() * r.range(0.55, 0.92)) }).collect();
     let round = h * lerp(0.04, 0.14, m.age);
-    let turn = glam::Quat::from_axis_angle(r.dir(), if r.chance(0.5) { r.range(0.2, 0.65) } else { 0.06 }) * glam::Quat::from_rotation_y(r.range(0.0, 6.28));
+    let turn = lean * l.turn;
     let plain = |v: Vec3| cuts.iter().fold(boxed(v, Vec3::ZERO, half - round) - round, |d, (n, o)| smax(d, v.dot(*n) - o, round * 0.4));
     let big = h.min(0.22);
     let rough = |s: &Space, v: Vec3| {
@@ -331,8 +365,12 @@ impl Heap {
 impl Heap {
     /// The surface with its lumps. It frays into islands at the rim, where it dips below the ground.
     fn surface(&self, p: Vec2) -> f32 {
-        let h = self.at(p);
-        h - 0.045 + (0.035 + 0.10 * h) * self.noise.fbm(Vec3::new(p.x, 0.0, p.y), 0.30, 3, 0.6, 151)
+        let (h, q) = (self.at(p), Vec3::new(p.x, 0.0, p.y));
+        let whole = h - 0.045 + (0.035 + 0.10 * h) * self.noise.fbm(q, 0.30, 3, 0.6, 151);
+        // Past the rim lie single clods, fewer and lower the further out.
+        let (gap, id, _) = self.noise.cells(q, Vec3::splat(0.15), 156);
+        let some = smoothstep(0.002, 0.05, h);
+        if unit(id) < 0.75 * some { whole.max((0.012 + 0.03 * some) * smoothstep(0.05, 0.40, gap) - 0.008) } else { whole }
     }
     /// What a stone lands on here: the heap or the ground.
     fn top(&self, p: Vec2) -> f32 {
@@ -351,19 +389,27 @@ pub(crate) fn laid_out(p: &WallParams, all: Vec<Loose>, count: u32) -> Vec<(&'st
     let all = or_like_it(p, all, count);
     let heap = Heap::new(p, &all, (count as f32 / 8.0).min(1.5));
     let mut r = Rng::new(p.seed as u64 * 131);
-    let blocks: Vec<(Piece, Loose)> = picked(p, &all, count).into_par_iter().enumerate().map(|(i, l)| (block(p, i as u64, l.size), l)).collect();
     let mut lies: Vec<(Vec2, f32)> = vec![];
-    let mut out: Vec<_> = blocks.into_iter().map(|(b, l)| {
-        let (lo, hi) = b.lods[0].mesh.bounds();
-        let wide = (hi - lo).truncate().max(Vec2::splat(hi.z - lo.z)).x * 0.5;
+    let set: Vec<(Lump, glam::Quat, Vec3)> = picked(p, &all, count).into_iter().enumerate().map(|(i, l)| {
+        let b = Lump::new(p, i as u64, l.size);
+        let arms = b.arms();
+        let half = arms[0].abs() + arms[1].abs();
+        let wide = half.max_element();
         // It rolls on until it finds room.
-        let room = |v: Vec2| lies.iter().map(|q| q.1 + wide - q.0.distance(v)).fold(p.size.z * 0.5 + (hi.z - lo.z) * 0.45 - v.y.abs(), f32::max).max(0.0);
-        let at = (0..60).map(|k| { let v = landing(p, &l, &mut r); v + Vec2::new(r.range(-0.1, 0.2), v.y.signum() * (hi.z * 0.8 + r.f() * 0.05 * k as f32)) }).min_by(|a, b| room(*a).total_cmp(&room(*b))).unwrap();
+        let room = |v: Vec2| lies.iter().map(|q| q.1 + wide - q.0.distance(v)).fold(p.size.z * 0.5 + half.y * 0.9 - v.y.abs(), f32::max).max(0.0);
+        let at = (0..60).map(|k| { let v = landing(p, &l, &mut r); v + Vec2::new(r.range(-0.1, 0.2), v.y.signum() * (half.y * 0.8 + r.f() * 0.05 * k as f32)) }).min_by(|a, b| room(*a).total_cmp(&room(*b))).unwrap();
         lies.push((at, wide));
-        // The older the fall, the deeper it has sunk.
-        let sunk = (hi.y - lo.y) * r.range(0.06, 0.38);
-        ("block", b, Vec3::new(at.x, heap.top(at) - sunk, at.y))
+        // It lies on the slope below it, and a chip or two under one side tip it a little more.
+        let ends = arms.map(|a| [heap.top(at - a), heap.top(at + a)]);
+        let tip = |k: usize| (Vec3::new(arms[k].x, 0.0, arms[k].y) * 2.0 + Vec3::Y * (ends[k][1] - ends[k][0])).normalize();
+        let (axis, angle) = glam::Quat::from_rotation_arc(Vec3::Y, tip(1).cross(tip(0)).normalize()).to_axis_angle();
+        let lean = glam::Quat::from_axis_angle(r.dir(), r.range(0.02, 0.10)) * glam::Quat::from_axis_angle(axis, angle.min(0.4));
+        // Where its lowest corner touches. The older the fall, the deeper it has sunk.
+        let low = ends.iter().map(|e| e[0].min(e[1])).sum::<f32>() - ends.as_flattened().iter().sum::<f32>() * 0.25;
+        let sunk = b.lies.y * 2.0 * r.range(0.06, 0.32);
+        (b, lean, Vec3::new(at.x, low - sunk, at.y))
     }).collect();
+    let mut out: Vec<_> = set.into_par_iter().map(|(b, lean, at)| ("block", block(p, &b, lean), at)).collect();
     let (chips, dust) = rayon::join(|| chips(p, &all, &heap, count * 28), || dust(p, &heap));
     out.extend([("chips", chips), ("heap", dust)].into_iter().filter_map(|(n, b)| Some((n, b?, Vec3::ZERO))));
     out
@@ -377,12 +423,14 @@ fn chips(p: &WallParams, all: &[Loose], heap: &Heap, count: u32) -> Option<Piece
     let size = (m.block.y * 0.38).clamp(0.035, 0.075);
     let mut made: Vec<(f32, Vec<Vec3>, Vec<u32>)> = vec![];
     let mut lie: Vec<(Vec3, glam::Quat, Vec3)> = vec![];
-    for _ in 0..if all.is_empty() { 0 } else { count } {
+    for k in 0..if all.is_empty() { 0 } else { count + count / 3 } {
+        // The last ones are crumbs that rolled on, past the rim of the heap.
+        let stray = k >= count;
         let l = all[r.int(all.len())];
         // Splinters by the dozen, and a few as large as a head.
-        let big = r.log_normal(size * 0.75, 0.7).clamp(0.018, 0.15) * 0.62;
+        let big = r.log_normal(size * 0.75, 0.7).clamp(0.018, 0.15) * if stray { 0.42 } else { 0.62 };
         let half = big * Vec3::new(r.range(0.9, 1.6), r.range(0.4, 0.95), r.range(0.7, 1.2));
-        let mut at = landing(p, &l, &mut r) + r.disc() * 0.16;
+        let mut at = landing(p, &l, &mut r) + r.disc() * if stray { 0.75 } else { 0.16 };
         // Never inside the wall.
         at.y = at.y.signum() * at.y.abs().max(p.size.z * 0.5 + half.x.max(half.z) * 0.8);
         let turn = glam::Quat::from_axis_angle(r.dir(), r.range(0.0, 0.6)) * glam::Quat::from_rotation_y(r.range(0.0, 6.28));
@@ -423,7 +471,7 @@ fn dust(p: &WallParams, heap: &Heap) -> Option<Piece> {
         (v.y - heap.surface(Vec2::new(v.x, v.z))).max(-UNDER - v.y).max(heap.lo.x - v.x).max(heap.lo.y - v.z).max(v.x - hi.x).max(v.z - hi.y)
     });
     // Too little to show above the ground.
-    if !pos.iter().any(|v| v.y > 0.01) { return None }
+    if !pos.iter().any(|v| v.y > 0.01 && heap.at(Vec2::new(v.x, v.z)) > 0.045) { return None }
     let meshes = levels(pos, idx, p.triangles as usize / 10, p.lods.min(3));
     Some(finish(meshes, (p.texture_size / 2).max(256), p.seed, &loose_spot, &|s, q| {
         // Crumbs of two sizes in earth and lime.

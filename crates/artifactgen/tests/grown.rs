@@ -84,7 +84,8 @@ fn whole_walls_stay_byte_for_byte() {
         }
     });
 }
-/// How high someone gets who walks up the outline from the open end, 45 cm a step at most. Only what lies in front of `from` counts.
+/// How high someone gets who walks up the outline from the open end. A foot needs 20 cm that are about level, and the next step is at
+/// most 45 cm up and 60 cm on. Only what lies in front of `from` counts.
 fn climb(m: &MeshData, long: f32, from: f32) -> f32 {
     const C: f32 = 0.05;
     let n = (long / C) as usize;
@@ -98,22 +99,27 @@ fn climb(m: &MeshData, long: f32, from: f32) -> f32 {
             if v.z >= from { top[x] = top[x].max(v.y) }
         }
     }
-    let mut y = 0f32;
-    for t in top.iter().rev() { if *t - y > 0.45 { break } y = y.max(*t) }
+    let (mut y, mut foot) = (0f32, n);
+    for x in (0..=n - 4).rev() {
+        let (lo, hi) = top[x..x + 4].iter().fold((f32::MAX, 0f32), |a, v| (a.0.min(*v), a.1.max(*v)));
+        if hi - lo < 0.12 && hi - y < 0.45 && foot - x <= 12 { (y, foot) = (y.max(hi), x) }
+    }
     y
 }
 /// The line of the break is no staircase, neither of the whole wall nor of its front alone.
 /// Someone who may also cross the core and the back can still scramble up some seeds, as on a real ruin.
 #[test]
 fn nobody_walks_up_the_outline() {
-    for seed in 1..=6 {
+    use rayon::prelude::*;
+    (1..=12).into_par_iter().for_each(|seed| {
         let p = WallParams { size: Vec3::new(4.0, 2.6, 0.6), broken: 0.6, seed, texture_size: 64, triangles: 20_000, lods: 1, ..Default::default() };
         let w = generate_wall(&p);
         let m = &w.lods[0].mesh;
         assert_eq!(m.open_edges(), 0);
         let (c, top) = (climb(m, 4.0, -9.0).max(climb(m, 4.0, 0.2)), m.bounds().1.y);
         assert!(c < 1.9 && top > 2.4, "seed {seed}: climbed to {c} of {top}");
-    }
+        println!("seed {seed}: climbed to {c:.1}");
+    });
 }
 /// When the crown of an arch falls, both piers stay, near and far.
 #[test]
@@ -158,6 +164,25 @@ fn fallen_stones_lie_at_the_foot() {
         assert!(all.len() == again.len() && all.iter().zip(&again).all(|(a, b)| a.2 == b.2 && a.1.lods[0].mesh.pos == b.1.lods[0].mesh.pos));
     }
     assert!(fallen(&wall(Style::Cut, 0.5), 0).is_empty());
+}
+/// No fallen block stands on its narrow side like a gravestone: the way it is thinnest points up, give or take the slope it lies on.
+#[test]
+fn fallen_blocks_lie_on_a_broad_face() {
+    use rayon::prelude::*;
+    let ways: Vec<Vec3> = (0..600).map(|i| { let (y, a) = ((i as f32 + 0.5) / 600.0, i as f32 * 2.399963); let r = (1.0 - y * y).sqrt(); Vec3::new(r * a.cos(), y, r * a.sin()) }).collect();
+    let runs: Vec<(Style, u32)> = Style::ALL.into_iter().flat_map(|s| (1..=12).map(move |k| (s, k))).collect();
+    let bad: Vec<String> = runs.into_par_iter().flat_map_iter(|(style, seed)| {
+        let p = WallParams { size: Vec3::new(4.0, 2.6, 0.6), broken: 0.6, seed, texture_size: 64, triangles: 4_000, lods: 1, ..wall(style, 0.6) };
+        let ways = &ways;
+        fallen(&p, 8).into_iter().filter(|f| f.0 == "block").filter_map(move |(_, b, at)| {
+            let m = &b.lods[0].mesh;
+            let thick = |d: &Vec3| { let (lo, hi) = m.pos.iter().map(|v| v.dot(*d)).fold((f32::MAX, f32::MIN), |a, v| (a.0.min(v), a.1.max(v))); hi - lo };
+            let least = ways.iter().map(thick).fold(f32::MAX, f32::min);
+            let up = ways.iter().filter(|d| d.y > 0.80).map(thick).fold(f32::MAX, f32::min);
+            (up > least * 1.25).then(|| format!("{style:?} {seed}: {up:.2} m high and only {least:.2} thick, at {at:.2}"))
+        }).collect::<Vec<_>>()
+    }).collect();
+    assert!(bad.is_empty(), "{} of 480 stand upright:\n{}", bad.len(), bad.join("\n"));
 }
 /// Chips and the heap are gone where the farthest level of the wall begins.
 #[test]
