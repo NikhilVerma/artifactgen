@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.95"
+repository = "https://github.com/NikhilVerma/artifactgen"
+
+[workspace.dependencies]
+glam = "0.33.2"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+miniz_oxide = "0.9"
+
+# Generation is heavy maths. Keep it fast even in dev builds.
+[profile.dev]
+opt-level = 2
+[profile.dev.package."*"]
+opt-level = 3
+[profile.release]
+debug = false
+codegen-units = 16
+[profile.web]
+inherits = "release"
+# Small to download. Only the maths is built for speed.
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+[profile.web.package.artifactgen]
+opt-level = 3
+[profile.web.package.baker]
+opt-level = 3
+[profile.web.package.glam]
+opt-level = 3

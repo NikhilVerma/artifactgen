@@ -1,0 +1,140 @@
+{
+ "lava": {
+  "about": "a weathered boulder of dark basalt lava, some with gas bubbles",
+  "refs": [
+   "references/photos/basalt_0.jpg",
+   "references/photos/basalt_3.jpg",
+   "references/photos/basalt_4.jpg"
+  ],
+  "real": [
+   "references/photos/basalt_0.jpg",
+   "references/photos/basalt_3.jpg",
+   "references/photos/basalt_4.jpg"
+  ],
+  "ours": [
+   "out/eval1/basalt_3__cannon.png",
+   "out/eval1/basalt_3__meadow_2.png"
+  ]
+ },
+ "clover": {
+  "about": "white clover growing low on the ground",
+  "refs": [
+   "references/photos/clover_2.jpg",
+   "references/photos/clover_3.jpg",
+   "references/photos/clover_4.jpg",
+   "references/photos/clover_5.jpg"
+  ],
+  "real": [
+   "references/photos/clover_2.jpg",
+   "references/photos/clover_3.jpg",
+   "references/photos/clover_4.jpg",
+   "references/photos/clover_5.jpg"
+  ],
+  "ours": [
+   "out/eval1/clover_5__cannon.png",
+   "out/eval1/clover_5__meadow_2.png"
+  ]
+ },
+ "lichen rock": {
+  "about": "a natural boulder with lichen growing on it",
+  "refs": [
+   "references/photos/lichen_rock_0.jpg",
+   "references/photos/lichen_rock_1.jpg",
+   "references/photos/lichen_rock_3.jpg",
+   "references/photos/lichen_rock_4.jpg"
+  ],
+  "real": [
+   "references/photos/lichen_rock_0.jpg",
+   "references/photos/lichen_rock_1.jpg",
+   "references/photos/lichen_rock_3.jpg",
+   "references/photos/lichen_rock_4.jpg"
+  ],
+  "ours": [
+   "out/eval1/lichen_rock_1__cannon.png",
+   "out/eval1/lichen_rock_1__meadow_2.png"
+  ]
+ },
+ "limestone": {
+  "about": "a large block or boulder of pale grey limestone",
+  "refs": [
+   "references/photos/limestone_0.jpg:0.05,0.1,0.9",
+   "references/photos/limestone_1.jpg:0.12,0.05,0.75",
+   "references/photos/limestone_2.jpg:0.2,0.2,0.4"
+  ],
+  "real": [
+   "references/photos/limestone_0.jpg:0.05,0.1,0.9",
+   "references/photos/limestone_1.jpg:0.12,0.05,0.75",
+   "references/photos/limestone_2.jpg:0.2,0.2,0.4"
+  ],
+  "ours": [
+   "out/eval1/limestone_1__cannon.png",
+   "out/eval1/limestone_1__meadow_2.png"
+  ]
+ },
+ "meadow": {
+  "about": "uncut wild grass in a meadow",
+  "refs": [
+   "references/photos/meadow_grass_4.jpg",
+   "references/photos/ryegrass_0.jpg",
+   "references/photos/meadow_grass_3.jpg"
+  ],
+  "real": [
+   "references/photos/meadow_grass_4.jpg",
+   "references/photos/ryegrass_0.jpg",
+   "references/photos/meadow_grass_3.jpg"
+  ],
+  "ours": [
+   "out/eval2/meadow_grass_4__cannon.png",
+   "out/eval2/meadow_grass_4__meadow_2.png"
+  ]
+ },
+ "lawn": {
+  "about": "short lawn turf seen from close by",
+  "refs": [
+   "references/photos/lawn_0.jpg:0,0.35,0.85",
+   "references/photos/meadow_grass_1.jpg",
+   "references/photos/meadow_grass_3.jpg"
+  ],
+  "real": [
+   "references/photos/lawn_0.jpg:0,0.35,0.85",
+   "references/photos/meadow_grass_1.jpg",
+   "references/photos/meadow_grass_3.jpg"
+  ],
+  "ours": [
+   "out/eval2/lawn_0__cannon.png",
+   "out/eval2/lawn_0__meadow_2.png"
+  ]
+ },
+ "leaf litter": {
+  "about": "fallen dead leaves lying on a woodland floor",
+  "refs": [
+   "references/photos/leaf_ground.jpg",
+   "references/photos/leaf_litter_0.jpg:0,0.55,1",
+   "references/photos/litter2_1.jpg:0,0.6,0.5"
+  ],
+  "real": [
+   "references/photos/leaf_ground.jpg",
+   "references/photos/leaf_litter_0.jpg:0,0.55,1",
+   "references/photos/litter2_1.jpg:0,0.6,0.5"
+  ],
+  "ours": [
+   "out/eval2/fern_litter__cannon.png",
+   "out/eval2/fern_litter__meadow_2.png"
+  ]
+ },
+ "slate": {
+  "about": "an outcrop or block of layered slate or similar split rock",
+  "refs": [
+   "references/photos/slate_0.jpg",
+   "references/photos/limestone_1.jpg:0.12,0.05,0.75",
+   "references/photos/sandstone_3.jpg"
+  ],
+  "real": [
+   "references/photos/slate_0.jpg"
+  ],
+  "ours": [
+   "out/eval2/slate__cannon.png",
+   "out/eval2/slate__meadow_2.png"
+  ]
+ }
+}

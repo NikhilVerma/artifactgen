@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+id = "artifactgen"
+version = "0.1.0"
+name = "Artifactgen"
+tagline = "Rocks, soil and ground plants from code"
+maintainer = "Artifactgen contributors"
+type = "add-on"
+tags = ["Add Mesh", "Import-Export"]
+blender_version_min = "4.2.0"
+license = ["SPDX:MIT"]
+
+[permissions]
+files = "Runs the artifactgen program and reads the files it makes"

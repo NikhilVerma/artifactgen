@@ -1,0 +1,73 @@
+//! Ground-cover material: Bevy's own `StandardMaterial` plus wind and canopy shade.
+use bevy::asset::{embedded_asset, embedded_path};
+use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
+use bevy::camera::visibility::RenderLayers;
+use bevy::prelude::*;
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::shader::ShaderRef;
+
+#[derive(Clone, Copy, ShaderType, Debug, Default)]
+pub struct WindUniform {
+    pub now: Vec4,
+    pub before: Vec4,
+}
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
+pub struct Sway {
+    #[uniform(100)]
+    pub wind: WindUniform,
+}
+pub type CoverMaterial = ExtendedMaterial<StandardMaterial, Sway>;
+
+/// Set this to change the wind everywhere.
+#[derive(Resource, Clone, Copy)]
+pub struct Wind {
+    pub direction: Vec2,
+    pub strength: f32,
+}
+impl Default for Wind {
+    fn default() -> Self {
+        Wind { direction: Vec2::new(0.8, 0.6), strength: 0.35 }
+    }
+}
+fn path(p: std::path::PathBuf) -> ShaderRef {
+    ShaderRef::Path(bevy::asset::AssetPath::from_path_buf(p).with_source("embedded"))
+}
+impl MaterialExtension for Sway {
+    fn vertex_shader() -> ShaderRef {
+        path(embedded_path!("sway.wesl"))
+    }
+    fn fragment_shader() -> ShaderRef {
+        path(embedded_path!("sway.wesl"))
+    }
+    fn prepass_vertex_shader() -> ShaderRef {
+        path(embedded_path!("sway_prepass.wesl"))
+    }
+}
+pub struct CoverPlugin;
+impl Plugin for CoverPlugin {
+    fn build(&self, app: &mut App) {
+        bevy::shader::load_shader_library!(app, "wind.wesl");
+        embedded_asset!(app, "sway.wesl");
+        embedded_asset!(app, "sway_prepass.wesl");
+        app.add_plugins(MaterialPlugin::<CoverMaterial>::default()).init_resource::<Wind>().add_systems(PostUpdate, (blow, show_stand_ins.before(bevy::camera::visibility::VisibilitySystems::CheckVisibility)));
+    }
+}
+fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<CoverMaterial>>) {
+    if wind.strength <= 0.0 && !wind.is_changed() {
+        return;
+    }
+    let d = wind.direction.normalize_or(Vec2::X);
+    let t = time.elapsed_secs_wrapped();
+    for (_, m) in mats.iter_mut() {
+        m.extension.wind = WindUniform { now: Vec4::new(d.x, d.y, wind.strength, t), before: Vec4::new(t - time.delta_secs(), 0.0, 0.0, 0.0) };
+    }
+}
+/// Every light must see the shadow stand-ins, or near plants would cast no shadow.
+fn show_stand_ins(mut cmd: Commands, lights: Query<(Entity, Option<&RenderLayers>), Or<(Added<DirectionalLight>, Added<PointLight>, Added<SpotLight>, (Changed<RenderLayers>, Or<(With<DirectionalLight>, With<PointLight>, With<SpotLight>)>))>>) {
+    for (e, layers) in &lights {
+        let l = layers.cloned().unwrap_or_default();
+        if !l.intersects(&RenderLayers::layer(crate::SHADOW_ONLY)) {
+            cmd.entity(e).insert(l.with(crate::SHADOW_ONLY));
+        }
+    }
+}

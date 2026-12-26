@@ -1,0 +1,530 @@
+//! Plant parts as real geometry. No alpha cards: every edge is a mesh edge, so ray tracing and shadows get it right.
+use super::leaf::slot_uv;
+use crate::mesh::MeshData;
+use crate::util::*;
+use glam::{Quat, Vec2, Vec3};
+
+pub struct Builder {
+    pub m: MeshData,
+    /// 1 full detail, lower for distance.
+    pub detail: f32,
+    /// Share of the parts that stay at this detail.
+    pub share: f32,
+    /// Canopy height and how fast light fades inside it.
+    pub canopy: f32,
+    pub shade: f32,
+    /// Sway per metre of height squared.
+    pub sway: f32,
+    /// How much has been eaten from the edges, 0..1.
+    pub bites: f32,
+    pub cols: usize,
+    /// Which of the sheets this part takes its look from.
+    pub page: usize,
+    pub pages: usize,
+}
+#[derive(Clone, Copy)]
+pub struct Station {
+    pub p: Vec3,
+    pub along: Vec3,
+    pub side: Vec3,
+    /// Half width in metres.
+    pub w: f32,
+    /// Edge lift as a share of the half width.
+    pub fold: f32,
+    pub v: f32,
+    /// Share of the slot width used here.
+    pub u: f32,
+    /// Left and right margins against the outline: growth is never even, and things bite.
+    pub edge: (f32, f32),
+    /// How ragged this end is, in metres.
+    jag: f32,
+}
+/// How a leaflet has grown out of the plane. All are shares of its half width, except `teeth` and `notch`.
+pub struct Leaflet {
+    pub fold: f32,
+    pub cup: f32,
+    pub wave: f32,
+    pub droop: f32,
+    pub teeth: f32,
+    pub notch: f32,
+    /// Strength of the small dents and wrinkles.
+    pub crumple: f32,
+    /// Evenly spaced stations, for outlines with lobes.
+    pub lobed: bool,
+    /// Share of one side that has rotted away. The sign picks the side.
+    pub torn: f32,
+}
+pub struct Blade {
+    pub base: Vec3,
+    pub turn: f32,
+    /// Lean from upright at the base, radians.
+    pub lean: f32,
+    pub len: f32,
+    pub width: f32,
+    /// Weight over stiffness: 0 stands straight, 5 hangs over.
+    pub flop: f32,
+    pub curl: f32,
+    pub twist: f32,
+    /// How far the blade swings sideways on its way to the tip, radians.
+    pub veer: f32,
+    pub fold: f32,
+    /// Where the blade has creased, if it has.
+    pub kink: Option<f32>,
+    pub slot: usize,
+    pub stations: usize,
+    /// Cut straight by a mower.
+    pub cut: bool,
+}
+
+impl Builder {
+    pub fn new(detail: f32, canopy: f32, shade: f32) -> Builder {
+        Builder { m: MeshData::default(), detail, share: detail.sqrt(), canopy, shade, sway: 1.0, bites: 0.0, cols: super::leaf::LEAF_COLS, page: 0, pages: 1 }
+    }
+    /// Picks a sheet for the next part, so parts age apart.
+    pub fn flip(&mut self, key: u32) {
+        self.page = hash_u32(key ^ 0x9a6e) as usize % self.pages;
+    }
+    /// Keeps a stable share of the parts at lower detail, so levels match up.
+    pub fn keep(&self, id: u32) -> bool {
+        // The first part always stays, so a small clump never vanishes.
+        id == 0 || unit(hash_u32(id ^ 0xd3)) < self.share * 1.0001
+    }
+    /// Kept parts grow a little to cover for the missing ones.
+    pub fn fat(&self) -> f32 {
+        self.share.powf(-0.64)
+    }
+    fn aux(&self, p: Vec3) -> Vec2 {
+        let h = (p.y / self.canopy).clamp(0.0, 1.0);
+        // Beer-Lambert: light fades with the leaf area above.
+        Vec2::new(self.sway * p.y.max(0.0).powi(2) / self.canopy.max(0.01), (-self.shade * 0.42 * (1.0 - h).powf(1.4)).exp())
+    }
+    pub fn strip(&mut self, st: &[Station], slot: usize, half: usize) {
+        let row = half * 2 + 1;
+        let first = self.m.pos.len() as u32;
+        for s in st {
+            let n = s.side.cross(s.along).normalize_or(Vec3::Y);
+            for k in 0..row {
+                let u = k as f32 / half as f32 - 1.0;
+                let u = u * if u < 0.0 { s.edge.0 } else { s.edge.1 };
+                // A torn end is ragged: every strand let go at its own length.
+                let rag = if s.jag > 0.0 { s.jag * (unit(hash3(k as i32, slot as i32, (s.p.x * 9e4) as i32, 77)) - 0.75) } else { 0.0 };
+                let p = s.p + s.side * (s.w * u) + n * (s.fold * s.w * u.abs()) + s.along * rag;
+                // Fold tilts each half towards the other; smooth over the midrib.
+                let nn = (n - s.side * (s.fold * u.signum() * u.abs().min(1.0) * if half > 1 { 1.0 } else { 0.8 })).normalize();
+                let t = (s.side - nn * s.side.dot(nn)).normalize_or(s.side);
+                let w = if nn.cross(t).dot(s.along) > 0.0 { -1.0 } else { 1.0 };
+                let a = self.aux(p);
+                self.m.push(p, nn, slot_uv(self.cols, (self.page, self.pages), slot, u * s.u, s.v), t.extend(w), a);
+            }
+        }
+        for i in 0..st.len().saturating_sub(1) as u32 {
+            for k in 0..row as u32 - 1 {
+                let a = first + i * row as u32 + k;
+                let (b, c, d) = (a + 1, a + row as u32, a + row as u32 + 1);
+                self.m.idx.extend([a, b, d, a, d, c]);
+            }
+        }
+    }
+    /// Petals stand packed in a head and light bounces between them, so each side is lit as part of the whole ball.
+    /// Turns the sheet added since `v0`/`i0` into two sides whose normals lean towards `out`.
+    pub fn plump(&mut self, v0: usize, i0: usize, out: Vec3, share: f32) {
+        let m = &mut self.m;
+        let n = (m.pos.len() - v0) as u32;
+        for t in i0 / 3..m.idx.len() / 3 {
+            let [a, b, c] = [m.idx[t * 3], m.idx[t * 3 + 1], m.idx[t * 3 + 2]];
+            let [p, q, r] = [a, b, c].map(|i| m.pos[i as usize]);
+            let up = m.nrm[a as usize] + m.nrm[b as usize] + m.nrm[c as usize];
+            let (b, c) = if (q - p).cross(r - p).dot(up) >= 0.0 { (b, c) } else { (c, b) };
+            m.idx[t * 3 + 1] = b;
+            m.idx[t * 3 + 2] = c;
+            m.idx.extend([a + n, c + n, b + n]);
+        }
+        for i in v0..v0 + n as usize {
+            let (p, d, t) = (m.pos[i], m.nrm[i], m.tan[i]);
+            let set = |d: Vec3| {
+                let d = d.lerp(out, share).normalize_or(out);
+                let x = t.truncate();
+                (d, (x - d * x.dot(d)).normalize_or(basis(d).0))
+            };
+            let ((d1, t1), (d2, t2)) = (set(d), set(-d));
+            (m.nrm[i], m.tan[i]) = (d1, t1.extend(t.w));
+            let (uv, aux) = (m.uv[i], m.aux[i]);
+            m.push(p - d * 0.00006, d2, uv, t2.extend(-t.w), aux);
+        }
+    }
+    /// A blade is a cantilever. It bends until its stiffness balances the weight beyond each point.
+    pub fn blade(&mut self, b: &Blade) {
+        let n = ((b.stations as f32 * self.detail.sqrt()).round() as usize).max(3);
+        const M: usize = 16;
+        let ds = 1.0 / M as f32;
+        let shape = |v: f32| if b.cut { (0.55 + 0.9 * v).min(1.0) * (1.0 - 0.28 * v * v) } else { ((v * 5.0 + 0.55).min(1.0)) * (1.0 - v.powf(2.6)).max(0.0).powf(0.75) };
+        let mut th = [b.lean; M + 1];
+        for _ in 0..28 {
+            let mut x = [0f32; M + 1];
+            for i in 1..=M {
+                x[i] = x[i - 1] + th[i - 1].sin() * ds;
+            }
+            let mut t = b.lean;
+            for i in 0..=M {
+                let v = i as f32 * ds;
+                let load: f32 = (i + 1..=M).map(|k| (shape(k as f32 * ds) + 0.1) * (x[k] - x[i]) * ds).sum();
+                let thick = 1.0 - 0.72 * v;
+                let mut stiff = (shape(v) + 0.15) * thick.powi(3) + 0.02;
+                if let Some(k) = b.kink
+                    && (v - k).abs() < ds * 0.75
+                {
+                    stiff *= 0.22;
+                }
+                t += (b.curl + b.flop * load / stiff).clamp(-14.0, 14.0) * ds;
+                th[i] = lerp(th[i], t.min(2.9), 0.4);
+            }
+        }
+        let heading = |v: f32| { let a = b.turn + b.veer * v * (0.5 + 0.5 * v); Vec3::new(a.cos(), 0.0, a.sin()) };
+        let mut pts = [(b.base, th[0]); M + 1];
+        for i in 1..=M {
+            let a = th[i - 1];
+            let mut p = pts[i - 1].0 + (heading((i as f32 - 0.5) * ds) * a.sin() + Vec3::Y * a.cos()) * (b.len * ds);
+            p.y = p.y.max(0.0015 + 0.002 * unit(hash_u32(i as u32 ^ b.slot as u32)));
+            pts[i] = (p, th[i]);
+        }
+        let id = b.turn * 13.7 + b.len * 900.0;
+        let st: Vec<Station> = (0..=n)
+            .map(|i| {
+                let v = i as f32 / n as f32;
+                let f = v * M as f32;
+                let k = (f as usize).min(M - 1);
+                let q = f - k as f32;
+                let p = pts[k].0.lerp(pts[k + 1].0, q);
+                let a = lerp(pts[k].1, pts[k + 1].1, q);
+                let out = heading(v);
+                let along = out * a.sin() + Vec3::Y * a.cos();
+                let side = Quat::from_axis_angle(along, b.twist * v) * Vec3::Y.cross(out);
+                Station { p, along, side, w: b.width * 0.5 * shape(v).max(0.02), fold: b.fold * (1.0 - 0.6 * v), v: v * if b.cut { 0.8 } else { 1.0 }, u: shape(v).max(0.05), edge: (1.0 + 0.09 * noise(Vec3::new(v * 5.0, id, 1.0), 416), 1.0 + 0.09 * noise(Vec3::new(v * 5.0, id, 7.0), 416)), jag: 0.0 }
+            })
+            .collect();
+        let mut st = st;
+        if b.cut && let Some(e) = st.last_mut() {
+            e.jag = b.width * 1.1;
+        }
+        if b.cut && let Some(e) = st.last_mut() {
+            // The mower tears at a slant, never square.
+            e.edge = if b.twist > 0.0 { (1.0, b.twist.min(0.8)) } else { ((-b.twist).min(0.8), 1.0) };
+        }
+        self.strip(&st, b.slot, if b.width > 0.004 && self.detail > 0.5 { 2 } else { 1 });
+    }
+    /// A broad leaf over a curved midrib. `outline(v)` gives the half width as a share of the widest point.
+    #[allow(clippy::too_many_arguments)]
+    pub fn leaf(&mut self, base: Vec3, along: Vec3, up: Vec3, len: f32, width: f32, droop: f32, fold: f32, wave: f32, slot: usize, stations: usize, half: usize, outline: &dyn Fn(f32) -> f32, seed: u32) {
+        let n = ((stations as f32 * self.detail.sqrt()).round() as usize).max(3);
+        let half = if self.detail < 0.5 { 1 } else { half };
+        let mut d = along.normalize_or(Vec3::Y);
+        let side = d.cross(up).normalize_or(d.cross(Vec3::X).normalize_or(Vec3::Z));
+        let mut p = base;
+        let mut st = Vec::with_capacity(n + 1);
+        for i in 0..=n {
+            let v = i as f32 / n as f32;
+            let o = outline(v).max(0.015);
+            let wear = |k: f32| {
+                let e = 1.0 + 0.16 * noise(Vec3::new(v * 4.0, k, seed as f32 * 0.61 % 89.0), 402);
+                let bite = noise(Vec3::new(v * 5.5, k + 5.0, seed as f32 * 0.23 % 83.0), 403) + self.bites - 0.95;
+                e * (1.0 - (bite * 4.0).clamp(0.0, 0.75))
+            };
+            let w1 = noise(Vec3::new(v * 3.5, seed as f32 * 0.37 % 97.0, 0.5), 401) * wave;
+            let s = Quat::from_axis_angle(d, w1 * 1.2) * side;
+            // `strip` lifts edges along side x along. That points to the leaf's lower face here, so flip both.
+            st.push(Station { p, along: d, side: s, w: width * 0.5 * o, fold: fold * (1.0 + w1 * 2.0), v, u: o, edge: (wear(0.0), wear(9.0)), jag: 0.0 });
+            d = (Quat::from_axis_angle(side, -droop / n as f32 * (0.5 + v)) * d).normalize();
+            p += d * (len / n as f32);
+        }
+        self.strip(&st, slot, half);
+    }
+    /// A whole leaflet as a curved skin: cupped, puckered, folded along the midrib, with a toothed and rolled margin.
+    /// `x` runs across, `y` along, both in metres; the normals come from the finished surface.
+    #[allow(clippy::too_many_arguments)]
+    pub fn leaflet(&mut self, base: Vec3, along: Vec3, up: Vec3, len: f32, width: f32, f: &Leaflet, slot: usize, seed: u32, outline: &dyn Fn(f32) -> f32) {
+        let (fine, mid) = (self.detail > 0.9, self.detail > 0.5);
+        // Stations crowd towards the round end, so the margin is sampled evenly.
+        let (a, b) = if f.lobed { if fine { (0, 40) } else if mid { (0, 24) } else if self.detail > 0.2 { (0, 14) } else { (0, 5) } } else if fine { (12, 22) } else if mid { (5, 8) } else if self.detail > 0.2 { (3, 5) } else { (2, 2) };
+        let n = a + b;
+        let us: &[f32] = if fine { &[-1.0, -0.95, -0.55, 0.0, 0.55, 0.95, 1.0] } else if mid { &[-1.0, -0.5, 0.0, 0.5, 1.0] } else { &[-1.0, 0.0, 1.0] };
+        let peak = 0.58;
+        let along = along.normalize_or(Vec3::X);
+        let side = along.cross(up).normalize_or(basis(along).0);
+        let up = side.cross(along);
+        let sd = Vec3::new(unit(hash_u32(seed)) * 90.0, unit(hash_u32(seed ^ 1)) * 90.0, 0.0);
+        let station = |i: f32| if f.lobed { i / n as f32 } else if i <= a as f32 { peak * i / a as f32 } else { peak + (1.0 - peak) * ((i - a as f32) / b as f32 * std::f32::consts::FRAC_PI_2).sin() };
+        let at = |u: f32, i: f32, tooth: f32| -> (Vec3, f32, f32) {
+            let v = station(i);
+            // The two halves of a lobed leaf never mirror each other.
+            let o = if f.lobed { let skew = u.signum() * 0.030 * (1.0 + noise(sd + Vec3::new(v * 3.0, 6.0, 1.0), 409)) * (v * 6.0).min(1.0) * ((1.0 - v) * 6.0).min(1.0); let warp = 0.035 * noise(sd + Vec3::new(v * 2.6, 2.0, u.signum()), 410) * (v * 8.0).min(1.0) * ((1.0 - v) * 8.0).min(1.0); if u == 0.0 { outline(v) } else { outline(v + skew + warp) * (1.0 + 0.16 * noise(sd + Vec3::new(v * 6.0, 8.0, u.signum()), 418) + 0.09 * noise(sd + Vec3::new(v * 21.0, 8.0, u.signum()), 419)) } } else { outline(v) }.max(0.012);
+            let lop = 1.0 + 0.07 * noise(sd + Vec3::new(v * 2.0, u.signum() * 3.0, 5.0), 404);
+            let bite = (noise(sd + Vec3::new(v * 5.5, u.signum() * 7.0, 9.0), 403) + self.bites - 0.95).max(0.0);
+            let u_out = if f.torn != 0.0 && u.signum() == f.torn.signum() { 1.0 - f.torn.abs() * (0.8 + 0.5 * noise(sd + Vec3::new(v * 9.0, 4.0, 2.0), 408)).clamp(0.0, 0.95 / f.torn.abs().max(0.95)) } else { 1.0 };
+            let u = u * u_out;
+            let w = u * o * lop * (1.0 - (bite * 4.0).min(0.7) * u.abs()) * (1.0 - tooth * smoothstep(0.9, 1.0, u.abs()));
+            let x = w * width * 0.5;
+            // The sides grow past the midrib, which leaves a shallow notch at the tip.
+            let y = len * v * (1.0 + f.notch * (u.abs().min(0.6) / 0.6 - 1.0) * smoothstep(0.6, 1.0, v)) - len * (tooth * 0.6 * smoothstep(0.8, 1.0, v)).min(0.4 * (v - station((i - 1.0).max(0.0)))) * smoothstep(0.6, 1.0, u.abs());
+            let r = y / len;
+            let half = width * 0.5;
+            let pucker = f.crumple * noise(sd + Vec3::new(x, y, 0.0) * (2.6 / len), 405) * 0.030 + f.crumple * noise(sd + Vec3::new(x, y, 3.0) * (7.0 / len), 406) * 0.010;
+            let crisp = if f.lobed { 0.35 * noise(sd + Vec3::new(r * 11.0, u.signum() * 2.0, 5.0), 417) * u.abs().powi(3) } else { 0.0 };
+            let rim = (noise(sd + Vec3::new(r * 3.0, u.signum() * 2.0, 1.0), 407) + crisp) * f.wave * w * w;
+            // The margin rolls under by a fraction of a millimetre, so it catches light as an edge and not as a cut.
+            let roll = -0.00028 * smoothstep(0.93, 1.0, u.abs()) * o.min(1.0);
+            let z = half * (f.fold * ((w * w + 0.002).sqrt() - 0.045) + f.cup * w * w + rim) + len * (pucker - f.droop * 0.5 * r * r) + roll;
+            (base + side * x + along * y + up * z, u * o, v)
+        };
+        let first = self.m.pos.len() as u32;
+        for i in 0..=n {
+            let depth = if fine && i > 3 { if i % 2 == 0 { f.teeth * (0.6 + 0.8 * unit(hash_u32(seed ^ i as u32))) } else { 0.0 } } else { 0.0 };
+            for &u in us {
+                let (p, tu, tv) = at(u, i as f32, depth);
+                let e = 0.35;
+                let (i0, i1) = ((i as f32 - e).max(0.02), (i as f32 + e).min(n as f32 - 0.02));
+                let dv = at(u, i1, 0.0).0 - at(u, i0, 0.0).0;
+                let (u0, u1) = ((u - 0.05).max(-1.0), (u + 0.05).min(1.0));
+                let ii = (i as f32).clamp(0.3, n as f32 - 0.3);
+                let du = at(u1, ii, 0.0).0 - at(u0, ii, 0.0).0;
+                let nn = du.cross(dv).normalize_or(up);
+                let nn = if nn.dot(up) < 0.0 { -nn } else { nn };
+                let t = (du - nn * du.dot(nn)).normalize_or(side);
+                let w = if nn.cross(t).dot(along) > 0.0 { -1.0 } else { 1.0 };
+                let x = self.aux(p);
+                self.m.push(p, nn, slot_uv(self.cols, (self.page, self.pages), slot, tu, tv), t.extend(w), x);
+            }
+        }
+        let row = us.len() as u32;
+        for i in 0..n as u32 {
+            // Where a piece has broken off there is nothing, not a thin strip.
+            if f.lobed && outline(station(i as f32)) < 0.004 && outline(station(i as f32 + 1.0)) < 0.004 {
+                continue;
+            }
+            for k in 0..row - 1 {
+                let a = first + i * row + k;
+                self.m.idx.extend([a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+            }
+        }
+    }
+    /// A closed, flattened pod along a gently rising arc. `shape(v)` gives its radius as a share of `r`.
+    /// Petals wrapped around each other look like this from outside.
+    pub fn pod(&mut self, base: Vec3, dir: Vec3, up: Vec3, len: f32, r: Vec2, arc: f32, slot: usize, shape: &dyn Fn(f32) -> f32) {
+        let (n, sides) = if self.detail > 0.9 { (7, 7) } else if self.detail > 0.5 { (5, 5) } else if self.detail > 0.2 { (4, 4) } else { (3, 3) };
+        let side = dir.cross(up).normalize_or(basis(dir).0);
+        let up = side.cross(dir).normalize_or(up);
+        let at = |v: f32, a: f32| {
+            let c = base + dir * (len * v) + up * (len * arc * v * v);
+            c + (side * (a.cos() * r.x) + up * (a.sin() * r.y)) * shape(v).max(0.02)
+        };
+        let first = self.m.pos.len() as u32;
+        for i in 0..=n {
+            // Closer rings near the rounded end.
+            let t = i as f32 / n as f32;
+            let v = t * (1.35 - 0.35 * t);
+            for k in 0..=sides {
+                let a = k as f32 / sides as f32 * std::f32::consts::TAU;
+                let vv = v.clamp(0.03, 0.97);
+                let dv = at(vv + 0.03, a) - at(vv - 0.03, a);
+                let da = at(vv, a + 0.1) - at(vv, a - 0.1);
+                let p = at(v, a);
+                let out = side * a.cos() + up * a.sin() + dir * smoothstep(0.85, 1.0, v) * 1.5;
+                let nn = da.cross(dv).normalize_or(out);
+                let nn = if nn.dot(out) < 0.0 { -nn } else { nn }.lerp(dir, smoothstep(0.93, 1.0, v)).normalize_or(out);
+                // The picture runs out and back around the pod, so its direction turns round halfway.
+                let da = if k * 2 < sides { -da } else { da };
+                let t = (da - nn * da.dot(nn)).normalize_or(basis(nn).0);
+                let w = if nn.cross(t).dot(dir) > 0.0 { -1.0 } else { 1.0 };
+                let x = self.aux(p);
+                self.m.push(p, nn, slot_uv(self.cols, (self.page, self.pages), slot, (k as f32 / sides as f32 * 2.0 - 1.0).abs() * 1.6 - 0.8, v), t.extend(w), x);
+            }
+        }
+        let row = sides as u32 + 1;
+        for i in 0..n as u32 {
+            for k in 0..sides as u32 {
+                let a = first + i * row + k;
+                self.m.idx.extend([a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+            }
+        }
+    }
+    pub fn tube(&mut self, pts: &[Vec3], r0: f32, r1: f32, slot: usize, sides: usize) {
+        let sides = if self.detail < 0.5 { 3 } else if self.detail < 0.9 { sides.min(4) } else { sides };
+        let first = self.m.pos.len() as u32;
+        let n = pts.len();
+        let mut u = basis((pts[1] - pts[0]).normalize_or(Vec3::Y)).0;
+        for i in 0..n {
+            let d = (pts[(i + 1).min(n - 1)] - pts[i.saturating_sub(1)]).normalize_or(Vec3::Y);
+            u = (u - d * u.dot(d)).normalize_or(basis(d).0);
+            let w = d.cross(u);
+            let v = i as f32 / (n - 1) as f32;
+            let r = lerp(r0, r1, v);
+            for k in 0..=sides {
+                let a = k as f32 / sides as f32 * std::f32::consts::TAU;
+                let nn = u * a.cos() + w * a.sin();
+                let t = w * a.cos() - u * a.sin();
+                let sign = if nn.cross(t).dot(d) > 0.0 { -1.0 } else { 1.0 };
+                let p = pts[i] + nn * r;
+                let x = self.aux(p);
+                self.m.push(p, nn, slot_uv(self.cols, (self.page, self.pages), slot, k as f32 / sides as f32 * 2.0 - 1.0, v), t.extend(sign), x);
+            }
+        }
+        let row = sides as u32 + 1;
+        for i in 0..n as u32 - 1 {
+            for k in 0..sides as u32 {
+                let a = first + i * row + k;
+                self.m.idx.extend([a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+            }
+        }
+    }
+    /// Any smooth skin over a grid. `at(x, y)`, both 0..1, gives the point, its place in the slot and how much sky it sees.
+    /// `out` says roughly which way the skin faces; zero means away from its own axis.
+    pub fn surface(&mut self, cols: usize, rows: usize, slot: usize, out: Vec3, at: &dyn Fn(f32, f32) -> (Vec3, Vec2, f32)) {
+        let first = self.m.pos.len();
+        let (ex, ey) = (0.25 / cols as f32, 0.25 / rows as f32);
+        let mut vote = 0.0;
+        let mut grid = Vec::with_capacity((cols + 1) * (rows + 1));
+        for j in 0..=rows {
+            let y = j as f32 / rows as f32;
+            // At the very ends a round skin closes to a point and has no slope.
+            let yy = y.clamp(ey * 1.05, 1.0 - ey * 1.05);
+            let mid = if out == Vec3::ZERO { (0..8).map(|k| at(k as f32 / 8.0, y).0).sum::<Vec3>() / 8.0 } else { Vec3::ZERO };
+            for i in 0..=cols {
+                let x = i as f32 / cols as f32;
+                let (p, uv, sky) = at(x, y);
+                let ((a, ua, _), (b, ub, _)) = (at(x + ex, yy), at(x - ex, yy));
+                let ((c, uc, _), (d, ud, _)) = (at(x, yy + ey), at(x, yy - ey));
+                let (px, py, wx, wy) = (a - b, c - d, ua - ub, uc - ud);
+                let n = px.cross(py);
+                vote += n.normalize_or_zero().dot(if out == Vec3::ZERO { (p - mid).normalize_or_zero() } else { out });
+                // The directions on the skin in which the picture runs across and up.
+                let det = wx.x * wy.y - wx.y * wy.x;
+                let (s, t) = if det.abs() > 1e-12 { ((px * wy.y - py * wx.y) / det, (py * wx.x - px * wy.x) / det) } else { (px, py) };
+                grid.push((p, uv, sky, n, s, t));
+            }
+        }
+        let sign = if vote < 0.0 { -1.0 } else { 1.0 };
+        let back = if out == Vec3::ZERO { Vec3::Y } else { out.normalize() };
+        for (p, uv, sky, n, s, t) in grid {
+            let n = (n * sign).normalize_or(back);
+            let s = (s - n * s.dot(n)).normalize_or(basis(n).0);
+            let w = if n.cross(s).dot(t) > 0.0 { -1.0 } else { 1.0 };
+            self.m.push(p, n, slot_uv(self.cols, (self.page, self.pages), slot, uv.x, uv.y), s.extend(w), Vec2::new(0.0, sky));
+        }
+        let row = cols as u32 + 1;
+        for j in 0..rows as u32 {
+            for i in 0..cols as u32 {
+                let a = first as u32 + j * row + i;
+                self.m.idx.extend([a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+            }
+        }
+    }
+    /// A stem that leans, sways and rises. Returns its points.
+    pub fn stem_path(&self, base: Vec3, turn: f32, lean: f32, len: f32, bend: f32, n: usize, rng: &mut Rng) -> Vec<Vec3> {
+        let mut p = base;
+        let mut a = lean;
+        let mut t = turn;
+        let mut out = vec![p];
+        for _ in 0..n {
+            let d = Vec3::new(t.cos() * a.sin(), a.cos(), t.sin() * a.sin());
+            p += d * (len / n as f32);
+            p.y = p.y.max(0.001);
+            out.push(p);
+            a += bend / n as f32 + rng.normal() * 0.03;
+            t += rng.normal() * 0.06;
+        }
+        out
+    }
+    /// A broken stone: a ball cut by random planes.
+    pub fn stone(&mut self, at: Vec3, r: f32, slot: usize, rng: &mut Rng) {
+        let (rows, cols) = if self.detail > 0.9 && r > 0.004 { (9, 14) } else if self.detail > 0.3 { (5, 8) } else { (3, 5) };
+        let cuts: Vec<(Vec3, f32)> = (0..11).map(|_| (rng.dir(), rng.range(0.58, 0.98))).collect();
+        let squash = Vec3::new(1.0, rng.range(0.5, 0.85), rng.range(0.65, 1.0));
+        let turn = Quat::from_axis_angle(Vec3::Y, rng.range(0.0, 6.28)) * Quat::from_axis_angle(Vec3::X, rng.normal() * 0.3);
+        let seed = rng.u32();
+        let shape = |d: Vec3| {
+            let mut t = 1f32;
+            for (n, o) in &cuts {
+                let c = n.dot(d);
+                if c > 0.05 {
+                    t = -smax(-t, -(o / c), 0.05);
+                }
+            }
+            turn * (d * squash * t * (1.0 + 0.05 * noise(d * 4.0, seed))) * r
+        };
+        let dir = |i: f32, k: f32| {
+            let (a, b) = (i / rows as f32 * std::f32::consts::PI, k / cols as f32 * std::f32::consts::TAU);
+            Vec3::new(a.sin() * b.cos(), a.cos(), a.sin() * b.sin())
+        };
+        let first = self.m.pos.len() as u32;
+        for i in 0..=rows {
+            for k in 0..=cols {
+                let (fi, fk) = ((i as f32).clamp(0.02, rows as f32 - 0.02), k as f32);
+                let p = shape(dir(fi, fk));
+                let (du, dv) = (shape(dir(fi, fk + 0.2)) - shape(dir(fi, fk - 0.2)), shape(dir(fi + 0.2, fk)) - shape(dir(fi - 0.2, fk)));
+                let n = du.cross(dv).normalize_or(p.normalize_or(Vec3::Y));
+                let n = if n.dot(p) < 0.0 { -n } else { n };
+                let t = (du - n * du.dot(n)).normalize_or(basis(n).0);
+                let w = if n.cross(t).dot(dv) > 0.0 { 1.0 } else { -1.0 };
+                self.m.push(at + p, n, slot_uv(self.cols, (self.page, self.pages), slot, fk / cols as f32 * 2.0 - 1.0, 1.0 - fi / rows as f32), t.extend(w), Vec2::new(0.0, (0.45 + 0.55 * n.y.max(-0.3)).clamp(0.2, 1.0)));
+            }
+        }
+        let row = cols as u32 + 1;
+        for i in 0..rows as u32 {
+            for k in 0..cols as u32 {
+                let a = first + i * row + k;
+                self.m.idx.extend([a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+            }
+        }
+    }
+    /// Drops of water on the strip of blade added since `from`. `much` is the cover, 0..1.
+    pub fn beads(&mut self, from: usize, much: f32, grow: f32, slot: usize, seed: u32) {
+        let to = self.m.pos.len();
+        let mut r = Rng::new(seed as u64 ^ 0xdee);
+        // Dew comes in patches: some blades are covered, others dry.
+        let count = (much * 80.0 * (r.f() * 1.7 - 0.45).clamp(0.0, 1.0)) as usize;
+        if to - from < 6 {
+            return;
+        }
+        let row = (from + 1..to).find(|i| self.m.uv[*i].y != self.m.uv[from].y).map_or(3, |i| i - from);
+        let rows = (to - from) / row;
+        for _ in 0..count {
+            let (v, u) = (r.range(0.1, 0.97) * (rows - 1) as f32, r.range(0.05, 0.95) * (row - 1) as f32);
+            let (i, k) = ((v as usize).min(rows - 2), (u as usize).min(row - 2));
+            let at = |i: usize, k: usize| from + i * row + k;
+            let (a, b, c, d) = (at(i, k), at(i, k + 1), at(i + 1, k), at(i + 1, k + 1));
+            let m = |f: &dyn Fn(usize) -> Vec3| f(a).lerp(f(b), u.fract()).lerp(f(c).lerp(f(d), u.fract()), v.fract());
+            let (p, n) = (m(&|i| self.m.pos[i]), m(&|i| self.m.nrm[i]).normalize_or(Vec3::Y));
+            let n = if n.y < 0.0 { -n } else { n };
+            let sway = self.m.aux[a];
+            let size = r.log_normal(0.00045, 0.38).min(0.0010) * grow;
+            let (x, y) = basis(n);
+            let first = self.m.pos.len() as u32;
+            // A low dome: a ring on the skin and a top.
+            for j in 0..5 {
+                let e = j as f32 / 5.0 * std::f32::consts::TAU;
+                let d = x * e.cos() + y * e.sin();
+                let nn = (d + n * 0.35).normalize();
+                self.m.push(p + d * size, nn, slot_uv(self.cols, (self.page, self.pages), slot, 0.0, 0.5), basis(nn).0.extend(1.0), Vec2::new(sway.x, 1.0));
+            }
+            self.m.push(p + n * size * 0.95, n, slot_uv(self.cols, (self.page, self.pages), slot, 0.0, 0.6), x.extend(1.0), Vec2::new(sway.x, 1.0));
+            for j in 0..5 {
+                self.m.idx.extend([first + j, first + (j + 1) % 5, first + 5]);
+            }
+        }
+    }
+    /// Small pointed scale: two triangles with a fold. Used for spikelets, buds and moss leaves.
+    pub fn scale(&mut self, base: Vec3, dir: Vec3, up: Vec3, len: f32, width: f32, slot: usize, bend: f32) {
+        let side = dir.cross(up).normalize_or(basis(dir).0);
+        let n = side.cross(dir).normalize_or(up);
+        let first = self.m.pos.len() as u32;
+        let mid = base + dir * (len * 0.45) - n * (width * 0.12);
+        let tip = base + dir * len + n * (len * bend);
+        let nm = (n + dir * -bend * 0.5).normalize_or(n);
+        for (p, u, v, nn) in [(base, 0.0, 0.0, n), (mid + side * width * 0.5, 0.9, 0.45, (n + side * 0.35).normalize()), (mid - side * width * 0.5, -0.9, 0.45, (n - side * 0.35).normalize()), (tip, 0.0, 1.0, nm)] {
+            let t = (side - nn * side.dot(nn)).normalize_or(side);
+            let w = if nn.cross(t).dot(dir) > 0.0 { -1.0 } else { 1.0 };
+            let a = self.aux(p);
+            self.m.push(p, nn, slot_uv(self.cols, (self.page, self.pages), slot, u, v), t.extend(w), a);
+        }
+        self.m.idx.extend([first, first + 1, first + 3, first, first + 3, first + 2]);
+    }
+}

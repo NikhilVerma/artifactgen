@@ -1,0 +1,234 @@
+//! Every generator must give clean, repeatable meshes, and the GLB files must be well formed.
+use artifactgen::MeshData;
+use artifactgen::cover::{Cap, Cone, CoverParams, Fungus, GroundParams, Species, generate_cover, generate_ground};
+use artifactgen::export::{GlbPart, write_glb};
+use artifactgen::glam::{Vec2, Vec3};
+use artifactgen::rock::{FamilyParams, RockAsset, RockError, RockKind, RockParams, generate, generate_cached, generate_detail, generate_family, presets};
+
+fn clean(m: &MeshData, what: &str) {
+    assert!(m.tris() > 0, "{what}: empty");
+    let n = m.pos.len();
+    assert!(m.nrm.len() == n && m.uv.len() == n && m.tan.len() == n, "{what}: uneven attributes");
+    assert!(m.idx.iter().all(|i| (*i as usize) < n), "{what}: index out of range");
+    for i in 0..n {
+        assert!(m.pos[i].is_finite() && m.uv[i].is_finite() && m.tan[i].is_finite(), "{what}: not finite at {i}");
+        assert!((m.nrm[i].length() - 1.0).abs() < 0.02, "{what}: normal {:?}", m.nrm[i]);
+        assert!((m.tan[i].truncate().length() - 1.0).abs() < 0.02, "{what}: tangent {:?}", m.tan[i]);
+    }
+}
+fn small(r: RockParams) -> RockParams {
+    RockParams { sim_resolution: 56, mesh_resolution: 72, texture_size: 256, ..r }
+}
+#[test]
+fn every_rock_preset_is_clean() {
+    for (name, p) in presets() {
+        let r = generate(&small(p)).unwrap();
+        for l in &r.lods {
+            clean(&l.mesh, name);
+            assert_eq!(l.mesh.open_edges(), 0, "{name} has holes");
+        }
+        let last = r.lods.last().unwrap().mesh.tris();
+        assert!((100..=400).contains(&last), "{name}: {last} triangles far away");
+    }
+}
+#[test]
+fn every_species_is_clean() {
+    for s in Species::ALL {
+        for v in &generate_cover(&CoverParams { species: s, variants: 2, ..Default::default() }).variants {
+            v.iter().for_each(|m| clean(m, &format!("{s:?}")));
+        }
+    }
+}
+#[test]
+fn every_mushroom_and_cone_is_clean() {
+    let mut all: Vec<CoverParams> = Fungus::ALL.map(|fungus| CoverParams { species: Species::Mushroom, fungus, ..Default::default() }).into();
+    all.extend(Cap::ALL.map(|c| CoverParams { species: Species::Mushroom, cap: Some(c), damage: 1.0, dryness: 1.0, ..Default::default() }));
+    all.extend(Cone::ALL.into_iter().flat_map(|cone| [0.0, 1.0].map(|open| CoverParams { species: Species::Cones, cone, open, damage: 1.0, ..Default::default() })));
+    for p in all {
+        let mut c = generate_cover(&CoverParams { variants: 3, ..p });
+        for m in c.variants.iter_mut().flatten() {
+            clean(m, &format!("{:?} {:?} {:?}", c.params.fungus, c.params.cap, c.params.cone));
+            assert_eq!(m.face_normals(), 0);
+            let (lo, hi) = m.bounds();
+            assert!(lo.y > -0.03 && hi.y < 0.45 && hi.x - lo.x < 0.5, "{:?}: {lo} {hi}", c.params);
+        }
+    }
+}
+#[test]
+fn every_winter_turf_plant_is_clean() {
+    let mut all: Vec<CoverParams> = [Species::RoughGrass, Species::Cranesbill, Species::Oxtongue].into_iter().flat_map(|species| [0.0, 1.0].map(|x| CoverParams { species, dryness: x, damage: x, rust: x, bloom: x, dew: x, ..Default::default() })).collect();
+    all.extend(artifactgen::cover::Tree::ALL.map(|t| CoverParams { species: Species::LeafLitter, tree: Some(t), ..Default::default() }));
+    for p in all {
+        let mut c = generate_cover(&CoverParams { variants: 3, ..p });
+        for m in c.variants.iter_mut().flatten() {
+            clean(m, &format!("{:?} {:?}", c.params.species, c.params.tree));
+            assert_eq!(m.face_normals(), 0);
+            let (lo, hi) = m.bounds();
+            assert!(lo.y > -0.03 && hi.y < 0.45 && hi.x - lo.x < 0.8, "{:?}: {lo} {hi}", c.params);
+        }
+    }
+}
+#[test]
+fn same_seed_same_rock() {
+    let p = small(presets()[0].1.clone());
+    let (a, b, c) = (generate(&p).unwrap(), generate(&p).unwrap(), generate(&RockParams { seed: p.seed + 1, ..p.clone() }).unwrap());
+    assert!(a.lods[0].mesh.pos == b.lods[0].mesh.pos && a.lods[0].tex.albedo.mips == b.lods[0].tex.albedo.mips);
+    assert!(a.lods[0].mesh.pos != c.lods[0].mesh.pos);
+}
+#[test]
+fn glb_is_well_formed() {
+    let g = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 20, ..Default::default() });
+    clean(&g.mesh, "ground");
+    let f = std::env::temp_dir().join(format!("artifactgen_{}.glb", std::process::id()));
+    write_glb(&f, &[GlbPart { mesh: &g.mesh, tex: &g.tex, double_sided: false }]).unwrap();
+    let b = std::fs::read(&f).unwrap();
+    std::fs::remove_file(&f).unwrap();
+    let u = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as usize;
+    assert_eq!(&b[..4], b"glTF");
+    assert_eq!(u(8), b.len());
+    let js: serde_json::Value = serde_json::from_slice(&b[20..20 + u(12)]).unwrap();
+    let bin = u(20 + u(12));
+    for v in js["bufferViews"].as_array().unwrap() {
+        assert!(v["byteOffset"].as_u64().unwrap() + v["byteLength"].as_u64().unwrap() <= bin as u64);
+    }
+    assert_eq!(js["accessors"][0]["count"].as_u64().unwrap() as usize, g.mesh.pos.len());
+}
+
+/// A triangle that faces away from its own normals is lit from the wrong side.
+#[test]
+fn plants_face_their_normals() {
+    for species in Species::ALL {
+        let mut c = generate_cover(&CoverParams { species, variants: 2, ..Default::default() });
+        for m in c.variants.iter_mut().flatten() {
+            assert_eq!(m.face_normals(), 0, "{species:?}");
+        }
+    }
+}
+
+/// A game asks for metres and must get them, sealed, at every level.
+#[test]
+fn rocks_fill_their_box() {
+    for (i, kind) in RockKind::ALL.into_iter().enumerate() {
+        for b in [[0.04, 0.02, 0.03], [0.2, 0.12, 0.15], [2.4, 1.5, 1.9], [7.0, 8.2, 6.7], [0.8, 3.0, 0.7], [2.4, 0.25, 1.6]] {
+            let want = Vec3::from_array(b);
+            let r = generate(&small(RockParams::fit(kind, want, 40 + i as u32).unwrap())).unwrap();
+            for l in &r.lods {
+                let (lo, hi) = l.mesh.bounds();
+                assert!(((hi - lo) / want - 1.0).abs().max_element() < 0.02, "{kind:?} {want}: got {}", hi - lo);
+                assert!(lo.y.abs() < 1e-3 * want.y && l.mesh.open_edges() == 0, "{kind:?} {want}");
+            }
+        }
+    }
+}
+#[test]
+fn impossible_rocks_say_why() {
+    let ask = |v: [f32; 3]| RockParams::fit(RockKind::Granite, Vec3::from_array(v), 1).err();
+    assert!(matches!(ask([1.0, 0.0, 1.0]), Some(RockError::BadBox(_))));
+    assert!(matches!(ask([1.0, f32::NAN, 1.0]), Some(RockError::BadBox(_))));
+    assert!(matches!(ask([1.0, 0.02, 1.0]), Some(RockError::TooThin(_))));
+    assert!(matches!(ask([900.0; 3]), Some(RockError::BadSize(_))));
+    assert!(generate(&RockParams { size: -1.0, ..Default::default() }).is_err());
+}
+#[test]
+fn colliders_hold_the_rock() {
+    let r = generate(&small(RockParams::fit(RockKind::Limestone, Vec3::new(2.4, 1.5, 1.9), 3).unwrap())).unwrap();
+    let one = r.colliders(1, 64);
+    let few = r.colliders(4, 64);
+    assert!(one.len() == 1 && (1..=4).contains(&few.len()));
+    assert!(few.iter().map(|h| h.volume()).sum::<f32>() <= one[0].volume() * 1.001);
+    for h in one.iter().chain(&few) {
+        let n = h.points.len() as i32;
+        // Closed and convex: corners, edges and faces add up, and no corner lies outside any face.
+        assert!(n >= 4 && n <= 64 && h.idx.len() as i32 / 3 == 2 * n - 4);
+        for t in h.idx.chunks_exact(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| h.points[i as usize]);
+            let up = (b - a).cross(c - a).normalize();
+            assert!(h.points.iter().all(|p| (*p - a).dot(up) < 2e-3), "not convex");
+        }
+    }
+    let far = |v: Vec3| v.length();
+    let m = &r.lods[0].mesh;
+    let out = m.pos.iter().map(|p| one[0].idx.chunks_exact(3).map(|t| { let [a, b, c] = [t[0], t[1], t[2]].map(|i| one[0].points[i as usize]); (*p - a).dot((b - a).cross(c - a).normalize()) }).fold(f32::MIN, f32::max)).fold(0.0, f32::max);
+    assert!(out < 0.05 * far(Vec3::new(2.4, 1.5, 1.9)), "rock sticks out of its hull by {out} m");
+}
+#[test]
+fn rocks_survive_the_disk() {
+    let dir = std::env::temp_dir().join(format!("artifactgen_rocks_{}", std::process::id()));
+    let p = small(RockParams { moss: 0.5, ..presets()[0].1.clone() });
+    let same = |a: &RockAsset, b: &RockAsset| {
+        assert!(a.params == b.params && a.moss_spots == b.moss_spots && a.lods.len() == b.lods.len());
+        for (x, y) in a.lods.iter().zip(&b.lods) {
+            assert!(x.mesh.pos == y.mesh.pos && x.mesh.tan == y.mesh.tan && x.mesh.idx == y.mesh.idx && x.tex.normal.mips == y.tex.normal.mips && x.mask.mips == y.mask.mips && x.uv_metres == y.uv_metres);
+        }
+    };
+    let made = generate_cached(&p, &dir).unwrap();
+    let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
+    assert_eq!(kept.len(), 1);
+    same(&made, &RockAsset::load(&kept[0]).unwrap());
+    same(&made, &generate_cached(&p, &dir).unwrap());
+    // Packed textures take a quarter.
+    assert!(made.texture_bytes() * 39 < generate(&p).unwrap().texture_bytes() * 10);
+    // A damaged file is refused, then made again.
+    let b = std::fs::read(&kept[0]).unwrap();
+    for cut in [0, 5, 20, b.len() / 2, b.len() - 1] {
+        assert!(RockAsset::from_bytes(&b[..cut]).is_err());
+    }
+    std::fs::write(&kept[0], &b[..b.len() / 2]).unwrap();
+    same(&made, &generate_cached(&p, &dir).unwrap());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+#[test]
+fn families_share_one_texture() {
+    let mut p = FamilyParams { count: 6, texture_size: 512, ..FamilyParams::new(RockKind::Granite, 8) };
+    p.sizes = (0.05, 1.5);
+    let f = generate_family(&p).unwrap();
+    assert_eq!(f.stones.len(), 6);
+    let mut boxes: Vec<(Vec2, Vec2)> = vec![];
+    for s in &f.stones {
+        assert_eq!(s.lods.len(), s.uv_metres.len());
+        for m in &s.lods {
+            clean(m, "family");
+            assert_eq!(m.open_edges(), 0);
+            let b = m.uv.iter().fold((Vec2::MAX, Vec2::MIN), |(a, b), u| (a.min(*u), b.max(*u)));
+            assert!(b.0.min_element() >= 0.0 && b.1.max_element() <= 1.0);
+            assert!(boxes.iter().all(|o| b.0.cmpge(o.1).any() || o.0.cmpge(b.1).any()), "two stones share texels");
+            boxes.push(b);
+        }
+    }
+    let sizes: Vec<f32> = f.stones.iter().map(|s| s.params.size).collect();
+    assert!(sizes.is_sorted() && (sizes[0] - 0.05).abs() < 1e-3 && (sizes[5] - 1.5).abs() < 1e-2);
+    let big = &f.stones[5].lods[0];
+    let around = f.scatter(Some(big), 4.0, 60, 1);
+    assert!(around.len() > 40 && around == f.scatter(Some(big), 4.0, 60, 1));
+}
+#[test]
+fn detail_repeats_and_stays_neutral() {
+    for kind in RockKind::ALL {
+        let d = generate_detail(kind, 1, 256);
+        let t = &d.tex.albedo.mips[0];
+        let at = |x: usize, y: usize| t[(y * 256 + x) * 4] as f32;
+        let step = |a: usize, b: usize| (0..256).map(|i| (at(a, i) - at(b, i)).abs() + (at(i, a) - at(i, b)).abs()).sum::<f32>();
+        assert!(step(255, 0) < 1.6 * step(100, 101) + 200.0, "{kind:?} shows a seam");
+        let mean = d.tex.albedo.mips.last().unwrap()[0] as i32;
+        assert!((mean - 188).abs() < 8, "{kind:?} changes brightness: {mean}");
+    }
+}
+/// Triangles seen edge-on in the texture show as streaks.
+#[test]
+fn textures_do_not_streak() {
+    for (name, p) in presets() {
+        for (i, l) in generate(&small(p)).unwrap().lods.iter().enumerate() {
+            let m = &l.mesh;
+            let (mut bad, mut all) = (0.0, 0.0);
+            for t in m.idx.chunks_exact(3) {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize);
+                let real = (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).length();
+                let flat = (m.uv[b] - m.uv[a]).perp_dot(m.uv[c] - m.uv[a]).abs() * l.uv_metres * l.uv_metres;
+                all += real;
+                // The hidden underside gets an eighth on purpose.
+                if flat < real * 0.10 && m.nrm[a].y > -0.6 { bad += real; }
+            }
+            assert!(bad / all < 0.03, "{name} level {i}: {:.1}% of the surface is stretched", 100.0 * bad / all);
+        }
+    }
+}

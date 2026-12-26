@@ -1,0 +1,356 @@
+[
+ {
+  "name": "clover_5_meadow_2",
+  "show_rock": false,
+  "site": {
+   "radius": 1.4,
+   "gaps": -1.0
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "Clover",
+     "flowers": 2.5,
+     "density": 3.6,
+     "varied": true
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "Lawn",
+     "height": 1.7,
+     "density": 0.6,
+     "varied": true
+    },
+    "amount": 0.5
+   }
+  ],
+  "light": {
+   "sun_height": 50,
+   "sun_turn": -60,
+   "exposure": 12.7,
+   "hdri": "meadow_2"
+  },
+  "cam": {
+   "dist": 0.5,
+   "target": [
+    0,
+    0.05,
+    0
+   ],
+   "pitch": 52,
+   "lens": 60,
+   "fstop": 13
+  },
+  "ground": {
+   "size": 1.0,
+   "mesh_cells": 400
+  }
+ },
+ {
+  "name": "clover_5_cannon",
+  "show_rock": false,
+  "site": {
+   "radius": 1.4,
+   "gaps": -1.0
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "Clover",
+     "flowers": 2.5,
+     "density": 3.6,
+     "varied": true
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "Lawn",
+     "height": 1.7,
+     "density": 0.6,
+     "varied": true
+    },
+    "amount": 0.5
+   }
+  ],
+  "light": {
+   "sun_height": 50,
+   "sun_turn": -60,
+   "exposure": 12.7,
+   "hdri": "cannon"
+  },
+  "cam": {
+   "dist": 0.5,
+   "target": [
+    0,
+    0.05,
+    0
+   ],
+   "pitch": 52,
+   "lens": 60,
+   "fstop": 13
+  },
+  "ground": {
+   "size": 1.0,
+   "mesh_cells": 400
+  }
+ },
+ {
+  "name": "clover_5_spruit_sunrise",
+  "show_rock": false,
+  "site": {
+   "radius": 1.4,
+   "gaps": -1.0
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "Clover",
+     "flowers": 2.5,
+     "density": 3.6,
+     "varied": true
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "Lawn",
+     "height": 1.7,
+     "density": 0.6,
+     "varied": true
+    },
+    "amount": 0.5
+   }
+  ],
+  "light": {
+   "sun_height": 50,
+   "sun_turn": -60,
+   "exposure": 12.7,
+   "hdri": "spruit_sunrise"
+  },
+  "cam": {
+   "dist": 0.5,
+   "target": [
+    0,
+    0.05,
+    0
+   ],
+   "pitch": 52,
+   "lens": 60,
+   "fstop": 13
+  },
+  "ground": {
+   "size": 1.0,
+   "mesh_cells": 400
+  }
+ },
+ {
+  "name": "limestone_1_noon_grass",
+  "preset": "Limestone",
+  "ground": {
+   "organic": 0.9,
+   "fibres": 3.0
+  },
+  "rock": {
+   "seed": 52,
+   "size": 1.5,
+   "shape": [
+    1,
+    0.7,
+    0.7
+   ],
+   "relief": 0.15,
+   "texture_size": 4096,
+   "iron_stain": 0.3,
+   "dissolve": 0,
+   "weathering": 0.04,
+   "face_roughness": 0.9
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "LeafLitter",
+     "varied": true
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Twigs"
+    },
+    "amount": 0.6
+   },
+   {
+    "plant": {
+     "species": "Lawn",
+     "height": 1.6,
+     "varied": true
+    },
+    "amount": 0.3
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Limestone"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 50,
+   "sun_turn": -30,
+   "cloud": 0.05,
+   "exposure": 13.4,
+   "hdri": "noon_grass"
+  },
+  "cam": {
+   "dist": 2.6,
+   "target": [
+    0,
+    0.38,
+    0
+   ],
+   "pitch": 20
+  }
+ },
+ {
+  "name": "limestone_1_rainforest_trail",
+  "preset": "Limestone",
+  "ground": {
+   "organic": 0.9,
+   "fibres": 3.0
+  },
+  "rock": {
+   "seed": 52,
+   "size": 1.5,
+   "shape": [
+    1,
+    0.7,
+    0.7
+   ],
+   "relief": 0.15,
+   "texture_size": 4096,
+   "iron_stain": 0.3,
+   "dissolve": 0,
+   "weathering": 0.04,
+   "face_roughness": 0.9
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "LeafLitter",
+     "varied": true
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Twigs"
+    },
+    "amount": 0.6
+   },
+   {
+    "plant": {
+     "species": "Lawn",
+     "height": 1.6,
+     "varied": true
+    },
+    "amount": 0.3
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Limestone"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 50,
+   "sun_turn": -30,
+   "cloud": 0.05,
+   "exposure": 13.4,
+   "hdri": "rainforest_trail"
+  },
+  "cam": {
+   "dist": 2.6,
+   "target": [
+    0,
+    0.38,
+    0
+   ],
+   "pitch": 20
+  }
+ },
+ {
+  "name": "limestone_1_dikhololo_night",
+  "preset": "Limestone",
+  "ground": {
+   "organic": 0.9,
+   "fibres": 3.0
+  },
+  "rock": {
+   "seed": 52,
+   "size": 1.5,
+   "shape": [
+    1,
+    0.7,
+    0.7
+   ],
+   "relief": 0.15,
+   "texture_size": 4096,
+   "iron_stain": 0.3,
+   "dissolve": 0,
+   "weathering": 0.04,
+   "face_roughness": 0.9
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "LeafLitter",
+     "varied": true
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Twigs"
+    },
+    "amount": 0.6
+   },
+   {
+    "plant": {
+     "species": "Lawn",
+     "height": 1.6,
+     "varied": true
+    },
+    "amount": 0.3
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Limestone"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 50,
+   "sun_turn": -30,
+   "cloud": 0.05,
+   "exposure": 13.4,
+   "hdri": "dikhololo_night"
+  },
+  "cam": {
+   "dist": 2.6,
+   "target": [
+    0,
+    0.38,
+    0
+   ],
+   "pitch": 20
+  }
+ }
+]

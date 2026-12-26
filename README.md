@@ -1,0 +1,99 @@
+# artifactgen
+
+**Rocks, moss, grass and mushrooms made by code.** No scans, no photo textures, no AI images. A seed and some settings go in. A mesh with PBR textures comes out.
+
+![A mossy granite boulder with lichen, clover, grass and fly agarics, rendered in Blender](docs/blender.jpg)
+<sub>Everything on the ground here is generated. Rendered in Blender with Cycles. The sky is a CC0 photo from Poly Haven.</sub>
+
+**[Try it in your browser](https://nikhilverma.github.io/artifactgen/)**. Nothing to install. It needs WebGPU: a recent Chrome, Edge or Safari on a computer. Your machine makes every leaf and stone on the spot, so a scene takes from 5 seconds to a minute. The desktop version is faster and sharper.
+
+![Nine generated assets](docs/gallery.jpg)
+
+## Use it
+
+| You work in | Do this |
+|---|---|
+| **Blender** 4.2 or later | Install the add-on, see [below](#blender). It adds an Artifactgen tab beside the viewport |
+| **Unity, Unreal, Godot, three.js** | Make `.glb` files with the [command](#any-other-tool), or press Export GLB in the playground |
+| **Bevy** 0.20 | Add `bevy_artifactgen`. Read [the game guide](docs/USE_IN_A_GAME.md). You can hand that file to a coding agent as it is |
+| **Your own Rust engine** | Add `artifactgen`. It knows nothing about Bevy |
+
+Ready-made programs for Mac (Apple chips), Windows and Linux are on the [releases page](https://github.com/NikhilVerma/artifactgen/releases). We have not paid Apple or Microsoft to sign them, so your system warns you the first time. On a Mac, run `xattr -dr com.apple.quarantine` on the unpacked folder. To build from source you need [Rust](https://rustup.rs) 1.95 or later.
+
+### The playground
+
+```
+git clone https://github.com/NikhilVerma/artifactgen && cd artifactgen
+cargo run --release -p playground
+```
+
+Drag to orbit, right-drag to move, scroll to zoom. Pick a scene, move the sliders, change the seed. Under **Break it** you can hit rocks with a hammer.
+
+![Rocks cut and broken into shapes](docs/shapes_and_breaking.jpg)
+
+### Blender
+
+1. Get `artifactgen-blender-addon.zip` and the program for your system from the releases page.
+2. In Blender: Edit, Preferences, Get Extensions, the arrow at the top right, Install from Disk. Pick the zip.
+3. Open the add-on's settings and point it at the `artifactgen` program.
+4. Press N in the viewport and open the Artifactgen tab. Pick, press Make, and it lands on the 3D cursor.
+
+### Any other tool
+
+```
+cargo install --git https://github.com/NikhilVerma/artifactgen artifactgen-cli
+
+artifactgen rock granite --size 1.2,0.8,1 --seed 7 --set moss=0.6 --out boulder.glb
+artifactgen plant clover --variants 4 --lods
+artifactgen ground --texture 2048
+artifactgen list             # everything it can make
+artifactgen knobs rock       # every setting
+```
+
+`--lods` adds lighter versions named `_LOD0`, `_LOD1` and so on, the names Unity looks for.
+
+### Bevy
+
+```toml
+bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen" }
+```
+
+## What it makes
+
+- **Rocks:** granite, sandstone, limestone, basalt, slate and quartzite, from pebbles to cliffs, in the exact size you ask for. Cracks, lichen, moss, water stains, lava bubbles, glacier scratches. You can saw or break them into any shape, and the inside is real.
+- **Ground cover:** lawn, meadow, dry grass, rough winter grass, fescue, clover, daisy, dandelion, plantain, cranesbill, oxtongue, two mosses, fern, heather, leaf litter, twigs, gravel, pine needles, six mushrooms and three cones.
+- **Soil** that tiles, and planting where species compete for light and water.
+
+There are no trees.
+
+## How it works
+
+**Rock.** Joints cut a block out of bedrock. Flaws grow into cracks under stress, bend towards each other and stop where they meet. Blocks fall from edges, chips break off, and weather rounds what sticks out. Rain finds paths down the surface. Lichen spreads from spores, and moss settles where water stays.
+
+**Plants.** Leaf colour comes from a model of light in a leaf: chlorophyll, water and dry matter, not picked greens. Blades die from the tip down. Everything is real geometry, with no flat picture cards.
+
+**Light.** No sunlight or shadow is painted into the colours, so assets hold up in any light, ray tracing included. The one shortcut: tiny lava bubbles and the gaps between moss shoots are darkened, because light gets trapped there from every side.
+
+## Is it as good as a photo?
+
+Not yet. Here is a phone photo of a winter field (left) and our copy of it (right).
+
+![Phone photo of winter grass next to our version](docs/walk_vs_photo.jpg)
+
+We ask two AI models to score each asset against real photos and to ignore the light. Real photos get about 9.5 out of 10. Our slate, limestone and lichen rocks get about 7.4, lava 6.7, mushrooms and cones 5.8. More pairs: [rocks and plants](docs/render_vs_photo.jpg), [mushrooms and cones](docs/mushrooms_and_cones.jpg).
+
+What it does badly today:
+
+- **It is slow to make.** A plant takes under a second. A detailed boulder takes about 10 seconds on a fast laptop. Bake when your game loads or builds, never while it runs.
+- **Dense planting is slow to draw.** Our own close-up scenes run at 11 to 18 frames a second at 1920 x 1080 on an M3 Pro.
+- **Little has been tried outside a Mac.** Windows and Linux are built and tested by CI, not yet by many hands.
+
+## Join in
+
+The best gift is a photo of a rock or a patch of ground that we cannot make yet. [Open an issue](https://github.com/NikhilVerma/artifactgen/issues) with it. For code, start with [CONTRIBUTING.md](CONTRIBUTING.md). What we read, tried and measured is in [docs/research.md](docs/research.md).
+
+## Licence
+
+[MIT](LICENSE). What you make with it is yours.
+
+The mushrooms and cones contain code ported from Infinigen (BSD 3-Clause). If you ship this code in a game or a tool, ship [THIRD_PARTY.md](THIRD_PARTY.md) too. Meshes and textures you export need no notice. Photos in the comparison pictures belong to their authors: [picture credits](docs/IMAGE_CREDITS.md).

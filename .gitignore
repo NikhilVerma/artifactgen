@@ -1,0 +1,16 @@
+/target
+/dist
+/out
+/exports
+/scenes
+/.venv
+/references
+/attic
+/.expect
+.DS_Store
+# Only the skies that the scenes use. `python3 tools/fetch_skies.py` gets the others.
+/skies/*.hdr
+!/skies/meadow_2.hdr
+!/skies/alps_field.hdr
+!/skies/autumn_park.hdr
+!/skies/rainforest_trail.hdr

@@ -1,0 +1,347 @@
+# Try artifactgen in your game
+
+You are an agent working on a Bevy game. This file is all you need. Please make some rocks and ground plants for your game, check that they work, and send back the feedback form at the end.
+
+**What it is.** Rust code that makes rocks, soil and small ground plants from a seed and some settings. No scans and no downloaded textures. You get triangle meshes with colour, normal and roughness textures.
+
+**Where it is.** https://github.com/NikhilVerma/artifactgen. MIT licence. If you ship it, ship `THIRD_PARTY.md` too.
+
+**State.** Early and changing. The API may move. It is good enough to try, not to ship.
+
+## 1. Requirements
+
+- Bevy **0.20.x** and Rust edition 2024. Other Bevy versions will not compile.
+- Mac or Windows. Development happens on a Mac. Everything type-checks for Windows, and a game on Windows has built and run an older version of the core crate.
+- Units are metres, Y is up. A rock stands on `y = 0`.
+
+## 2. Add it
+
+```toml
+[dependencies]
+bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen" }
+
+# Baking is heavy maths. Without this, debug builds are very slow.
+[profile.dev.package."*"]
+opt-level = 3
+```
+
+`bevy_artifactgen` re-exports the generator as `bevy_artifactgen::artifactgen`, so one dependency is enough.
+Add `CoverPlugin` to your app if you use plants: it holds the wind shader. Add `StonePlugin` if you use `upload_stone` or `upload_family`.
+Games with their own renderer need only the core crate, `crates/artifactgen`. It does not know about Bevy.
+
+## 3. A complete example
+
+This exact code was built and run as a separate project against Bevy 0.20.1 on a Mac. It bakes in the background, then spawns a rock, soil and plants that keep clear of the rock.
+
+```rust
+use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use bevy_artifactgen::artifactgen::{cover::*, glam::Vec2 as V2, rock::*};
+use bevy_artifactgen::{cover::*, *};
+
+struct Baked { rock: RockAsset, layers: Vec<ecology::Layer>, covers: Vec<CoverAsset>, ground: Ground, plants: Vec<ecology::Plant> }
+#[derive(Resource)]
+struct Baking(Task<Baked>);
+
+fn bake() -> Baked {
+    // A box in metres: x, height, z. The size also decides how worn and cracked the rock is.
+    let want = RockParams::fit(RockKind::Granite, bevy_artifactgen::artifactgen::glam::Vec3::new(1.2, 0.8, 1.0), 7).unwrap();
+    // Loads from the folder, or bakes once and keeps it there. Textures come out packed for the GPU.
+    let rock = generate_cached(&want.bare(), std::path::Path::new("rock_cache")).unwrap();
+    let ground = generate_ground(&GroundParams { texture_size: 2048, ..Default::default() });
+    let layer = |species, amount| ecology::Layer { plant: CoverParams { species, ..Default::default() }, amount };
+    let layers = vec![layer(Species::Meadow, 0.5), layer(Species::Clover, 0.3)];
+    let covers = layers.iter().map(|l| generate_cover(&l.plant)).collect();
+    // Keeps plants out of the rock.
+    let block = ecology::Obstacle::trace(V2::ZERO, rock.lods[0].mesh.pos.iter().copied(), 0.1);
+    let plants = ecology::plant(&ecology::Site { radius: 4.0, ..Default::default() }, &layers, &ground, &[block]);
+    Baked { rock, layers, covers, ground, plants }
+}
+fn main() {
+    App::new().add_plugins((DefaultPlugins, CoverPlugin, StonePlugin)).add_systems(Startup, setup).add_systems(Update, spawn.run_if(resource_exists::<Baking>)).run();
+}
+fn setup(mut cmd: Commands) {
+    cmd.spawn((Camera3d::default(), Transform::from_xyz(2.2, 1.1, 2.2).looking_at(Vec3::Y * 0.3, Vec3::Y)));
+    cmd.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, Transform::from_xyz(2.0, 3.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y)));
+    cmd.insert_resource(Baking(AsyncComputeTaskPool::get().spawn(async { bake() })));
+}
+fn spawn(mut cmd: Commands, mut job: ResMut<Baking>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut stones: ResMut<Assets<StoneMaterial>>, mut images: ResMut<Assets<Image>>, time: Res<Time>) {
+    let Some(b) = block_on(poll_once(&mut job.0)) else { return };
+    info!("baked after {:.1} s, {} plants of {} kinds", time.elapsed_secs(), b.plants.len(), b.layers.len());
+    // The game's own ground climbs the foot of the rock and lies on its top.
+    let soil = images.add(to_image(&b.ground.tex.albedo, true));
+    let place = Place { ground: Color::WHITE, texture: Some((soil, b.ground.params.size)), foot: 0.35, top: 0.15, ..default() };
+    let rock = upload_stone(&b.rock, &place, None, &mut meshes, &mut stones, &mut images);
+    spawn_rock(&mut cmd, &rock, Transform::from_xyz(0.0, -0.05, 0.0), 1.0);
+    // The ground tile repeats. Three by three tiles cover six metres.
+    let mesh = meshes.add(to_mesh(&b.ground.mesh, false));
+    let soil = to_material(&b.ground.tex, &mut images, true);
+    let soil = mats.add(soil);
+    let size = b.ground.params.size;
+    for (x, z) in (-2..=2).flat_map(|x| (-2..=2).map(move |z| (x, z))) {
+        cmd.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(soil.clone()), Transform::from_xyz(x as f32 * size, 0.0, z as f32 * size)));
+    }
+    let covers: Vec<_> = b.covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect();
+    for p in &b.plants {
+        spawn_cover(&mut cmd, &covers[p.layer], p.variant, Transform { translation: p.pos, rotation: p.rot, scale: Vec3::splat(p.scale) }, 1.0);
+    }
+    cmd.remove_resource::<Baking>();
+}
+```
+
+The rules that matter:
+
+1. **Never bake on the frame.** It takes seconds. Use a task, a loading screen or a build step.
+2. **Bake once, spawn many.** Upload an asset once, then reuse its handles. Turn and scale the copies.
+3. **Use `spawn_rock` and `spawn_cover`.** They set up levels of detail. Spawning `variants[v][0]` yourself draws every plant at full detail and will be slow. To add your own components to each part, use `cover_parts`; add `NotShadowCaster` when it tells you to.
+4. **If your main camera draws to an image, add Bevy's `ShadowLodOrigin` to it.** Without it, Bevy 0.20.1 picks the level of detail for sun shadows from another camera, and rocks lose their shadow.
+5. **Keep cameras off render layer 31** (`SHADOW_ONLY`). Near plants cast shadows through light stand-ins on that layer. `CoverPlugin` adds the layer to every sun, point and spot light. If near plants have no shadow, a light lost that layer.
+6. **The same settings and seed give the same asset** on the same version.
+
+## 4. Settings
+
+**Rocks: ask for a box in metres.**
+
+```rust
+let rock = generate(&RockParams::fit(RockKind::Granite, Vec3::new(2.4, 1.5, 1.9), seed)?)?;  // x, height, z
+```
+
+- The rock fills the box exactly, at every level of detail. It stands on `y = 0`, in the middle of x and z.
+- Both calls return a `RockError` that says why, never an empty rock. The longest side can be 5 mm to 60 m, and the shortest at least 1/12 of the longest.
+- The size decides the look:
+
+| Longest side | What you get |
+|---|---|
+| under 6 cm | A smooth pebble, no open cracks |
+| 6 to 25 cm | A rounded cobble, hairline cracks at most |
+| 25 cm to 1 m | Some broken faces, worn edges |
+| 1 to 3 m | Lost blocks, joints, ledges |
+| over 3 m | Open joints, stacked blocks |
+
+| Call | For |
+|---|---|
+| `RockParams::fit(kind, box, seed)` | A rock that suits its size |
+| `RockParams::cliff(kind, box, seed)` | A piece of rock wall. Its back, towards -z, is flat |
+| `params.in_box(box)` | Your own settings or a preset, in this box |
+| `params.suit_size()` | Resets the wear and cracks to suit the size |
+| `params.bare()` | No painted soil or dust. Use it with the mask below |
+
+A slab is a flat box, and a standing stone is a tall one. Presets, by name in `presets()`: Granite tor, Granite, fresh break, River cobble, Desert sandstone, Limestone, Basalt, bubbly, Slate, Mossy quartzite, Glacier scratched, Lichen boulder, Cracked granite.
+
+| Setting | What it does |
+|---|---|
+| `seed` | A new individual |
+| `kind` | Granite, Sandstone, Limestone, Basalt, Slate, Quartzite |
+| `size`, `shape` | Longest side in metres, and proportions. The finished rock has exactly these |
+| `upright` | On: stands as shaped. Off: rolls until it rests, and only the longest side is exact |
+| `stacking`, `joint_spacing` | Open joints and the metres between them |
+| `patches` | Broad colour patches: bleached tops, damp foot, rust in shelter |
+| `breaks` | How many blocks have broken off. 0 is a smooth old stone |
+| `flaws`, `stress`, `crack_width` | Number, length and opening (mm) of cracks. Small stones get thinner cracks |
+| `weathering`, `rounding` | Age, and how soft the edges are |
+| `lichen_color`, `lichen_scale` | 0 pale crusts only, 1 mostly yellow and orange; size of the colonies |
+| `lichen`, `moss`, `soil`, `dust`, `wet` | What sits on it, 0 to 1 |
+| `scratches` | Glacier scratches |
+| `texture_size`, `mesh_resolution`, `lods` | Quality and cost. `fit` picks them by size |
+
+All settings, with comments: `crates/artifactgen/src/rock/mod.rs`.
+
+`moss` grows thick cushions that belong to the rock's mesh and texture. For real moss plants on top, spawn `FeatherMoss` plants at `RockAsset::moss_spots` (position, normal, thickness).
+
+**A boulder with its rubble.** Ten stones of one kind that share one texture:
+
+```rust
+let mut family = generate_family(&FamilyParams { sizes: (0.05, 0.6), ..FamilyParams::new(RockKind::Granite, 3) })?;
+family.compress();
+for p in family.scatter(Some(&rock.lods.last().unwrap().mesh), 4.0, 60, 1) {
+    // p.stone, p.pos, p.rot, p.scale. Add your ground's height to p.pos.y.
+}
+```
+
+In Bevy, `upload_family` gives one handle per stone for `spawn_rock`.
+
+**Making a rock belong to its place.** Every level has a `mask` texture, half the size of the colour:
+
+| Channel | Meaning |
+|---|---|
+| Red | How readily ground climbs from the foot. 1 at the ground, and hollows fill first |
+| Green | Faces up |
+| Blue | Hollows and cracks |
+| Alpha | Moss |
+
+In Bevy, `upload_stone` with a `Place` does this for you: ground colour or texture, `foot`, `top` and `tint`. It uses forward rendering. For your own shader, read `crates/bevy_artifactgen/src/stone.wesl`; it is short.
+Red belongs to the rock as baked. For a rock that rolls, fade the foot out when it starts to move, or its soil line moves with it.
+
+**Big rocks up close.** `generate_detail(kind, seed, 1024)` makes a small repeating texture of the stone's grain. Multiply the rock's colour by twice this colour, and add its normal's x and y to the rock's, in the same tangent space. Scale the rock's UVs by `detail.uv_scale(lod.uv_metres)`. `Detail::strength(texel_mm)` says how much to use. In Bevy, pass `upload_detail(..)` to `upload_stone`.
+
+**Slopes.** `rock.sink(|x, z| height)` says how far to lower a rock so that its flat underside stays hidden.
+
+**Plants**: `CoverParams`. Species: Lawn, Meadow, DryGrass, Fescue, Clover, Daisy, Dandelion, Plantain, StarMoss, FeatherMoss, Fern, Heather, LeafLitter, Twigs, Gravel, Mushroom, Cones, Needles, RoughGrass, Cranesbill, Oxtongue.
+
+| Setting | What it does |
+|---|---|
+| `height`, `width`, `density` | Multipliers on the natural size |
+| `vigor`, `dryness`, `damage` | Greenness, share of dead leaves, bites and spots |
+| `droop`, `flowers`, `wax`, `redness` | Bend, flowers, shine, cold stress |
+| `variants` | How many different tufts to make |
+| `fungus` | For `Mushroom`: PennyBun, FlyAgaric, Chanterelle, Bonnet, SulphurTuft, Parasol |
+| `cap` | For `Mushroom`: another cap outline, such as `Some(Cap::Conical)`. `None` keeps the natural one |
+| `rust`, `bloom`, `dew` | For grasses: dead blades go pink-tan as in a wet winter, blue-grey wax on living blades, beads of water |
+| `tree` | For `LeafLitter`: leaves of one tree only, `Some(Tree::Beech)`. `None` mixes them |
+| `cone`, `open` | For `Cones`: Pine, Spruce or Larch, and how far the scales stand open. 0 is wet and shut, 1 is bone dry |
+
+For mushrooms, `height` stretches the stem, `width` the cap, `density` the number in a clump, `dryness` makes them older, and `damage` adds slug bites and torn rims. For cones, `damage` lets squirrels strip some.
+`plant` keeps leaves, twigs and tall moss off mushrooms and cones, and gives each its own room. If you place them yourself, do the same.
+
+**Soil**: `GroundParams`, from `generate_ground`. The tile repeats. `Ground::height(x, z)` gives the height anywhere.
+
+**Wind**: change the `Wind` resource. `strength: 0.0` stops it.
+
+**Look before you choose.** In a clone of the repo, `cargo run --release -p playground` opens a window with every slider. Under Light you can switch the sky; `python3 tools/fetch_skies.py` gets more of them. Drop your own `.hdr` files into `skies/`.
+
+## 5. What it costs
+
+Measured on an Apple M3 Pro with 18 GB, release build. Seconds are bake time. MB is texture memory, all levels together.
+
+<!-- costs -->
+| rock | box m | texture | seconds | triangles per LOD | MB plain | MB packed |
+|---|---|---|---|---|---|---|
+| pebble | [0.05, 0.02, 0.04] | 256 | 0.4 | [7696, 1500, 374, 200] | 1.5 | 0.4 |
+| cobble | [0.18, 0.11, 0.14] | 512 | 1.0 | [39888, 9992, 1500, 374, 200] | 5.8 | 1.5 |
+| small boulder | [0.70, 0.50, 0.60] | 1024 | 4.6 | [234756, 51828, 11848, 1500, 374, 200] | 23.2 | 5.8 |
+| boulder | [2.40, 1.50, 1.90] | 2048 | 11.5 | [345140, 90104, 24340, 7276, 1500, 300] | 92.4 | 23.1 |
+| outcrop | [7.00, 8.20, 6.70] | 2048 | 15.5 | [671840, 169000, 39576, 9272, 1500, 300] | 92.4 | 23.1 |
+| cliff | [8.00, 5.00, 1.60] | 2048 | 13.7 | [281496, 70612, 16088, 3604, 900, 224] | 92.4 | 23.1 |
+| Granite tor | [1.20, 0.86, 1.02] | 2048 | 10.3 | [435276, 103152, 27464, 8184, 1500, 300] | 92.4 | 23.1 |
+| Granite, fresh break | [1.20, 0.86, 1.02] | 2048 | 10.8 | [459992, 114336, 30096, 8816, 1500, 300] | 92.4 | 23.1 |
+| River cobble | [0.30, 0.17, 0.23] | 2048 | 6.0 | [286676, 76084, 21232, 6604, 1500, 300] | 92.4 | 23.1 |
+| Desert sandstone | [1.80, 1.30, 1.53] | 2048 | 9.2 | [421064, 108400, 28284, 8236, 1500, 300] | 92.4 | 23.1 |
+| Limestone | [1.20, 0.86, 1.02] | 2048 | 11.2 | [465296, 113744, 29820, 8804, 1500, 300] | 92.4 | 23.1 |
+| Basalt, bubbly | [1.20, 0.86, 1.02] | 2048 | 12.2 | [433512, 106308, 26360, 7712, 1500, 300] | 92.4 | 23.1 |
+| Slate | [1.20, 0.60, 0.90] | 2048 | 15.7 | [577544, 106780, 24620, 7496, 1500, 300] | 92.4 | 23.1 |
+| Mossy quartzite | [1.20, 0.86, 1.02] | 2048 | 15.4 | [451512, 116180, 31488, 9352, 1500, 300] | 92.4 | 23.1 |
+| Glacier scratched | [1.20, 0.60, 0.96] | 2048 | 10.2 | [346048, 82788, 21396, 6448, 1500, 300] | 92.4 | 23.1 |
+| Lichen boulder | [1.20, 0.86, 1.02] | 2048 | 11.2 | [444448, 110632, 28280, 8484, 1500, 300] | 92.4 | 23.1 |
+| Cracked granite | [1.20, 0.86, 1.02] | 2048 | 11.5 | [612832, 154132, 38736, 10344, 1500, 300] | 92.4 | 23.1 |
+| family of 10 | 0.05 to 2 | 2048 | 18.9 | [10632, 19836, 23320, 43744, 62436, 137756, 144624, 170140, 223748, 217792] | | 17.3 |
+
+| plant | radius m | seconds | triangles per LOD | MB |
+|---|---|---|---|---|
+| Lawn | 0.055 | 0.2 | [4688, 3380, 1660, 384] | 64 |
+| Meadow | 0.07 | 0.2 | [6480, 4428, 1580, 464] | 64 |
+| DryGrass | 0.08 | 0.2 | [4176, 2668, 1416, 448] | 64 |
+| Fescue | 0.06 | 0.2 | [9456, 5628, 3408, 984] | 64 |
+| Clover | 0.09 | 0.2 | [40160, 11728, 2592, 816] | 64 |
+| Daisy | 0.045 | 0.1 | [2040, 1578, 1002, 662] | 64 |
+| Dandelion | 0.11 | 0.1 | [3240, 2520, 1920, 272] | 64 |
+| Plantain | 0.1 | 0.1 | [1808, 1384, 714, 244] | 64 |
+| StarMoss | 0.035 | 0.1 | [8108, 4920, 2862, 792] | 64 |
+| FeatherMoss | 0.05 | 0.1 | [25936, 16832, 10862, 5220] | 64 |
+| Fern | 0.22 | 0.1 | [36248, 23584, 16312, 6672] | 64 |
+| Heather | 0.12 | 0.1 | [34256, 21258, 16192, 5836] | 64 |
+| LeafLitter | 0.075 | 0.3 | [2096, 688, 236, 84] | 64 |
+| Twigs | 0.16 | 0.1 | [754, 416, 312, 114] | 64 |
+| Gravel | 0.045 | 0.3 | [572, 320, 320, 60] | 64 |
+| Mushroom | 0.08 | 0.5 | [4362, 2616, 1520, 450] | 64 |
+| Cones | 0.05 | 0.3 | [28120, 17250, 11164, 2578] | 64 |
+| Needles | 0.06 | 0.1 | [12680, 3264, 1392, 408] | 64 |
+| RoughGrass | 0.075 | 0.2 | [9000, 5624, 2020, 616] | 64 |
+| Cranesbill | 0.055 | 0.1 | [8432, 4264, 1012, 256] | 64 |
+| Oxtongue | 0.1 | 0.2 | [4624, 3536, 1360, 220] | 64 |
+
+The last rock row is a family: ten stones in one 2048 texture, with the finest level of each. Packed means after `compress()`.
+
+Soil, 4096 texture, 2 m tile: 3.4 s, [125000, 968] triangles (near, far), 256 MB. Set `texture_size: 2048` for a quarter of the memory.
+<!-- /costs -->
+
+Run it yourself: `cargo run --release -p artifactgen --example cost`.
+
+Start with rocks at `texture_size: 1024` and a small planted area. Clover, Fern, Heather and FeatherMoss cost the most triangles.
+
+## 6. Other ways to use it
+
+- **Files instead of code.** The `artifactgen` command writes `.glb` files with levels of detail; `README.md` shows how. The playground's Export GLB button writes `.glb` files, and so does `artifactgen::export::write_glb`. Plants from GLB have no wind.
+- **A cache.** `generate_cached(&params, folder)` loads the rock, or bakes, packs and keeps it. New settings or new generator code bake again. Old files stay until you empty the folder. Plants and soil have no cache yet.
+- **Your own renderer.** `rock.save(path)` writes one plain file: a JSON list, then textures, vertices and indices. The layout is at the top of `crates/artifactgen/src/rock/store.rs`.
+- **Packed textures.** `rock.compress()` turns colour, roughness and mask into BC7, and normals into BC5. That is a quarter of the memory. BC5 holds x and y only: rebuild z in the shader, as Bevy's `StandardMaterial` does. Export GLB files before you compress.
+- **Ray tracing (Bevy Solari).** Use `upload_cover_rt`, not `upload_cover`. Use `upload_rock` with textures that are not compressed, because Solari does not rebuild z. Add `RaytracingMesh3d` yourself. Light does not pass through leaves there, and plants stand still.
+- **Physics.** `rock.colliders(most, points)` gives convex hulls in metres. `(1, 32)` suits a rock that rolls, `(4, 32)` follows a ledge more closely. Stones in a family have theirs in `stone.colliders`.
+
+## 6b. Shapes on purpose, and breaking them
+
+A rock is solid stone all the way through. A cut or a break shows the inside: beds and shells in limestone, bubbles in lava, leaves in slate.
+
+```rust
+use artifactgen::rock::*;
+
+// A limestone heart, 1 m wide. `How::Cut` saws it out of a block; `How::Broken` lets the rock break towards the shape.
+let stone = RockParams::fit(RockKind::Limestone, Vec3::ONE, 7)?;
+let heart = stone.carved(Carve { outline: Outline::Heart, how: How::Cut, ..Default::default() }, 1.0);
+let asset = generate(&heart)?;
+
+// Hit it. `at` and `dir` are in metres on the whole rock, which stands on y = 0.
+let hit = heart.strike(at, dir, 0.3, seed)?;
+let left = generate(&hit.rock)?;            // replaces the old rock, same place
+for piece in &hit.pieces {
+    let p = piece.generate()?;              // stands on its own foot
+    // Spawn it at `piece.at` and give it to your physics with `p.colliders(1, 32)`.
+}
+// Keep `hit.rock` as the new rock: the next `strike` goes on from there. Pieces can be hit too: `piece.params.strike(..)`.
+```
+
+- **Outlines:** `Heart`, `Arch`, `Star`, `Ring`, `Ball`, `Block`, `Teapot`, `Rabbit`, `Lines` (your own closed lines) and `Mesh` (your own sealed triangles). A mesh with holes returns `RockError::BadOutline`.
+- **Levers in `Carve`:** `strict` (broken rock: 0 hints at the shape, 1 keeps to it), `age` (cut rock: 0 today, 1 covered in stains and lichen), `marks` (saw grooves), `puff` (how far flat outlines swell).
+- **Other ways to break:** `shatter(count, seed)` for the whole rock, `halve(at, normal, rough, seed)` for one plane.
+- **`Struck::fall`** works out how the pieces drop and come to rest, if you have no physics engine.
+- **Bake at load or compile time.** Working out a blow takes about half a second, and each piece then bakes like a small rock. For breakables, bake whole and broken versions ahead and swap them.
+- **Pieces rely on the same version of the generator.** A saved `RockParams` with chops looks different after an update.
+- **Plants:** `Site.bed` keeps planting inside an outline, and leaves at the rim lean out over it. `ecology::dress(site, layers, &asset.spots(ecology::spot_area(layers), seed))` grows plants over a rock. Fresh breaks stay bare. Parent the plants to the rock, so they move with it.
+
+## 7. Known problems
+
+Please do not spend time finding these again.
+
+- **It does not pass for a photo yet.** In a blind test on 25 December 2026, two AI judges spotted every render. A second test asked only how believable each asset is, whatever the light: real photos scored about 9.7 out of 10, our slate, lichen rock and limestone 7.4, lava 6.7. Main complaints: slate grain looks like wood, limestone slots are too straight, cracks do not shift the rock, small bubbles in lava look flat, leaf veins are faint.
+- **Dense plants are slow.** The example in section 3 plants 4,275 tufts in a 4 m circle and runs at 26 frames per second. Use a smaller radius or lower `amount` first.
+- **Baking uses every CPU core.** It runs in the background, but the loading screen can stutter while it works. The example takes about 12 seconds the first time and 2 after that, when the rock comes from the cache.
+- **Some pillars get stretched to reach their box.** `rock.stretch` shows by how much. In our tests one of six did, twice its height. Try another seed if a side is above 1.2.
+- **Pillars and slabs have less detail for their size**, because the mesh grid follows the longest side. Raise `mesh_resolution` if you see it.
+- **Mossy rocks bake slowest**, up to about twice as long.
+
+## 8. Your task
+
+1. Pick **two rocks and two plants** that suit your game's world. Say why.
+2. Bake them on a loading screen or in a build step.
+3. Place them in a real level, next to the art you already have. Do not make a separate test scene only.
+4. Check the list below. Take screenshots from the player's normal camera, and one close up.
+
+| Check | Pass means |
+|---|---|
+| Builds | No version conflicts, no changes to artifactgen |
+| Loads | The game does not freeze while baking |
+| Scale | The rock has the box you asked for, and looks right for its size next to a character |
+| Contact | Nothing floats or sinks |
+| Light | Looks right in your brightest and your darkest light. If a colour is off, check the scene light before the material |
+| Style | Sits well next to your existing art |
+| Motion | No flicker or sudden jumps when the camera moves |
+| Speed | Frame time before and after, same place, same settings |
+| Repeat | Same seed gives the same asset after a restart |
+
+## 9. Feedback form
+
+```
+Game, Bevy version, machine:
+Assets made (settings and seeds):
+Bake time in total:
+Frame time before / after, number of rocks and plants:
+Checks that failed, with screenshots:
+What was missing from the API or from this file:
+What you had to work around:
+The one thing to fix first:
+```
+
+Say what you measured and what you only judged by eye. If you did not check something, say so.
+- A shape smaller than about four of the rock's own blocks gets lost in `How::Broken`. Use a larger size or `How::Cut`.
+- Sawn sandstone can still look like pale wood from a distance.
+- Thin parts of a broken shape, such as a rabbit's ear, can stand where a real one would have snapped.
+- Wood and brick cannot be made yet.

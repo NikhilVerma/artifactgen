@@ -1,0 +1,17 @@
+[package]
+name = "bevy_artifactgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["bevy", "procedural", "rocks", "foliage", "gamedev"]
+categories = ["game-development", "graphics"]
+rust-version.workspace = true
+description = "Spawn artifactgen rocks and ground cover in Bevy 0.20"
+
+[dependencies]
+artifactgen = { path = "../artifactgen", version = "0.1.0" }
+bevy = { version = "0.20.0", default-features = false, features = ["bevy_pbr", "bevy_asset", "bevy_render", "pbr_transmission_textures"] }
+half = "2"
+rayon.workspace = true

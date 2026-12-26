@@ -1,0 +1,20 @@
+#!/bin/sh
+# Builds the browser playground into dist/web. Needs the wasm32-unknown-unknown target, wasm-bindgen and (if present) wasm-opt.
+set -e
+cd "$(dirname "$0")/.."
+T=${CARGO_TARGET_DIR:-target}
+export RUSTFLAGS="-C target-feature=+simd128 --cfg getrandom_backend=\"wasm_js\""
+cargo build --profile web --target wasm32-unknown-unknown -p baker -p playground
+rm -rf dist/web && mkdir -p dist/web/skies
+# Only what browsers have had for years. --all-features picks ones that Chrome still refuses.
+HAVE="--enable-simd --enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue"
+for n in baker playground; do
+  wasm-bindgen --target web --no-typescript --out-dir dist/web "$T/wasm32-unknown-unknown/web/$n.wasm"
+  if command -v wasm-opt > /dev/null && [ -z "$QUICK" ]; then
+    wasm-opt -O2 $HAVE "dist/web/${n}_bg.wasm" -o "dist/web/$n.tmp" && mv "dist/web/$n.tmp" "dist/web/${n}_bg.wasm"
+  fi
+done
+cp web/index.html web/page.js web/worker.js dist/web/
+for s in meadow_2 alps_field autumn_park rainforest_trail; do cp "skies/$s.hdr" dist/web/skies/; done
+cp LICENSE THIRD_PARTY.md dist/web/ 2> /dev/null || true
+du -sh dist/web; ls -la dist/web/*.wasm

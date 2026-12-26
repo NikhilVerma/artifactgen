@@ -1,0 +1,135 @@
+//! Plain mesh and texture containers. Nothing here knows about Bevy.
+use glam::{Vec2, Vec3, Vec4};
+
+#[cfg_attr(feature = "job", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Default, Clone)]
+pub struct MeshData {
+    pub pos: Vec<Vec3>,
+    pub nrm: Vec<Vec3>,
+    pub uv: Vec<Vec2>,
+    /// xyz tangent, w handedness.
+    pub tan: Vec<Vec4>,
+    /// x: how far the vertex may sway (metres at full wind), y: sky visibility 0..1. Empty for rocks.
+    pub aux: Vec<Vec2>,
+    pub idx: Vec<u32>,
+}
+impl MeshData {
+    /// Turns every triangle to face the way its normals point, and says how many were wrong.
+    /// Renderers light a triangle seen from behind with its normal reversed, so a wrong one is lit from the wrong side.
+    pub fn face_normals(&mut self) -> usize {
+        let mut wrong = 0;
+        for t in self.idx.chunks_exact_mut(3) {
+            let [a, b, c] = [t[0] as usize, t[1] as usize, t[2] as usize];
+            if (self.pos[b] - self.pos[a]).cross(self.pos[c] - self.pos[a]).dot(self.nrm[a] + self.nrm[b] + self.nrm[c]) < 0.0 {
+                t.swap(1, 2);
+                wrong += 1;
+            }
+        }
+        wrong
+    }
+    /// Edges that only one triangle uses. A sealed mesh has none. Corners split for the texture count as one.
+    pub fn open_edges(&self) -> usize {
+        let mut ids = std::collections::HashMap::new();
+        let id: Vec<u32> = self.pos.iter().map(|p| { let n = ids.len() as u32; *ids.entry(p.to_array().map(f32::to_bits)).or_insert(n) }).collect();
+        let mut e: Vec<(u32, u32)> = self.idx.chunks_exact(3).flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]).map(|(a, b)| (id[a as usize], id[b as usize])).map(|(a, b)| (a.min(b), a.max(b))).collect();
+        e.sort_unstable();
+        e.chunk_by(|a, b| a == b).filter(|g| g.len() == 1).count()
+    }
+    pub fn tris(&self) -> usize {
+        self.idx.len() / 3
+    }
+    pub fn push(&mut self, p: Vec3, n: Vec3, uv: Vec2, t: Vec4, aux: Vec2) -> u32 {
+        self.pos.push(p);
+        self.nrm.push(n);
+        self.uv.push(uv);
+        self.tan.push(t);
+        self.aux.push(aux);
+        self.pos.len() as u32 - 1
+    }
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        self.pos.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(*p), b.max(*p)))
+    }
+    pub fn append(&mut self, o: &MeshData, f: impl Fn(Vec3) -> Vec3, d: impl Fn(Vec3) -> Vec3) {
+        let base = self.pos.len() as u32;
+        self.pos.extend(o.pos.iter().map(|p| f(*p)));
+        self.nrm.extend(o.nrm.iter().map(|p| d(*p).normalize_or(Vec3::Y)));
+        self.tan.extend(o.tan.iter().map(|t| d(t.truncate()).normalize_or(Vec3::X).extend(t.w)));
+        self.uv.extend_from_slice(&o.uv);
+        self.aux.extend_from_slice(&o.aux);
+        self.idx.extend(o.idx.iter().map(|i| i + base));
+    }
+}
+
+/// How the bytes of a texture are laid out.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum TexFormat {
+    Rgba8,
+    Bc7,
+    /// Red and green only.
+    Bc5,
+}
+/// A texture with a full mip chain, largest first.
+#[cfg_attr(feature = "job", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone)]
+pub struct Tex {
+    pub size: u32,
+    pub height: u32,
+    pub srgb: bool,
+    pub format: TexFormat,
+    pub mips: Vec<Vec<u8>>,
+}
+#[derive(Clone, Copy, PartialEq)]
+pub enum TexKind {
+    Color,
+    Normal,
+    Linear,
+}
+impl Tex {
+    pub fn new(w: u32, h: u32, kind: TexKind, base: Vec<u8>) -> Tex {
+        use rayon::prelude::*;
+        let lut: Vec<f32> = (0..256).map(|i| if kind == TexKind::Color { crate::util::hex(i as u32).z } else { i as f32 / 255.0 }).collect();
+        let mut mips = vec![base];
+        let (mut mw, mut mh) = (w, h);
+        while mw > 1 || mh > 1 {
+            let (nw, nh) = ((mw / 2).max(1), (mh / 2).max(1));
+            let src = mips.last().unwrap();
+            let mut dst = vec![0u8; (nw * nh * 4) as usize];
+            dst.par_chunks_mut((nw * 4) as usize).enumerate().for_each(|(y, row)| {
+                for x in 0..nw as usize {
+                    let mut c = [0f32; 4];
+                    for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let sx = (x * 2 + i).min(mw as usize - 1);
+                        let sy = (y * 2 + j).min(mh as usize - 1);
+                        let o = (sy * mw as usize + sx) * 4;
+                        for k in 0..3 {
+                            c[k] += lut[src[o + k] as usize] * 0.25;
+                        }
+                        c[3] += src[o + 3] as f32 / 1020.0;
+                    }
+                    if kind == TexKind::Normal {
+                        let n = (Vec3::new(c[0], c[1], c[2]) * 2.0 - 1.0).normalize_or(Vec3::Z) * 0.5 + 0.5;
+                        c = [n.x, n.y, n.z, c[3]];
+                    }
+                    for k in 0..4 {
+                        row[x * 4 + k] = if kind == TexKind::Color && k < 3 { crate::util::to_srgb8(c[k]) } else { crate::util::to_u8(c[k]) };
+                    }
+                }
+            });
+            mips.push(dst);
+            (mw, mh) = (nw, nh);
+        }
+        Tex { size: w, height: h, srgb: kind == TexKind::Color, format: TexFormat::Rgba8, mips }
+    }
+    pub fn bytes(&self) -> usize {
+        self.mips.iter().map(|m| m.len()).sum()
+    }
+}
+
+/// One PBR texture set. `orm` packs occlusion, roughness, metallic, as glTF does.
+#[cfg_attr(feature = "job", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone)]
+pub struct PbrTextures {
+    pub albedo: Tex,
+    pub normal: Tex,
+    pub orm: Tex,
+}

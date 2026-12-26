@@ -1,0 +1,190 @@
+//! Hands artifactgen assets to Bevy as plain meshes and `StandardMaterial`s.
+pub mod cover;
+pub mod hdri;
+pub mod stone;
+pub mod sky;
+pub use cover::*;
+pub use stone::*;
+pub use artifactgen;
+
+use artifactgen::{MeshData, PbrTextures, Tex, TexFormat, rock::RockAsset};
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::{RenderLayers, VisibilityRange};
+use bevy::light::NotShadowCaster;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+/// `sway` adds the wind and sky-visibility channel. Leave it off for ray tracing, which accepts only the four basic ones.
+pub fn to_mesh(m: &MeshData, sway: bool) -> Mesh {
+    let mut out = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, m.pos.iter().map(|v| v.to_array()).collect::<Vec<_>>())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, m.nrm.iter().map(|v| v.to_array()).collect::<Vec<_>>())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, m.uv.iter().map(|v| v.to_array()).collect::<Vec<_>>())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, m.tan.iter().map(|v| v.to_array()).collect::<Vec<_>>())
+        .with_inserted_indices(Indices::U32(m.idx.clone()));
+    if sway && m.aux.len() == m.pos.len() {
+        out.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.aux.iter().map(|v| v.to_array()).collect::<Vec<_>>());
+    }
+    out
+}
+
+pub fn to_image(t: &Tex, repeat: bool) -> Image {
+    let mut img = Image::new_uninit(
+        Extent3d { width: t.size, height: t.height, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        match (t.format, t.srgb) {
+            (TexFormat::Rgba8, true) => TextureFormat::Rgba8UnormSrgb,
+            (TexFormat::Rgba8, false) => TextureFormat::Rgba8Unorm,
+            (TexFormat::Bc7, true) => TextureFormat::Bc7RgbaUnormSrgb,
+            (TexFormat::Bc7, false) => TextureFormat::Bc7RgbaUnorm,
+            (TexFormat::Bc5, _) => TextureFormat::Bc5RgUnorm,
+        },
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.data = Some(t.mips.concat());
+    img.texture_descriptor.mip_level_count = t.mips.len() as u32;
+    let mode = if repeat { ImageAddressMode::Repeat } else { ImageAddressMode::ClampToEdge };
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: mode,
+        address_mode_v: mode,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 16,
+        ..default()
+    });
+    img
+}
+
+pub fn to_material(t: &PbrTextures, images: &mut Assets<Image>, repeat: bool) -> StandardMaterial {
+    let orm = images.add(to_image(&t.orm, repeat));
+    StandardMaterial {
+        base_color_texture: Some(images.add(to_image(&t.albedo, repeat))),
+        normal_map_texture: Some(images.add(to_image(&t.normal, repeat))),
+        metallic_roughness_texture: Some(orm.clone()),
+        occlusion_texture: Some(orm),
+        perceptual_roughness: 1.0,
+        metallic: 0.0,
+        ..default()
+    }
+}
+
+/// Handles for one rock, ready to spawn as often as you like. `M` is `StandardMaterial` or `StoneMaterial`.
+#[derive(Clone)]
+pub struct RockHandles<M: Material = StandardMaterial> {
+    pub lods: Vec<(Handle<Mesh>, Handle<M>)>,
+    pub size: f32,
+}
+pub fn upload_rock(r: &RockAsset, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> RockHandles {
+    let lods = r.lods.iter().map(|l| (meshes.add(to_mesh(&l.mesh, false)), { let m = to_material(&l.tex, images, false); mats.add(m) })).collect();
+    RockHandles { lods, size: r.params.size }
+}
+/// Spawns every level of detail with cross-fading. `quality` stretches the switch distances.
+///
+/// If your main camera draws to an image, add Bevy's `ShadowLodOrigin` to it. Without that, Bevy 0.20 picks the
+/// shadow's level of detail from another camera, and rocks can lose their shadow.
+pub fn spawn_rock<M: Material>(cmd: &mut Commands, r: &RockHandles<M>, at: Transform, quality: f32) -> Entity {
+    let s = r.size * at.scale.max_element() * quality;
+    let step = |i: usize| s * 5.0 * 2.2f32.powi(i as i32);
+    let n = r.lods.len();
+    cmd.spawn((at, Visibility::default()))
+        .with_children(|c| {
+            for (i, (m, mat)) in r.lods.iter().enumerate() {
+                let a = if i == 0 { 0.0 } else { step(i - 1) };
+                let b = step(i);
+                let start = if i == 0 { 0.0..0.0 } else { a * 0.9..a };
+                let end = if i + 1 == n { 1e5..1e5 + 1.0 } else { b * 0.9..b };
+                c.spawn((Mesh3d(m.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: start, end_margin: end, use_aabb: false }));
+            }
+        })
+        .id()
+}
+
+use artifactgen::cover::{CoverAsset, LEVELS, LOD_METRES};
+/// Handles for one ground-cover species. `M` is `CoverMaterial` for raster or `StandardMaterial` for ray tracing.
+#[derive(Clone)]
+pub struct CoverHandles<M: Material> {
+    /// `variants[i][lod]`
+    pub variants: Vec<[Handle<Mesh>; LEVELS]>,
+    /// What the near levels use to cast shadows.
+    pub shadows: Vec<Handle<Mesh>>,
+    pub material: Handle<M>,
+}
+/// Leaves pass light through. The share comes from the leaf optics model.
+pub fn cover_base(c: &CoverAsset, images: &mut Assets<Image>) -> StandardMaterial {
+    let base = to_material(&c.tex, images, false);
+    // The packed texture's alpha says how much light each texel lets through.
+    let through = base.metallic_roughness_texture.clone();
+    StandardMaterial { diffuse_transmission: 1.0, diffuse_transmission_texture: through, double_sided: true, cull_mode: None, reflectance: 0.45, occlusion_texture: None, ..base }
+}
+/// Raster path: wind and canopy shade.
+pub fn upload_cover(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, images: &mut Assets<Image>) -> CoverHandles<CoverMaterial> {
+    let base = cover_base(c, images);
+    CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect(), shadows: c.shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), material: mats.add(CoverMaterial { base, extension: default() }) }
+}
+/// Bevy's ray tracers shade a surface from its stored normal only, so a single sheet goes black from behind.
+/// This gives the leaf a real second side, each with its own normal.
+pub fn two_sided(m: &MeshData) -> MeshData {
+    let n = m.pos.len() as u32;
+    let mut o = MeshData { aux: vec![], ..m.clone() };
+    o.pos.extend(m.pos.iter().zip(&m.nrm).map(|(p, d)| *p - *d * 0.00005));
+    o.nrm.extend(m.nrm.iter().map(|d| -*d));
+    o.uv.extend_from_slice(&m.uv);
+    o.tan.extend(m.tan.iter().map(|t| artifactgen::glam::Vec4::new(t.x, t.y, t.z, -t.w)));
+    o.idx.clear();
+    for t in m.idx.chunks_exact(3) {
+        let [a, b, c] = [t[0], t[1], t[2]];
+        let [p, q, r] = [a, b, c].map(|i| m.pos[i as usize]);
+        let up = m.nrm[a as usize] + m.nrm[b as usize] + m.nrm[c as usize];
+        let (b, c) = if (q - p).cross(r - p).dot(up) >= 0.0 { (b, c) } else { (c, b) };
+        o.idx.extend([a, b, c, a + n, c + n, b + n]);
+    }
+    o
+}
+/// Where each level of a plant shows. `q` stretches every distance.
+pub fn cover_ranges(q: f32) -> [VisibilityRange; LEVELS] {
+    let edge = |i: usize| if i == 0 { 0.0..0.0 } else { let d = if i == LEVELS { 60.0 } else { LOD_METRES[i - 1] } * q; d..d * 1.15 };
+    std::array::from_fn(|l| VisibilityRange { start_margin: edge(l), end_margin: edge(l + 1), use_aabb: false })
+}
+/// Where each thickness of a carpet tile shows.
+pub fn carpet_ranges() -> [VisibilityRange; 3] {
+    let [a, b] = artifactgen::cover::ecology::CARPET_METRES;
+    [(0.0..0.0, a..a * 1.2), (a..a * 1.2, b..b * 1.2), (b..b * 1.2, 60.0..70.0)].map(|(start_margin, end_margin)| VisibilityRange { start_margin, end_margin, use_aabb: false })
+}
+/// Shadow stand-ins live on this layer. Keep your cameras off it.
+pub const SHADOW_ONLY: usize = 31;
+/// Every entity that makes up one plant. The two near levels cast no shadow; a light stand-in that only lights see does it
+/// for them. `spawn` also hears whether the part casts a shadow; if not, add `NotShadowCaster`. That more than halves the cost of a leafy scene. `CoverPlugin` lets every light see the stand-ins.
+pub fn cover_parts<M: Material>(c: &CoverHandles<M>, variant: usize, q: f32, mut spawn: impl FnMut((Mesh3d, MeshMaterial3d<M>, VisibilityRange, RenderLayers), bool)) {
+    let i = variant % c.variants.len();
+    let r = cover_ranges(q);
+    let stand_in = c.shadows.get(i);
+    for l in 0..LEVELS {
+        spawn((Mesh3d(c.variants[i][l].clone()), MeshMaterial3d(c.material.clone()), r[l].clone(), RenderLayers::default()), l >= 2 || stand_in.is_none());
+    }
+    if let Some(m) = stand_in {
+        spawn((Mesh3d(m.clone()), MeshMaterial3d(c.material.clone()), VisibilityRange { end_margin: r[1].end_margin.clone(), ..r[0].clone() }, RenderLayers::layer(SHADOW_ONLY)), true);
+    }
+}
+/// Spawns one plant with its levels of detail. `quality` stretches the switch distances: 1 suits a close camera.
+pub fn spawn_cover<M: Material>(cmd: &mut Commands, c: &CoverHandles<M>, variant: usize, at: Transform, quality: f32) -> Entity {
+    let q = at.scale.max_element() * quality;
+    cmd.spawn((at, Visibility::default()))
+        .with_children(|k| {
+            cover_parts(c, variant, q, |part, casts| {
+                let mut e = k.spawn(part);
+                if !casts {
+                    e.insert(NotShadowCaster);
+                }
+            });
+        })
+        .id()
+}
+/// Ray-traced path: plain material and bare meshes. Real rays find the canopy shade by themselves.
+pub fn upload_cover_rt(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> CoverHandles<StandardMaterial> {
+    // They also ignore light passing through, so the leaf reflects all of it instead.
+    let base = StandardMaterial { diffuse_transmission: 0.0, diffuse_transmission_texture: None, double_sided: false, cull_mode: Some(bevy::render::render_resource::Face::Back), ..cover_base(c, images) };
+    CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(&two_sided(m), false)))).collect(), shadows: vec![], material: mats.add(base) }
+}

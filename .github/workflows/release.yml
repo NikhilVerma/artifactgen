@@ -1,0 +1,39 @@
+name: Release
+on:
+  push: { tags: ["v*"] }
+permissions: { contents: write }
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, name: macos-arm64 }
+          - { os: windows-latest, name: windows-x64 }
+          - { os: ubuntu-latest, name: linux-x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - run: cargo build --release --locked -p artifactgen-cli -p playground
+      - name: Pack
+        shell: bash
+        run: |
+          d=artifactgen-${{ matrix.name }}; mkdir -p $d
+          for b in artifactgen playground; do cp target/release/$b $d/ 2>/dev/null || cp target/release/$b.exe $d/; done
+          cp -r skies LICENSE THIRD_PARTY.md README.md $d/
+          if [ "$RUNNER_OS" = Windows ]; then 7z a $d.zip $d; else tar czf $d.tar.gz $d; fi
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: "artifactgen-*.*", if-no-files-found: error }
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: got, merge-multiple: true }
+      - run: cd integrations/blender/artifactgen && zip -r ../../../got/artifactgen-blender-addon.zip .
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "$GITHUB_REF_NAME" got/* --draft --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md

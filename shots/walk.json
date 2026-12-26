@@ -1,0 +1,312 @@
+[
+ {
+  "name": "walk",
+  "show_rock": false,
+  "ground": {
+   "organic": 1.0,
+   "wet": 0.4,
+   "size": 2.0,
+   "mesh_cells": 300,
+   "fibres": 0.4,
+   "clods": 0.2
+  },
+  "site": {
+   "radius": 2.2,
+   "moisture": 0.55,
+   "shade": 0.25,
+   "gaps": -1.0,
+   "seed": 4
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "RoughGrass",
+     "variants": 8,
+     "dryness": 0.85,
+     "damage": 0.6,
+     "dew": 1.0,
+     "rust": 1.0,
+     "bloom": 1.0,
+     "varied": true,
+     "height": 1.1,
+     "width": 1.15,
+     "vigor": 1.15
+    },
+    "amount": 0.95
+   },
+   {
+    "plant": {
+     "species": "Lawn",
+     "variants": 8,
+     "height": 1.0,
+     "width": 0.55,
+     "dryness": 0.8,
+     "damage": 0.5,
+     "droop": 1.8,
+     "density": 1.3,
+     "rust": 1.0,
+     "bloom": 0.7,
+     "varied": true,
+     "vigor": 1.15
+    },
+    "amount": 0.85
+   },
+   {
+    "plant": {
+     "species": "Cranesbill",
+     "variants": 8,
+     "dryness": 0.3,
+     "vigor": 1.15
+    },
+    "amount": 0.28
+   },
+   {
+    "plant": {
+     "species": "Oxtongue",
+     "variants": 8,
+     "dryness": 0.5,
+     "damage": 0.6,
+     "vigor": 1.15
+    },
+    "amount": 0.55
+   },
+   {
+    "plant": {
+     "species": "LeafLitter",
+     "variants": 8,
+     "width": 0.45,
+     "redness": 0.85,
+     "tree": "Beech",
+     "varied": true
+    },
+    "amount": 0.02
+   }
+  ],
+  "light": {
+   "hdri": "",
+   "cloud": 0.95,
+   "sun_height": 50,
+   "exposure": 9.15,
+   "contrast": 1.3,
+   "saturation": 0.8
+  },
+  "cam": {
+   "dist": 1.75,
+   "target": [
+    0,
+    0,
+    0
+   ],
+   "pitch": 52,
+   "lens": 24,
+   "fstop": 16
+  }
+ },
+ {
+  "name": "close",
+  "show_rock": false,
+  "ground": {
+   "organic": 1.0,
+   "wet": 0.4,
+   "size": 2.0,
+   "mesh_cells": 300,
+   "fibres": 0.4,
+   "clods": 0.2
+  },
+  "site": {
+   "radius": 2.2,
+   "moisture": 0.55,
+   "shade": 0.25,
+   "gaps": -1.0,
+   "seed": 4
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "RoughGrass",
+     "variants": 8,
+     "dryness": 0.85,
+     "damage": 0.6,
+     "dew": 1.0,
+     "rust": 1.0,
+     "bloom": 1.0,
+     "varied": true,
+     "height": 1.1,
+     "width": 1.15,
+     "vigor": 1.15
+    },
+    "amount": 0.95
+   },
+   {
+    "plant": {
+     "species": "Lawn",
+     "variants": 8,
+     "height": 1.0,
+     "width": 0.55,
+     "dryness": 0.8,
+     "damage": 0.5,
+     "droop": 1.8,
+     "density": 1.3,
+     "rust": 1.0,
+     "bloom": 0.7,
+     "varied": true,
+     "vigor": 1.15
+    },
+    "amount": 0.85
+   },
+   {
+    "plant": {
+     "species": "Cranesbill",
+     "variants": 8,
+     "dryness": 0.3,
+     "vigor": 1.15
+    },
+    "amount": 0.28
+   },
+   {
+    "plant": {
+     "species": "Oxtongue",
+     "variants": 8,
+     "dryness": 0.5,
+     "damage": 0.6,
+     "vigor": 1.15
+    },
+    "amount": 0.55
+   },
+   {
+    "plant": {
+     "species": "LeafLitter",
+     "variants": 8,
+     "width": 0.45,
+     "redness": 0.85,
+     "tree": "Beech",
+     "varied": true
+    },
+    "amount": 0.02
+   }
+  ],
+  "light": {
+   "hdri": "",
+   "cloud": 0.95,
+   "sun_height": 50,
+   "exposure": 9.15,
+   "contrast": 1.3,
+   "saturation": 0.8
+  },
+  "cam": {
+   "dist": 0.55,
+   "target": [
+    0,
+    0,
+    0
+   ],
+   "pitch": 55,
+   "lens": 30,
+   "fstop": 16
+  }
+ },
+ {
+  "name": "weed",
+  "show_rock": false,
+  "ground": {
+   "organic": 1.0,
+   "wet": 0.4,
+   "size": 2.0,
+   "mesh_cells": 300,
+   "fibres": 0.4,
+   "clods": 0.2
+  },
+  "site": {
+   "radius": 2.2,
+   "moisture": 0.55,
+   "shade": 0.25,
+   "gaps": -1.0,
+   "seed": 4
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "RoughGrass",
+     "variants": 8,
+     "dryness": 0.85,
+     "damage": 0.6,
+     "dew": 1.0,
+     "rust": 1.0,
+     "bloom": 1.0,
+     "varied": true,
+     "height": 1.1,
+     "width": 1.15,
+     "vigor": 1.15
+    },
+    "amount": 0.95
+   },
+   {
+    "plant": {
+     "species": "Lawn",
+     "variants": 8,
+     "height": 1.0,
+     "width": 0.55,
+     "dryness": 0.8,
+     "damage": 0.5,
+     "droop": 1.8,
+     "density": 1.3,
+     "rust": 1.0,
+     "bloom": 0.7,
+     "varied": true,
+     "vigor": 1.15
+    },
+    "amount": 0.85
+   },
+   {
+    "plant": {
+     "species": "Cranesbill",
+     "variants": 8,
+     "dryness": 0.3,
+     "vigor": 1.15
+    },
+    "amount": 0.28
+   },
+   {
+    "plant": {
+     "species": "Oxtongue",
+     "variants": 8,
+     "dryness": 0.5,
+     "damage": 0.6,
+     "vigor": 1.15
+    },
+    "amount": 0.55
+   },
+   {
+    "plant": {
+     "species": "LeafLitter",
+     "variants": 8,
+     "width": 0.45,
+     "redness": 0.85,
+     "tree": "Beech",
+     "varied": true
+    },
+    "amount": 0.02
+   }
+  ],
+  "light": {
+   "hdri": "",
+   "cloud": 0.95,
+   "sun_height": 50,
+   "exposure": 9.15,
+   "contrast": 1.3,
+   "saturation": 0.8
+  },
+  "cam": {
+   "dist": 0.5,
+   "target": [
+    0,
+    0,
+    0
+   ],
+   "pitch": 58,
+   "lens": 30,
+   "fstop": 16,
+   "on": 3
+  }
+ }
+]

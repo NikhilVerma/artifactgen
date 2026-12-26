@@ -1,0 +1,83 @@
+{
+ "meadow_2": {
+  "name": "Meadow 2",
+  "authors": [
+   "Sergej Majboroda"
+  ],
+  "page": "https://polyhaven.com/a/meadow_2",
+  "license": "CC0"
+ },
+ "noon_grass": {
+  "name": "Noon Grass",
+  "authors": [
+   "Greg Zaal"
+  ],
+  "page": "https://polyhaven.com/a/noon_grass",
+  "license": "CC0"
+ },
+ "alps_field": {
+  "name": "Alps Field",
+  "authors": [
+   "Andreas Mischok"
+  ],
+  "page": "https://polyhaven.com/a/alps_field",
+  "license": "CC0"
+ },
+ "autumn_park": {
+  "name": "Autumn Park",
+  "authors": [
+   "Sergej Majboroda"
+  ],
+  "page": "https://polyhaven.com/a/autumn_park",
+  "license": "CC0"
+ },
+ "cannon": {
+  "name": "Cannon",
+  "authors": [
+   "Greg Zaal"
+  ],
+  "page": "https://polyhaven.com/a/cannon",
+  "license": "CC0"
+ },
+ "spruit_sunrise": {
+  "name": "Spruit Sunrise",
+  "authors": [
+   "Greg Zaal"
+  ],
+  "page": "https://polyhaven.com/a/spruit_sunrise",
+  "license": "CC0"
+ },
+ "lilienstein": {
+  "name": "Lilienstein",
+  "authors": [
+   "Andreas Mischok"
+  ],
+  "page": "https://polyhaven.com/a/lilienstein",
+  "license": "CC0"
+ },
+ "goegap": {
+  "name": "Goegap",
+  "authors": [
+   "Greg Zaal"
+  ],
+  "page": "https://polyhaven.com/a/goegap",
+  "license": "CC0"
+ },
+ "dikhololo_night": {
+  "name": "Dikhololo Night",
+  "authors": [
+   "Greg Zaal"
+  ],
+  "page": "https://polyhaven.com/a/dikhololo_night",
+  "license": "CC0"
+ },
+ "rainforest_trail": {
+  "name": "Rainforest Trail",
+  "authors": [
+   "Dimitrios Savva",
+   "Jarod Guest"
+  ],
+  "page": "https://polyhaven.com/a/rainforest_trail",
+  "license": "CC0"
+ }
+}

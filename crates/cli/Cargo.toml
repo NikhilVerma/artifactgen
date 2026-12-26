@@ -1,0 +1,20 @@
+[package]
+name = "artifactgen-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["procedural", "blender", "gltf", "gamedev", "foliage"]
+categories = ["command-line-utilities", "graphics"]
+rust-version.workspace = true
+description = "Make rocks, soil and ground plants from the command line, as GLB files for Blender and any game engine"
+
+[[bin]]
+name = "artifactgen"
+path = "src/main.rs"
+
+[dependencies]
+artifactgen = { path = "../artifactgen", version = "0.1.0" }
+serde.workspace = true
+serde_json.workspace = true

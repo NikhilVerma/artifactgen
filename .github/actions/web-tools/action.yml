@@ -1,0 +1,13 @@
+name: Web tools
+description: The wasm-bindgen that fits Cargo.lock, and wasm-opt
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | tail -1 | cut -d'"' -f2)
+        curl -sSfL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/wasm-bindgen-$v-x86_64-unknown-linux-musl.tar.gz" | tar xz -C "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/wasm-bindgen-$v-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+        b=version_133
+        curl -sSfL "https://github.com/WebAssembly/binaryen/releases/download/$b/binaryen-$b-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/binaryen-$b/bin" >> "$GITHUB_PATH"

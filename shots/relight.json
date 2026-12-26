@@ -1,0 +1,770 @@
+[
+ {
+  "name": "noon_Raster",
+  "preset": "Lichen boulder",
+  "debris": 30,
+  "rock": {
+   "kind": "Quartzite",
+   "lichen": 0.95,
+   "lichen_color": 1.0,
+   "seed": 31,
+   "size": 0.9,
+   "relief": 0.6,
+   "iron_stain": 0.2,
+   "tint": [
+    0.7,
+    0.72,
+    0.75
+   ],
+   "lichen_scale": 0.35,
+   "weathering": 0.15,
+   "rounding": 0.15,
+   "texture_size": 2048
+  },
+  "site": {
+   "radius": 2
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "DryGrass"
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Fescue",
+     "dryness": 0.6
+    },
+    "amount": 0.5
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Quartzite"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 62,
+   "sun_turn": 30,
+   "cloud": 0.1,
+   "exposure": 13.4,
+   "renderer": "Raster"
+  },
+  "cam": {
+   "dist": 1.7,
+   "target": [
+    0,
+    0.25,
+    0
+   ],
+   "pitch": 28
+  }
+ },
+ {
+  "name": "noon_RayTraced",
+  "preset": "Lichen boulder",
+  "debris": 30,
+  "rock": {
+   "kind": "Quartzite",
+   "lichen": 0.95,
+   "lichen_color": 1.0,
+   "seed": 31,
+   "size": 0.9,
+   "relief": 0.6,
+   "iron_stain": 0.2,
+   "tint": [
+    0.7,
+    0.72,
+    0.75
+   ],
+   "lichen_scale": 0.35,
+   "weathering": 0.15,
+   "rounding": 0.15,
+   "texture_size": 2048
+  },
+  "site": {
+   "radius": 2
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "DryGrass"
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Fescue",
+     "dryness": 0.6
+    },
+    "amount": 0.5
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Quartzite"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 62,
+   "sun_turn": 30,
+   "cloud": 0.1,
+   "exposure": 13.4,
+   "renderer": "RayTraced"
+  },
+  "cam": {
+   "dist": 1.7,
+   "target": [
+    0,
+    0.25,
+    0
+   ],
+   "pitch": 28
+  }
+ },
+ {
+  "name": "noon_PathTraced",
+  "preset": "Lichen boulder",
+  "debris": 30,
+  "rock": {
+   "kind": "Quartzite",
+   "lichen": 0.95,
+   "lichen_color": 1.0,
+   "seed": 31,
+   "size": 0.9,
+   "relief": 0.6,
+   "iron_stain": 0.2,
+   "tint": [
+    0.7,
+    0.72,
+    0.75
+   ],
+   "lichen_scale": 0.35,
+   "weathering": 0.15,
+   "rounding": 0.15,
+   "texture_size": 2048
+  },
+  "site": {
+   "radius": 2
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "DryGrass"
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Fescue",
+     "dryness": 0.6
+    },
+    "amount": 0.5
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Quartzite"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 62,
+   "sun_turn": 30,
+   "cloud": 0.1,
+   "exposure": 13.4,
+   "renderer": "PathTraced"
+  },
+  "cam": {
+   "dist": 1.7,
+   "target": [
+    0,
+    0.25,
+    0
+   ],
+   "pitch": 28
+  }
+ },
+ {
+  "name": "low_sun_Raster",
+  "preset": "Lichen boulder",
+  "debris": 30,
+  "rock": {
+   "kind": "Quartzite",
+   "lichen": 0.95,
+   "lichen_color": 1.0,
+   "seed": 31,
+   "size": 0.9,
+   "relief": 0.6,
+   "iron_stain": 0.2,
+   "tint": [
+    0.7,
+    0.72,
+    0.75
+   ],
+   "lichen_scale": 0.35,
+   "weathering": 0.15,
+   "rounding": 0.15,
+   "texture_size": 2048
+  },
+  "site": {
+   "radius": 2
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "DryGrass"
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Fescue",
+     "dryness": 0.6
+    },
+    "amount": 0.5
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Quartzite"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 9,
+   "sun_turn": -70,
+   "cloud": 0.15,
+   "exposure": 11.4,
+   "renderer": "Raster"
+  },
+  "cam": {
+   "dist": 1.7,
+   "target": [
+    0,
+    0.25,
+    0
+   ],
+   "pitch": 28
+  }
+ },
+ {
+  "name": "low_sun_RayTraced",
+  "preset": "Lichen boulder",
+  "debris": 30,
+  "rock": {
+   "kind": "Quartzite",
+   "lichen": 0.95,
+   "lichen_color": 1.0,
+   "seed": 31,
+   "size": 0.9,
+   "relief": 0.6,
+   "iron_stain": 0.2,
+   "tint": [
+    0.7,
+    0.72,
+    0.75
+   ],
+   "lichen_scale": 0.35,
+   "weathering": 0.15,
+   "rounding": 0.15,
+   "texture_size": 2048
+  },
+  "site": {
+   "radius": 2
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "DryGrass"
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Fescue",
+     "dryness": 0.6
+    },
+    "amount": 0.5
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Quartzite"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 9,
+   "sun_turn": -70,
+   "cloud": 0.15,
+   "exposure": 11.4,
+   "renderer": "RayTraced"
+  },
+  "cam": {
+   "dist": 1.7,
+   "target": [
+    0,
+    0.25,
+    0
+   ],
+   "pitch": 28
+  }
+ },
+ {
+  "name": "low_sun_PathTraced",
+  "preset": "Lichen boulder",
+  "debris": 30,
+  "rock": {
+   "kind": "Quartzite",
+   "lichen": 0.95,
+   "lichen_color": 1.0,
+   "seed": 31,
+   "size": 0.9,
+   "relief": 0.6,
+   "iron_stain": 0.2,
+   "tint": [
+    0.7,
+    0.72,
+    0.75
+   ],
+   "lichen_scale": 0.35,
+   "weathering": 0.15,
+   "rounding": 0.15,
+   "texture_size": 2048
+  },
+  "site": {
+   "radius": 2
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "DryGrass"
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Fescue",
+     "dryness": 0.6
+    },
+    "amount": 0.5
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Quartzite"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 9,
+   "sun_turn": -70,
+   "cloud": 0.15,
+   "exposure": 11.4,
+   "renderer": "PathTraced"
+  },
+  "cam": {
+   "dist": 1.7,
+   "target": [
+    0,
+    0.25,
+    0
+   ],
+   "pitch": 28
+  }
+ },
+ {
+  "name": "back_light_Raster",
+  "preset": "Lichen boulder",
+  "debris": 30,
+  "rock": {
+   "kind": "Quartzite",
+   "lichen": 0.95,
+   "lichen_color": 1.0,
+   "seed": 31,
+   "size": 0.9,
+   "relief": 0.6,
+   "iron_stain": 0.2,
+   "tint": [
+    0.7,
+    0.72,
+    0.75
+   ],
+   "lichen_scale": 0.35,
+   "weathering": 0.15,
+   "rounding": 0.15,
+   "texture_size": 2048
+  },
+  "site": {
+   "radius": 2
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "DryGrass"
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Fescue",
+     "dryness": 0.6
+    },
+    "amount": 0.5
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Quartzite"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 24,
+   "sun_turn": 170,
+   "cloud": 0.1,
+   "exposure": 12.4,
+   "renderer": "Raster"
+  },
+  "cam": {
+   "dist": 1.7,
+   "target": [
+    0,
+    0.25,
+    0
+   ],
+   "pitch": 28
+  }
+ },
+ {
+  "name": "back_light_RayTraced",
+  "preset": "Lichen boulder",
+  "debris": 30,
+  "rock": {
+   "kind": "Quartzite",
+   "lichen": 0.95,
+   "lichen_color": 1.0,
+   "seed": 31,
+   "size": 0.9,
+   "relief": 0.6,
+   "iron_stain": 0.2,
+   "tint": [
+    0.7,
+    0.72,
+    0.75
+   ],
+   "lichen_scale": 0.35,
+   "weathering": 0.15,
+   "rounding": 0.15,
+   "texture_size": 2048
+  },
+  "site": {
+   "radius": 2
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "DryGrass"
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Fescue",
+     "dryness": 0.6
+    },
+    "amount": 0.5
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Quartzite"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 24,
+   "sun_turn": 170,
+   "cloud": 0.1,
+   "exposure": 12.4,
+   "renderer": "RayTraced"
+  },
+  "cam": {
+   "dist": 1.7,
+   "target": [
+    0,
+    0.25,
+    0
+   ],
+   "pitch": 28
+  }
+ },
+ {
+  "name": "back_light_PathTraced",
+  "preset": "Lichen boulder",
+  "debris": 30,
+  "rock": {
+   "kind": "Quartzite",
+   "lichen": 0.95,
+   "lichen_color": 1.0,
+   "seed": 31,
+   "size": 0.9,
+   "relief": 0.6,
+   "iron_stain": 0.2,
+   "tint": [
+    0.7,
+    0.72,
+    0.75
+   ],
+   "lichen_scale": 0.35,
+   "weathering": 0.15,
+   "rounding": 0.15,
+   "texture_size": 2048
+  },
+  "site": {
+   "radius": 2
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "DryGrass"
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Fescue",
+     "dryness": 0.6
+    },
+    "amount": 0.5
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Quartzite"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 24,
+   "sun_turn": 170,
+   "cloud": 0.1,
+   "exposure": 12.4,
+   "renderer": "PathTraced"
+  },
+  "cam": {
+   "dist": 1.7,
+   "target": [
+    0,
+    0.25,
+    0
+   ],
+   "pitch": 28
+  }
+ },
+ {
+  "name": "overcast_Raster",
+  "preset": "Lichen boulder",
+  "debris": 30,
+  "rock": {
+   "kind": "Quartzite",
+   "lichen": 0.95,
+   "lichen_color": 1.0,
+   "seed": 31,
+   "size": 0.9,
+   "relief": 0.6,
+   "iron_stain": 0.2,
+   "tint": [
+    0.7,
+    0.72,
+    0.75
+   ],
+   "lichen_scale": 0.35,
+   "weathering": 0.15,
+   "rounding": 0.15,
+   "texture_size": 2048
+  },
+  "site": {
+   "radius": 2
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "DryGrass"
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Fescue",
+     "dryness": 0.6
+    },
+    "amount": 0.5
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Quartzite"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 45,
+   "sun_turn": 30,
+   "cloud": 1.0,
+   "exposure": 11.3,
+   "renderer": "Raster"
+  },
+  "cam": {
+   "dist": 1.7,
+   "target": [
+    0,
+    0.25,
+    0
+   ],
+   "pitch": 28
+  }
+ },
+ {
+  "name": "overcast_RayTraced",
+  "preset": "Lichen boulder",
+  "debris": 30,
+  "rock": {
+   "kind": "Quartzite",
+   "lichen": 0.95,
+   "lichen_color": 1.0,
+   "seed": 31,
+   "size": 0.9,
+   "relief": 0.6,
+   "iron_stain": 0.2,
+   "tint": [
+    0.7,
+    0.72,
+    0.75
+   ],
+   "lichen_scale": 0.35,
+   "weathering": 0.15,
+   "rounding": 0.15,
+   "texture_size": 2048
+  },
+  "site": {
+   "radius": 2
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "DryGrass"
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Fescue",
+     "dryness": 0.6
+    },
+    "amount": 0.5
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Quartzite"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 45,
+   "sun_turn": 30,
+   "cloud": 1.0,
+   "exposure": 11.3,
+   "renderer": "RayTraced"
+  },
+  "cam": {
+   "dist": 1.7,
+   "target": [
+    0,
+    0.25,
+    0
+   ],
+   "pitch": 28
+  }
+ },
+ {
+  "name": "overcast_PathTraced",
+  "preset": "Lichen boulder",
+  "debris": 30,
+  "rock": {
+   "kind": "Quartzite",
+   "lichen": 0.95,
+   "lichen_color": 1.0,
+   "seed": 31,
+   "size": 0.9,
+   "relief": 0.6,
+   "iron_stain": 0.2,
+   "tint": [
+    0.7,
+    0.72,
+    0.75
+   ],
+   "lichen_scale": 0.35,
+   "weathering": 0.15,
+   "rounding": 0.15,
+   "texture_size": 2048
+  },
+  "site": {
+   "radius": 2
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "DryGrass"
+    },
+    "amount": 0.7
+   },
+   {
+    "plant": {
+     "species": "Fescue",
+     "dryness": 0.6
+    },
+    "amount": 0.5
+   },
+   {
+    "plant": {
+     "species": "Gravel",
+     "stone": "Quartzite"
+    },
+    "amount": 0.45
+   }
+  ],
+  "light": {
+   "sun_height": 45,
+   "sun_turn": 30,
+   "cloud": 1.0,
+   "exposure": 11.3,
+   "renderer": "PathTraced"
+  },
+  "cam": {
+   "dist": 1.7,
+   "target": [
+    0,
+    0.25,
+    0
+   ],
+   "pitch": 28
+  }
+ }
+]

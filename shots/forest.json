@@ -1,0 +1,548 @@
+[
+ {
+  "name": "bolete",
+  "show_rock": false,
+  "ground": {
+   "organic": 1.0,
+   "wet": 0.35,
+   "size": 1.4,
+   "mesh_cells": 350,
+   "fibres": 0.25,
+   "clods": 0.12
+  },
+  "site": {
+   "radius": 0.35,
+   "shade": 0.8,
+   "moisture": 0.7,
+   "gaps": -0.6,
+   "seed": 3
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "Mushroom",
+     "fungus": "PennyBun"
+    },
+    "amount": 0.45
+   },
+   {
+    "plant": {
+     "species": "FeatherMoss"
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "LeafLitter",
+     "varied": true
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "Twigs"
+    },
+    "amount": 0.4
+   }
+  ],
+  "light": {
+   "sun_height": 38,
+   "sun_turn": -60,
+   "exposure": 12.9,
+   "hdri": "rainforest_trail"
+  },
+  "cam": {
+   "dist": 0.5,
+   "target": [
+    0,
+    0.05,
+    0
+   ],
+   "pitch": 14,
+   "fstop": 11,
+   "lens": 60,
+   "on": 0
+  }
+ },
+ {
+  "name": "flyagaric",
+  "show_rock": false,
+  "ground": {
+   "organic": 1.0,
+   "wet": 0.35,
+   "size": 1.4,
+   "mesh_cells": 350,
+   "fibres": 0.25,
+   "clods": 0.12
+  },
+  "site": {
+   "radius": 0.35,
+   "shade": 0.8,
+   "moisture": 0.7,
+   "gaps": -0.6,
+   "seed": 3
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "Mushroom",
+     "fungus": "FlyAgaric"
+    },
+    "amount": 0.45
+   },
+   {
+    "plant": {
+     "species": "FeatherMoss"
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "LeafLitter",
+     "varied": true
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "Twigs"
+    },
+    "amount": 0.4
+   }
+  ],
+  "light": {
+   "sun_height": 38,
+   "sun_turn": -60,
+   "exposure": 12.9,
+   "hdri": "rainforest_trail"
+  },
+  "cam": {
+   "dist": 0.62,
+   "target": [
+    0,
+    0.065,
+    0
+   ],
+   "pitch": 16,
+   "fstop": 11,
+   "lens": 60,
+   "on": 0
+  }
+ },
+ {
+  "name": "chanterelle",
+  "show_rock": false,
+  "ground": {
+   "organic": 1.0,
+   "wet": 0.35,
+   "size": 1.4,
+   "mesh_cells": 350,
+   "fibres": 0.25,
+   "clods": 0.12
+  },
+  "site": {
+   "radius": 0.35,
+   "shade": 0.8,
+   "moisture": 0.7,
+   "gaps": -0.6,
+   "seed": 3
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "Mushroom",
+     "fungus": "Chanterelle"
+    },
+    "amount": 0.45
+   },
+   {
+    "plant": {
+     "species": "FeatherMoss"
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "LeafLitter",
+     "varied": true
+    },
+    "amount": 0.35
+   }
+  ],
+  "light": {
+   "sun_height": 38,
+   "sun_turn": -60,
+   "exposure": 12.9,
+   "hdri": "rainforest_trail"
+  },
+  "cam": {
+   "dist": 0.32,
+   "target": [
+    0,
+    0.025,
+    0
+   ],
+   "pitch": 24,
+   "fstop": 11,
+   "lens": 60,
+   "on": 0
+  }
+ },
+ {
+  "name": "bonnet",
+  "show_rock": false,
+  "ground": {
+   "organic": 1.0,
+   "wet": 0.35,
+   "size": 1.4,
+   "mesh_cells": 350,
+   "fibres": 0.25,
+   "clods": 0.12
+  },
+  "site": {
+   "radius": 0.35,
+   "shade": 0.8,
+   "moisture": 0.7,
+   "gaps": -0.6,
+   "seed": 3
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "Mushroom",
+     "fungus": "Bonnet"
+    },
+    "amount": 0.45
+   },
+   {
+    "plant": {
+     "species": "FeatherMoss"
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "LeafLitter",
+     "varied": true
+    },
+    "amount": 0.35
+   }
+  ],
+  "light": {
+   "sun_height": 38,
+   "sun_turn": -60,
+   "exposure": 12.9,
+   "hdri": "rainforest_trail"
+  },
+  "cam": {
+   "dist": 0.32,
+   "target": [
+    0,
+    0.04,
+    0
+   ],
+   "pitch": 8,
+   "fstop": 11,
+   "lens": 60,
+   "on": 0
+  }
+ },
+ {
+  "name": "sulphur",
+  "show_rock": false,
+  "ground": {
+   "organic": 1.0,
+   "wet": 0.35,
+   "size": 1.4,
+   "mesh_cells": 350,
+   "fibres": 0.25,
+   "clods": 0.12
+  },
+  "site": {
+   "radius": 0.35,
+   "shade": 0.8,
+   "moisture": 0.7,
+   "gaps": -0.6,
+   "seed": 3
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "Mushroom",
+     "fungus": "SulphurTuft"
+    },
+    "amount": 0.45
+   },
+   {
+    "plant": {
+     "species": "FeatherMoss"
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "LeafLitter",
+     "varied": true
+    },
+    "amount": 1.0
+   }
+  ],
+  "light": {
+   "sun_height": 38,
+   "sun_turn": -60,
+   "exposure": 12.9,
+   "hdri": "rainforest_trail"
+  },
+  "cam": {
+   "dist": 0.36,
+   "target": [
+    0,
+    0.035,
+    0
+   ],
+   "pitch": 22,
+   "fstop": 11,
+   "lens": 60,
+   "on": 0
+  }
+ },
+ {
+  "name": "parasol",
+  "show_rock": false,
+  "ground": {
+   "organic": 1.0,
+   "wet": 0.35,
+   "size": 1.4,
+   "mesh_cells": 350,
+   "fibres": 0.25,
+   "clods": 0.12
+  },
+  "site": {
+   "radius": 0.35,
+   "shade": 0.8,
+   "moisture": 0.7,
+   "gaps": -0.6,
+   "seed": 3
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "Mushroom",
+     "fungus": "Parasol"
+    },
+    "amount": 0.45
+   },
+   {
+    "plant": {
+     "species": "FeatherMoss"
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "LeafLitter",
+     "varied": true
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "Twigs"
+    },
+    "amount": 0.4
+   }
+  ],
+  "light": {
+   "sun_height": 38,
+   "sun_turn": -60,
+   "exposure": 12.9,
+   "hdri": "rainforest_trail"
+  },
+  "cam": {
+   "dist": 0.8,
+   "target": [
+    0,
+    0.1,
+    0
+   ],
+   "pitch": 12,
+   "fstop": 11,
+   "lens": 60,
+   "on": 0
+  }
+ },
+ {
+  "name": "pine",
+  "show_rock": false,
+  "ground": {
+   "organic": 1.0,
+   "wet": 0.35,
+   "size": 1.4,
+   "mesh_cells": 350,
+   "fibres": 0.25,
+   "clods": 0.12
+  },
+  "site": {
+   "radius": 0.35,
+   "shade": 0.8,
+   "moisture": 0.7,
+   "gaps": -0.6,
+   "seed": 3
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "Cones",
+     "cone": "Pine"
+    },
+    "amount": 0.45
+   },
+   {
+    "plant": {
+     "species": "Needles"
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "Twigs"
+    },
+    "amount": 0.4
+   }
+  ],
+  "light": {
+   "sun_height": 38,
+   "sun_turn": -60,
+   "exposure": 12.9,
+   "hdri": "rainforest_trail"
+  },
+  "cam": {
+   "dist": 0.24,
+   "target": [
+    0,
+    0.015,
+    0
+   ],
+   "pitch": 46,
+   "fstop": 11,
+   "lens": 60,
+   "on": 0
+  }
+ },
+ {
+  "name": "spruce",
+  "show_rock": false,
+  "ground": {
+   "organic": 1.0,
+   "wet": 0.35,
+   "size": 1.4,
+   "mesh_cells": 350,
+   "fibres": 0.25,
+   "clods": 0.12
+  },
+  "site": {
+   "radius": 0.35,
+   "shade": 0.8,
+   "moisture": 0.7,
+   "gaps": -0.6,
+   "seed": 3
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "Cones",
+     "cone": "Spruce"
+    },
+    "amount": 0.45
+   },
+   {
+    "plant": {
+     "species": "Needles"
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "Twigs"
+    },
+    "amount": 0.4
+   }
+  ],
+  "light": {
+   "sun_height": 38,
+   "sun_turn": -60,
+   "exposure": 12.9,
+   "hdri": "rainforest_trail"
+  },
+  "cam": {
+   "dist": 0.34,
+   "target": [
+    0,
+    0.012,
+    0
+   ],
+   "pitch": 55,
+   "fstop": 11,
+   "lens": 60,
+   "on": 0
+  }
+ },
+ {
+  "name": "larch",
+  "show_rock": false,
+  "ground": {
+   "organic": 1.0,
+   "wet": 0.35,
+   "size": 1.4,
+   "mesh_cells": 350,
+   "fibres": 0.25,
+   "clods": 0.12
+  },
+  "site": {
+   "radius": 0.35,
+   "shade": 0.8,
+   "moisture": 0.7,
+   "gaps": -0.6,
+   "seed": 3
+  },
+  "cover": [
+   {
+    "plant": {
+     "species": "Cones",
+     "cone": "Larch"
+    },
+    "amount": 0.45
+   },
+   {
+    "plant": {
+     "species": "Needles"
+    },
+    "amount": 1.0
+   },
+   {
+    "plant": {
+     "species": "Twigs"
+    },
+    "amount": 0.4
+   }
+  ],
+  "light": {
+   "sun_height": 38,
+   "sun_turn": -60,
+   "exposure": 12.9,
+   "hdri": "rainforest_trail"
+  },
+  "cam": {
+   "dist": 0.19,
+   "target": [
+    0,
+    0.01,
+    0
+   ],
+   "pitch": 58,
+   "fstop": 11,
+   "lens": 60,
+   "on": 0
+  }
+ }
+]

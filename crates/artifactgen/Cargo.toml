@@ -1,0 +1,23 @@
+[package]
+name = "artifactgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["procedural", "rocks", "foliage", "gamedev", "gltf"]
+categories = ["game-development", "graphics", "simulation"]
+rust-version.workspace = true
+description = "Rocks and ground cover from code: simulated fracture, weathering and leaf optics, baked to plain PBR"
+
+[features]
+# Bakes as messages, for workers without shared memory.
+job = ["dep:postcard"]
+
+[dependencies]
+glam = { workspace = true, features = ["serde"] }
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+miniz_oxide.workspace = true
+postcard = { version = "1", default-features = false, features = ["use-std"], optional = true }
