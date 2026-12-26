@@ -734,7 +734,8 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         for i in -20i32..=20 {
             for j in -20i32..=20 {
                 let c = Vec2::new(i as f32, j as f32) * sz;
-                if c.length() < s.site.radius + sz * 0.2 || c.length() > 36.0 {
+                // The smallest circle means: tiles alone, for wide views.
+                if (s.site.radius > 0.5 && c.length() < s.site.radius + sz * 0.2) || c.length() > 36.0 {
                     continue;
                 }
                 for (k, t) in tiles.iter().enumerate().filter(|(k, _)| made.carpet[*k][0].tris() > 0) {

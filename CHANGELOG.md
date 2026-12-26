@@ -5,6 +5,15 @@ The same settings and seed give the same asset on the same version. A new versio
 ## Unreleased
 
 - Wind: every blade and stem now moves as one from a fixed root, and springs back at its own speed. Each kind of plant has its own stiffness: moss hardly moves, and mushrooms, cones, litter and stones stay put
+- **Dress a mesh you already have** (`skin::weather`): stone, brick, plaster, metal, bark and more on its own shape, worn and stained where it should be
+- **Surfaces that repeat** (`generate_sheet`): cliffs, masonry, plaster over brick, rusted metal, bark, roofs, roads, ice, snow. Variants fit each other, and a broad layer hides the repeat
+- **Built things:** walls with arches, battlements and broken ends, fallen blocks, timber with splintered ends, roof edges
+- **Grown things:** pine, oak, beech and birch, in leaf, bare or dead, down to a six-triangle far tree; hedges, reeds, ivy and hanging moss that climb what you give them; loose roots and broken limbs for a trunk of yours
+- **Snow** that settles, drifts and hangs in icicles
+- `thing::Thing` asks for any of these in one way. `artifactgen build` and `artifactgen dress`, the Blender panel and the playground use it
+- Rocks: small stones are no longer cubes, boulders touch their box in points, `within` keeps a carved stone close to its outline, open outlines are closed, `ground_shade` makes the dark foot. **The same seed gives another rock than in 0.1.0**
+- `compress_small`: 39 MB a surface at 4096 instead of 67
+- Plants: `afford` keeps a patch within a triangle budget
 - `aux.x` now also numbers the stem in its whole part. Take the fraction to get the metres
 
 ## 0.1.0

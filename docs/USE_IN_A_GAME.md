@@ -174,6 +174,10 @@ Red belongs to the rock as baked. For a rock that rolls, fade the foot out when 
 
 **Big rocks up close.** `generate_detail(kind, seed, 1024)` makes a small repeating texture of the stone's grain. Multiply the rock's colour by twice this colour, and add its normal's x and y to the rock's, in the same tangent space. Scale the rock's UVs by `detail.uv_scale(lod.uv_metres)`. `Detail::strength(texel_mm)` says how much to use. In Bevy, pass `upload_detail(..)` to `upload_stone`.
 
+**Shade at the foot.** `ground_shade(&far_mesh, 128)` makes a small picture of how much sky the ground around something sees. Lay it on the ground over `metres`, centred on `mid`, and multiply. Multiply the lowest part of the grass by it too: grass is usually missing from screen-space occlusion. It works for walls and trunks as well.
+
+**One texture less.** `rock.pack_moss()` copies the moss mask into the blue channel of `orm`, where metal would be. For your own shader only.
+
 **Slopes.** `rock.sink(|x, z| height)` says how far to lower a rock so that its flat underside stays hidden.
 
 **Plants**: `CoverParams`. Species: Lawn, Meadow, DryGrass, Fescue, Clover, Daisy, Dandelion, Plantain, StarMoss, FeatherMoss, Fern, Heather, LeafLitter, Twigs, Gravel, Mushroom, Cones, Needles, RoughGrass, Cranesbill, Oxtongue.
@@ -193,11 +197,74 @@ Red belongs to the rock as baked. For a rock that rolls, fade the foot out when 
 For mushrooms, `height` stretches the stem, `width` the cap, `density` the number in a clump, `dryness` makes them older, and `damage` adds slug bites and torn rims. For cones, `damage` lets squirrels strip some.
 `plant` keeps leaves, twigs and tall moss off mushrooms and cones, and gives each its own room. If you place them yourself, do the same.
 
+**A budget for plants.** `ecology::afford(plants, &covers, area_m2, 200_000.0)` picks the finest level of detail at which 100 m² cost at most that many triangles. If even the lightest is too dear, some plants go and the rest grow a little. It returns the plants and the level to draw them with.
+
 **Soil**: `GroundParams`, from `generate_ground`. The tile repeats. `Ground::height(x, z)` gives the height anywhere.
 
 **Wind**: change the `Wind` resource. `strength: 0.0` stops it, 0.35 is a light breeze, 1 is a strong wind. Long grass gives most, moss hardly moves, and mushrooms, litter and stones stay put (`Species::give`). If you write your own shader: in `aux` (the second UV), the fraction of `x` is how far a point moves in full wind, in metres, and the whole part numbers the stem it belongs to.
 
 **Look before you choose.** In a clone of the repo, `cargo run --release -p playground` opens a window with every slider. Under Light you can switch the sky; `python3 tools/fetch_skies.py` gets more of them. Drop your own `.hdr` files into `skies/`.
+
+## 4b. Shapes the game already has, and things that are built or grown
+
+### Dress your own mesh
+
+```rust
+use artifactgen::{MeshData, skin::*};
+let mine = MeshData { pos, idx, ..Default::default() };       // metres, y up, counter-clockwise triangles
+let old = weather(&mine, &WeatherParams { material: Material::Masonry(Masonry::of(Style::Cut, RockKind::Limestone)), ..Default::default() })?;
+```
+
+`old.mesh` has your triangles in your order, with new UVs. Nothing moves, so your collision still fits. Edges are worn, corners hold dirt, ledges drip, and stones run round the corner. Stains change colour and roughness only; `old.height` holds the real depth in metres, apart from the colour. `old.mask`: red joints and cracks, green dirt, blue water stains, alpha moss.
+
+### Surfaces that repeat
+
+```rust
+let near = generate_sheet(&SheetParams { material: Material::Cliff(Cliff::of(RockKind::Limestone)), metres: Vec2::splat(16.0), ..Default::default() });
+```
+
+- Materials: `Cliff`, `Masonry` (rubble, slates, cut, ashlar, brick), `Plaster`, `Metal`, `Bark` (pine, oak, beech, birch), `Roof` (slate, shingle, thatch), `Road`, `Ice`, `Powder` (snow).
+- `variant: 0..` gives tiles that **fit each other on every side**, in any order.
+- **To hide the repeat on something large**, add `params.broad(1024)`: one calm tile 6.7 times as wide. Multiply the near colour by `broad colour / broad.mean()` and add the x and y of both normals. From 40 m fade the near tile out, until only the broad one is left at about 250 m. `examples/repeats.rs` shows the sums, for a cliff of 200 x 60 m.
+- `Plaster` and `Metal` write how damaged each spot is into the red of `mask`: above 0.6 where plaster is gone, and the amount of rust on metal.
+- **Another mood without a new bake:** set the material's base colour. It multiplies the texture.
+- **Memory:** `tex.compress_small()` takes 39 MB at 4096, `tex.compress()` 67 MB. The height as BC4 at half size adds 3 MB.
+- For one kind of stone everywhere, give cliff, masonry, `RockParams` and `FamilyParams` the same `RockKind` and tint.
+
+### Ready-made things
+
+`Thing` covers walls, timber, roof edges, trees, hedges, reeds and surfaces. In Bevy:
+
+```rust
+let baked = Thing::Tree(TreeParams::fit(TreeKind::Oak, 11.0, seed)).bake();        // off the frame, please
+let handles = upload_thing(&baked, &mut meshes, &mut cover_materials, &mut images);
+spawn_thing(&mut commands, &handles, transform, 1.0);                              // needs CoverPlugin
+```
+
+`Thing::ready()` lists 26 to start from. In your own engine, read `Baked::parts`: each part has its place, its levels with the distance up to which to draw them, and a flag for cut-out leaves (alpha test at 0.5, both sides). The whole example is `crates/bevy_artifactgen/examples/town.rs`.
+
+| You want | Call |
+|---|---|
+| A wall with an arch, battlements or a broken end | `generate_wall(&WallParams { .. })`, sealed mesh with real stones |
+| Blocks that fell out of it | `fallen_blocks(&the_same_params, count)` |
+| Beams, planks, posts, palisades, splintered ends | `generate_timber(&Timber { broken: [0.0, 1.5], ..Timber::fit(Cut::Sawn, box, seed) })` |
+| The lower edge of a roof | `Roof::of(Cover::Slate).eave(length, seed, texture_size, triangles)` |
+| A tree, bare, dead or in leaf | `generate_tree(&TreeParams::fit(kind, height, seed))`, `.dead()` |
+| Roots and a snapped limb for a trunk of yours | `root_flare(trunk_width, reach, seed)`, `broken_limb(width, length, seed)` |
+| Ivy on your wall | `Ivy { metres, triangles, .. }.climb(&mesh, from, texture_size)` |
+| Moss hanging from an edge | `hanging_moss(&edge, longest, amount, seed, texture_size)` |
+| A hedge or shrub in a box, reeds | `Hedge::fit(box, seed).grow()`, `Reeds { size, .. }.grow()` |
+| Snow on top of a mesh, a drift at its foot | `Snow { depth, wind, .. }.settle(&mesh)`, `.drift(&mesh, ground_y, reach)`, with `snow_sheet` |
+| Icicles along an edge | `icicles(&edge, longest, amount, seed)`, with `ice_sheet` |
+
+| Bake time on an M3 Pro | Seconds | Triangles by level |
+|---|---|---|
+| Tree | 0.4 to 0.8 | about 70,000, 12,000, 2,500, then 6 |
+| Wall, 4 x 3 m | 5 to 10 | 40,000, 10,000, 2,500, 624 |
+| Beam | 0.2 to 0.3 | 7,400 at the finest |
+| Ivy, hedge, reeds, snow | under 0.2 | what you allow |
+
+We have no trusted frame time for a forest yet. Please measure 300 trees in your game.
 
 ## 5. What it costs
 
@@ -260,12 +327,12 @@ Start with rocks at `texture_size: 1024` and a small planted area. Clover, Fern,
 
 ## 6. Other ways to use it
 
-- **Files instead of code.** The `artifactgen` command writes `.glb` files with levels of detail; `README.md` shows how. The playground's Export GLB button writes `.glb` files, and so does `artifactgen::export::write_glb`. Plants from GLB have no wind.
+- **Files instead of code.** The `artifactgen` command writes `.glb` files with levels of detail, and dresses an `.obj` mesh of yours; `README.md` shows how. The playground's Export GLB button writes `.glb` files, and so does `artifactgen::export::write_glb`. Plants from GLB have no wind.
 - **A cache.** `generate_cached(&params, folder)` loads the rock, or bakes, packs and keeps it. New settings or new generator code bake again. Old files stay until you empty the folder. Plants and soil have no cache yet.
 - **Your own renderer.** `rock.save(path)` writes one plain file: a JSON list, then textures, vertices and indices. The layout is at the top of `crates/artifactgen/src/rock/store.rs`.
 - **Packed textures.** `rock.compress()` turns colour, roughness and mask into BC7, and normals into BC5. That is a quarter of the memory. BC5 holds x and y only: rebuild z in the shader, as Bevy's `StandardMaterial` does. Export GLB files before you compress.
 - **Ray tracing (Bevy Solari).** Use `upload_cover_rt`, not `upload_cover`. Use `upload_rock` with textures that are not compressed, because Solari does not rebuild z. Add `RaytracingMesh3d` yourself. Light does not pass through leaves there, and plants stand still.
-- **Physics.** `rock.colliders(most, points)` gives convex hulls in metres. `(1, 32)` suits a rock that rolls, `(4, 32)` follows a ledge more closely. Stones in a family have theirs in `stone.colliders`.
+- **Physics.** `rock.colliders(most, points)` gives convex hulls in metres. `(1, 32)` suits a rock that rolls, `(4, 32)` follows a ledge more closely. Stones in a family have theirs in `stone.colliders`. **The mesh stands out of its hulls**: about 18 cm at worst for a 4.6 m rock, with one hull or six. `proud(&mesh, &hulls)` measures it for yours, for any level.
 
 ## 6b. Shapes on purpose, and breaking them
 
@@ -289,7 +356,12 @@ for piece in &hit.pieces {
 // Keep `hit.rock` as the new rock: the next `strike` goes on from there. Pieces can be hit too: `piece.params.strike(..)`.
 ```
 
-- **Outlines:** `Heart`, `Arch`, `Star`, `Ring`, `Ball`, `Block`, `Teapot`, `Rabbit`, `Lines` (your own closed lines) and `Mesh` (your own sealed triangles). A mesh with holes returns `RockError::BadOutline`.
+- **Round things `Cut`, craggy things `Broken`.** Straight joints wrap a ball like bricks. `Broken` now eases them on round outlines, but `Cut` with `age: 1.0` still gives the better boulder.
+- **A distance you can trust:** `Carve { within: Some(0.15), .. }` keeps the surface within 15 cm of the outline, both ways. The stretch to the exact box can add a little. `asset.stray()` gives the measured middle and worst distance for each level of detail. Use it when the game's own shape is the collider.
+- **`soften`** rounds the corners of a coarse outline by this many metres before the cut, so its triangles do not show.
+- **`RockParams::fit_outline(kind, carve, size, seed)`** wears a carved stone to suit its size.
+- **`generate_together(&[params], texture_size)`** bakes many different stones into one shared texture.
+- **Outlines:** `Heart`, `Arch`, `Star`, `Ring`, `Ball`, `Block`, `Teapot`, `Rabbit`, `Lines` (your own closed lines) and `Mesh` (your own triangles). Open undersides, split edges and crossing parts are closed for you.
 - **Levers in `Carve`:** `strict` (broken rock: 0 hints at the shape, 1 keeps to it), `age` (cut rock: 0 today, 1 covered in stains and lichen), `marks` (saw grooves), `puff` (how far flat outlines swell).
 - **Other ways to break:** `shatter(count, seed)` for the whole rock, `halve(at, normal, rough, seed)` for one plane.
 - **`Struck::fall`** works out how the pieces drop and come to rest, if you have no physics engine.
@@ -307,6 +379,12 @@ Please do not spend time finding these again.
 - **Some pillars get stretched to reach their box.** `rock.stretch` shows by how much. In our tests one of six did, twice its height. Try another seed if a side is above 1.2.
 - **Pillars and slabs have less detail for their size**, because the mesh grid follows the longest side. Raise `mesh_resolution` if you see it.
 - **Mossy rocks bake slowest**, up to about twice as long.
+- A shape smaller than about four of the rock's own blocks gets lost in `How::Broken`. Use a larger size or `How::Cut`.
+- Sawn sandstone can still look like pale wood from a distance.
+- Thin parts of a broken shape, such as a rabbit's ear, can stand where a real one would have snapped.
+- **Big cliffs can show their tile at middle distance.** The wide layer hides the repeat from 10 m and from 300 m. At about 50 m a careful eye still finds it.
+- **Thatch edges have a few small dents** where two rows overlap.
+- **Far trees are three crossed cards.** From closer than their switch distance you see the cards.
 
 ## 8. Your task
 
@@ -341,7 +419,3 @@ The one thing to fix first:
 ```
 
 Say what you measured and what you only judged by eye. If you did not check something, say so.
-- A shape smaller than about four of the rock's own blocks gets lost in `How::Broken`. Use a larger size or `How::Cut`.
-- Sawn sandstone can still look like pale wood from a distance.
-- Thin parts of a broken shape, such as a rabbit's ear, can stand where a real one would have snapped.
-- Wood and brick cannot be made yet.

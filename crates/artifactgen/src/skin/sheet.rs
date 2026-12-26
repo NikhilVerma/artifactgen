@@ -61,6 +61,22 @@ pub struct Sheet {
     pub ms: f32,
 }
 
+impl SheetParams {
+    /// The wide, calm layer that hides repeats: the same material, broad shapes only, on a tile about seven times as large.
+    /// Near by, multiply the colour of the near tile by this layer's colour divided by `Sheet::mean`, and add the x and y of
+    /// both normals. Beyond a hundred metres fade to this layer alone.
+    pub fn broad(&self, texture_size: u32) -> Sheet {
+        // Not a whole number, so the two grids never line up.
+        generate_sheet(&SheetParams { metres: self.metres * 6.7, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size, ..self.clone() })
+    }
+}
+impl Sheet {
+    /// Its average colour, linear.
+    pub fn mean(&self) -> Vec3 {
+        let m = self.tex.albedo.mips.last().unwrap();
+        Vec3::from([0, 1, 2].map(|k| hex((m[k] as u32) << 16).x))
+    }
+}
 pub fn generate_sheet(p: &SheetParams) -> Sheet {
     let t = Clock::start();
     let w = p.texture_size.next_power_of_two().clamp(64, 8192) as usize;

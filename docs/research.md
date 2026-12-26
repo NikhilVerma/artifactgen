@@ -323,3 +323,14 @@ A far tile merged every moss plant at 5,220 triangles each. Each kind now has a 
 In motion the grass looked as if it had no spine. Cause: the shader worked out the wind, and a fast flutter, at every point by itself, so ripples ran along each blade. Every plant also had the same give, moss included.
 Now the mesh carries the bent shape of a rod fixed at the root, and a number for each stem. The shader sets one lean for the whole stem: a gust that travels with the wind, and a spring at the plant's own speed that comes in bursts. Blades that lie down stay down.
 To judge it, `playground --film shots.json folder` saves 120 frames, a thirtieth of a second apart. We stack one row of pixels over time: springy stems draw smooth curves, jelly draws zigzags, and moss draws straight lines.
+
+## Walls, timber, trees and surfaces, 26 December 2026
+
+A game asked for them, because boulders fill little of its picture and most of its shapes cannot be swapped. What we learned:
+
+- **One set of materials for every form.** A material answers one question: what does this spot look like, given its place, its edges and its shelter? A flat tile, a wall mesh and a mesh from a game ask the same question, so they match.
+- **A mesh grid must not see what is thinner than its cells.** Thatch had pits, because a 12 mm grid caught 7 mm straws at random. The mesh now carries bundles, and the texture carries straws.
+- **Tiles that fit each other repeat their borders.** Four variants hide the inside of a tile, not its edge. From 50 m the 16 m grid showed. One broad tile, 6.7 times as wide, tints and tilts the near ones and takes over far away. The repeat is gone at 300 m and weaker at 50 m, not gone.
+- **BC1 colour is good enough for big stone surfaces**: above 30 dB on test blocks, against 38 for BC7, at half the size.
+- **A cut-out needs its cut in every pass.** Our wind shader cut the leaves in the depth and shadow passes only, so trees showed as square cards.
+- Not measured: a forest's frame time. The computer was busy with other work, and an empty scene swung between 61 and 177 ms.

@@ -129,3 +129,16 @@ fn roof_edges_have_no_holes() {
         }
     }
 }
+#[test]
+fn loose_limbs_fit_the_trunk() {
+    let f = root_flare(0.8, 1.4, 3);
+    clean(&f, "roots");
+    let (lo, hi) = f.bounds();
+    let far = f.pos.iter().map(|p| p.x.hypot(p.z)).fold(0.0, f32::max);
+    assert!(lo.y < 0.0 && hi.y > 0.4 && hi.y < 1.4 && far > 0.9 && far < 1.5, "{lo} {hi} {far}");
+    let b = broken_limb(0.2, 0.9, 3);
+    clean(&b, "limb");
+    let (lo, hi) = b.bounds();
+    assert!(lo.z.abs() < 0.08 && hi.z > 0.7 && hi.z < 1.4 && (hi.x - lo.x) < 0.7, "{lo} {hi}");
+    assert!(folded(&f) < 0.02 && folded(&b) < 0.02, "{} {}", folded(&f), folded(&b));
+}

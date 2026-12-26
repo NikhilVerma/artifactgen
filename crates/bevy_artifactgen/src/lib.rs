@@ -40,6 +40,9 @@ pub fn to_image(t: &Tex, repeat: bool) -> Image {
             (TexFormat::Bc7, true) => TextureFormat::Bc7RgbaUnormSrgb,
             (TexFormat::Bc7, false) => TextureFormat::Bc7RgbaUnorm,
             (TexFormat::Bc5, _) => TextureFormat::Bc5RgUnorm,
+            (TexFormat::Bc1, true) => TextureFormat::Bc1RgbaUnormSrgb,
+            (TexFormat::Bc1, false) => TextureFormat::Bc1RgbaUnorm,
+            (TexFormat::Bc4, _) => TextureFormat::Bc4RUnorm,
         },
         RenderAssetUsages::RENDER_WORLD,
     );

@@ -61,7 +61,7 @@ impl RockAsset {
                 let (size, height) = (num(&d["width"])?, num(&d["height"])?);
                 let (mut w, mut h, mut mips) = (size, height, vec![]);
                 for m in d["mips"].as_array().ok_or_else(|| bad("mips"))? {
-                    let need = if format == TexFormat::Rgba8 { w * h * 4 } else { w.div_ceil(4) * h.div_ceil(4) * 16 };
+                    let need = format.bytes(w, h);
                     if num(m)? != need {
                         return Err(bad("mip size"));
                     }

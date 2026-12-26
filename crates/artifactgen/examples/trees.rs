@@ -30,6 +30,18 @@ fn main() {
         println!("hedge {} shrub {} reeds {} beard {} triangles", h.mesh.tris(), w.mesh.tris(), r.mesh.tris(), b.mesh.tris());
         save(format!("{dir}/low.glb"), &[(&h.mesh, &h.tex, Vec3::ZERO), (&w.mesh, &w.tex, Vec3::X * 2.2), (&r.mesh, &r.tex, Vec3::X * 4.2), (&b.mesh, &b.tex, Vec3::X * 5.4)]);
     }
+    if "limbs".contains(&only) {
+        use artifactgen::skin::*;
+        // A plain pole from a game, with roots and a stump added, all in one bark.
+        let bark = generate_sheet(&SheetParams { material: Material::Bark(Bark { tree: TreeKind::Oak, ..Default::default() }), metres: artifactgen::glam::Vec2::ONE, texture_size: 1024, ..Default::default() });
+        let pole = generate_timber(&Timber::fit(Cut::Round, Vec3::new(0.6, 3.0, 0.6), 1));
+        let mut limb = broken_limb(0.2, 0.8, 2);
+        let q = artifactgen::glam::Quat::from_rotation_y(0.9) * artifactgen::glam::Quat::from_rotation_x(-0.5);
+        limb.pos.iter_mut().for_each(|p| *p = q * (*p + Vec3::Z * 0.22) + Vec3::Y * 1.7);
+        limb.nrm.iter_mut().for_each(|n| *n = q * *n);
+        limb.tan.iter_mut().for_each(|t| *t = (q * t.truncate()).extend(t.w));
+        save(format!("{dir}/limbs.glb"), &[(&pole.lods[0].mesh, &pole.lods[0].tex, Vec3::ZERO), (&root_flare(0.6, 1.1, 3), &bark.tex, Vec3::ZERO), (&limb, &bark.tex, Vec3::ZERO)]);
+    }
     if "ivy".contains(&only) {
         use artifactgen::skin::*;
         let p = WallParams { size: Vec3::new(4.0, 3.0, 0.6), arch: Some(artifactgen::glam::Vec2::new(1.1, 1.8)), lods: 3, texture_size: 1024, ..Default::default() };

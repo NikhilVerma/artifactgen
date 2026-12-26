@@ -1,6 +1,6 @@
 # artifactgen
 
-**Rocks, moss, grass and mushrooms made by code.** No scans, no photo textures, no AI images. A seed and some settings go in. A mesh with PBR textures comes out.
+**Rocks, walls, trees, moss, grass and mushrooms made by code.** No scans, no photo textures, no AI images. A seed and some settings go in. A mesh with PBR textures comes out.
 
 ![A mossy granite boulder with lichen, clover, grass and fly agarics, rendered in Blender](docs/blender.jpg)
 <sub>Everything on the ground here is generated. Rendered in Blender with Cycles. The sky is a CC0 photo from Poly Haven.</sub>
@@ -36,7 +36,7 @@ Drag to orbit, right-drag to move, scroll to zoom. Pick a scene, move the slider
 1. Get `artifactgen-blender-addon.zip` and the program for your system from the releases page.
 2. In Blender: Edit, Preferences, Get Extensions, the arrow at the top right, Install from Disk. Pick the zip.
 3. Open the add-on's settings and point it at the `artifactgen` program.
-4. Press N in the viewport and open the Artifactgen tab. Pick, press Make, and it lands on the 3D cursor.
+4. Press N in the viewport and open the Artifactgen tab. Pick, press Make, and it lands on the 3D cursor. **Dress** puts stone, bark or plaster on the mesh you selected, and hides the original.
 
 ### Any other tool
 
@@ -46,6 +46,9 @@ cargo install --git https://github.com/NikhilVerma/artifactgen artifactgen-cli
 artifactgen rock granite --size 1.2,0.8,1 --seed 7 --set moss=0.6 --out boulder.glb
 artifactgen plant clover --variants 4 --lods
 artifactgen ground --texture 2048
+artifactgen build "Castle gate" --lods
+artifactgen build oak --size 9,12,9 --seed 4
+artifactgen dress tower.obj --material "Limestone blocks" --set growth.moss=0.7
 artifactgen list             # everything it can make
 artifactgen knobs rock       # every setting
 ```
@@ -64,13 +67,18 @@ bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen" }
 - **Ground cover:** lawn, meadow, dry grass, rough winter grass, fescue, clover, daisy, dandelion, plantain, cranesbill, oxtongue, two mosses, fern, heather, leaf litter, twigs, gravel, pine needles, six mushrooms and three cones.
 - **Soil** that tiles, and planting where species compete for light and water.
 
-There are no trees.
+- **Your own meshes, dressed:** stone blocks, brick, plaster, metal or bark on a shape you already have, worn at the edges and dirty in the corners. The shape stays as it is.
+- **Walls and timber:** arches, battlements, broken ends with the fallen blocks beside them, beams with splinters, roof edges.
+- **Trees and climbers:** pine, oak, beech and birch, in leaf or dead, with far versions. Hedges, reeds, and ivy that climbs the wall you give it.
+- **Surfaces that repeat:** cliffs, masonry, roofs, trodden roads, ice. And snow that settles on things.
+
+![A gate with ivy, a ruined wall, an oak, a snowed-in arch and more](docs/built_and_grown.jpg)
 
 ## How it works
 
 **Rock.** Joints cut a block out of bedrock. Flaws grow into cracks under stress, bend towards each other and stop where they meet. Blocks fall from edges, chips break off, and weather rounds what sticks out. Rain finds paths down the surface. Lichen spreads from spores, and moss settles where water stays.
 
-**Plants.** Leaf colour comes from a model of light in a leaf: chlorophyll, water and dry matter, not picked greens. Blades die from the tip down. Everything is real geometry, with no flat picture cards.
+**Plants.** Leaf colour comes from a model of light in a leaf: chlorophyll, water and dry matter, not picked greens. Blades die from the tip down. Ground plants are real geometry, with no flat picture cards. Tree, hedge and ivy leaves are cards, cut from leaves that the code paints.
 
 **Light.** No sunlight or shadow is painted into the colours, so assets hold up in any light, ray tracing included. The one shortcut: tiny lava bubbles and the gaps between moss shoots are darkened, because light gets trapped there from every side.
 

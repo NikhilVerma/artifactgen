@@ -93,3 +93,15 @@ fn growth_knows_the_shape() {
     }
     assert!(low.0 / low.1 > high.0 / high.1 + 20.0, "soil gathers at the foot and water at the top: {low:?} {high:?}");
 }
+
+#[test]
+fn a_big_surface_fits_the_card() {
+    // Measured small and scaled up: every map grows by the same factor.
+    let mut s = generate_sheet(&SheetParams { texture_size: 256, ..Default::default() });
+    s.tex.compress_small();
+    let mut h = s.height.tex();
+    h.halve();
+    h.compress(artifactgen::TexFormat::Bc4);
+    let mb = [&s.tex.albedo, &s.tex.normal, &s.tex.orm, &h].iter().map(|t| t.bytes()).sum::<usize>() as f32 * 256.0 / 1e6;
+    assert!(mb < 45.0, "{mb} MB at 4096");
+}

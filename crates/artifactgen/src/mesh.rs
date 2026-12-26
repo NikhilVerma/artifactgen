@@ -68,6 +68,21 @@ pub enum TexFormat {
     Bc7,
     /// Red and green only.
     Bc5,
+    /// Colour without alpha, at half the size of `Bc7`.
+    Bc1,
+    /// Red only, at half the size of `Bc5`.
+    Bc4,
+}
+impl TexFormat {
+    /// Bytes that a picture of this many pixels takes.
+    pub fn bytes(self, w: usize, h: usize) -> usize {
+        let blocks = w.div_ceil(4) * h.div_ceil(4);
+        match self {
+            TexFormat::Rgba8 => w * h * 4,
+            TexFormat::Bc7 | TexFormat::Bc5 => blocks * 16,
+            TexFormat::Bc1 | TexFormat::Bc4 => blocks * 8,
+        }
+    }
 }
 /// A texture with a full mip chain, largest first.
 #[cfg_attr(feature = "job", derive(serde::Serialize, serde::Deserialize))]

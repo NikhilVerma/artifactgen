@@ -3,12 +3,14 @@ mod climb;
 mod far;
 mod foliage;
 mod grow;
+mod limbs;
 mod low;
 
 pub use climb::{Climber, Ivy, hanging_moss};
 pub use far::FarTree;
 pub use foliage::Leafage;
 pub use grow::{TreeAsset, TreeLod, TreeParams, generate_tree};
+pub use limbs::{broken_limb, root_flare};
 pub use low::{Hedge, Reeds};
 use crate::mesh::*;
 use crate::util::*;
@@ -104,8 +106,15 @@ fn tube(m: &mut MeshData, t: &Tube) {
             m.push(p + out * r * 0.72 + d * long, (out + d * 0.4).normalize(), Vec2::new(k as f32 / t.sides as f32 * t.round, -v - long / t.tile.y), (y * a.cos() - x * a.sin()).extend(-1.0), Vec2::new((t.give)(p), 0.8));
         }
         for k in 0..t.sides { m.idx.extend([last + k, last + k + 1, base + k + 1, last + k, base + k + 1, base + k]) }
+        // The hollow between the splinters looks inwards, so it needs corners of its own.
+        for k in 0..=t.sides {
+            let a = (k % t.sides) as f32 / t.sides as f32 * std::f32::consts::TAU;
+            let i = (base + k) as usize;
+            let (p, uv, tan, aux) = (m.pos[i], m.uv[i], m.tan[i], m.aux[i]);
+            m.push(p, (d * 0.5 - x * a.cos() - y * a.sin()).normalize(), uv, tan, aux);
+        }
     }
-    let rim = if t.torn.is_some() { base } else { last };
+    let rim = if t.torn.is_some() { base + row } else { last };
     let tip = m.push(if t.torn.is_some() { p - d * r * 0.1 } else { p + d * r }, d, Vec2::new(t.round * 0.5, -v - r / t.tile.y), x.extend(1.0), Vec2::new((t.give)(p), 0.7));
     for k in 0..t.sides { m.idx.extend([rim + k, rim + k + 1, tip]) }
 }
