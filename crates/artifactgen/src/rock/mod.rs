@@ -15,6 +15,8 @@ pub mod lichen;
 pub(crate) mod material;
 mod outline;
 mod presets;
+mod seal;
+mod shade;
 mod solid;
 mod store;
 mod surface;
@@ -22,11 +24,12 @@ mod surface;
 pub use bake::{BakedLod, RockAsset, generate, generate_mesh_only, generate_unless};
 pub use field::RockField;
 pub use detail::{Detail, generate_detail};
-pub use family::{FamilyParams, Placed, RockFamily, Stone, generate_family};
+pub use family::{FamilyParams, Placed, RockFamily, Stone, generate_family, generate_together};
 pub use fit::RockError;
 pub use hull::Hull;
 pub use chop::{Chop, ChopFace, Fall, Piece, Struck};
 pub use outline::{Carve, Footprint, How, Outline};
+pub use shade::{GroundShade, ground_shade, proud};
 pub use store::generate_cached;
 use bake::generate_small;
 pub use presets::*;
@@ -68,6 +71,8 @@ pub struct RockParams {
     pub joint_spacing: f32,
     /// Extra joints that cut corners off the block.
     pub joint_cuts: u32,
+    /// How far whole faces slant away from the box: wedges, slabs and broken corners. 0 gives upright blocks.
+    pub slant: f32,
     /// How parallel each joint set is. High is blocky, low is irregular.
     pub joint_order: f32,
 
@@ -189,6 +194,7 @@ impl Default for RockParams {
             stacking: 0.0,
             joint_spacing: 1.5,
             joint_cuts: 5,
+            slant: 0.0,
             joint_order: 0.6,
             flaws: 14,
             stress: 0.5,

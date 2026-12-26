@@ -87,9 +87,41 @@ fn pieces_land() {
 }
 #[test]
 fn bad_outlines_say_why() {
-    let open = Outline::Mesh { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], idx: vec![0, 1, 2, 0, 2, 3, 0, 3, 1, 0, 1, 2] };
-    assert!(matches!(generate(&small("Slate", open, How::Cut)), Err(RockError::BadOutline(_))));
+    let flat = Outline::Mesh { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)], idx: vec![0, 1, 2, 1, 3, 2, 0, 2, 1, 1, 2, 3] };
+    assert!(matches!(generate(&small("Slate", flat, How::Cut)), Err(RockError::BadOutline(_))));
     assert!(matches!(generate(&small("Slate", Outline::Lines(vec![vec![Vec2::ZERO, Vec2::X]]), How::Cut)), Err(RockError::BadOutline(_))));
+}
+fn crate_box(at: Vec3, size: Vec3, sides: usize) -> (Vec<Vec3>, Vec<u32>) {
+    let q = [[0, 2, 3, 1], [4, 5, 7, 6], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4]];
+    ((0..8).map(|i: u32| at + size * Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2) as f32)).collect(), q[..sides].iter().flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]]).collect())
+}
+/// Old game meshes have no underside, and their parts run through each other.
+#[test]
+fn unsealed_meshes_work_too() {
+    let (pos, idx) = crate_box(Vec3::ZERO, Vec3::new(1.0, 0.6, 0.7), 5);
+    let open = generate(&small("Limestone", Outline::Mesh { pos, idx }, How::Cut)).unwrap();
+    sealed(&open);
+    assert!((volume(&open) / 0.42 - 1.0).abs() < 0.05, "{}", volume(&open));
+    let (mut pos, mut idx) = crate_box(Vec3::ZERO, Vec3::new(1.0, 0.3, 0.7), 5);
+    let (p, i) = crate_box(Vec3::new(0.3, 0.1, 0.1), Vec3::new(0.4, 0.5, 0.5), 5);
+    idx.extend(i.iter().map(|i| i + 8));
+    pos.extend(p);
+    let both = generate(&small("Limestone", Outline::Mesh { pos, idx }, How::Cut)).unwrap();
+    sealed(&both);
+    // 0.21 below and 0.4 x 0.3 x 0.5 on top. What both share counts once.
+    assert!((volume(&both) / 0.27 - 1.0).abs() < 0.05, "{}", volume(&both));
+}
+/// `within` is a promise in metres, on every level of detail.
+#[test]
+fn rocks_stay_near_their_outline() {
+    for (o, how) in [(Outline::Ball, How::Broken), (Outline::Arch, How::Broken), (Outline::Block, How::Cut)] {
+        let p = RockParams::fit_outline(RockKind::Granite, Carve { outline: o, how, age: 1.0, within: Some(0.2), ..Default::default() }, 6.0, 5).unwrap();
+        let r = generate(&RockParams { texture_size: 128, lods: 3, ..p }).unwrap();
+        sealed(&r);
+        for (out, deep) in r.stray() {
+            assert!(out < 0.2 && deep < 0.2, "{how:?} strays {out} m out and {deep} m in");
+        }
+    }
 }
 /// A mesh outline must act like the same shape built in.
 #[test]

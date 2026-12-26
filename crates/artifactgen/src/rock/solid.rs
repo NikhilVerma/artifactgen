@@ -120,7 +120,10 @@ impl Solid {
                 s.guide = Some(g.clone());
                 k = 0.0;
             } else {
-                s.break_to(p, &g, axes, form, rng);
+                // Straight joints wrap a round thing like the skin of a pineapple. There the rock peels along its outline.
+                let square = smoothstep(0.34, 0.50, g.along(axes));
+                s.stacking *= square;
+                s.break_to(p, &g, axes, form, square, rng);
                 // The outline sets the large breaks. Small ones still happen everywhere.
                 k *= 0.6;
             }
@@ -151,11 +154,11 @@ impl Solid {
     }
     /// Blocks come away along the joints wherever the outline has no use for them: big ones first, then smaller ones that
     /// fit what is left. Each grows from a spot outside until it meets the outline, so it is as large as the rock lets it be.
-    fn break_to(&mut self, p: &RockParams, g: &Guide, axes: &[Vec3; 3], form: Vec3, rng: &mut Rng) {
+    fn break_to(&mut self, p: &RockParams, g: &Guide, axes: &[Vec3; 3], form: Vec3, square: f32, rng: &mut Rng) {
         let strict = p.carve.as_ref().map_or(0.6, |c| c.strict).clamp(0.0, 1.0);
         // How far a block may bite into the outline, and how much may stay standing beyond it.
         let (bite, spare) = (lerp(0.055, 0.010, strict), lerp(0.100, 0.014, strict));
-        let bedded = matches!(p.kind, RockKind::Slate | RockKind::Limestone | RockKind::Sandstone);
+        let bedded = square >= 0.5 && matches!(p.kind, RockKind::Slate | RockKind::Limestone | RockKind::Sandstone);
         let mut spots: Vec<Vec3> = (0..36_000).map(|_| Vec3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)) * g.half * 1.04).collect();
         // Look closer near the outline.
         let more: Vec<Vec3> = spots.iter().filter(|q| g.d(**q).abs() < 0.12).flat_map(|q| [*q; 3]).collect();
@@ -175,6 +178,7 @@ impl Solid {
             let n = g.normal(c);
             // Weak rock follows its joints. Rock without any breaks where the strain is, along the outline.
             let follow = strict * lerp(1.0, 0.35, p.joint_order) * if bedded { 0.75 } else { 1.0 };
+            let follow = lerp(1.0, follow, square);
             let mut ax = *axes;
             let near = (0..3).filter(|i| !(bedded && *i == 1)).max_by(|a, b| ax[*a].dot(n).abs().total_cmp(&ax[*b].dot(n).abs())).unwrap();
             for (i, a) in ax.iter_mut().enumerate() {
@@ -182,6 +186,10 @@ impl Solid {
                 if i == near && a.dot(n).abs() > 0.35 && rng.chance(0.35 + 0.65 * follow) {
                     let to = if bedded { (n - axes[1] * n.dot(axes[1])).normalize_or(*a) } else { n };
                     *a = a.lerp(to * a.dot(n).signum(), follow).normalize_or(*a);
+                }
+                if square < 0.5 && i != near {
+                    // The other sides of the flake stand square to it.
+                    *a = (*a - n * a.dot(n)).normalize_or(*a);
                 }
                 *a = rng.fisher(*a, if bed { 1500.0 } else { lerp(60.0, 500.0, p.joint_order) });
             }

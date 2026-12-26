@@ -17,7 +17,7 @@ pub enum Outline {
     Rabbit,
     /// Your own closed lines, seen from the front. A line inside another one is a hole.
     Lines(Vec<Vec<Vec2>>),
-    /// Your own sealed triangles.
+    /// Your own triangles. Holes get closed, and parts that cross become one.
     Mesh { pos: Vec<Vec3>, idx: Vec<u32> },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -40,10 +40,15 @@ pub struct Carve {
     pub age: f32,
     /// Grooves that the saw left.
     pub marks: f32,
+    /// Rounds the outline by about this many metres before the rock follows it. Hides the flat triangles of an old game mesh.
+    pub soften: f32,
+    /// The surface stays within this many metres of the outline, inside and outside. Joints and cracks that want more take
+    /// less. Use it when players bump into the outline. `RockAsset::stray` measures what came out.
+    pub within: Option<f32>,
 }
 impl Default for Carve {
     fn default() -> Self {
-        Carve { outline: Outline::Heart, how: How::Cut, strict: 0.6, puff: 0.6, age: 0.0, marks: 0.5 }
+        Carve { outline: Outline::Heart, how: How::Cut, strict: 0.6, puff: 0.6, age: 0.0, marks: 0.5, soften: 0.0, within: None }
     }
 }
 impl Outline {
@@ -61,8 +66,8 @@ impl Outline {
                 let (lo, hi) = l.iter().flatten().fold((Vec2::MAX, Vec2::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
                 (hi - lo).extend((hi - lo).max_element() * 0.35)
             }
-            Outline::Mesh { pos, .. } => {
-                let (lo, hi) = pos.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
+            Outline::Mesh { pos, idx } => {
+                let (lo, hi) = idx.iter().filter_map(|i| pos.get(*i as usize)).fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
                 hi - lo
             }
             Outline::Teapot | Outline::Rabbit => {
@@ -81,8 +86,8 @@ impl Outline {
                 if idx.len() < 12 || idx.len() % 3 != 0 || idx.iter().any(|i| *i as usize >= pos.len()) || pos.iter().any(|p| !p.is_finite()) {
                     return Err("the triangles are not usable");
                 }
-                let m = crate::MeshData { pos: pos.clone(), idx: idx.clone(), ..Default::default() };
-                if m.open_edges() > 0 { Err("the mesh has holes: every edge needs a triangle on both sides") } else { Ok(()) }
+                let (lo, hi) = pos.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
+                if (hi - lo).min_element() <= 0.0 { Err("the mesh is flat") } else { Ok(()) }
             }
             _ => Ok(()),
         }
@@ -97,7 +102,7 @@ pub struct Footprint {
 impl Footprint {
     pub fn new(o: &Outline, size: f32) -> Footprint {
         let s = o.shape();
-        Footprint { guide: Guide::new(&Carve { outline: o.clone(), puff: 0.0, ..Default::default() }, Vec3::new(s.x, s.y, 1.0)), scale: size * 0.5 }
+        Footprint { guide: Guide::new(&Carve { outline: o.clone(), puff: 0.0, ..Default::default() }, Vec3::new(s.x, s.y, 1.0), 1.0), scale: size * 0.5 }
     }
     /// Metres to the edge, negative inside, and the way out.
     pub fn edge(&self, p: Vec2) -> (f32, Vec2) {
@@ -168,6 +173,8 @@ enum Form {
     Ball(Vec3),
     Block(Vec3),
     Made { kind: Outline, mid: Vec3, k: Vec3 },
+    /// Any of the others, blurred on a grid.
+    Soft { d: Vec<f32> },
 }
 #[derive(Clone)]
 pub struct Guide {
@@ -179,7 +186,8 @@ const FILM: usize = 128;
 const FAR: f32 = 1.35;
 
 impl Guide {
-    pub fn new(c: &Carve, half: Vec3) -> Guide {
+    /// `scale` is metres per unit of `half`.
+    pub fn new(c: &Carve, half: Vec3, scale: f32) -> Guide {
         let flat = |lines: Vec<Vec<Vec2>>| -> Form {
             let (lo, hi) = lines.iter().flatten().fold((Vec2::MAX, Vec2::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
             let mid = (lo + hi) * 0.5;
@@ -230,6 +238,7 @@ impl Guide {
                 Form::Made { kind: c.outline.clone(), mid: (lo + hi) * 0.5, k: half * 2.0 / (hi - lo) }
             }
             Outline::Mesh { pos, idx } => {
+                let (pos, idx) = &super::seal::seal(pos, idx);
                 let (lo, hi) = pos.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
                 let k = half * 2.0 / (hi - lo).max(Vec3::splat(1e-6));
                 let tris = triangles(&pos.iter().map(|p| (*p - (lo + hi) * 0.5) * k).collect::<Vec<_>>(), idx);
@@ -237,7 +246,8 @@ impl Guide {
                 Form::Mesh { tris, near }
             }
         };
-        Guide { form, half }
+        let sharp = Guide { form, half };
+        if c.soften > 0.0 { Guide { form: Form::Soft { d: soft(&sharp, c.soften / scale) }, half } } else { sharp }
     }
     /// Distance to the outline, negative inside.
     pub fn d(&self, p: Vec3) -> f32 {
@@ -278,8 +288,28 @@ impl Guide {
                 let q = p.abs() - h;
                 q.max(Vec3::ZERO).length() + q.max_element().min(0.0)
             }
+            Form::Soft { d } => grid_at(d, p),
             Form::Made { kind, mid, k } => made(kind, p / k + mid) * k.min_element(),
         }
+    }
+    /// Share of the surface that faces along one of three directions: about 0.3 for a ball, more for walls and pillars.
+    pub fn along(&self, axes: &[Vec3; 3]) -> f32 {
+        let hits: Vec<bool> = (0..600).filter_map(|i| {
+            let y = 1.0 - (i as f32 + 0.5) / 300.0;
+            let (a, q) = (i as f32 * 2.399_963, (1.0 - y * y).sqrt());
+            let d = Vec3::new(q * a.cos(), y, q * a.sin());
+            let mut t = 2.0f32;
+            while t > 0.05 {
+                let v = self.d(d * t);
+                if v < 0.004 {
+                    let n = self.normal(d * t);
+                    return Some(axes.iter().any(|x| x.dot(n).abs() > 0.906));
+                }
+                t -= (v * 0.8).max(0.004);
+            }
+            None
+        }).collect();
+        hits.iter().filter(|h| **h).count() as f32 / hits.len().max(1) as f32
     }
     pub fn normal(&self, p: Vec3) -> Vec3 {
         let e = 0.006;
@@ -295,6 +325,34 @@ impl Guide {
         // A round blade sweeps over the broad faces.
         (p.truncate() - Vec2::new(-1.4, 2.6)).length()
     }
+}
+const SOFT: usize = 112;
+/// The outline's distance on a grid, blurred by about `r` in each direction.
+fn soft(g: &Guide, r: f32) -> Vec<f32> {
+    let h = 2.0 * FAR / (SOFT - 1) as f32;
+    let n = SOFT;
+    let mut v: Vec<f32> = (0..n * n * n).into_par_iter().map(|i| g.d(Vec3::new((i % n) as f32, (i / n % n) as f32, (i / (n * n)) as f32) * h - FAR)).collect();
+    let s = (r / h).max(0.5);
+    let reach = (s * 2.5).ceil().min(24.0) as i32;
+    let w: Vec<f32> = (-reach..=reach).map(|i| (-(i as f32 / s).powi(2) * 0.5).exp()).collect();
+    let sum: f32 = w.iter().sum();
+    for step in [1, n, n * n] {
+        v = (0..v.len()).into_par_iter().map(|i| {
+            let at = (i / step % n) as i32;
+            (-reach..=reach).zip(&w).map(|(o, w)| v[(i as i64 + ((at + o).clamp(0, n as i32 - 1) - at) as i64 * step as i64) as usize] * w).sum::<f32>() / sum
+        }).collect();
+    }
+    v
+}
+fn grid_at(f: &[f32], p: Vec3) -> f32 {
+    let n = SOFT;
+    let q = (p + FAR) * ((n - 1) as f32 / (2.0 * FAR));
+    let b = (q + 0.5).floor().clamp(Vec3::ONE, Vec3::splat(n as f32 - 2.0));
+    let t = (q - b).clamp(Vec3::splat(-0.5), Vec3::splat(0.5));
+    let w = |t: f32| [0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t)];
+    let (x, y, z) = (w(t.x), w(t.y), w(t.z));
+    let o = ((b.z as usize - 1) * n + b.y as usize - 1) * n + b.x as usize - 1;
+    (0..27).map(|k| f[o + (k / 9 * n + k / 3 % 3) * n + k % 3] * x[k % 3] * y[k / 3 % 3] * z[k / 9]).sum()
 }
 fn seg_dist(s: &Seg, p: Vec2) -> (f32, f32) {
     let ab = s.b - s.a;

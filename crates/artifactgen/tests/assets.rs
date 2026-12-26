@@ -120,6 +120,36 @@ fn rocks_fill_their_box() {
         }
     }
 }
+/// A real boulder touches its box in a few points. Flat sides against the box make it look like a sugar cube.
+#[test]
+fn boulders_are_no_boxes() {
+    for kind in [RockKind::Limestone, RockKind::Granite, RockKind::Sandstone] {
+        for seed in [3, 8] {
+            let r = generate(&RockParams { texture_size: 64, lods: 1, mesh_resolution: 100, ..RockParams::fit(kind, Vec3::new(2.0, 1.4, 1.7), seed).unwrap() }).unwrap();
+            let m = &r.lods[0].mesh;
+            let (lo, hi) = m.bounds();
+            let (mut on, mut all) = (0.0, 0.0);
+            for t in m.idx.chunks_exact(3) {
+                let v = [t[0], t[1], t[2]].map(|i| m.pos[i as usize]);
+                let c = ((v[0] + v[1] + v[2]) / 3.0 - lo) / (hi - lo);
+                let a = (v[1] - v[0]).cross(v[2] - v[0]).length();
+                if c.y > 0.05 {
+                    all += a;
+                    on += if c.min_element() < 0.02 || c.max_element() > 0.98 { a } else { 0.0 };
+                }
+            }
+            assert!(on / all < 0.07, "{kind:?} {seed}: {:.1} % lies on the box", on / all * 100.0);
+        }
+    }
+}
+#[test]
+fn ground_shade_is_dark_at_the_foot_and_clear_at_the_rim() {
+    let r = generate(&small(RockParams::fit(RockKind::Granite, Vec3::new(2.0, 1.4, 1.7), 3).unwrap())).unwrap();
+    let s = artifactgen::rock::ground_shade(&r.lods.last().unwrap().mesh, 64);
+    let at = |x: usize, y: usize| s.tex.mips[0][(y * 64 + x) * 4];
+    assert!(at(32, 32) < 60 && (0..64).all(|i| at(i, 0) > 250 && at(0, i) > 250));
+    assert!(s.metres.x > 2.5);
+}
 #[test]
 fn impossible_rocks_say_why() {
     let ask = |v: [f32; 3]| RockParams::fit(RockKind::Granite, Vec3::from_array(v), 1).err();

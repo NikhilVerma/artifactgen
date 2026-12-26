@@ -14,6 +14,8 @@ mod wall;
 pub use dress::{WeatherError, WeatherParams, Weathered, weather};
 pub use more::{Cover, Ice, Powder, Road, Roof};
 pub use snow::{SNOW_METRES, Snow, ice_sheet, icicles, snow_sheet};
+pub(crate) use bvh::Bvh;
+pub(crate) use piece::nets;
 pub use piece::{Piece, PieceLod};
 pub use timber::{Cut, Timber, generate_timber};
 pub use wall::{WallParams, fallen_blocks, generate_wall};

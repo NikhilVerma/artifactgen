@@ -235,6 +235,20 @@ impl RockAsset {
         let m = self.lods.iter().map(|l| &l.mesh).find(|m| m.tris() < 12_000).unwrap_or(&self.lods[self.lods.len() - 1].mesh);
         super::hull::colliders(m, most, points)
     }
+    /// Puts the moss of `mask` into the unused metal channel (blue) of `orm`, so a game binds one texture less. Its shader must
+    /// then read metal as zero. Call it before `compress`.
+    pub fn pack_moss(&mut self) {
+        self.lods.iter_mut().for_each(|l| moss_into(&mut l.tex.orm, &l.mask));
+    }
+    /// How far each level strays from the outline it was carved to: the furthest corner outside and inside, in metres.
+    /// Empty without an outline.
+    pub fn stray(&self) -> Vec<(f32, f32)> {
+        let Some(c) = &self.params.carve else { return vec![] };
+        let s = self.params.size * 0.5;
+        let half = self.params.extent() * 0.5;
+        let g = super::outline::Guide::new(&super::Carve { soften: 0.0, ..c.clone() }, half / s, s);
+        self.lods.iter().map(|l| l.mesh.pos.par_iter().map(|p| g.d((*p - Vec3::Y * half.y) / s) * s).fold(|| (0f32, 0f32), |a, d| (a.0.max(d), a.1.max(-d))).reduce(|| (0.0, 0.0), |a, b| (a.0.max(b.0), a.1.max(b.1)))).collect()
+    }
     /// How far to lower the rock so that uneven ground hides its flat underside. `ground` gives the height at x, z,
     /// seen from the rock's middle. Never more than a third of the rock's height.
     pub fn sink(&self, ground: impl Fn(f32, f32) -> f32) -> f32 {
@@ -270,6 +284,17 @@ impl RockAsset {
     }
 }
 
+pub(super) fn moss_into(orm: &mut Tex, mask: &Tex) {
+    if orm.format != TexFormat::Rgba8 || mask.format != TexFormat::Rgba8 {
+        return;
+    }
+    let (n, m) = (orm.size as usize, mask.size as usize);
+    let (to, from) = (&mut orm.mips[0], &mask.mips[0]);
+    for (i, t) in to.chunks_exact_mut(4).enumerate() {
+        t[2] = from[((i / n * m / n) * m + i % n * m / n) * 4 + 3];
+    }
+    *orm = Tex::new(orm.size, orm.size, TexKind::Linear, std::mem::take(&mut orm.mips[0]));
+}
 /// From field units to metres, standing on y = 0 in the middle of x and z. The last small stretch makes the box exact.
 fn stand(m: &mut MeshData, p: &RockParams, scale: f32) -> (Vec3, Vec3) {
     let (lo, hi) = m.bounds();

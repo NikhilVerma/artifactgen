@@ -2,7 +2,7 @@
 use super::fracture::{Crack, Growth, Role, grow};
 use super::bubbles::{Bubbles, pores};
 use super::chop::Cell;
-use super::outline::{Guide, How};
+use super::outline::{Carve, Guide, How};
 use super::solid::Solid;
 use super::{RockKind, RockParams};
 use crate::util::*;
@@ -53,6 +53,8 @@ pub struct RockField {
     pub(super) seam: (Vec<Vec3>, Vec<Vec3>),
     /// The outline a saw followed.
     guide: Option<Guide>,
+    /// The outline the surface may not leave, and how far it may stray, in field units.
+    limit: Option<(Guide, f32)>,
     /// Where the whole rock stands: its foot in field units, and metres per field unit on each side.
     pub(super) frame: Option<(Vec3, Vec3)>,
 }
@@ -196,6 +198,15 @@ fn redistance(phi: &mut [f32], n: usize, h: f32) {
     }
 }
 
+/// The box around the space between these planes.
+fn around(hull: &[(Vec3, f32)]) -> (Vec3, Vec3) {
+    (0..2000).map(|i| {
+        let y = 1.0 - (i as f32 + 0.5) / 1000.0;
+        let (a, q) = (i as f32 * 2.399_963, (1.0 - y * y).sqrt());
+        let d = Vec3::new(q * a.cos(), y, q * a.sin());
+        d * hull.iter().filter(|h| h.0.dot(d) > 1e-4).map(|h| h.1 / h.0.dot(d)).fold(2.0, f32::min)
+    }).fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)))
+}
 /// The block as it came out of the bedrock.
 struct Broken {
     cracks: Vec<Crack>,
@@ -204,6 +215,7 @@ struct Broken {
     rng: Rng,
     bed_normal: Vec3,
     hurst: f32,
+    hull: Vec<(Vec3, f32)>,
 }
 
 impl RockField {
@@ -265,6 +277,12 @@ impl RockField {
                 if i != 1 {
                     nrm = footed(nrm);
                 }
+                if p.slant > 0.0 && !(i == 1 && s < 0.0) {
+                    // Real stones are wedges: no two faces run alike, and tall sides lean in more often than out.
+                    let lean = Vec3::AXES[(i + 1) % 3] * rng.normal() + Vec3::AXES[(i + 2) % 3] * rng.normal();
+                    let lean = if i == 1 { lean } else { Vec3::new(lean.x, lean.y.abs() * if rng.chance(0.8) { 1.0 } else { -0.5 }, lean.z) };
+                    nrm = (nrm + (lean * 0.29 * p.slant).clamp_length_max(0.6) * thin.sqrt()).normalize();
+                }
                 if p.flat_back && i == 2 && s < 0.0 {
                     nrm = Vec3::NEG_Z;
                 }
@@ -285,6 +303,20 @@ impl RockField {
             let d = sup * if p.breaks > 0.0 { rng.range(0.62, 0.92) } else { rng.range(0.80, 1.06) };
             hull.push((nrm, d));
             bound(&mut rng, nrm, d, &mut cracks, p.face_roughness);
+        }
+
+        if p.slant > 0.0 {
+            // One or two broken faces run right through, at angles of their own.
+            for _ in 0..1 + rng.chance(0.6 * p.slant) as u32 {
+                let a = rng.f() * std::f32::consts::TAU;
+                let nrm = Vec3::new(a.cos(), rng.range(0.25, 1.3), a.sin()).normalize();
+                if p.flat_back && nrm.z < 0.0 {
+                    continue;
+                }
+                let d = (nrm * shape).length() * lerp(0.95, rng.range(0.42, 0.72), p.slant);
+                hull.push((nrm, d));
+                bound(&mut rng, nrm, d, &mut cracks, p.face_roughness);
+            }
         }
 
         // 2. Flaws grow into the block, largest first. Bigger cracks stop smaller ones.
@@ -326,13 +358,13 @@ impl RockField {
         }
 
         // 3. Break it. The exact shape keeps every edge; the grid below only wears it down.
-        let guide = p.carve.as_ref().map(|c| Guide::new(c, shape));
+        let guide = p.carve.as_ref().map(|c| Guide::new(c, shape, scale));
         if guide.is_some() {
             // The quarry block fits the outline closely; what stands beyond it falls away next.
             hull = Vec3::AXES.iter().zip(shape.to_array()).flat_map(|(a, d)| [1.0, -1.0].map(|s| (*a * s, d * 1.004))).collect();
         }
         let solid = (p.breaks > 0.0 || guide.is_some()).then(|| Solid::build(p, &hull, &axes, thin, guide, &mut rng));
-        Broken { cracks, axes, solid, rng, bed_normal, hurst }
+        Broken { cracks, axes, solid, rng, bed_normal, hurst, hull }
     }
     pub fn build(p: &RockParams) -> RockField {
         let n = p.sim_resolution.clamp(48, 224) as usize;
@@ -343,13 +375,14 @@ impl RockField {
         let thin = if p.upright { (want.min_element() / 0.5).clamp(0.16, 1.0) } else { 1.0 };
         // Breaks eat into every side. Start from a block that is larger by just that much.
         let mut shape = want;
-        if p.upright && p.breaks > 0.0 && p.carve.is_none() {
+        if p.upright && (p.breaks > 0.0 || p.slant > 0.0) && p.carve.is_none() {
             for _ in 0..2 {
-                let (lo, hi) = Self::break_out(p, shape, scale, thin, true).solid.unwrap().bounds();
+                let out = Self::break_out(p, shape, scale, thin, true);
+                let (lo, hi) = out.solid.map_or_else(|| around(&out.hull), |s| s.bounds());
                 shape = (shape * (want * 2.0 / (hi - lo).max(Vec3::splat(0.02))).clamp(Vec3::splat(0.6), Vec3::splat(1.6))).min(Vec3::splat(1.2));
             }
         }
-        let Broken { mut cracks, axes, mut solid, mut rng, bed_normal, hurst } = Self::break_out(p, shape, scale, thin, false);
+        let Broken { mut cracks, axes, mut solid, mut rng, bed_normal, hurst, .. } = Self::break_out(p, shape, scale, thin, false);
         // 3. Find the block: flood out from the middle, with cracks as walls.
         let at = |i: usize| -EXT + i as f32 * h;
         let nn = n * n * n;
@@ -706,7 +739,7 @@ impl RockField {
         });
         let a = p.scratch_angle * std::f32::consts::PI;
         let scratch_dir = Vec3::new(a.cos(), 0.12, a.sin()).normalize();
-        RockField { bubbles: None, solid, wear: wear.unwrap_or_default(), p: p.clone(), n, phi, air, age, moss, flow, cracks, bins, bed_normal, joints, cuts, cut_soft, scratch_dir, scratch_side: scratch_dir.cross(Vec3::Y).normalize(), scale, hurst, core: want.min_element() * FULL * 0.40, base: -1.0, chips: chip_count, chops: vec![], seam: (vec![], vec![]), frame: None, guide: p.carve.as_ref().filter(|c| c.how == How::Cut).map(|c| Guide::new(c, want * FULL)) }
+        RockField { bubbles: None, solid, wear: wear.unwrap_or_default(), p: p.clone(), n, phi, air, age, moss, flow, cracks, bins, bed_normal, joints, cuts, cut_soft, scratch_dir, scratch_side: scratch_dir.cross(Vec3::Y).normalize(), scale, hurst, core: want.min_element() * FULL * 0.40, base: -1.0, chips: chip_count, chops: vec![], seam: (vec![], vec![]), frame: None, guide: p.carve.as_ref().filter(|c| c.how == How::Cut).map(|c| Guide::new(c, want * FULL, scale / FULL)), limit: p.carve.as_ref().and_then(|c| c.within.map(|w| (Guide::new(&Carve { soften: 0.0, ..c.clone() }, want * FULL, scale / FULL), w.max(0.0) / scale * FULL))) }
     }
 
     /// Smooth (quadratic B-spline) lookup, so no grid facets show in the normals.
@@ -790,6 +823,18 @@ impl RockField {
     }
     /// The same, with what the exact shape knows about this spot. Working that out is dear, so callers share it.
     fn whole_face(&self, p: Vec3) -> (f32, Option<super::solid::Face>) {
+        let (d, f) = self.free_face(p);
+        (self.hold(p, d), f)
+    }
+    /// Keeps the surface as close to the outline as `Carve::within` asks. The stretch to the exact box still adds a
+    /// little afterwards, so this aims lower.
+    fn hold(&self, p: Vec3, d: f32) -> f32 {
+        match &self.limit {
+            Some((g, w)) => { let g = g.d(p); smax(smin(d, g + 0.68 * w, 0.1 * w), g - 0.45 * w, 0.1 * w) }
+            None => d,
+        }
+    }
+    fn free_face(&self, p: Vec3) -> (f32, Option<super::solid::Face>) {
         let d = self.smooth(&self.phi, p);
         if d.abs() > 0.25 {
             return (d, None);
@@ -981,7 +1026,8 @@ impl RockField {
                 d = smin(d, smooth_d - t * lump * lerp(0.75, 1.25, unit(dome.id)), t * 0.35);
             }
         }
-        d
+        // A face that a chop opened is no part of the outline.
+        if new.0 > 0.0 { d } else { self.hold(p, d) }
     }
 
     /// Rock breaks along its joints at every scale. Each lattice cell either kept its outer slab or lost it.

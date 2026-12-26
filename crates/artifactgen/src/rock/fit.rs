@@ -58,6 +58,13 @@ impl RockParams {
         // Moss is a choice of place, not of stone.
         Ok(RockParams { seed, moss: 0.0, ..base }.in_box(size)?.suit_size())
     }
+    /// A rock of this kind, cut or broken to an outline, that has worn as a stone of its size does.
+    /// `size` is the longest side in metres.
+    pub fn fit_outline(kind: RockKind, carve: super::Carve, size: f32, seed: u32) -> Result<RockParams, RockError> {
+        let p = Self::fit(kind, Vec3::splat(size), seed)?.carved(carve, size);
+        p.check()?;
+        Ok(RockParams { slant: 0.0, ..p })
+    }
     /// Keeps every lever and makes the rock fill this box: x, height, z in metres.
     pub fn in_box(self, size: Vec3) -> Result<RockParams, RockError> {
         let p = RockParams { size: size.max_element(), shape: size / size.max_element(), upright: true, ..self };
@@ -68,7 +75,7 @@ impl RockParams {
     pub fn cliff(kind: RockKind, size: Vec3, seed: u32) -> Result<RockParams, RockError> {
         let p = Self::fit(kind, size, seed)?;
         let spacing = (p.size * 0.28).clamp(0.3, 2.2);
-        Ok(RockParams { flat_back: true, stacking: p.stacking.max(0.7), joint_spacing: spacing, breaks: 1.0, joint_cuts: 2, joint_order: 0.75, ..p })
+        Ok(RockParams { flat_back: true, slant: 0.0, stacking: p.stacking.max(0.7), joint_spacing: spacing, breaks: 1.0, joint_cuts: 2, joint_order: 0.75, ..p })
     }
     /// Leaves out soil and dust, for games that lay their own ground over the rock with the mask texture.
     pub fn bare(self) -> RockParams {
@@ -121,6 +128,7 @@ impl RockParams {
             pitting: c([0.10, 0.25, 0.4], b.pitting, b.pitting) * if b.kind == RockKind::Basalt { 1.4 } else { 1.0 },
             splits: c([0.0, 0.1, 0.5], b.splits, b.splits),
             cavernous: c([0.0, 0.0, 0.5], 1.0, 1.0) * b.cavernous,
+            slant: if b.flat_back || b.carve.is_some() { 0.0 } else { c([0.7, 0.9, 1.0], 0.85, 0.5) * if b.kind == RockKind::Slate { 0.6 } else { 1.0 } },
             joint_cuts: c([5.0, 5.0, 5.0], b.joint_cuts as f32, 7.0) as u32,
             stacking: (s / 3.0).ln().clamp(0.0, 0.85) / 0.85,
             joint_spacing: (s * 0.27).clamp(0.6, 2.4),

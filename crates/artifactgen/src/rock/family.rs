@@ -15,10 +15,14 @@ pub struct FamilyParams {
     pub sizes: (f32, f32),
     /// Side of the shared texture.
     pub texture_size: u32,
+    /// How many of the finest levels to leave out. 1 suits stones in a heap; 0 suits stones the player kneels beside.
+    pub skip: u32,
+    /// How lately the stones broke: 0 is a river bed, 1 is sharp scree below a cliff.
+    pub fresh: f32,
 }
 impl FamilyParams {
     pub fn new(kind: RockKind, seed: u32) -> Self {
-        FamilyParams { seed, style: RockParams::fit(kind, Vec3::ONE, seed).unwrap(), count: 10, sizes: (0.05, 2.0), texture_size: 2048 }
+        FamilyParams { seed, style: RockParams::fit(kind, Vec3::ONE, seed).unwrap(), count: 10, sizes: (0.05, 2.0), texture_size: 2048, skip: 1, fresh: 0.6 }
     }
 }
 pub struct Stone {
@@ -49,16 +53,28 @@ pub struct Placed {
 pub fn generate_family(f: &FamilyParams) -> Result<RockFamily, RockError> {
     let (small, big) = (f.sizes.0.min(f.sizes.1), f.sizes.0.max(f.sizes.1));
     let count = f.count.clamp(1, 64);
-    let atlas = f.texture_size.next_power_of_two().clamp(512, 8192);
     let mut rng = Rng::new(f.seed as u64 ^ 0xfa31);
-    let mut want: Vec<RockParams> = (0..count)
+    let want: Vec<RockParams> = (0..count)
         .map(|i| {
             let t = if count == 1 { 1.0 } else { i as f32 / (count - 1) as f32 };
             let size = small * (big / small).powf(t);
-            let shape = Vec3::new(1.0, rng.range(0.45, 0.82), rng.range(0.62, 0.95));
-            RockParams { seed: rng.u32() >> 8, ..f.style.clone() }.in_box(shape * size).map(|p| p.suit_size())
+            // Slabs, long splinters, wedges and chunks, in the order of a shuffled hand, so neighbours in size differ.
+            let (y, z) = [((0.55, 0.85), (0.70, 0.95)), ((0.24, 0.40), (0.60, 0.95)), ((0.38, 0.60), (0.40, 0.60)), ((0.45, 0.70), (0.55, 0.80))][(i as usize * 3 + f.seed as usize) % 4];
+            let shape = Vec3::new(1.0, rng.range(y.0, y.1), rng.range(z.0, z.1));
+            RockParams { seed: rng.u32() >> 8, ..f.style.clone() }.in_box(shape * size).map(|p| p.suit_size()).map(|p| {
+                let old = 1.0 - 0.85 * f.fresh.clamp(0.0, 1.0);
+                RockParams { weathering: p.weathering * old, rounding: p.rounding * old, polish: p.polish * (1.0 - f.fresh.clamp(0.0, 1.0)), breaks: p.breaks.max(0.45 * f.fresh), face_roughness: p.face_roughness.max(0.6 * f.fresh), ..p }
+            }).map(|p| RockParams { mesh_resolution: (p.mesh_resolution >> f.skip.min(3)).max(24), lods: p.lods.saturating_sub(f.skip).max(2), ..p })
         })
         .collect::<Result<_, _>>()?;
+    generate_together(&want, f.texture_size)
+}
+/// Bakes any rocks into one shared texture: twenty boulders cut to the shapes of a level, for example. The stones come back
+/// in the order given. Each keeps its own levers except `texture_size`.
+pub fn generate_together(want: &[RockParams], texture_size: u32) -> Result<RockFamily, RockError> {
+    let mut want = want.to_vec();
+    let atlas = texture_size.next_power_of_two().clamp(512, 8192);
+    let big = want.iter().map(|p| p.size).fold(1e-6, f32::max);
     // Bigger stones get more of the texture, but small ones get more than their share: the player also kneels.
     let mut side: Vec<u32> = want.iter().map(|p| ((atlas as f32 * 0.5 * (p.size / big).sqrt()) as u32 + 1).next_power_of_two() / 2).map(|s| s.clamp(128, atlas / 2)).collect();
     let area = |side: &[u32]| side.iter().map(|s| (0..6).map(|l| ((s >> l).max(32) as u64).pow(2)).sum::<u64>()).sum::<u64>();
@@ -130,6 +146,10 @@ fn blit(to: &mut [u8], n: usize, from: &[u8], s: usize, x: usize, y: usize) {
     }
 }
 impl RockFamily {
+    /// See `RockAsset::pack_moss`.
+    pub fn pack_moss(&mut self) {
+        super::bake::moss_into(&mut self.tex.orm, &self.mask);
+    }
     pub fn compress(&mut self) {
         self.tex.compress();
         self.mask.compress(TexFormat::Bc7);

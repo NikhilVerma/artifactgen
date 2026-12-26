@@ -23,7 +23,7 @@ pub(super) type Where<'a> = dyn Fn(Vec3, Vec3) -> Spot + Sync + 'a;
 pub(super) type Stuff<'a> = dyn Fn(&Space, &Spot) -> Look + Sync + 'a;
 
 /// Surface nets over a box of cells. `f` is below zero inside.
-pub(super) fn nets(lo: Vec3, hi: Vec3, cell: f32, f: &(dyn Fn(Vec3) -> f32 + Sync)) -> (Vec<Vec3>, Vec<u32>) {
+pub(crate) fn nets(lo: Vec3, hi: Vec3, cell: f32, f: &(dyn Fn(Vec3) -> f32 + Sync)) -> (Vec<Vec3>, Vec<u32>) {
     let lo = lo - cell * 1.5;
     let n = ((hi - lo) / cell).ceil().as_uvec3() + 2;
     let (w, h, d) = (n.x as usize, n.y as usize, n.z as usize);

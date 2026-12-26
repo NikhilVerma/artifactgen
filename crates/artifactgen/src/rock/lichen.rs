@@ -274,10 +274,10 @@ impl Site<'_> {
         let tone = unit(hash_u32(c.id ^ 21));
         let sunny = 0.5 + 0.5 * self.n.y + 0.5 * noise(self.q / 90.0, seed ^ 332);
         // Shade makes it green-grey, sun makes it yellow, age makes it orange.
-        let young = hex(0x8f9450).lerp(hex(0xd2b62e), smoothstep(0.15, 0.95, sunny + 0.8 * (tone - 0.5))).lerp(hex(0xc58a1c), 0.55 * smoothstep(0.6, 1.0, unit(hash_u32(c.id ^ 22))));
-        let deep = hex(0x9a5f12).lerp(hex(0xcf9a1c), tone);
-        // One in five is another kind: grey-green and leafy.
-        let grey = (unit(hash_u32(c.id ^ 24)) < 0.20) as u32 as f32;
+        let young = hex(0x8f9450).lerp(hex(0xb7a54a), smoothstep(0.15, 0.95, sunny + 0.8 * (tone - 0.5))).lerp(hex(0xa88640), 0.55 * smoothstep(0.6, 1.0, unit(hash_u32(c.id ^ 22))));
+        let deep = hex(0x80602f).lerp(hex(0xa98c45), tone);
+        // Some are another kind: grey-green and leafy. Young ones have not made their yellow yet.
+        let grey = (unit(hash_u32(c.id ^ 24)) < lerp(0.75, 0.25, smoothstep(8.0, 30.0, edge))) as u32 as f32;
         let mut col = deep.lerp(young, 0.25 + 0.75 * lip) * lerp(0.90, 1.10, unit(w.id));
         col *= 1.0 - 0.38 * groove;
         let mut tall = 0.45 + 0.75 * lip * (1.0 - 0.7 * groove) + 0.22 * i.min(3.0);
@@ -286,7 +286,7 @@ impl Site<'_> {
             // Cups crowd each other: a raised pale lip round a deep orange disc.
             let cup = worley(self.q / (2.5f32).max(self.texel * 2.4), seed ^ 333);
             let (disc, ring) = (smoothstep(0.42, 0.30, cup.f1), smoothstep(0.62, 0.50, cup.f1));
-            let cc = deep.lerp(young, 0.45).lerp(hex(0xc77a12), disc * 0.85) * lerp(0.50, 1.0, ring) * lerp(0.82, 1.14, unit(cup.id));
+            let cc = deep.lerp(young, 0.45).lerp(hex(0xa8702c), disc * 0.85) * lerp(0.50, 1.0, ring) * lerp(0.82, 1.14, unit(cup.id));
             col = col.lerp(cc, heart);
             tall = lerp(tall, 0.7 + 1.5 * ring * (0.6 + 0.4 * unit(hash_u32(cup.id ^ 1))) - 0.45 * disc, heart);
             shut = lerp(shut, (1.0 - ring) * 0.8, heart);
@@ -299,7 +299,7 @@ impl Site<'_> {
         // The oldest hearts die and fall out in crumbs.
         let years = unit(hash_u32(c.id ^ 23));
         let old = smoothstep(lerp(30.0, 7.0, years), lerp(48.0, 15.0, years), -gone) * smoothstep(0.0, 0.20, noise(self.q / 13.0, seed ^ 334) + 0.6 * noise(self.q / 3.4, seed ^ 335) - 0.20 + 0.45 * years * years);
-        let cover = smoothstep(0.0, 0.5, t * row / self.texel.max(0.25) + i) * (1.0 - old);
+        let cover = smoothstep(0.0, 0.5, t * row / self.texel.max(0.25) + i) * (1.0 - old) * smoothstep(-0.55, -0.15, noise(self.q / 5.0, seed ^ 338) + 0.5 * noise(self.q / 1.9, seed ^ 339));
         *out = over(*out, Lichen { cover, color: col, tall, shut });
     }
 }
