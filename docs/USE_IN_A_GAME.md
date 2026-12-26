@@ -253,7 +253,7 @@ let mesh = to_mesh(&spread.wide.relief(800, 240), false);           // or your o
 
 ```rust
 let baked = Thing::Tree(TreeParams::fit(TreeKind::Oak, 11.0, seed)).bake();        // off the frame, please
-let handles = upload_thing(&baked, &mut meshes, &mut cover_materials, &mut images);
+let handles = upload_thing(&baked, &mut meshes, &mut cover_materials, &mut far_materials, &mut images);
 spawn_thing(&mut commands, &handles, transform, 1.0);                              // needs CoverPlugin
 ```
 
@@ -280,7 +280,12 @@ spawn_thing(&mut commands, &handles, transform, 1.0);                           
 | Beam | 0.2 to 0.3 | 7,400 at the finest |
 | Ivy, hedge, reeds, snow | under 0.2 | what you allow |
 
-300 oaks add about 10 ms a frame at 1920 x 1080 on an M3 Pro, and 300 pines about 11 ms, in one run with shadows on. One oak adds about 2 ms. To pay less, pass a lower `quality` to `spawn_thing`: every switch to a lighter level then comes sooner.
+300 oaks add 3.5 ms a frame at 1920 x 1080 on an M3 Pro, and 300 pines 5.8 ms, with shadows on. One oak close by adds about 1 ms. To pay less, pass a lower `quality` to `spawn_thing`: every switch to a lighter level then comes sooner.
+
+**Trees in your own engine.** Two things save most of the time:
+
+- **Draw a depth prepass, then light only where the depth is equal**, with no alpha test in that second pass. Otherwise you light every hole in every leaf card.
+- **Use `Baked::turning` from `turning.from` metres on**, in place of the part named `far`. It is one card that turns to the camera, with 64 pictures of the tree from the upper half of the sky. It holds colour, normals and depth, and no light. From the end of the first level on, let the same card face the sun and cast the shadow, and write its depth. The notes on `Turning` say where each picture lies, and `turn.wesl` in `bevy_artifactgen` shows the sums. It takes 50 MB, or about 13 MB after `turning.compress()`.
 
 ### Fitting roots and snapped limbs
 

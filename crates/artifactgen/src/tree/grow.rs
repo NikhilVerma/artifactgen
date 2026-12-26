@@ -63,6 +63,8 @@ pub struct TreeAsset {
     pub lods: Vec<TreeLod>,
     /// For beyond the last level.
     pub far: FarTree,
+    /// The better far shape, for engines that can turn a card in the shader. It looks right from every side, so it can take over sooner.
+    pub turning: Turning,
     /// Radius of the trunk at chest height, for a collider.
     pub trunk: f32,
     pub ms: f32,
@@ -323,6 +325,8 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
     };
     let (bark, tex) = rayon::join(|| generate_sheet(&bark_params), || full.then(|| paint(leafage, p.seed, p.texture_size, p.tint)));
     let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
-    let far = FarTree::draw(&[(&lods[1].wood, &bark.tex), (&lods[0].leaves, tex.as_ref().unwrap_or(&bark.tex))], (p.texture_size).max(512), &give);
-    TreeAsset { params: p.clone(), bark, leaves: tex, lods, far, trunk: base, ms: clock.ms() }
+    let whole = [(&lods[1].wood, &bark.tex), (&lods[0].leaves, tex.as_ref().unwrap_or(&bark.tex))];
+    let far = FarTree::draw(&whole, (p.texture_size).max(512), &give);
+    let turning = Turning::draw(&whole, p.texture_size * 2, give(Vec3::Y * h), h * 4.0);
+    TreeAsset { params: p.clone(), bark, leaves: tex, lods, far, turning, trunk: base, ms: clock.ms() }
 }

@@ -8,6 +8,7 @@ use artifactgen::rock::{Detail, FamilyParams, RockAsset, RockError, RockFamily, 
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
 use bevy::camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget};
+use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, GeneratedEnvironmentMapLight, ShadowFilteringMethod, Skybox};
 use bevy::pbr::{DefaultOpaqueRendererMethod, ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
@@ -207,7 +208,7 @@ fn median(v: &mut [f32]) -> f32 {
     v.sort_by(f32::total_cmp);
     v.get(v.len() / 2).copied().unwrap_or(0.0)
 }
-/// Leaves out what `Spec::off` names: ssao, contact, soft (sun shadows), dof, taa, bloom, sky (filtering the sky's light every frame), sun_shadow.
+/// Leaves out what `Spec::off` names: ssao, contact, soft (sun shadows), dof, taa, bloom, sky (filtering the sky's light every frame), sun_shadow, prepass (needs ssao, contact, taa and dof off too).
 /// `receive` handles the parts of a thing: its part names, a name with a level such as leaves:2, tree_shadow, through (light through leaves), cut (holes in leaves).
 #[allow(clippy::type_complexity)]
 fn without(mut cmd: Commands, cur: Option<Res<Current>>, cam: Single<(Entity, Option<&GeneratedEnvironmentMapLight>), With<MainCam>>, sun: Single<(Entity, &mut DirectionalLight), With<Sun>>, mut sky: Local<Option<GeneratedEnvironmentMapLight>>, mut last: Local<Vec<String>>) {
@@ -233,6 +234,7 @@ fn without(mut cmd: Commands, cur: Option<Res<Current>>, cam: Single<(Entity, Op
     if has("taa") { c.remove::<TemporalAntiAliasing>(); } else { c.insert(TemporalAntiAliasing::default()); }
     if has("bloom") { c.remove::<Bloom>(); } else { c.insert(Bloom { intensity: 0.04, ..Bloom::NATURAL }); }
     if has("dof") { c.remove::<DepthOfField>(); }
+    if has("prepass") { c.remove::<(DepthPrepass, NormalPrepass, MotionVectorPrepass)>(); } else { c.insert((DepthPrepass, NormalPrepass, MotionVectorPrepass)); }
     if !has("sky") && let Some(l) = sky.take() { c.insert(l); }
     *last = off.clone();
 }
@@ -605,7 +607,7 @@ fn make(s: &Spec, old: &[Made], draft: bool, stop: &AtomicBool) -> Made {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<Content>>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut stones: ResMut<Assets<StoneMaterial>>, mut images: ResMut<Assets<Image>>, mut info: ResMut<Info>, cur: Option<Res<Current>>, (mut falling, time): (ResMut<Falling>, Res<Time>)) {
+fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<Content>>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut stones: ResMut<Assets<StoneMaterial>>, mut images: ResMut<Assets<Image>>, mut info: ResMut<Info>, cur: Option<Res<Current>>, (mut falling, time, mut far): (ResMut<Falling>, Res<Time>, ResMut<Assets<FarMaterial>>)) {
     let got = forge.rx.lock().unwrap().try_recv();
     let (Ok(made), Some(cur)) = (got, cur) else { return };
     let k = key(&made.spec);
@@ -749,8 +751,9 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         for p in &mut b.parts {
             for (_, l) in p.levels.iter_mut().enumerate().filter(|(i, _)| has(&p.name) || has(&format!("{}:{i}", p.name))) { l.mesh = Default::default() }
         }
+        if has("far") { b.turning = None }
         let b = &b;
-        let h = upload_thing(b, &mut meshes, &mut leaf, &mut images);
+        let h = upload_thing(b, &mut meshes, &mut leaf, &mut far, &mut images);
         for (_, m) in leaf.iter_mut().filter(|_| has("through") || has("cut")) {
             if has("through") { (m.base.diffuse_transmission, m.base.diffuse_transmission_texture) = (0.0, None) }
             if has("cut") { m.base.alpha_mode = AlphaMode::Opaque }

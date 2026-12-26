@@ -339,4 +339,29 @@ A game asked for them, because boulders fill little of its picture and most of i
 - **Pieces that sink at every border make grooves, not steps.** Neighbours must meet halfway.
 - **BC1 colour is good enough for big stone surfaces**: above 30 dB on test blocks, against 38 for BC7, at half the size.
 - **A cut-out needs its cut in every pass.** Our wind shader cut the leaves in the depth and shadow passes only, so trees showed as square cards.
-- A forest costs too much: 300 oaks add 10 ms a frame on an M3 Pro (31 ms without, 41 with; 1920 x 1080), 300 pines 11 ms. One run. Earlier runs were useless, because another program held the GPU and an empty scene swung between 61 and 177 ms.
+- A forest cost too much: 300 oaks added 10 ms a frame, 300 pines 11 ms. See below.
+
+## What a forest costs, 26 December 2026
+
+M3 Pro, 1920 x 1080, windowless, median of 60 frames, two runs each. `playground --time` can leave parts out (`"off": [...]`). Times per pass come from Xcode's Metal System Trace, because Bevy reports no GPU times on a Mac. The clock runs lower while tracing, so those read higher.
+
+| ms added | before | after |
+|---|---|---|
+| one oak | 1.8 | 1.1 |
+| 300 oaks | 9.9 | 3.5 |
+| 300 pines | 10.9 | 5.8 |
+
+| ms added by pass, traced | oaks before | oaks after | pines before | pines after |
+|---|---|---|---|---|
+| lighting, pixels | 5.1 | 1.9 | 5.8 | 3.2 |
+| depth prepass, pixels | 4.2 | 1.1 | 4.4 | 2.2 |
+| shadow maps, pixels | 3.1 | 1.2 | 3.8 | 2.3 |
+| all vertex work | -0.4 | -1.0 | 0.9 | -0.4 |
+
+- **It was pixels, not triangles.** Leaf cards overlap about ten deep, and each hole is tested, and was even lit, before it is thrown away.
+- **Lighting where the depth is equal** took 3 to 4 ms off and changes nothing in the picture.
+- **A card that turns** replaced the levels from 4 tree heights on, and the shadows from 1.6 on. The old far tree showed its crossed cards from above and had a seam from the side.
+- **No gain:** drawing outer leaves first, and cutting cards closer to their leaves.
+- **Do not skip the leaf normal map in the prepass.** Bevy lights with those normals, and the crowns turned pale.
+- **A broken shader makes fast frames.** Look at the picture before you believe the time.
+- **The empty scene takes 31 ms, and 15 of them are Bevy filtering the sky's light again every frame**, though it never changes. Ambient occlusion takes 4, sun shadows 3, the rest is small. With the sky filter off, 300 oaks add 2.4 ms and 300 pines 4.3. So the filter makes trees look about 1 ms dearer.

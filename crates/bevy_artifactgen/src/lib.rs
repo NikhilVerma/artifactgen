@@ -76,6 +76,12 @@ pub fn to_material(t: &PbrTextures, images: &mut Assets<Image>, repeat: bool) ->
     }
 }
 
+/// Leaves lie at every angle, so full filtering costs a lot on them and shows little.
+fn filter_less(m: &StandardMaterial, images: &mut Assets<Image>) {
+    for h in [&m.base_color_texture, &m.normal_map_texture, &m.metallic_roughness_texture].into_iter().flatten() {
+        if let Some(mut i) = images.get_mut(h) && let ImageSampler::Descriptor(d) = &mut i.sampler { d.anisotropy_clamp = 4 }
+    }
+}
 /// Handles for one rock, ready to spawn as often as you like. `M` is `StandardMaterial` or `StoneMaterial`.
 #[derive(Clone)]
 pub struct RockHandles<M: Material = StandardMaterial> {
@@ -194,21 +200,40 @@ pub fn upload_cover_rt(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Ass
     CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(&two_sided(m), false)))).collect(), shadows: vec![], material: mats.add(base) }
 }
 
-use artifactgen::thing::Baked;
+use artifactgen::{thing::Baked, tree::Turning};
 /// Handles for a wall, a tree or anything else from `artifactgen::thing`.
 #[derive(Clone)]
 pub struct ThingHandles {
     /// Place, then levels: mesh (none shows nothing), material, and how far it shows. The flag says if it is made of leaves.
     parts: Vec<(Vec3, bool, Vec<(Option<Handle<Mesh>>, Handle<CoverMaterial>, f32)>)>,
+    /// A tree's far shape, and from where on it stands in for the shadow and for the whole tree.
+    far: Option<(Handle<Mesh>, Handle<FarMaterial>, f32, f32)>,
 }
-pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, images: &mut Assets<Image>) -> ThingHandles {
+fn upload_far(t: &Turning, swings: f32, meshes: &mut Assets<Mesh>, mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> (Handle<Mesh>, Handle<FarMaterial>) {
+    let base = to_material(&t.tex, images, false);
+    filter_less(&base, images);
+    let base = StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, double_sided: true, cull_mode: None, occlusion_texture: None, ..base };
+    let shape = Vec4::new(t.centre.y, t.wide, t.tall, t.give);
+    let mat = mats.add(FarMaterial { base, extension: Turn { wind: WindUniform { before: Vec4::new(0.0, swings, 0.0, 0.0), ..default() }, shape } });
+    // The shader turns the card, so its corners here only span the space the tree takes. Bevy leaves out what it cannot see by that.
+    let (w, a, b) = (t.wide, t.centre.y - t.tall, t.centre.y + t.tall);
+    let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[-w, a, -w], [w, a, w], [w, b, w], [-w, b, -w]])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 4])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+        .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+    (meshes.add(mesh), mat)
+}
+pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, far: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> ThingHandles {
     let mut made: Vec<((usize, bool, u32), Handle<CoverMaterial>)> = vec![];
-    let parts = b.parts.iter().map(|p| {
+    // The turning picture replaces the crossed ones, which are there for engines without it.
+    let parts = b.parts.iter().filter(|p| b.turning.is_none() || p.name != "far").map(|p| {
         let levels = p.levels.iter().map(|l| {
             let key = (l.tex, p.leafy, p.swings.to_bits());
             let mat = made.iter().find(|m| m.0 == key).map(|m| m.1.clone()).unwrap_or_else(|| {
                 let base = to_material(&b.tex[l.tex], images, !p.leafy);
                 let base = if p.leafy {
+                    filter_less(&base, images);
                     let through = base.metallic_roughness_texture.clone();
                     StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, diffuse_transmission_texture: through, double_sided: true, cull_mode: None, occlusion_texture: None, ..base }
                 } else { base };
@@ -220,24 +245,35 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
         }).collect();
         (p.at, p.leafy, levels)
     }).collect();
-    ThingHandles { parts }
+    let far = b.turning.as_ref().map(|t| {
+        let (mesh, mat) = upload_far(t, b.parts.iter().map(|p| p.swings).fold(0.0, f32::max), meshes, far, images);
+        (mesh, mat, b.parts[0].levels[0].until, t.from)
+    });
+    ThingHandles { parts, far }
 }
 /// Spawns a thing with all its levels of detail. `quality` stretches the switch distances.
 pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality: f32) -> Entity {
     let q = at.scale.max_element() * quality;
+    let edge = |d: f32| if d == 0.0 { 0.0..0.0 } else { d * 0.93..d };
     cmd.spawn((at, Visibility::default()))
         .with_children(|c| {
             for (place, _, levels) in &h.parts {
                 let mut from = 0.0;
                 for (i, (mesh, mat, until)) in levels.iter().enumerate() {
-                    let edge = |d: f32| if d == 0.0 { 0.0..0.0 } else { d * 0.93..d };
-                    let to = until * q;
-                    if let Some(m) = mesh {
+                    let to = h.far.as_ref().map_or(*until, |f| until.min(f.3)) * q;
+                    if let Some(m) = mesh && to > from {
                         let mut e = c.spawn((Mesh3d(m.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place)));
-                        if levels.len() > 1 { e.insert(VisibilityRange { start_margin: edge(from), end_margin: if i + 1 == levels.len() { to..to + 1.0 } else { edge(to) }, use_aabb: false }); }
+                        if levels.len() > 1 { e.insert(VisibilityRange { start_margin: edge(from), end_margin: if i + 1 == levels.len() && h.far.is_none() { to..to + 1.0 } else { edge(to) }, use_aabb: false }); }
+                        if i > 0 && h.far.is_some() { e.insert(NotShadowCaster); }
                     }
                     from = to;
                 }
+            }
+            if let Some((mesh, mat, shadow, from)) = &h.far {
+                let part = |from: f32, layer| (Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: edge(from * q), end_margin: 1e5..1e5 + 1.0, use_aabb: false }, layer);
+                c.spawn((part(*from, RenderLayers::default()), NotShadowCaster));
+                // Behind the first level this one card casts the shadow. Many cut-out leaves, each drawn into every shadow map, cost more than all the rest.
+                c.spawn(part(*shadow, RenderLayers::layer(SHADOW_ONLY)));
             }
         })
         .id()

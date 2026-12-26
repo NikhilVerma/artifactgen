@@ -64,12 +64,14 @@ pub struct Part {
 pub struct Baked {
     pub parts: Vec<Part>,
     pub tex: Vec<PbrTextures>,
+    /// A tree's far shape for engines that can turn a card in the shader. It then replaces the part named "far".
+    pub turning: Option<Turning>,
     pub ms: f32,
 }
 const EVER: f32 = 1e5;
 impl Baked {
     fn new() -> Baked {
-        Baked { parts: vec![], tex: vec![], ms: 0.0 }
+        Baked { parts: vec![], tex: vec![], turning: None, ms: 0.0 }
     }
     fn tex(&mut self, t: PbrTextures) -> usize {
         self.tex.push(t);
@@ -215,6 +217,7 @@ impl Thing {
             }
             Thing::Tree(p) => {
                 let t = generate_tree(p);
+                out.turning = Some(t.turning);
                 let bark = out.tex(t.bark.tex);
                 let leaf = t.leaves.map(|l| out.tex(l));
                 let far = out.tex(t.far.tex);

@@ -256,6 +256,25 @@ fn trees_get_light_enough_for_the_distance() {
         }
     }
 }
+/// The shader finds a view by this grid, so the pictures must lie where the notes on `Turning` say, and none may touch its neighbour.
+#[test]
+fn a_turning_tree_fills_every_view() {
+    let t = generate_tree(&TreeParams { texture_size: 512, ..TreeParams::fit(TreeKind::Oak, 9.0, 3) }).turning;
+    let (n, cell) = (t.tex.albedo.size as usize, t.tex.albedo.size as usize / TURNS as usize);
+    assert!(t.tex.normal.size == t.tex.albedo.size && t.tex.orm.size * 2 == t.tex.albedo.size);
+    assert!((t.centre.y + t.tall) > 7.0 && t.wide > 2.0 && t.from > 20.0);
+    let hit = |x: usize, y: usize| t.tex.albedo.mips[0][(y * n + x) * 4 + 3] > 127;
+    for j in 0..TURNS as usize {
+        for i in 0..TURNS as usize {
+            let on = (0..cell * cell).filter(|k| hit(i * cell + k % cell, j * cell + k / cell)).count() as f32 / (cell * cell) as f32;
+            assert!((0.15..0.9).contains(&on), "view {i} {j} is {on} full");
+            assert!((0..cell).all(|k| !hit(i * cell + k, j * cell) && !hit(i * cell + k, j * cell + cell - 1) && !hit(i * cell, j * cell + k) && !hit(i * cell + cell - 1, j * cell + k)), "view {i} {j} touches its edge");
+        }
+    }
+    // From the side, at the grid's corner, the trunk stands at the bottom in the middle and air is beside it.
+    let foot = cell - cell / 12;
+    assert!((cell / 3..cell * 2 / 3).any(|x| hit(x, foot)) && !(0..cell / 4).any(|x| hit(x, foot)));
+}
 #[test]
 fn ivy_stays_on_its_wall_and_in_its_budget() {
     let wall = table();
