@@ -1,0 +1,102 @@
+//! Lays one tile over a large surface without a grid. Each band of the surface takes its own shift out of the tile, so nothing
+//! returns at a fixed distance. Beds and courses run level, so a border between two bands looks like one more of them.
+use super::{SheetParams, stuff::*};
+use crate::util::*;
+use glam::{Vec2, Vec4};
+use serde::{Deserialize, Serialize};
+
+/// The same sums for a shader. `examples/repeats.rs` runs them in Rust.
+pub const LAY_WGSL: &str = include_str!("lay.wgsl");
+
+/// All in metres. Hand it to the shader as two `vec4`, see [`Laying::uniform`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Laying {
+    /// What the tile covers.
+    pub metres: Vec2,
+    /// Height of a band.
+    pub band: f32,
+    /// How far to go along a band before it takes another shift. 0: only where the tile ends, so no stone is ever cut.
+    pub patch: f32,
+    /// Height of one band in the tile, when shifts up and down must be whole bands. 0: any shift will do.
+    pub step: f32,
+    /// Width of one stone where stones lie in a regular bond, such as brick: shifts along are whole stones. 0: any shift.
+    pub stone: f32,
+    /// Half the width in which two pieces meet. 0 for a plain cut along a joint.
+    pub blend: f32,
+    /// How far the bands bend up and down. For rubble: how far the joint between two bands strays.
+    pub fold: f32,
+}
+/// One place to read the tile, and how much it counts.
+#[derive(Clone, Copy, Debug)]
+pub struct Tap {
+    pub uv: Vec2,
+    pub weight: f32,
+}
+impl SheetParams {
+    /// How to lay this tile over something large. None for materials that must keep their order, such as roofs and roads.
+    pub fn laying(&self) -> Option<Laying> {
+        let m = self.metres;
+        Some(match &self.material {
+            Material::Cliff(c) => Laying { metres: m, band: (c.block * 2.2).min(m.y * 0.5), patch: (c.block * 4.0).min(m.x * 0.5), step: 0.0, stone: 0.0, blend: c.block * 0.16, fold: c.block * 0.22 },
+            Material::Masonry(k) => {
+                let bands = k.bands(m);
+                let (stone, fold) = match k.style {
+                    Style::Brick | Style::Ashlar => (m.x / (m.x / k.block.x).round().max(1.0), 0.0),
+                    // The line repeats after so many metres, so shifts keep it in place.
+                    _ => k.wander(m).unwrap_or((0.0, 0.0)),
+                };
+                Laying { metres: m, stone, band: m.y / bands as f32, patch: 0.0, step: m.y / bands as f32, blend: 0.0, fold }
+            }
+            _ => return None,
+        })
+    }
+}
+/// Cuts a line into uneven pieces: ours, the nearest other one, and how much that one counts here.
+fn split(x: f32, len: f32, blend: f32, salt: i32) -> (i32, i32, f32) {
+    let edge = |i: i32| if blend > 0.0 { (i as f32 + 0.6 * (unit(hash3(i, salt, 1, 0)) - 0.5)) * len } else { i as f32 * len };
+    let mut i = (x / len).floor() as i32;
+    if x < edge(i) { i -= 1 } else if x >= edge(i + 1) { i += 1 }
+    let (a, b) = (x - edge(i), edge(i + 1) - x);
+    (i, if a < b { i - 1 } else { i + 1 }, if blend > 0.0 { 0.5 * (1.0 - a.min(b) / blend).max(0.0) } else { 0.0 })
+}
+impl Laying {
+    pub fn uniform(&self) -> [Vec4; 2] {
+        [Vec4::new(self.metres.x, self.metres.y, self.band, self.patch), Vec4::new(self.step, self.stone, self.blend, self.fold)]
+    }
+    fn along(&self, row: i32, piece: i32) -> f32 {
+        let x = unit(hash3(row, piece, 3, 0)) * self.metres.x;
+        if self.stone > 0.0 { (x / self.stone).floor() * self.stone } else { x }
+    }
+    /// Where to read the tile for a place on the surface, in metres along it and down it. Most places need one tap, borders
+    /// need two and corners up to four. Skip those that weigh nothing.
+    pub fn taps(&self, at: Vec2) -> [Tap; 4] {
+        let free = self.patch > 0.0;
+        let fold = Vec2::new(0.0, if !free { 0.0 } else { self.fold * ((at.x * 0.11).sin() + 0.6 * (at.x * 0.27 + at.y * 0.05 + 1.7).sin()) });
+        let p = at + fold;
+        // Up in the tile is down here, so the crooked lines turn over.
+        let (rise, side) = if !free && self.fold > 0.0 { (self.fold * jag(p.x / self.stone), self.fold * jag(-p.y / self.band)) } else { (0.0, 0.0) };
+        // Borders wander, so they never show as straight lines.
+        let rag = Vec2::new((p.y * 1.9).sin() + 0.6 * (p.y * 4.7 + p.x).sin(), (p.x * 1.3).sin() + 0.6 * (p.x * 3.7 + p.y).sin()) * self.blend;
+        let (r0, r1, wr) = split(p.y + rag.y + rise, self.band, self.blend, 0);
+        let mut out = [Tap { uv: Vec2::ZERO, weight: 0.0 }; 4];
+        for (k, (r, w)) in [(r0, 1.0 - wr), (r1, wr)].into_iter().enumerate() {
+            let (c0, c1, wc) = if free { split(p.x + rag.x, self.patch, self.blend, r.wrapping_mul(7) + 3) } else { { let c = ((p.x - side + self.along(r, 0)) / self.metres.x).floor() as i32; (c, c, 0.0) } };
+            for (j, (c, v)) in [(c0, 1.0 - wc), (c1, wc)].into_iter().enumerate() {
+                // The whole band moves up or down together, so its beds go on across the pieces.
+                // Without patches a band goes on as another one wherever the tile ends, since every course has a joint there.
+                let mut shift = Vec2::new(self.along(r, if free { c } else { 0 }), unit(hash3(r, if free { 0 } else { c }, 4, 0)) * self.metres.y);
+                if !free { shift.y = (shift.y / self.step).floor() * self.step }
+                out[k * 2 + j] = Tap { uv: (p + shift) / self.metres, weight: w * v };
+            }
+        }
+        out
+    }
+}
+/// Two pieces meet along cracks and hollows and do not fade into each other. `open` is the red of `tex.orm` at each tap.
+pub fn meet(weight: [f32; 4], open: [f32; 4]) -> [f32; 4] {
+    let h: [f32; 4] = std::array::from_fn(|i| if weight[i] > 0.0 { weight[i] + 0.5 * open[i] * weight[i].min(0.25) * 4.0 } else { 0.0 });
+    let top = h.iter().fold(0f32, |a, b| a.max(*b)) - 0.12;
+    let w = h.map(|h| (h - top).max(0.0));
+    let sum: f32 = w.iter().sum();
+    w.map(|w| w / sum)
+}

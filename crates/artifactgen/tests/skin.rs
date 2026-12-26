@@ -105,3 +105,41 @@ fn a_big_surface_fits_the_card() {
     let mb = [&s.tex.albedo, &s.tex.normal, &s.tex.orm, &h].iter().map(|t| t.bytes()).sum::<usize>() as f32 * 256.0 / 1e6;
     assert!(mb < 45.0, "{mb} MB at 4096");
 }
+
+/// Every place on a laid surface is covered once, and bands of stones only move by whole bands and end at joints.
+#[test]
+fn a_laid_surface_has_no_grid_and_cuts_no_stone() {
+    let cliff = SheetParams { material: Material::Cliff(Cliff::default()), metres: Vec2::splat(32.0), ..Default::default() }.laying().unwrap();
+    let mut shifts = std::collections::BTreeSet::new();
+    for i in 0..20_000 {
+        let at = Vec2::new((i % 200) as f32 * 1.03, (i / 200) as f32 * 0.61) - 40.0;
+        let taps = cliff.taps(at);
+        let w = taps.map(|t| t.weight);
+        assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-4 && w.iter().all(|w| *w >= 0.0));
+        assert!((meet(w, [0.2, 0.9, 0.5, 1.0]).iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        if w[0] == 1.0 { let s = ((taps[0].uv - at / 32.0).x * 50.0).round() as i32; shifts.insert(s); }
+    }
+    assert!(shifts.len() > 30, "{}", shifts.len());
+    assert!(SheetParams { material: Material::Road(Road::default()), ..Default::default() }.laying().is_none());
+    for style in Style::ALL {
+        let p = SheetParams { material: Material::Masonry(Masonry::of(style, RockKind::Granite)), metres: Vec2::new(8.0, 4.0), texture_size: 1024, ..Default::default() };
+        let lay = p.laying().unwrap();
+        for i in 0..500 {
+            let at = Vec2::new(i as f32 * 0.37, i as f32 * 0.113);
+            let t = lay.taps(at)[0];
+            assert_eq!(t.weight, 1.0);
+            let k = (t.uv.y * 4.0 - at.y) / lay.band;
+            assert!((k - k.round()).abs() < 0.01, "{style:?}: {k}");
+        }
+        // Red of the mask is the joint. Rubble has crooked ones, which the picture shows and this does not follow.
+        if style == Style::Rubble { continue }
+        let s = generate_sheet(&p);
+        let (w, h) = (s.mask.size as usize, s.mask.height as usize);
+        let red = |x: usize, y: usize| s.mask.mips[0][(y % h * w + x % w) * 4] as f32 / 255.0;
+        let all = (0..w * h).map(|o| red(o % w, o / w)).sum::<f32>() / (w * h) as f32;
+        let bands = (4.0 / lay.band).round() as usize;
+        let level = (0..bands).flat_map(|b| (0..w).map(move |x| (x, b * h / bands))).map(|(x, y)| red(x, y).max(red(x, y + h - 1))).sum::<f32>() / (w * bands) as f32;
+        let end = (0..h).map(|y| red(0, y).max(red(w - 1, y))).sum::<f32>() / h as f32;
+        assert!(level > all + 0.3 && end > all + 0.3, "{style:?}: joints {level} between bands, {end} at the ends, {all} everywhere");
+    }
+}

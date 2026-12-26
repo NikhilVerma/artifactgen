@@ -64,10 +64,15 @@ pub struct Sheet {
 impl SheetParams {
     /// The wide, calm layer that hides repeats: the same material, broad shapes only, on a tile about seven times as large.
     /// Near by, multiply the colour of the near tile by this layer's colour divided by `Sheet::mean`, and add the x and y of
-    /// both normals. Beyond a hundred metres fade to this layer alone.
+    /// both normals. With `laying` the near tile may stay at any distance. In a plain grid, fade it out from 40 m.
     pub fn broad(&self, texture_size: u32) -> Sheet {
         // Not a whole number, so the two grids never line up.
-        generate_sheet(&SheetParams { metres: self.metres * 6.7, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size, ..self.clone() })
+        self.broad_over(self.metres * 6.7, texture_size)
+    }
+    /// The wide layer for one surface of known size, such as a whole cliff. It covers all of it once, so it never repeats, and
+    /// costs no more than `broad`. `whole` is its width and height in metres.
+    pub fn broad_over(&self, whole: Vec2, texture_size: u32) -> Sheet {
+        generate_sheet(&SheetParams { metres: whole, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size, ..self.clone() })
     }
 }
 impl Sheet {
@@ -96,6 +101,16 @@ pub fn generate_sheet(p: &SheetParams) -> Sheet {
             c.iter_mut().zip(one).for_each(|(c, v)| c[k] = v);
         }
         looks.iter_mut().zip(&c).zip(&high).for_each(|((l, c), h)| { l.color = *c; l.height = *h; });
+        if let Material::Cliff(cliff) = &p.material {
+            // Big forms keep their edges, or a cliff turns to fog from afar.
+            let s = Space { least: px.max_element() * 2.0, ..s.clone() };
+            looks.par_iter_mut().zip(&mut high).enumerate().for_each(|(o, (l, h))| {
+                let (rise, tint) = cliff.forms(&s, &spot(o % w, o / w));
+                *h += rise;
+                l.height = *h;
+                l.color *= tint;
+            });
+        }
     }
     let open = openness(&high, w, h, px);
     let grown: Vec<([f32; 4], f32)> = looks

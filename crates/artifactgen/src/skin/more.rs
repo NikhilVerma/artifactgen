@@ -61,9 +61,23 @@ impl Roof {
         }
         (0, 1.0, 0.0, 0.0)
     }
+    /// How far whole rows of straw stray up and down.
+    fn wander(&self, s: &Space, g: Vec3) -> f32 {
+        s.fbm3(g, Vec3::new(0.8, 2.0, 1.0), 2, 0.8, 79) * 0.05
+    }
+    /// Thatch as a mesh can show it: rows that swell towards their foot, and soft bundles. It has no jumps, since a jump that
+    /// is narrower than a few cells turns into pits. The ragged ends of the straw belong to the texture.
+    fn swell(&self, s: &Space, uv: Vec2, z: f32) -> f32 {
+        let g = uv.extend(z);
+        let (_, lo, hi) = s.stretch(uv.y + self.wander(s, g), self.tile.y, 0.15, 0.0, 0, 0x85, false, true);
+        let up = (uv.y + self.wander(s, g) - lo) / (hi - lo);
+        // Falls all the way up the row, and climbs back onto the foot of the next.
+        let foot = 1.0 - smoothstep(0.0, 0.72, up) + smoothstep(0.72, 1.0, up);
+        0.010 + 0.022 * foot + 0.009 * s.fbm3(g, Vec3::new(0.11, 0.9, 1.0), 2, 0.7, 78)
+    }
     /// The broad shape of thatch: height without single straws, how far up its row, the row, and the bundle.
     fn thatch(&self, s: &Space, uv: Vec2, g: Vec3) -> (f32, f32, u32, f32) {
-        let bent = uv + Vec2::new(s.fbm3(g, Vec3::new(0.10, 0.5, 1.0), 3, 0.7, 83) * 0.03, s.fbm3(g, Vec3::new(0.05, 0.25, 1.0), 4, 0.5, 84) * 0.13);
+        let bent = uv + Vec2::new(s.fbm3(g, Vec3::new(0.10, 0.5, 1.0), 3, 0.7, 83) * 0.03, s.fbm3(g, Vec3::new(0.05, 0.25, 1.0), 4, 0.5, 84) * 0.09 + self.wander(s, g));
         let (row, lo, hi) = s.stretch(bent.y, self.tile.y, 0.15, 0.0, 0, 0x85, false, true);
         let up = (bent.y - lo) / (hi - lo);
         let bunch = s.fbm3(g + Vec3::Z * (row % 89) as f32, Vec3::new(0.055, 0.45, 1.0), 3, 0.6, 87);
@@ -89,9 +103,7 @@ impl Roof {
                 // Trimmed with a knife, so the front is nearly flat and leans back towards its foot.
                 let g = Vec3::new(p.x, p.y * 0.35, seed as f32);
                 let rag = s.fbm(g, 0.12, 2, 0.5, 97) * 0.012 + s.fbm(g, 0.6, 2, 0.7, 98) * 0.03;
-                let (h, on, ..) = self.thatch(&s, uv, uv.extend(p.z));
-                // Rows meet at one height in the mesh, or their ragged step turns into pits.
-                (h * smoothstep(0.0, 0.25, on) * smoothstep(1.0, 0.8, on), p.z - rag - (p.y + under).max(0.0) * 0.3 + p.y.max(0.0) * 0.55)
+                (self.swell(&s, uv, 0.0), p.z - rag - (p.y + under).max(0.0) * 0.3 + p.y.max(0.0) * 0.55)
             } else {
                 let t = self.tile(&s, uv);
                 // Rows below the first are not there.

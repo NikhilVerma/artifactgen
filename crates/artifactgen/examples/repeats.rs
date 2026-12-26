@@ -1,49 +1,80 @@
-//! Lays tiles over a whole cliff or wall and looks at it from several distances, to find repeats by eye.
-//! cargo run --release --example repeats -- FOLDER
+//! Lays tiles over a whole cliff or wall and looks at it from several distances under two suns, to find repeats by eye and with
+//! `tools/repeats.py`. "grid" lays four fitting tiles in a square grid, the way it was before `Laying`, with as many pixels.
+//! cargo run --release --example repeats -- FOLDER [cliff|wall|rubble|brick] [grid]
+use artifactgen::Tex;
 use artifactgen::glam::{Vec2, Vec3};
 use artifactgen::rock::RockKind;
 use artifactgen::skin::*;
 use artifactgen::util::*;
 use rayon::prelude::*;
+/// One texture at one place, smooth between its pixels.
+fn read(t: &Tex, uv: Vec2, l: usize) -> Vec3 {
+    let (w, h) = ((t.size >> l).max(1) as i32, (t.height >> l).max(1) as i32);
+    let q = uv.rem_euclid(Vec2::ONE) * Vec2::new(w as f32, h as f32) - 0.5;
+    let (f, m) = (q.floor(), &t.mips[l]);
+    let d = q - f;
+    let at = |i: i32, j: i32| { let o = (((f.y as i32 + j).rem_euclid(h) * w + (f.x as i32 + i).rem_euclid(w)) * 4) as usize; Vec3::new(m[o] as f32, m[o + 1] as f32, m[o + 2] as f32) / 255.0 };
+    at(0, 0).lerp(at(1, 0), d.x).lerp(at(0, 1).lerp(at(1, 1), d.x), d.y)
+}
+fn look(s: &Sheet, uv: Vec2, px: f32) -> (Vec3, Vec3, f32) {
+    let l = ((px / (s.params.metres.x / s.tex.albedo.size as f32)).log2().round().max(0.0) as usize).min(s.tex.albedo.mips.len() - 1);
+    let c = read(&s.tex.albedo, uv, l).to_array().map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+    (Vec3::from(c), read(&s.tex.normal, uv, l) * 2.0 - 1.0, read(&s.tex.orm, uv, l).x)
+}
 fn main() {
-    let dir = std::env::args().nth(1).unwrap_or("out/repeats".into());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let dir = args.first().cloned().unwrap_or("out/repeats".into());
+    let grid = args.iter().any(|a| a == "grid");
+    let only = args.get(1).filter(|a| *a != "grid").cloned().unwrap_or_default();
     std::fs::create_dir_all(&dir).unwrap();
-    let cliff = SheetParams { material: Material::Cliff(Cliff::of(RockKind::Limestone)), metres: Vec2::splat(16.0), texture_size: 1024, ..Default::default() };
-    let wall = SheetParams { material: Material::Masonry(Masonry::of(Style::Cut, RockKind::Sandstone)), metres: Vec2::splat(5.0), texture_size: 1024, ..Default::default() };
-    for (name, p, whole, views) in [("cliff", cliff, Vec2::new(200.0, 60.0), vec![("10m", 14.0), ("50m", 70.0), ("300m", 200.0)]), ("wall", wall, Vec2::new(30.0, 15.0), vec![("all", 30.0)])] {
-        let near: Vec<Sheet> = (0..4).map(|v| generate_sheet(&SheetParams { variant: v, ..p.clone() })).collect();
-        // One wide, calm layer over all of it. Its size shares no factor with the near tile.
-        let far = p.broad(1024);
-        let mean = far.mean();
-        for (view, across) in views {
-            // How much of the near tile is left: all of it to 40 m, none beyond 250.
-            let keep = match view { "50m" => 0.85, "300m" => 0.15, _ => 1.0 };
+    let cliff = SheetParams { material: Material::Cliff(Cliff::of(RockKind::Limestone)), metres: Vec2::splat(32.0), texture_size: 2048, ..Default::default() };
+    // Wide and low, so a course runs far before it starts again.
+    let wall = SheetParams { material: Material::Masonry(Masonry::of(Style::Cut, RockKind::Sandstone)), metres: Vec2::new(20.0, 5.0), texture_size: 4096, ..Default::default() };
+    let other = |style, kind| SheetParams { material: Material::Masonry(Masonry::of(style, kind)), ..wall.clone() };
+    let (rubble, brick) = (other(Style::Rubble, RockKind::Granite), other(Style::Brick, RockKind::Granite));
+    for (name, p, old, whole, views) in [("cliff", cliff, 16.0, Vec2::new(200.0, 60.0), vec![("10m", 14.0, 1.0), ("50m", 70.0, 0.85), ("300m", 200.0, 0.15)]), ("wall", wall, 5.0, Vec2::new(30.0, 15.0), vec![("10m", 14.0, 1.0), ("all", 30.0, 1.0)]), ("rubble", rubble, 5.0, Vec2::new(30.0, 15.0), vec![("10m", 14.0, 1.0)]), ("brick", brick, 5.0, Vec2::new(30.0, 15.0), vec![("5m", 6.0, 1.0)])] {
+        if !name.contains(&only) { continue }
+        let small = SheetParams { metres: Vec2::splat(old), texture_size: 1024, ..p.clone() };
+        let near: Vec<Sheet> = if grid { (0..4).map(|v| generate_sheet(&SheetParams { variant: v, ..small.clone() })).collect() } else { vec![generate_sheet(&p)] };
+        let far = if grid { small.broad(1024) } else { p.broad_over(whole, 2048) };
+        println!("{name}: near {:.1} s, wide layer {:.1} s", near.iter().map(|s| s.ms).sum::<f32>() / 1e3, far.ms / 1e3);
+        let (mean, lay) = (far.mean(), p.laying().unwrap());
+        for (view, across, keep) in views {
+            // The grid had to fade out with distance. Without one the near tile may stay.
+            let keep = if grid { keep } else { 1.0 };
             let (w, h) = (1500usize, (1500.0 * (whole.y / whole.x).max(if across < whole.x { 0.6 } else { 0.0 })) as usize);
             let px = across / w as f32;
-            let sun = Vec3::new(-0.55, 0.55, 0.63).normalize();
-            let row = |y: usize| -> Vec<u8> { (0..w).flat_map(|x| {
-                let at = Vec2::new(x as f32, y as f32) * px + whole * 0.21 * (across < whole.x) as u32 as f32;
-                let look = |s: &Sheet, at: Vec2| {
-                    let l = ((px / (s.params.metres.x / s.tex.albedo.size as f32)).log2().round().max(0.0) as usize).min(s.tex.albedo.mips.len() - 1);
-                    let (tw, th) = ((s.tex.albedo.size >> l).max(1) as f32, (s.tex.albedo.height >> l).max(1) as f32);
-                    let uv = (at / s.params.metres).fract();
-                    let o = ((uv.y * th) as usize * tw as usize + (uv.x * tw) as usize) * 4;
-                    let (c, n) = (&s.tex.albedo.mips[l][o..], &s.tex.normal.mips[l][o..]);
-                    (Vec3::from([0, 1, 2].map(|k| hex((c[k] as u32) << 16).x)), Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) / 127.5 - 1.0, s.tex.orm.mips[l][o] as f32 / 255.0)
+            let start = if across < whole.x { (whole - Vec2::new(w as f32, h as f32) * px).max(Vec2::ZERO) * 0.3 } else { Vec2::ZERO };
+            for (side, sun) in [("left", Vec3::new(-0.55, 0.55, 0.63)), ("right", Vec3::new(0.80, 0.25, 0.55))] {
+                let sun = sun.normalize();
+                let one = |o: usize| -> ([u8; 3], u32) {
+                    let at = Vec2::new((o % w) as f32, (o / w) as f32) * px + start;
+                    let mut n = (Vec3::ZERO, Vec3::ZERO, 0.0);
+                    let mut reads = 1;
+                    if grid {
+                        let cell = (at / small.metres).floor();
+                        n = look(&near[(hash3(cell.x as i32, cell.y as i32, 0, 5) % 4) as usize], at / small.metres, px);
+                    } else {
+                        let taps = lay.taps(at);
+                        let got = taps.map(|t| if t.weight > 0.0 { look(&near[0], t.uv, px) } else { n });
+                        reads = taps.iter().filter(|t| t.weight > 0.0).count() as u32;
+                        for (g, w) in got.iter().zip(meet(taps.map(|t| t.weight), got.map(|g| g.2))) {
+                            n = (n.0 + g.0 * w, n.1 + g.1 * w, n.2 + g.2 * w);
+                        }
+                    }
+                    let f = look(&far, at / far.params.metres, px);
+                    let c = f.0.lerp(n.0 * f.0 / mean, keep);
+                    // The wide layer tilts the near one.
+                    let d = Vec3::new(n.1.x * keep + f.1.x, n.1.y * keep + f.1.y, n.1.z).normalize();
+                    let light = 2.2 * d.dot(sun).max(0.0) * Vec3::new(1.0, 0.95, 0.86) + lerp(1.0, n.2, keep) * f.2 * 0.6 * Vec3::new(0.75, 0.87, 1.0);
+                    ((c * light * 0.8).to_array().map(to_srgb8), reads)
                 };
-                let cell = (at / p.metres).floor();
-                let n = look(&near[(hash3(cell.x as i32, cell.y as i32, 0, 5) % 4) as usize], at);
-                let f = look(&far, at);
-                let c = f.0.lerp(n.0 * f.0 / mean, keep);
-                // The wide layer tilts the near one.
-                let d = Vec3::new(n.1.x * keep + f.1.x, n.1.y * keep + f.1.y, n.1.z).normalize();
-                let a = lerp(1.0, n.2, keep) * f.2;
-                let light = 2.2 * d.dot(sun).max(0.0) * Vec3::new(1.0, 0.95, 0.86) + a * 0.6 * Vec3::new(0.75, 0.87, 1.0);
-                (c * light * 0.8).to_array().map(to_srgb8)
-            }).collect() };
-            let mut b = format!("P6 {w} {h} 255\n").into_bytes();
-            b.extend((0..h).into_par_iter().flat_map_iter(row).collect::<Vec<u8>>());
-            std::fs::write(format!("{dir}/{name}_{view}.ppm"), b).unwrap();
+                let all: Vec<_> = (0..w * h).into_par_iter().map(one).collect();
+                let mut b = format!("P6 {w} {h} 255\n").into_bytes();
+                b.extend(all.iter().flat_map(|a| a.0));
+                std::fs::write(format!("{dir}/{name}_{view}_{side}.ppm"), b).unwrap();
+                if side == "left" { println!("  {view}: {:.2} near taps a pixel", all.iter().map(|a| a.1 as f32).sum::<f32>() / all.len() as f32) }
+            }
         }
     }
 }

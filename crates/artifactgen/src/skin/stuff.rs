@@ -149,6 +149,56 @@ impl Cliff {
         };
         Cliff { kind, block, ledges, cracks, ..Default::default() }
     }
+    /// What a cliff shows from hundreds of metres: thick beds that stand out or fall back, master joints, buttresses, fresh
+    /// scars, and water stains below the ledges. Metres of height, and the colour to multiply with.
+    pub(super) fn forms(&self, s: &Space, q: &Spot) -> (f32, Vec3) {
+        let b = self.block;
+        let k = pal(self.kind);
+        let bent = q.p + Vec3::new(s.fbm(q.p, b * 3.0, 3, 1.1, 301) * 0.35, s.fbm(q.p, b * 8.0, 4, 1.0, 302) * 0.7, 0.0) * b;
+        // Buttresses lean out between hollows.
+        let bulge = s.facets(bent, Vec3::new(b * 6.0, b * 9.0, b * 6.0), 0.16, 303) * b * 1.0 + s.facets(bent, Vec3::new(b * 2.1, b * 2.8, b * 2.1), 0.09, 304) * b * 0.30;
+        // Beds of uneven thickness. Each loses its ledge here and there.
+        let hold = smoothstep(-0.45, 0.25, s.fbm(q.p, b * 4.0, 3, 0.7, 305));
+        let bed = |len: f32, salt: u32| {
+            let (id, lo, hi) = s.stretch(bent.y, len, 0.95, 0.0, 0, salt, false, true);
+            let r = |k: u32| unit(hash_u32(id ^ k));
+            let soft = 0.07 * b;
+            // Soft at both ends, so neighbours meet halfway.
+            ((r(1) - 0.5) * smoothstep(0.0, soft, bent.y - lo) * smoothstep(0.0, soft, hi - bent.y), hi - bent.y, r(2), r(3))
+        };
+        let (l1, under, tone, wet) = bed(b * 2.6, 0x171);
+        let (l2, under2, tone2, _) = bed(b * 0.8, 0x172);
+        let ledge = self.ledges * hold * b * (0.80 * l1 + 0.30 * l2 - 0.16 * (-under / (0.09 * b)).exp() * wet);
+        // Master joints stand upright, cut through many beds and open into gullies.
+        let lean = bent.x + b * (0.5 * s.fbm(q.p, b * 6.0, 3, 1.0, 306) + 0.10 * s.fbm(q.p, b * 0.8, 3, 0.8, 307));
+        let joint = |len: f32, wide: f32, salt: u32| {
+            let (id, lo, hi) = s.stretch(lean, len, 0.95, 0.0, 0, salt, true, true);
+            // Named after the edge, so both sides of it open alike.
+            let (d, name) = if lean - lo < hi - lean { (lean - lo, id) } else { (hi - lean, s.stretch(hi + len * 0.02, len, 0.95, 0.0, 0, salt, true, true).0) };
+            let live = smoothstep(0.0, 0.35, s.fbm(q.p + Vec3::Z * unit(name) * 90.0, len * 1.5, 3, 0.7, salt ^ 9) + 0.45 * self.cracks - 0.22);
+            live * smoothstep(1.0, 0.15, d / (wide * lerp(0.4, 1.7, unit(hash_u32(name)))))
+        };
+        let cut = joint(b * 5.0, 0.32 * b, 0x173).max(0.45 * joint(b * 1.9, 0.12 * b, 0x174));
+        let mut c = Vec3::ONE;
+        // Each bed has its own shade of the same stone.
+        let grey = |c: Vec3| c / k.base.max(Vec3::splat(0.02));
+        c = c.lerp(grey(k.pale), 0.70 * smoothstep(0.50, 0.90, tone)).lerp(grey(k.dark), 0.55 * smoothstep(0.45, 0.05, tone)) * (1.0 + 0.26 * (tone2 - 0.5));
+        // Rock that fell not long ago left clean, warm scars with sharp rims.
+        let (gap, scar, _) = s.cells(bent + Vec3::Z * 3.0, Vec3::new(b * 2.4, b * 1.9, b * 2.4), 308);
+        c = c.lerp(grey(k.warm) * 1.08, smoothstep(0.93, 0.95, unit(scar)) * smoothstep(0.0, 0.05, gap) * 0.35);
+        // Water comes over a ledge and dries on its way down.
+        let lane = s.fbm3(q.p, Vec3::new(b * 0.30, b * 8.0, b * 0.30), 3, 0.5, 309) + 0.5 * s.fbm(q.p, b * 5.0, 2, 0.7, 310);
+        let fall = (-under / (b * 1.9)).exp() * lerp(0.4, 1.0, wet) + 0.25 * (-under2 / (b * 0.5)).exp();
+        let stain = smoothstep(-0.05, 0.40, lane) * fall.min(1.0);
+        c *= Vec3::ONE.lerp(Vec3::new(0.36, 0.36, 0.36), (stain * (0.35 + 0.8 * self.age)).min(0.9));
+        // Lime and lichen bleach the runs in between.
+        c *= 1.0 + 0.16 * self.age * smoothstep(0.05, 0.6, -lane) * fall.min(1.0);
+        c *= lerp(1.0, 0.62, cut * self.cracks.sqrt());
+        // Shelter under a ledge stays dark, and dust lies along its top.
+        let lip = |d: f32, wide: f32| (-d / (wide * b)).exp() * hold * self.ledges;
+        c *= 1.0 - 0.45 * lip(under, 0.12) * lerp(0.3, 1.0, wet) - 0.22 * lip(under2, 0.06);
+        ((bulge + ledge - cut * 0.18 * b * self.cracks) * self.relief, c)
+    }
     fn at(&self, s: &Space, q: &Spot) -> Look {
         let b = self.block;
         // Joints run nearly straight. Folding of the rock bends them a little.
@@ -239,6 +289,11 @@ impl Default for Masonry {
         Masonry::of(Style::Cut, RockKind::Sandstone)
     }
 }
+/// A crooked line that repeats after 1 and strays by about 1. `lay.wgsl` has the same.
+pub(super) fn jag(x: f32) -> f32 {
+    let a = x * std::f32::consts::TAU;
+    0.5 * a.sin() + 0.4 * (a * 3.0 + 1.0).sin() + 0.3 * (a * 5.0 + 2.0).sin()
+}
 /// One stone in a wall.
 #[derive(Clone, Copy, Debug)]
 pub struct Block {
@@ -261,6 +316,23 @@ impl Masonry {
         };
         Masonry { kind, style, block, regular, mortar, mortar_color: hex(0x8d8270), age, missing: 0.0, tint: Vec3::ONE }
     }
+    /// How many level bands a tile holds. Between two bands every joint runs straight, as
+    /// where masons levelled up a day's work. A shader may shift each band along, and no stone is ever cut.
+    pub(super) fn bands(&self, metres: Vec2) -> u32 {
+        let tall = self.course() * self.lift() as f32;
+        (metres.y / tall).round().max(1.0) as u32
+    }
+    /// Between uneven stones a level line wanders. It repeats after this many metres, and strays this far.
+    pub(super) fn wander(&self, metres: Vec2) -> Option<(f32, f32)> {
+        (self.style == Style::Rubble).then(|| (metres.x / (metres.x / (self.block.x * 6.0)).round().max(1.0), self.block.y * 0.55))
+    }
+    fn course(&self) -> f32 {
+        self.block.y * if self.style == Style::Cut { 2.0 } else { 1.0 }
+    }
+    /// Courses in a band. Uneven stones need more of them before a mason can level up.
+    fn lift(&self) -> i32 {
+        match self.style { Style::Rubble => 5, Style::Slates => 12, _ => 2 }
+    }
     pub(super) fn block(&self, s: &Space, q: &Spot) -> Block {
         if let Some(b) = q.stone {
             return b;
@@ -268,19 +340,46 @@ impl Masonry {
         let Vec2 { x: w, y: h } = self.block;
         let loose = 1.0 - self.regular;
         let sag = Vec2::new(s.fbm(q.p, h * 2.6, 2, 0.6, 21), s.fbm3(q.p, Vec3::new(w * 2.5, h * 3.0, w * 2.5), 2, 0.6, 22)) * h * if self.style == Style::Slates { 0.62 } else { 0.16 } * loose;
-        let uv = q.uv + sag;
+        // On a tile, metres to the nearest level line.
+        let band = s.wrap.map(|w| w.y / self.bands(w) as f32);
+        let (rise, side) = match (s.wrap.and_then(|k| self.wander(k)), band) { (Some((long, far)), Some(b)) => (far * jag(q.uv.x / long), far * jag(q.uv.y / b)), _ => (0.0, 0.0) };
+        let level = band.map_or(9.0, |b| { let y = (q.uv.y - rise).rem_euclid(b); y.min(b - y) });
+        // And to the ends of the tile, where every course has an upright joint: there a band may go on as another one.
+        let end = s.wrap.map_or(9.0, |k| { let x = (q.uv.x - side).rem_euclid(k.x); x.min(k.x - x) });
+        let uv = q.uv + sag * Vec2::new(smoothstep(0.0, w, end), smoothstep(0.0, h * 1.5, level));
         let deep = q.uv.extend(0.0);
         if self.style == Style::Rubble && q.corner.is_none_or(|c| c.1 > w) {
             let cell = Vec3::new(w * 1.05, h * 1.05, 1e3);
             let ragged = Vec3::new(s.noise(deep, h * 0.6, 23), s.noise(deep, h * 0.6, 24), 0.0) * h * 0.10;
             let (gap, id, at) = s.cells(uv.extend(0.0) + ragged, cell, 25);
-            return Block { id, d: gap * h * 1.25, at: at.truncate() * 1.6, mid: uv - at.truncate() * cell.truncate() };
+            let mid = uv - at.truncate() * cell.truncate();
+            // A stone cut by a level line or by the end of the tile becomes two.
+            let id = match (s.wrap, band) {
+                (Some(k), Some(b)) => {
+                    let over = |x: f32| { let x = x.rem_euclid(k.x); if x > k.x * 0.5 { x - k.x } else { x } };
+                    let (here, seed) = (over(q.uv.x - side), over(mid.x - side));
+                    let cut = here.abs().max(seed.abs()) < k.x * 0.25 && (here < 0.0) != (seed < 0.0);
+                    hash_u32(id ^ ((q.uv.y - rise) / b).floor().rem_euclid((k.y / b).round()) as u32 ^ (cut as u32) << 16)
+                }
+                _ => id,
+            };
+            return Block { id, d: (gap * h * 1.25).min(level).min(end), at: at.truncate() * 1.6, mid };
         }
         let cut = matches!(self.style, Style::Cut);
-        let tall = if cut { h * 2.0 } else { h };
         let jy = match self.style { Style::Slates => 0.75, Style::Cut => 0.35 * loose + 0.12, Style::Rubble => 0.5, _ => 0.05 * loose };
-        let (row, y0, y1) = s.stretch(uv.y, tall, jy, 0.0, 0, 0x26, false, true);
-        let course = (uv.y / tall).floor() as i32;
+        let n = self.lift();
+        let tall = band.map_or(self.course(), |b| b / n as f32);
+        let (row, y0, y1, course) = match s.wrap {
+            None => { let (row, a, b) = s.stretch(uv.y, tall, jy, 0.0, 0, 0x26, false, true); (row, a, b, (uv.y / tall).floor() as i32) }
+            Some(w) => {
+                let all = (w.y / tall).round() as i32;
+                let name = |i: i32| hash3(i.rem_euclid(all), 0, 0, s.seed.wrapping_mul(0x9e37_79b1) ^ 0x26);
+                let edge = |i: i32| (i as f32 + if i.rem_euclid(n) == 0 { 0.0 } else { jy * 0.9 * (unit(hash_u32(name(i) ^ 0x31)) - 0.5) }) * tall;
+                let mut i = (uv.y / tall).floor() as i32;
+                if uv.y < edge(i) { i -= 1 } else if uv.y >= edge(i + 1) { i += 1 }
+                (name(i), edge(i), edge(i + 1), i)
+            }
+        };
         // Corner stones reach round the corner: long on one side, short on the other, turn about.
         let mut end = None;
         if let Some((name, d, side)) = q.corner {
@@ -292,9 +391,15 @@ impl Masonry {
             }
             end = Some(d - reach);
         }
-        let shift = match self.style { Style::Brick | Style::Ashlar => (course & 1) as f32 * 0.5 + (unit(row) - 0.5) * 0.12 * loose, _ => unit(hash_u32(row ^ 3)) };
+        let shift = match self.style { Style::Brick | Style::Ashlar => (course & 1) as f32 * 0.5 + (unit(row) - 0.5) * 0.12 * loose, _ if s.wrap.is_some() => 0.5, _ => unit(hash_u32(row ^ 3)) };
         let (len, jx) = match self.style { Style::Slates => (w * lerp(0.7, 1.3, unit(hash_u32(row ^ 4))), 0.95), Style::Cut => (w * lerp(0.85, 1.25, unit(hash_u32(row ^ 4))), 0.7), Style::Rubble => (w, 0.8), _ => (w, 0.10 * loose) };
         let (id, mut x0, mut x1) = s.stretch(uv.x, len, jx, shift, row, 0x27, true, s.wrap.is_some_and(|w| y0 < tall * 1.2 || y1 > w.y - tall * 1.2));
+        if let Some(k) = s.wrap {
+            if x0 < 0.0 && x1 > 0.0 { if uv.x < 0.0 { x1 = 0.0 } else { x0 = 0.0 } }
+            if x0 < k.x && x1 > k.x { if uv.x < k.x { x1 = k.x } else { x0 = k.x } }
+        }
+        // Halves on both sides of the end are two stones.
+        let id = id ^ s.wrap.map_or(0, |k| ((x0 == 0.0 || x0 == k.x) as u32) << 7);
         let (mut id, mut lo, mut hi) = (hash_u32(id ^ row.rotate_left(9)), y0, y1);
         if cut {
             // Tall stones tie two courses together. The rest are laid two high, and some of those are pairs.

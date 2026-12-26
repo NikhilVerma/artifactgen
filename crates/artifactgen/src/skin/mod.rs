@@ -3,6 +3,7 @@
 mod bvh;
 mod chip;
 mod dress;
+mod lay;
 mod more;
 mod piece;
 mod ruin;
@@ -14,6 +15,7 @@ mod timber;
 mod wall;
 
 pub use dress::{WeatherError, WeatherParams, Weathered, weather};
+pub use lay::{LAY_WGSL, Laying, Tap, meet};
 pub use more::{Cover, Ice, Powder, Road, Roof};
 pub use snow::{SNOW_METRES, Snow, ice_sheet, icicles, snow_sheet};
 pub(crate) use bvh::Bvh;
