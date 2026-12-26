@@ -287,7 +287,7 @@ fn place(m: &mut MeshData, foot: Vec3, k: Vec3) {
         *t = (v - *n * v.dot(*n)).normalize_or(basis(*n).0).extend(t.w);
     }
 }
-fn smooth_shaded(pos: Vec<Vec3>, idx: Vec<u32>) -> MeshData {
+pub(crate) fn smooth_shaded(pos: Vec<Vec3>, idx: Vec<u32>) -> MeshData {
     let mut nrm = vec![Vec3::ZERO; pos.len()];
     for t in idx.chunks_exact(3) {
         let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize);
@@ -431,7 +431,7 @@ fn bake(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool) ->
 }
 
 /// Fill empty texels from the nearest full one, so mips never pull in black.
-fn bleed(maps: &mut [&mut Vec<u8>], full: &mut [bool], s: usize) {
+pub(crate) fn bleed(maps: &mut [&mut Vec<u8>], full: &mut [bool], s: usize) {
     let mut near: Vec<u32> = (0..s * s).map(|o| if full[o] { o as u32 } else { u32::MAX }).collect();
     let mut step = s / 2;
     while step > 0 {

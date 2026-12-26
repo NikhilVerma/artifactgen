@@ -1,0 +1,604 @@
+//! What a wall, a cliff, a plate or a trunk is made of. Each material gives a colour, a height in metres and a roughness for a
+//! point in space. The height never follows a stain, so rust and dirt stay flat.
+use super::{more::*, space::Space};
+use crate::rock::{RockKind, material::pal};
+use crate::util::*;
+use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+
+/// A point on the shape, and what its surroundings do to it.
+#[derive(Clone, Copy, Debug)]
+pub struct Spot {
+    pub p: Vec3,
+    pub n: Vec3,
+    /// Metres along the wall and up it. For bark and wood: across the grain and along it.
+    pub uv: Vec2,
+    /// Metres to the nearest outer edge, and to the nearest inner corner.
+    pub edge: f32,
+    pub nook: f32,
+    /// The nearest upright outer corner: its name, metres to it, and which of its two sides this is.
+    pub corner: Option<(u32, f32, bool)>,
+    /// How much of the sky and surroundings this spot sees, 0..1.
+    pub open: f32,
+    /// Water that runs down here from a ledge or a wall top, 0..1.
+    pub drip: f32,
+    /// Metres above the foot of the shape.
+    pub high: f32,
+    /// A stone that was placed by hand, such as one in an arch.
+    pub stone: Option<Block>,
+}
+impl Spot {
+    /// A spot on a flat wall with nothing around it.
+    pub fn flat(x: f32, y: f32) -> Spot {
+        Spot { p: Vec3::new(x, y, 0.0), n: Vec3::Z, uv: Vec2::new(x, y), edge: 9.0, nook: 9.0, corner: None, open: 1.0, drip: 0.0, high: 9.0, stone: None }
+    }
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Look {
+    pub color: Vec3,
+    /// Metres above the shape itself. Negative is a hollow.
+    pub height: f32,
+    pub rough: f32,
+    pub metal: f32,
+    /// How well things grow or gather here: 1 in joints and furrows, 0 on smooth faces.
+    pub grip: f32,
+}
+impl Look {
+    fn over(self, top: Look, t: f32) -> Look {
+        Look { color: self.color.lerp(top.color, t), height: lerp(self.height, top.height, t), rough: lerp(self.rough, top.rough, t), metal: lerp(self.metal, top.metal, t), grip: lerp(self.grip, top.grip, t) }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Material {
+    Cliff(Cliff),
+    Masonry(Masonry),
+    Plaster(Plaster),
+    Metal(Metal),
+    Bark(Bark),
+    Roof(Roof),
+    Road(Road),
+    Ice(Ice),
+    Powder(Powder),
+}
+impl Material {
+    pub fn at(&self, s: &Space, q: &Spot) -> Look {
+        match self {
+            Self::Cliff(m) => m.at(s, q),
+            Self::Masonry(m) => m.at(s, q),
+            Self::Plaster(m) => m.at(s, q),
+            Self::Metal(m) => m.at(s, q),
+            Self::Bark(m) => m.at(s, q),
+            Self::Roof(m) => m.at(s, q),
+            Self::Road(m) => m.at(s, q),
+            Self::Ice(m) => m.at(s, q),
+            Self::Powder(m) => m.at(s, q),
+        }
+    }
+}
+
+/// The colour of a stone, the same as the rocks of its kind have. `id` sets one block apart from the next.
+pub fn stone(s: &Space, kind: RockKind, p: Vec3, id: u32, vary: f32) -> (Vec3, f32) {
+    let k = pal(kind);
+    let (a, b, c) = (unit(hash_u32(id ^ 11)), unit(hash_u32(id ^ 12)), unit(hash_u32(id ^ 13)));
+    let blotch = s.fbm(p, 0.42, 4, 0.6, 101);
+    let mid = s.fbm(p, 0.10, 3, 0.5, 102);
+    let mut col = k.base.lerp(k.warm, (smoothstep(0.45, 1.0, a) * vary * 0.6 + 0.35 * smoothstep(-0.1, 0.7, blotch)).min(1.0));
+    col = col.lerp(k.pale, (smoothstep(0.55, 1.0, b) * vary * 0.8 + 0.30 * smoothstep(0.1, 0.8, -blotch + 0.4 * mid)).min(1.0));
+    col = col.lerp(k.dark, smoothstep(0.80, 1.0, c) * vary * 0.45);
+    col *= 1.0 + 0.10 * mid;
+    // Grain, as fine as a pixel allows.
+    let g = |mm: f32| (mm * 0.001).max(s.least);
+    let rough = match kind {
+        RockKind::Granite => {
+            let (gap, id, _) = s.cells(p, Vec3::splat(g(5.0)), 81);
+            let r = unit(id);
+            let show = (0.005 / s.least.max(1e-5)).min(1.0).powi(2) * smoothstep(0.0, 0.1, gap + 0.05);
+            let m = if r < 0.31 { 0.80 } else if r < 0.89 { 1.18 } else { 0.32 };
+            col *= lerp(1.0, m, show);
+            0.70
+        }
+        RockKind::Sandstone => {
+            let bed = s.noise3(p, Vec3::new(1.4, 0.030, 1.4), 111) + 0.6 * s.noise3(p, Vec3::new(0.8, 0.011, 0.8), 112);
+            col = col.lerp(k.warm, 0.35 * smoothstep(0.1, 0.9, bed)) * (1.0 + 0.10 * s.noise(p, g(1.4), 114));
+            0.90
+        }
+        RockKind::Slate => {
+            col *= 1.0 + 0.10 * s.noise3(p, Vec3::new(0.12, 0.006f32.max(s.least), 0.12), 121);
+            0.62
+        }
+        _ => {
+            col *= 1.0 + 0.12 * s.noise(p, g(2.5), 118);
+            0.80
+        }
+    };
+    (col, rough)
+}
+
+/// Bare rock face, metres to tens of metres wide.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cliff {
+    pub kind: RockKind,
+    pub tint: Vec3,
+    /// Size of the largest blocks in metres.
+    pub block: f32,
+    /// How far the beds stand out as ledges.
+    pub ledges: f32,
+    /// How far cracks have opened.
+    pub cracks: f32,
+    /// How rounded the edges are, and how stained the face is.
+    pub age: f32,
+    /// How deep the whole relief is. 1 is natural.
+    pub relief: f32,
+}
+impl Default for Cliff {
+    fn default() -> Self {
+        Cliff { kind: RockKind::Granite, tint: Vec3::ONE, block: 2.4, ledges: 0.5, cracks: 0.6, age: 0.5, relief: 1.0 }
+    }
+}
+impl Cliff {
+    pub fn of(kind: RockKind) -> Cliff {
+        let (block, ledges, cracks) = match kind {
+            RockKind::Granite => (2.6, 0.25, 0.7),
+            RockKind::Sandstone => (3.0, 0.9, 0.45),
+            RockKind::Limestone => (2.4, 0.8, 0.6),
+            RockKind::Basalt => (1.6, 0.2, 0.8),
+            RockKind::Slate => (1.8, 0.35, 0.8),
+            RockKind::Quartzite => (2.2, 0.5, 0.7),
+        };
+        Cliff { kind, block, ledges, cracks, ..Default::default() }
+    }
+    fn at(&self, s: &Space, q: &Spot) -> Look {
+        let b = self.block;
+        // Joints run nearly straight. Folding of the rock bends them a little.
+        let w = Vec3::new(s.fbm(q.p, b * 0.9, 3, 0.8, 1), s.fbm(q.p, b * 0.9, 3, 0.8, 2), 0.0) * b * 0.10;
+        let p = q.p + w;
+        let soft = lerp(0.015, 0.07, self.age);
+        let (tall, deep) = match self.kind { RockKind::Basalt => (1.7, 0.8), RockKind::Slate => (1.5, 0.7), _ => (0.62, 1.0) };
+        // Three generations of breaks: blocks, slabs and hand-sized chips.
+        let one = s.facets(p, Vec3::new(b, b * tall, b), soft, 3) * b * 0.34 * deep;
+        let two = s.facets(p, Vec3::new(b * 0.30, b * 0.30 * tall, b * 0.3), soft * 1.4, 4) * b * 0.115;
+        let three = s.facets(p, Vec3::new(b * 0.085, b * 0.07, b * 0.085), soft * 2.0, 5) * b * 0.026;
+        // Beds wear at their own speed, so hard ones stand out as ledges with a shaded gap below.
+        let y = p.y + 0.05 * b * s.noise(q.p, b * 1.7, 6);
+        let bed = |len: f32, salt: u32| {
+            let (id, lo, hi) = s.stretch(y, len, 0.8, 0.0, 0, salt, false, true);
+            let e = (y - lo).min(hi - y);
+            ((unit(hash_u32(id ^ 5)) - 0.5) * smoothstep(0.0, 0.05 * b, e + 0.012 * b), smoothstep(0.035 * b, 0.0, e) * unit(hash_u32(id ^ 6)), id)
+        };
+        let (l1, n1, id1) = bed(b * 0.55, 0x71);
+        let (l2, n2, _) = bed(b * 0.16, 0x72);
+        let ledge = self.ledges * b * (0.30 * l1 + 0.075 * l2 - 0.05 * n1 - 0.016 * n2);
+        // Open joints. Each runs for a while, closes, and opens again.
+        let run = |cell: Vec3, wide: f32, salt: u32, most: f32| {
+            let (gap, id, _) = s.cells(p, cell, salt);
+            let d = gap * cell.min_element();
+            let live = smoothstep(0.0, 0.4, s.fbm(p, cell.x * 2.2, 3, 0.7, salt ^ 9) + 0.55 * self.cracks - if salt == 4 { 0.42 } else { 0.10 });
+            let half = wide * lerp(0.5, 1.4, unit(hash_u32(id ^ 8)));
+            (smoothstep(half * 2.2, half * 0.4, d) * live * most, live * (-d / (half * 7.0)).exp(), id)
+        };
+        let (c1, halo1, block) = run(Vec3::new(b, b * tall, b), 0.012 * b, 3, 1.0);
+        let (c2, halo2, slab) = run(Vec3::new(b * 0.30, b * 0.30 * tall, b * 0.3), (0.004 * b).max(s.least * 0.6), 4, 0.7);
+        let crack = c1.max(c2) * self.cracks;
+        let hand = s.fbm(q.p, b * 0.05, 6, 0.75, 7) * b * 0.0085;
+        let grain = s.fbm(q.p, 0.012, 3, 0.6, 8) * 0.0011;
+        let (mut c, rough) = stone(s, self.kind, q.p, block ^ id1, 0.55);
+        let (_, _) = (slab, halo1);
+        let k = pal(self.kind);
+        // Broad stains: sheltered rock rusts, wet rock darkens, sunny faces bleach.
+        let broad = s.fbm(q.p, b * 1.3, 4, 0.7, 12);
+        let face = unit(hash_u32(slab ^ 21));
+        c *= 1.0 + 0.26 * (face - 0.5);
+        c = c.lerp(c * Vec3::new(1.14, 0.78, 0.52), (self.age * (smoothstep(0.0, 0.7, broad) * 0.55 + 0.7 * smoothstep(0.72, 0.95, unit(hash_u32(slab ^ 22))))).min(1.0));
+        c = c.lerp(c * Vec3::new(1.05, 0.76, 0.55), (halo1 * 0.5 + halo2 * 0.35).min(1.0) * self.age);
+        let run = s.fbm3(q.p, Vec3::new(b * 0.10, b * 1.6, b * 0.10), 4, 0.6, 13) + 0.5 * broad;
+        c = c.lerp(k.dark * 0.8, smoothstep(0.25, 0.85, run + 0.6 * q.drip) * self.age * 0.55);
+        let low = -(two + three) / (b * 0.05);
+        c *= lerp(1.0, 0.80, smoothstep(0.2, 1.0, low) * self.age);
+        c = c.lerp(hex(0x2a231b), crack.min(1.0) * 0.75);
+        Look { color: c * self.tint, height: (one + two + three + ledge + hand + grain - crack * (0.05 * b)) * self.relief, rough: lerp(rough, 0.95, crack), metal: 0.0, grip: crack.max(smoothstep(0.3, 1.2, low) * 0.6).max(n1 * self.ledges) }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Style {
+    /// Stones as found, fitted together.
+    Rubble,
+    /// Thin flat stones in uneven rows.
+    Slates,
+    /// Squared stones of two heights in level courses.
+    Cut,
+    /// Smooth blocks, all alike, with fine joints.
+    Ashlar,
+    Brick,
+}
+impl Style {
+    pub const ALL: [Style; 5] = [Self::Rubble, Self::Slates, Self::Cut, Self::Ashlar, Self::Brick];
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Masonry {
+    /// Not used for brick.
+    pub kind: RockKind,
+    pub style: Style,
+    /// Width and height of a common stone in metres.
+    pub block: Vec2,
+    /// 0 crooked, 1 laid with a string.
+    pub regular: f32,
+    /// How full the joints are: 0 dry stone, 1 flush.
+    pub mortar: f32,
+    pub mortar_color: Vec3,
+    pub age: f32,
+    /// Share of stones that have fallen out.
+    pub missing: f32,
+    pub tint: Vec3,
+}
+impl Default for Masonry {
+    fn default() -> Self {
+        Masonry::of(Style::Cut, RockKind::Sandstone)
+    }
+}
+/// One stone in a wall.
+#[derive(Clone, Copy, Debug)]
+pub struct Block {
+    pub id: u32,
+    /// Metres to the nearest joint.
+    pub d: f32,
+    /// Where we are in the block, -1..1.
+    pub at: Vec2,
+    /// Its middle, in metres along the wall and up it.
+    pub mid: Vec2,
+}
+impl Masonry {
+    pub fn of(style: Style, kind: RockKind) -> Masonry {
+        let (block, regular, mortar, age) = match style {
+            Style::Rubble => (Vec2::new(0.34, 0.20), 0.25, 0.45, 0.5),
+            Style::Slates => (Vec2::new(0.36, 0.065), 0.4, 0.25, 0.5),
+            Style::Cut => (Vec2::new(0.52, 0.20), 0.7, 0.6, 0.5),
+            Style::Ashlar => (Vec2::new(0.70, 0.34), 0.95, 0.85, 0.35),
+            Style::Brick => (Vec2::new(0.225, 0.075), 0.85, 0.7, 0.5),
+        };
+        Masonry { kind, style, block, regular, mortar, mortar_color: hex(0x8d8270), age, missing: 0.0, tint: Vec3::ONE }
+    }
+    pub(super) fn block(&self, s: &Space, q: &Spot) -> Block {
+        if let Some(b) = q.stone {
+            return b;
+        }
+        let Vec2 { x: w, y: h } = self.block;
+        let loose = 1.0 - self.regular;
+        let sag = Vec2::new(s.fbm(q.p, h * 2.6, 2, 0.6, 21), s.fbm3(q.p, Vec3::new(w * 2.5, h * 3.0, w * 2.5), 2, 0.6, 22)) * h * if self.style == Style::Slates { 0.62 } else { 0.16 } * loose;
+        let uv = q.uv + sag;
+        let deep = q.uv.extend(0.0);
+        if self.style == Style::Rubble && q.corner.is_none_or(|c| c.1 > w) {
+            let cell = Vec3::new(w * 1.05, h * 1.05, 1e3);
+            let ragged = Vec3::new(s.noise(deep, h * 0.6, 23), s.noise(deep, h * 0.6, 24), 0.0) * h * 0.10;
+            let (gap, id, at) = s.cells(uv.extend(0.0) + ragged, cell, 25);
+            return Block { id, d: gap * h * 1.25, at: at.truncate() * 1.6, mid: uv - at.truncate() * cell.truncate() };
+        }
+        let cut = matches!(self.style, Style::Cut);
+        let tall = if cut { h * 2.0 } else { h };
+        let jy = match self.style { Style::Slates => 0.75, Style::Cut => 0.35 * loose + 0.12, Style::Rubble => 0.5, _ => 0.05 * loose };
+        let (row, y0, y1) = s.stretch(uv.y, tall, jy, 0.0, 0, 0x26, false, true);
+        let course = (uv.y / tall).floor() as i32;
+        // Corner stones reach round the corner: long on one side, short on the other, turn about.
+        let mut end = None;
+        if let Some((name, d, side)) = q.corner {
+            let odd = (course & 1 == 0) ^ side;
+            let reach = if self.style == Style::Brick { if odd { w } else { w * 0.5 } } else { h.max(w * 0.42) * if odd { 1.9 } else { 1.05 } };
+            if d < reach {
+                let e = (reach - d).min(uv.y - y0).min(y1 - uv.y);
+                return Block { id: hash_u32(name ^ row), d: e, at: Vec2::new(d / reach, ((uv.y - y0) / (y1 - y0)) * 2.0 - 1.0), mid: Vec2::new(uv.x, (y0 + y1) * 0.5) };
+            }
+            end = Some(d - reach);
+        }
+        let shift = match self.style { Style::Brick | Style::Ashlar => (course & 1) as f32 * 0.5 + (unit(row) - 0.5) * 0.12 * loose, _ => unit(hash_u32(row ^ 3)) };
+        let (len, jx) = match self.style { Style::Slates => (w * lerp(0.7, 1.3, unit(hash_u32(row ^ 4))), 0.95), Style::Cut => (w * lerp(0.85, 1.25, unit(hash_u32(row ^ 4))), 0.7), Style::Rubble => (w, 0.8), _ => (w, 0.10 * loose) };
+        let (id, mut x0, mut x1) = s.stretch(uv.x, len, jx, shift, row, 0x27, true, s.wrap.is_some_and(|w| y0 < tall * 1.2 || y1 > w.y - tall * 1.2));
+        let (mut id, mut lo, mut hi) = (hash_u32(id ^ row.rotate_left(9)), y0, y1);
+        if cut {
+            // Tall stones tie two courses together. The rest are laid two high, and some of those are pairs.
+            let r = unit(hash_u32(id ^ 7));
+            if r > 0.38 {
+                let m = lerp(y0, y1, lerp(0.40, 0.60, unit(hash_u32(row ^ 8))));
+                if uv.y < m { hi = m } else { lo = m };
+                id = hash_u32(id ^ (uv.y < m) as u32 ^ 0x51);
+                if unit(hash_u32(id ^ 9)) < 0.42 && x1 - x0 > h * 1.7 {
+                    let m = lerp(x0, x1, lerp(0.35, 0.65, unit(hash_u32(id ^ 10))));
+                    let left = uv.x < m;
+                    if left { x1 = m } else { x0 = m };
+                    id = hash_u32(id ^ left as u32 ^ 0x52);
+                }
+            }
+        }
+        let mut d = (uv.x - x0).min(x1 - uv.x).min(uv.y - lo).min(hi - uv.y);
+        if let Some(end) = end {
+            // Next to a corner stone the wall stone ends early.
+            d = d.min(end);
+        }
+        Block { id, d, at: Vec2::new((uv.x - x0) / (x1 - x0), (uv.y - lo) / (hi - lo)) * 2.0 - 1.0, mid: Vec2::new(x0 + x1, lo + hi) * 0.5 }
+    }
+    pub(super) fn at(&self, s: &Space, q: &Spot) -> Look {
+        let h = self.block.y;
+        let b = self.block(s, q);
+        let brick = self.style == Style::Brick;
+        let smooth = matches!(self.style, Style::Ashlar | Style::Brick);
+        let r = |k: u32| unit(hash_u32(b.id ^ k));
+        // Blocks have worn corners: joints widen where three of them meet.
+        let ragged = s.fbm(q.p, h * 0.35, 4, 0.7, 31) * h * if brick { 0.075 } else { 0.05 } * lerp(0.4, 1.3, self.age);
+        let joint = match self.style { Style::Brick => 0.0055, Style::Ashlar => 0.004, Style::Slates => 0.004, Style::Cut => 0.008, Style::Rubble => 0.010 };
+        let worn = h * lerp(0.03, 0.12, self.age) * if smooth { 0.45 } else { 1.0 };
+        let d = b.d - joint + ragged;
+        let t = smoothstep(-worn * 0.15, worn, d);
+        // The stone itself.
+        let out = (r(1) - 0.35) * h * if smooth { 0.03 * (1.0 - self.regular) + 0.012 } else { 0.16 * lerp(1.3, 0.6, self.regular) };
+        let tilt = b.at.dot(Vec2::new(r(2) - 0.5, r(3) - 0.5)) * h * if smooth { 0.012 } else { 0.10 };
+        // Each stone was split on its own, so its face does not continue on the next.
+        let own = q.p + Vec3::new(0.0, 0.0, (b.id % 977) as f32 * 0.71);
+        let face = if smooth {
+            s.fbm(own, h * 0.30, 5, 0.6, 33) * h * if brick { 0.030 } else { 0.012 } * lerp(0.5, 2.0, self.age)
+        } else {
+            let big = h.min(0.22);
+            s.facets(own, Vec3::splat(big * 0.75), 0.04, 34) * big * 0.17 + s.facets(own, Vec3::splat(big * 0.22), 0.05, 35) * big * 0.045 + s.fbm(own, big * 0.35, 6, 0.7, 36) * big * 0.035
+        };
+        let dome = (1.0 - b.at.length_squared().min(1.0)) * h * if smooth { 0.0 } else { 0.05 };
+        let gone = r(5) < self.missing + if brick { 0.05 * smoothstep(0.6, 1.0, self.age) } else { 0.0 };
+        let depth = if smooth { 0.006 + 0.010 * (1.0 - self.mortar) } else { lerp(0.055, 0.012, self.mortar) };
+        let fill = -depth * lerp(0.7, 1.4, smoothstep(-0.5, 0.5, s.fbm(q.p, 0.35, 3, 0.6, 37))) + s.fbm(q.p, 0.018, 4, 0.6, 38) * 0.0028;
+        let mut top = out + tilt + face + dome - worn * 0.35 * (1.0 - smoothstep(0.0, worn * 2.5, d));
+        if gone {
+            top = -h.min(0.12) * 0.75 + s.fbm(q.p, 0.05, 4, 0.6, 39) * 0.012;
+        }
+        let (mut c, mut rough) = if brick {
+            // Clay takes its colour from its place in the kiln.
+            let (a, k) = (r(6), r(7));
+            let mut c = hex(0x87503c).lerp(hex(0x9f6b50), a).lerp(hex(0x5c3a33), smoothstep(0.7, 1.0, k) * 0.8).lerp(hex(0xb08d6c), smoothstep(0.80, 1.0, r(8)) * 0.8);
+            // Lime, soot and lost skin, brick by brick.
+            let sick = s.fbm(own, 0.05, 5, 0.6, 45) + 0.5 * (r(9) - 0.5);
+            c = c.lerp(hex(0xa79c8c), smoothstep(0.15, 0.7, sick) * 0.55 * self.age).lerp(hex(0x3a302b), smoothstep(0.15, 0.7, -sick) * 0.50 * self.age);
+            c *= 1.0 + 0.12 * s.fbm(own, 0.06, 4, 0.5, 40) + 0.10 * s.noise(own, 0.003f32.max(s.least), 41);
+            (c, 0.88)
+        } else {
+            stone(s, self.kind, own, b.id, 0.75)
+        };
+        c *= self.tint;
+        if gone {
+            c = c.lerp(hex(0x4a3f33), 0.75);
+        }
+        // Weather greys the face, and soot and algae sit in what is low.
+        let broad = s.fbm(q.p, 1.3, 4, 0.7, 42);
+        c *= 1.0 + 0.16 * broad * self.age;
+        let low = smoothstep(0.012, -0.018, top - out);
+        c = c.lerp(c * Vec3::new(0.55, 0.54, 0.50), low * 0.55 * self.age);
+        let sand = s.fbm(q.p, 0.05, 4, 0.5, 43);
+        let mut m = self.mortar_color * (1.0 + 0.14 * sand + 0.10 * s.noise(q.p, 0.0025f32.max(s.least), 44)) * (1.0 + 0.20 * broad);
+        m = m.lerp(hex(0x4b4238), (self.age * smoothstep(-0.3, 0.6, -sand + 0.3 * broad) * 0.55 + smoothstep(0.35, 0.0, self.mortar) * 0.8).min(1.0));
+        // Dry stone shows dark gaps. Mortar shows itself.
+        let cover = smoothstep(0.0, 0.004 + s.least, lerp(fill, top, t) - fill);
+        rough = lerp(0.95, rough, cover);
+        Look { color: m.lerp(c, cover), height: lerp(fill, top, t).max(fill), rough, metal: 0.0, grip: 1.0 - cover * 0.9 }
+    }
+}
+
+/// Lime plaster over a wall, coming off.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Plaster {
+    pub under: Masonry,
+    pub color: Vec3,
+    /// How much of the plaster is left, 0..1.
+    pub left: f32,
+    /// Its thickness in metres.
+    pub thick: f32,
+    pub age: f32,
+}
+impl Default for Plaster {
+    fn default() -> Self {
+        Plaster { under: Masonry::of(Style::Brick, RockKind::Sandstone), color: hex(0xb8ab94), left: 0.65, thick: 0.014, age: 0.6 }
+    }
+}
+impl Plaster {
+    fn at(&self, s: &Space, q: &Spot) -> Look {
+        let wall = self.under.at(s, q);
+        // It lets go where water gets behind it: at edges, at the foot, below ledges. It breaks along straight little cracks.
+        let hurt = 0.45 * smoothstep(0.35, 0.0, q.edge) + 0.40 * smoothstep(0.7, 0.0, q.high) + 0.30 * q.drip;
+        let chip = s.facets(q.p, Vec3::splat(0.16), 0.02, 51) * 0.42 + s.facets(q.p, Vec3::splat(0.045), 0.03, 52) * 0.14;
+        let hold = s.fbm(q.p, 1.25, 4, 0.75, 53) + chip * 0.8 - hurt;
+        // Half of the noise lies above zero, so this makes `left` close to a real share.
+        let need = lerp(0.95, -0.95, self.left.clamp(0.0, 1.0)) * if self.left >= 1.0 { 9.0 } else { 1.0 };
+        let rim = hold - need;
+        // Two coats. The thin top one breaks back further than the rough one below.
+        let coat = smoothstep(0.0, 0.012 + s.least * 2.0, rim);
+        let skin = smoothstep(0.045, 0.057 + s.least * 2.0, rim + 0.05 * s.noise(q.p, 0.06, 54));
+        let lumps = s.fbm(q.p, 0.55, 4, 0.7, 55) * 0.0035;
+        let trowel = s.fbm3(q.p, Vec3::new(0.14, 0.05, 0.14), 4, 0.55, 56) * 0.0009;
+        let sand = s.fbm(q.p, 0.006f32.max(s.least), 2, 0.5, 57);
+        // Long cracks, thin as a hair, wander from one weak spot to the next.
+        let bent = q.p + Vec3::new(s.fbm(q.p, 0.25, 4, 0.7, 58), s.fbm(q.p, 0.25, 4, 0.7, 59), 0.0) * 0.07;
+        let (gap, _, _) = s.cells(bent, Vec3::splat(0.85), 60);
+        let live = smoothstep(0.05, 0.5, s.fbm(q.p, 0.8, 3, 0.7, 61) + 0.45 * self.age);
+        let hair = smoothstep(0.0022 + s.least * 0.8, 0.0, gap * 0.85) * live * self.age;
+        let broad = s.fbm(q.p, 0.9, 5, 0.7, 62);
+        let mut c = self.color * (1.0 + 0.13 * broad + 0.035 * sand);
+        // Damp lifts the lime out as pale bloom, and dirt settles on what is rough.
+        c = c.lerp(self.color * Vec3::new(0.60, 0.56, 0.48), smoothstep(0.05, 0.8, s.fbm(q.p, 0.38, 5, 0.65, 63) + 0.35 * broad) * self.age * 0.75);
+        c = c.lerp(Vec3::splat(0.60), smoothstep(0.35, 0.9, s.fbm(q.p, 0.6, 4, 0.7, 64)) * self.age * 0.35);
+        c = c.lerp(hex(0x3a332a), hair * 0.7);
+        let rough_coat = hex(0x8c7c66) * (1.0 + 0.18 * s.fbm(q.p, 0.02, 3, 0.5, 65) + 0.08 * broad);
+        let face = wall.height.max(-0.004);
+        let base = Look { color: rough_coat, height: face * 0.35 + self.thick * 0.62 + lumps + s.fbm(q.p, 0.012, 3, 0.6, 66) * 0.0012, rough: 0.96, metal: 0.0, grip: 0.5 };
+        let top = Look { color: c, height: face * 0.15 + self.thick + lumps + trowel + sand * 0.00018 - hair * 0.0015, rough: 0.88, metal: 0.0, grip: hair * 0.6 };
+        // Plaster dust stays on bricks that were covered.
+        let dusty = smoothstep(-0.30, 0.0, rim) * smoothstep(-0.2, 0.5, s.fbm(q.p, 0.07, 4, 0.6, 67) + 0.25);
+        let wall = Look { color: wall.color.lerp(rough_coat, dusty * 0.6), ..wall };
+        wall.over(base, coat).over(top, skin * coat)
+    }
+}
+
+/// Painted steel plates with rivets, losing their paint to rust.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Metal {
+    pub paint: Vec3,
+    /// Share of the surface that has rusted, 0..1.
+    pub rust: f32,
+    /// Plate size in metres. Zero for one sheet without seams or rivets.
+    pub plate: Vec2,
+    pub dents: f32,
+}
+impl Default for Metal {
+    fn default() -> Self {
+        Metal { paint: hex(0x7f9a98), rust: 0.55, plate: Vec2::new(1.2, 0.9), dents: 0.5 }
+    }
+}
+impl Metal {
+    /// How far the paint has let go here: above 0 it is gone.
+    fn lost(&self, s: &Space, p: Vec3, uv: Vec2) -> f32 {
+        let (seam, rivet) = self.seams(s, uv);
+        let k = s.fbm(p, 0.55, 5, 0.62, 71) + 0.35 * s.fbm(p, 0.045, 4, 0.55, 72);
+        k + 0.30 * smoothstep(0.05, 0.0, seam) + 0.35 * smoothstep(0.022, 0.008, rivet) - lerp(1.15, -0.75, self.rust.clamp(0.0, 1.0))
+    }
+    /// Metres to the nearest seam and to the middle of the nearest rivet.
+    fn seams(&self, s: &Space, uv: Vec2) -> (f32, f32) {
+        if self.plate.min_element() <= 0.0 {
+            return (9.0, 9.0);
+        }
+        let (row, y0, y1) = s.stretch(uv.y, self.plate.y, 0.0, 0.0, 0, 0x73, false, true);
+        let odd = ((uv.y / self.plate.y).floor() as i32 & 1) as f32 * 0.5;
+        let (_, x0, x1) = s.stretch(uv.x, self.plate.x, 0.0, odd, row, 0x74, true, true);
+        let (dx, dy) = ((uv.x - x0).min(x1 - uv.x), (uv.y - y0).min(y1 - uv.y));
+        const PITCH: f32 = 0.075;
+        let beat = |v: f32, lo: f32, hi: f32| { let n = ((hi - lo) / PITCH).round().max(1.0); let k = (hi - lo) / n; let f = (v - lo) / k; (f - f.floor() - 0.5) * k };
+        let r = Vec2::new(beat(uv.x, x0, x1), dy - 0.028).length().min(Vec2::new(dx - 0.028, beat(uv.y, y0, y1)).length());
+        (dx.min(dy), r)
+    }
+    fn at(&self, s: &Space, q: &Spot) -> Look {
+        let (seam, rivet) = self.seams(s, q.uv);
+        let wear = 0.5 * smoothstep(0.03, 0.0, q.edge) + 0.25 * q.drip + 0.25 * smoothstep(0.4, 0.0, q.high);
+        let lost = self.lost(s, q.p, q.uv) + wear;
+        let bare = smoothstep(0.0, 0.03 + s.least * 6.0, lost);
+        // Rusty water runs down from every bare spot above and fades on its way.
+        let mut run = 0f32;
+        let sway = 0.006 * s.noise3(q.p, Vec3::new(0.05, 0.3, 0.05), 75);
+        for i in 1..=9 {
+            let up = 0.016 * 1.55f32.powi(i);
+            let o = Vec3::new(sway, up, 0.0);
+            let src = smoothstep(0.02, 0.30, self.lost(s, q.p + o, q.uv + Vec2::new(sway, up)));
+            run = run.max(src * (-up / 0.45).exp());
+        }
+        let lane = smoothstep(-0.35, 0.55, s.fbm3(q.p, Vec3::new(0.030, 0.9, 0.030), 4, 0.6, 76));
+        run = (run * lane + 0.35 * q.drip * lane).min(1.0);
+        // Rust goes from orange dust at the rim to nearly black scale in the middle.
+        let old = smoothstep(0.0, 0.7, lost) + 0.35 * s.fbm(q.p, 0.09, 5, 0.6, 77);
+        let speck = s.fbm(q.p, 0.012, 3, 0.5, 78);
+        let mut rust = hex(0xa8602c).lerp(hex(0x7a3a1c), smoothstep(0.05, 0.5, old)).lerp(hex(0x3f2118), smoothstep(0.55, 1.1, old));
+        rust *= 1.0 + 0.22 * speck + 0.10 * s.fbm(q.p, 0.3, 3, 0.7, 79);
+        let chalk = s.fbm(q.p, 0.8, 4, 0.7, 80);
+        let mut paint = self.paint * (1.0 + 0.10 * chalk + 0.03 * speck);
+        paint = paint.lerp(Vec3::splat(paint.dot(Vec3::new(0.21, 0.72, 0.07))) * 1.12, 0.30 * smoothstep(0.0, 0.6, chalk));
+        paint = paint.lerp(hex(0x8a4a22), run * 0.80);
+        // Thin rust along the rim of each chip creeps under the paint.
+        paint = paint.lerp(hex(0x9a5a2c), smoothstep(-0.10, 0.0, lost) * 0.55);
+        let dent = s.fbm(q.p, 0.5, 2, 0.8, 81);
+        let lap = if self.plate.min_element() > 0.0 { smoothstep(0.004 + s.least, 0.0, seam) } else { 0.0 };
+        let head = (1.0 - (rivet / 0.0095).powi(2)).max(0.0).sqrt() * 0.0045;
+        let height = dent * dent.abs() * 0.010 * self.dents - lap * 0.0025 + head - bare * 0.00035 + bare * speck * 0.00025;
+        let c = paint.lerp(rust, bare).lerp(hex(0x1c1512), lap * 0.8);
+        Look { color: c, height, rough: lerp(0.48 + 0.12 * chalk + 0.25 * run, 0.90, bare), metal: 0.0, grip: lap }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum TreeKind {
+    Pine,
+    Oak,
+    Beech,
+    Birch,
+}
+impl TreeKind {
+    pub const ALL: [TreeKind; 4] = [Self::Pine, Self::Oak, Self::Beech, Self::Birch];
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bark {
+    pub tree: TreeKind,
+    /// 0 young and smooth, 1 old with deep furrows.
+    pub age: f32,
+    /// Dead wood: grey, with no life on it.
+    pub dead: f32,
+    pub tint: Vec3,
+}
+impl Default for Bark {
+    fn default() -> Self {
+        Bark { tree: TreeKind::Oak, age: 0.7, dead: 0.0, tint: Vec3::ONE }
+    }
+}
+impl Bark {
+    fn at(&self, s: &Space, q: &Spot) -> Look {
+        // Everything here is drawn along the trunk: x across the grain, y with it.
+        let g = q.uv.extend(0.0);
+        let old = self.age.clamp(0.0, 1.0);
+        let fine = |salt| s.fbm3(g, Vec3::new(0.006, 0.03, 1.0), 3, 0.6, salt);
+        let broad = s.fbm(g, 0.7, 4, 0.7, 91);
+        let mut l = match self.tree {
+            TreeKind::Pine => {
+                // Plates like jigsaw pieces, each a stack of thin flakes. Orange where a flake has just gone.
+                let w = Vec3::new(s.fbm(g, 0.09, 3, 0.6, 92), s.fbm(g, 0.09, 3, 0.6, 93), 0.0) * 0.022;
+                let cell = Vec3::new(lerp(0.035, 0.085, old), lerp(0.07, 0.20, old), 1e3);
+                let (gap, id, at) = s.cells(g + w, cell, 94);
+                let d = gap * cell.x * 1.4;
+                let deep = lerp(0.003, 0.020, old);
+                let plate = smoothstep(0.0, lerp(0.006, 0.018, old), d - 0.0005);
+                let flakes = s.facets(g + w * 0.5, Vec3::new(0.030, 0.045, 1e3), 0.03, 95) + 0.5 * s.fbm(g, 0.035, 3, 0.6, 96) + 0.4 * at.y;
+                let step = (flakes * 4.0).floor() * 0.25;
+                let lip = flakes * 4.0 - (flakes * 4.0).floor();
+                let r = unit(hash_u32((step * 8.0) as i32 as u32 ^ id));
+                let c = hex(0x75604f).lerp(hex(0x94694f), r * r).lerp(hex(0x8d857a), smoothstep(-0.45, 0.5, broad + 0.7 * (unit(id) - 0.5)) * 0.85);
+                let c = c * (1.0 + 0.10 * fine(97)) * lerp(0.80, 1.0, smoothstep(0.0, 0.25, lip));
+                let furrow = hex(0x352419) * (1.0 + 0.3 * s.fbm(g, 0.02, 3, 0.6, 98));
+                Look { color: furrow.lerp(c, plate), height: plate * deep + plate * (step * 0.0045 + lip * 0.0006) + fine(99) * 0.0005 - deep * 0.6, rough: 0.9, metal: 0.0, grip: 1.0 - plate }
+            }
+            TreeKind::Oak => {
+                // Ridges that split and join. A furrow opens because the trunk outgrows its skin.
+                let w = Vec3::new(s.fbm3(g, Vec3::new(0.12, 0.26, 1.0), 3, 0.7, 100), 0.0, 0.0) * 0.045;
+                let wide = lerp(0.022, 0.048, old);
+                let a = s.noise3(g + w, Vec3::new(wide, wide * 7.0, 1.0), 101);
+                let b = s.noise3(g + w * 1.4, Vec3::new(wide * 0.62, wide * 4.0, 1.0), 102);
+                let v = (a.abs() * 1.5).min(b.abs() * 1.9 + 0.16);
+                let ridge = smoothstep(0.02, 0.42, v);
+                // Ridges break across into short blocks.
+                let (gap, id, _) = s.cells(g + w, Vec3::new(wide * 1.5, wide * 2.2, 1e3), 103);
+                let cross = smoothstep(0.10, 0.0, gap) * smoothstep(0.3, 0.8, ridge) * lerp(0.2, 0.8, unit(id));
+                let deep = lerp(0.004, 0.026, old);
+                let rough = s.fbm3(g, Vec3::new(0.014, 0.040, 1.0), 4, 0.65, 104);
+                let c = hex(0x6e6357).lerp(hex(0x9a9184), smoothstep(-0.3, 0.7, broad + 0.5 * rough)) * (1.0 + 0.16 * rough + 0.12 * (unit(id) - 0.5));
+                let floor = hex(0x33271d).lerp(hex(0x5a4130), smoothstep(-0.2, 0.6, rough));
+                Look { color: floor.lerp(c, smoothstep(0.15, 0.75, ridge)) * (1.0 - 0.35 * cross), height: deep * (ridge - 0.6) - deep * 0.22 * cross + rough * 0.0022, rough: 0.93, metal: 0.0, grip: 1.0 - ridge }
+            }
+            TreeKind::Beech => {
+                // Smooth grey skin that keeps every scar, and wrinkles round the trunk.
+                let ring = s.fbm3(g, Vec3::new(0.30, 0.020, 1.0), 4, 0.6, 105);
+                let lump = s.fbm3(g, Vec3::new(0.22, 0.34, 1.0), 3, 0.8, 106);
+                let (_, id, at) = s.cells(g, Vec3::new(0.020, 0.026, 1e3), 107);
+                let wart = if unit(id) < 0.22 { smoothstep(0.22, 0.05, at.truncate().length()) } else { 0.0 };
+                let patch = 0.55 * smoothstep(-0.5, 0.8, s.fbm(g, 0.35, 5, 0.75, 108)) + 0.45 * smoothstep(-0.1, 0.7, s.fbm(g, 0.09, 5, 0.6, 116));
+                let c = hex(0x7f7f78).lerp(hex(0xa9aaa3), patch * 0.75).lerp(hex(0x6a7258), smoothstep(0.1, 0.7, broad) * 0.45) * (1.0 + 0.10 * ring + 0.06 * fine(109));
+                Look { color: c * (1.0 - 0.25 * wart), height: lump * 0.005 * (0.4 + old) + ring * 0.0010 * (0.4 + old) + wart * 0.0009 + fine(110) * 0.0002, rough: 0.78, metal: 0.0, grip: 0.15 }
+            }
+            TreeKind::Birch => {
+                // White paper with dark breathing slits, and black rough diamonds low on old trunks.
+                let slit = s.noise3(g, Vec3::new(0.075, 0.011, 1.0), 111);
+                let band = s.fbm3(g, Vec3::new(0.45, 0.05, 1.0), 4, 0.6, 112);
+                let mark = smoothstep(0.42, 0.62, slit);
+                let split = s.noise3(g + Vec3::X * 0.03 * band, Vec3::new(0.11, 0.24, 1.0), 113) + 0.45 * s.fbm(g, 0.03, 4, 0.6, 114);
+                let black = smoothstep(0.0, 0.16, split - lerp(1.1, 0.62, old));
+                let c = hex(0xc4beb2).lerp(hex(0xa08c78), smoothstep(-0.1, 0.8, band) * 0.6).lerp(hex(0x9aa09a), smoothstep(0.1, 0.8, broad) * 0.4);
+                let c = c.lerp(hex(0x2e2a27), mark * 0.85).lerp(hex(0x27221f) * (1.0 + 0.4 * split), black);
+                Look { color: c, height: band * 0.0010 + mark * 0.0008 + black * s.fbm(g, 0.03, 4, 0.7, 115) * 0.010 * old, rough: lerp(0.62, 0.95, black), metal: 0.0, grip: black }
+            }
+        };
+        let grey = l.color.dot(Vec3::new(0.21, 0.72, 0.07));
+        l.color = l.color.lerp(Vec3::splat(grey) * Vec3::new(1.16, 1.13, 1.06), self.dead * 0.8) * self.tint;
+        l
+    }
+}

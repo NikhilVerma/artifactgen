@@ -9,6 +9,7 @@ pub mod job;
 pub mod mesh;
 pub mod cover;
 pub mod rock;
+pub mod skin;
 pub mod util;
 pub use glam;
 pub use mesh::*;

@@ -1,10 +1,10 @@
 //! A rock is made the way nature makes one: joints cut a block, impacts chip it, weather rounds it,
 //! then water, lichen, moss and soil move in.
-mod atlas;
-mod bake;
+pub(crate) mod atlas;
+pub(crate) mod bake;
 mod bubbles;
 mod chop;
-mod decimate;
+pub(crate) mod decimate;
 mod detail;
 mod family;
 mod field;
@@ -12,7 +12,7 @@ mod fit;
 mod hull;
 pub mod fracture;
 pub mod lichen;
-mod material;
+pub(crate) mod material;
 mod outline;
 mod presets;
 mod solid;

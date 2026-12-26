@@ -14,13 +14,13 @@ pub struct Surface {
 }
 
 /// Palette in sRGB hex: base, warm, dark, accent.
-struct Pal {
-    base: Vec3,
-    warm: Vec3,
-    dark: Vec3,
-    pale: Vec3,
+pub(crate) struct Pal {
+    pub base: Vec3,
+    pub warm: Vec3,
+    pub dark: Vec3,
+    pub pale: Vec3,
 }
-fn pal(k: RockKind) -> Pal {
+pub(crate) fn pal(k: RockKind) -> Pal {
     let p = |a, b, c, d| Pal { base: hex(a), warm: hex(b), dark: hex(c), pale: hex(d) };
     match k {
         RockKind::Granite => p(0x9a938a, 0xa98a74, 0x35322f, 0xc4beb4),
