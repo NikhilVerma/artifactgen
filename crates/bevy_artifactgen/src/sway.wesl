@@ -5,7 +5,7 @@ import bevy_pbr::render::{
     mesh_functions,
     view_transformations::position_world_to_clip,
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import bevy_artifactgen::wind::bend;
 
@@ -70,6 +70,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(VISIBILITY_RANGE_DITHER)
     visibility_range_dither(in.position, in.visibility_range_dither);
     var pbr = pbr_input_from_standard_material(in, is_front);
+    // Leaf cards are cut out of their texture.
+@if(MAY_DISCARD)
+    pbr.material.base_color = alpha_discard(pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
 @if(VERTEX_UVS_B) {
     pbr.diffuse_occlusion *= in.uv_b.y;
     pbr.specular_occlusion *= in.uv_b.y;

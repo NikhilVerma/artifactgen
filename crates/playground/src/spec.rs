@@ -95,9 +95,13 @@ pub struct Spec {
     pub cover: Vec<Layer>,
     pub light: Light,
     pub cam: Cam,
+    /// Something built or grown, in the middle of the scene.
+    pub thing: Option<artifactgen::thing::Thing>,
+    /// How many copies stand in rows behind the first, to judge the cost.
+    pub copies: u32,
 }
 impl Default for Spec {
     fn default() -> Self {
-        Spec { show_rock: true, rock: RockParams::default(), hits: vec![], moment: -1.0, clay: false, dress: false, sink: 0.05, debris: 0, rubble: 0, settle: false, foot: 0.35, top: 0.15, grain: true, tufts: true, packed: false, lod: -1, ground: GroundParams::default(), site: Site::default(), cover: vec![], light: Light::default(), cam: Cam::default() }
+        Spec { show_rock: true, rock: RockParams::default(), hits: vec![], moment: -1.0, clay: false, dress: false, sink: 0.05, debris: 0, rubble: 0, settle: false, foot: 0.35, top: 0.15, grain: true, tufts: true, packed: false, lod: -1, ground: GroundParams::default(), site: Site::default(), cover: vec![], light: Light::default(), cam: Cam::default(), thing: None, copies: 0 }
     }
 }

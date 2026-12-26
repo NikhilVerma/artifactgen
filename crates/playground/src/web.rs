@@ -61,6 +61,9 @@ pub fn lighten(s: &Spec) -> Spec {
     for c in &mut s.cover {
         (c.plant.varied, c.plant.variants) = (false, c.plant.variants.min(4));
     }
+    if let Some(t) = &mut s.thing {
+        *t.texture_size() = (*t.texture_size()).min(1024);
+    }
     s.light.renderer = crate::spec::Renderer::Raster;
     s
 }
@@ -82,6 +85,7 @@ impl Waiting {
                 Job::Ground(_) => "soil".into(),
                 Job::Cover(p) => format!("{:?}", p.species),
                 Job::Grain(_) => "grain".into(),
+                Job::Thing(t) => format!("{t:?}").split(|c: char| !c.is_alphanumeric()).next().unwrap_or("thing").to_lowercase(),
             };
             ask_bake(*id, &serde_json::to_string(j).unwrap(), &name);
         }

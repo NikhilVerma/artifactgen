@@ -188,3 +188,52 @@ pub fn upload_cover_rt(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Ass
     let base = StandardMaterial { diffuse_transmission: 0.0, diffuse_transmission_texture: None, double_sided: false, cull_mode: Some(bevy::render::render_resource::Face::Back), ..cover_base(c, images) };
     CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(&two_sided(m), false)))).collect(), shadows: vec![], material: mats.add(base) }
 }
+
+use artifactgen::thing::Baked;
+/// Handles for a wall, a tree or anything else from `artifactgen::thing`.
+#[derive(Clone)]
+pub struct ThingHandles {
+    /// Place, then levels: mesh (none shows nothing), material, and how far it shows. The flag says if it is made of leaves.
+    parts: Vec<(Vec3, bool, Vec<(Option<Handle<Mesh>>, Handle<CoverMaterial>, f32)>)>,
+}
+pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, images: &mut Assets<Image>) -> ThingHandles {
+    let mut made: Vec<((usize, bool, u32), Handle<CoverMaterial>)> = vec![];
+    let parts = b.parts.iter().map(|p| {
+        let levels = p.levels.iter().map(|l| {
+            let key = (l.tex, p.leafy, p.swings.to_bits());
+            let mat = made.iter().find(|m| m.0 == key).map(|m| m.1.clone()).unwrap_or_else(|| {
+                let base = to_material(&b.tex[l.tex], images, !p.leafy);
+                let base = if p.leafy {
+                    let through = base.metallic_roughness_texture.clone();
+                    StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, diffuse_transmission_texture: through, double_sided: true, cull_mode: None, occlusion_texture: None, ..base }
+                } else { base };
+                let m = mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, p.swings, 0.0, 0.0), ..default() } } });
+                made.push((key, m.clone()));
+                m
+            });
+            ((!l.mesh.idx.is_empty()).then(|| meshes.add(to_mesh(&l.mesh, p.swings > 0.0))), mat, l.until)
+        }).collect();
+        (p.at, p.leafy, levels)
+    }).collect();
+    ThingHandles { parts }
+}
+/// Spawns a thing with all its levels of detail. `quality` stretches the switch distances.
+pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality: f32) -> Entity {
+    let q = at.scale.max_element() * quality;
+    cmd.spawn((at, Visibility::default()))
+        .with_children(|c| {
+            for (place, _, levels) in &h.parts {
+                let mut from = 0.0;
+                for (i, (mesh, mat, until)) in levels.iter().enumerate() {
+                    let edge = |d: f32| if d == 0.0 { 0.0..0.0 } else { d * 0.93..d };
+                    let to = until * q;
+                    if let Some(m) = mesh {
+                        let mut e = c.spawn((Mesh3d(m.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place)));
+                        if levels.len() > 1 { e.insert(VisibilityRange { start_margin: edge(from), end_margin: if i + 1 == levels.len() { to..to + 1.0 } else { edge(to) }, use_aabb: false }); }
+                    }
+                    from = to;
+                }
+            }
+        })
+        .id()
+}

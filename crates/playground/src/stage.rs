@@ -3,6 +3,7 @@ use crate::smash::*;
 use crate::spec::*;
 use artifactgen::cover::ecology::{Obstacle, Plant, carpet, dress, plant, spot_area};
 use artifactgen::cover::{CoverAsset, CoverParams, Ground, GroundParams, Species, generate_cover, generate_ground};
+use artifactgen::thing::{Baked, Thing};
 use artifactgen::rock::{Detail, FamilyParams, RockAsset, RockError, RockFamily, RockKind, RockParams, generate, generate_detail, generate_unless, generate_family, presets};
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
@@ -100,6 +101,7 @@ pub struct Made {
     moss: Option<(CoverParams, Arc<CoverAsset>)>,
     plants: Arc<Vec<Plant>>,
     carpet: Arc<Vec<[artifactgen::MeshData; 3]>>,
+    pub thing: Option<(Thing, Arc<Baked>)>,
 }
 #[derive(Resource)]
 pub struct Forge {
@@ -409,6 +411,7 @@ fn start(f: &Forge, make_this: Spec, wanted: Spec, draft: bool) {
         let j = Job::Cover(l.plant.clone());
         if !jobs.contains(&j) { jobs.push(j); }
     }
+    if let Some(t) = &s.thing { jobs.push(Job::Thing(t.clone())); }
     jobs.retain(|j| !old.iter().any(|m| m.has(j)));
     let stop = if draft { Arc::default() } else { f.stop.clone() };
     NEW.lock().unwrap().push((crate::web::Waiting::new(make_this, wanted, draft, jobs), stop));
@@ -440,6 +443,7 @@ impl Made {
             Job::Ground(p) => self.ground.as_ref().is_some_and(|r| r.0 == *p),
             Job::Grain(k) => self.grain.as_ref().is_some_and(|r| r.0 == *k),
             Job::Cover(p) => self.cover.iter().chain(&self.moss).any(|c| c.0 == *p),
+            Job::Thing(t) => self.thing.as_ref().is_some_and(|x| x.0 == *t),
         }
     }
     pub fn keep(&mut self, j: &artifactgen::job::Job, d: artifactgen::job::Done) {
@@ -453,6 +457,7 @@ impl Made {
                 self.moss = Some((p.clone(), c.clone()));
                 self.cover.push((p.clone(), c));
             }
+            (Job::Thing(t), Done::Thing(b)) => self.thing = Some((t.clone(), Arc::new(b))),
             (_, Done::Rock(Err(e))) => error!("{e}"),
             _ => error!("a worker sent the wrong thing back"),
         }
@@ -513,7 +518,7 @@ fn make(s: &Spec, old: &[Made], draft: bool, stop: &AtomicBool) -> Made {
             } }
         }
         if s.rubble > 0 && m.fault.is_none() {
-            let f = FamilyParams { seed: s.rock.seed, style: RockParams { stacking: 0.0, flat_back: false, ..s.rock.clone() }, count: 10, sizes: ((s.rock.size * 0.02).max(0.03), s.rock.size * 0.30), texture_size: 2048 };
+            let f = FamilyParams { seed: s.rock.seed, style: RockParams { stacking: 0.0, flat_back: false, ..s.rock.clone() }, count: 10, sizes: ((s.rock.size * 0.02).max(0.03), s.rock.size * 0.30), ..FamilyParams::new(s.rock.kind, s.rock.seed) };
             m.family = old.iter().filter_map(|o| o.family.clone()).find(|r| r.0 == f).or_else(|| generate_family(&f).ok().map(|r| (f, Arc::new(r))));
         }
         if s.settle && s.grain {
@@ -528,6 +533,7 @@ fn make(s: &Spec, old: &[Made], draft: bool, stop: &AtomicBool) -> Made {
             m.moss = old.iter().flat_map(|o| o.moss.iter().chain(&o.cover)).find(|r| r.0 == p).cloned().or_else(|| Some((p.clone(), Arc::new(generate_cover(&p)))));
         }
     }
+    m.thing = s.thing.as_ref().map(|t| old.iter().filter_map(|o| o.thing.clone()).find(|x| x.0 == *t).unwrap_or_else(|| (t.clone(), Arc::new(t.bake()))));
     for l in &s.cover {
         let kept = old.iter().flat_map(|o| &o.cover).find(|c| c.0 == l.plant).cloned();
         m.cover.push(kept.unwrap_or_else(|| (l.plant.clone(), Arc::new(generate_cover(&l.plant)))));
@@ -689,6 +695,21 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
                 e.insert(RaytracingMesh3d(hs[k].lods[0].0.clone()));
             }
         }
+    }
+    if let Some((_, b)) = &made.thing {
+        let h = upload_thing(b, &mut meshes, &mut leaf, &mut images);
+        let wide = b.parts.iter().filter_map(|p| p.levels.iter().find(|l| !l.mesh.idx.is_empty())).map(|l| { let (a, b) = l.mesh.bounds(); (b - a).xz().max_element() }).fold(0.3, f32::max) * 1.15;
+        let row = (s.copies as f32 + 1.0).sqrt().ceil() as u32;
+        for i in 0..=s.copies {
+            // Rows go away from the camera's first place, middle first.
+            let (x, z) = if i == 0 { (0.0, 0.0) } else { let c = (i % row) as f32; ((if i % 2 == 0 { c } else { -c }) * 0.5 * wide, -((i / row) as f32 + 0.5) * wide) };
+            let r = |k: u32| artifactgen::util::unit(artifactgen::util::hash3(i as i32, k as i32, 0, 7));
+            let t = if i == 0 { Transform::default() } else { Transform::from_xyz(x + (r(1) - 0.5) * wide * 0.5, 0.0, z + (r(2) - 0.5) * wide * 0.5).with_rotation(Quat::from_rotation_y(r(3) * 6.28)).with_scale(Vec3::splat(0.8 + 0.4 * r(4))) };
+            let e = spawn_thing(&mut cmd, &h, t, 1.0);
+            cmd.entity(e).insert(Content);
+        }
+        tris += b.parts.iter().map(|p| p.levels[0].mesh.tris()).sum::<usize>();
+        text += &format!("{} parts in {:.1} s; ", b.parts.len(), b.ms / 1e3);
     }
     let gm = meshes.add(to_mesh(&ground.mesh, false));
     let mat = to_material(&ground.tex, &mut images, true);

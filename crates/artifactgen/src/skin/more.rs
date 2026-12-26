@@ -61,6 +61,14 @@ impl Roof {
         }
         (0, 1.0, 0.0, 0.0)
     }
+    /// The broad shape of thatch: height without single straws, how far up its row, the row, and the bundle.
+    fn thatch(&self, s: &Space, uv: Vec2, g: Vec3) -> (f32, f32, u32, f32) {
+        let bent = uv + Vec2::new(s.fbm3(g, Vec3::new(0.10, 0.5, 1.0), 3, 0.7, 83) * 0.03, s.fbm3(g, Vec3::new(0.05, 0.25, 1.0), 4, 0.5, 84) * 0.13);
+        let (row, lo, hi) = s.stretch(bent.y, self.tile.y, 0.15, 0.0, 0, 0x85, false, true);
+        let up = (bent.y - lo) / (hi - lo);
+        let bunch = s.fbm3(g + Vec3::Z * (row % 89) as f32, Vec3::new(0.055, 0.45, 1.0), 3, 0.6, 87);
+        (0.050 * (1.0 - up) + 0.012 * bunch, up, row, bunch)
+    }
     /// The lower edge of a roof as a strip with real thickness, since it shows against the sky. It lies flat: x runs along
     /// the eave, y points out of the roof, and the roof goes on towards -z. Tiles hang over z = 0 by a few centimetres.
     pub fn eave(&self, length: f32, seed: u32, texture_size: u32, triangles: u32) -> Piece {
@@ -70,16 +78,20 @@ impl Roof {
         let under = if self.cover == Cover::Thatch { 0.22 } else { 0.004 };
         let cell = if self.cover == Cover::Thatch { 0.012 } else { 0.0035f32.max((length * deep / 90_000.0).sqrt()) };
         let s = Space::solid(seed, cell * 2.0);
-        // Far enough up that no row starts below the edge.
-        let up = |p: Vec3| Vec2::new(p.x, -p.z + e);
+        // Far enough up that no row starts below the edge. Straw rows wander, so there the edge cuts through the middle of one.
+        let first = if self.cover == Cover::Thatch { e * 0.55 } else { e };
+        let up = |p: Vec3| Vec2::new(p.x, -p.z + first);
         let field = |p: Vec3| {
             let uv = up(p);
             let q = Spot { p, n: Vec3::Y, uv, edge: 9.0, nook: 9.0, corner: None, open: 1.0, drip: 0.0, high: 9.0, stone: None };
             let (top, rim) = if self.cover == Cover::Thatch {
-                // Cut straws of unequal length, thickest a little way in.
-                let g = Vec3::new(p.x, p.y * 1.0, seed as f32);
-                let rag = s.fbm(g, 0.05, 3, 0.5, 97) * 0.05 + s.fbm(g, 0.35, 2, 0.7, 98) * 0.05;
-                (self.at(&s, &q).height, p.z - rag - (p.y + under).max(0.0) * 0.35)
+                // The mesh carries bundles; single straws are thinner than its cells and belong to the texture.
+                // Trimmed with a knife, so the front is nearly flat and leans back towards its foot.
+                let g = Vec3::new(p.x, p.y * 0.35, seed as f32);
+                let rag = s.fbm(g, 0.12, 2, 0.5, 97) * 0.012 + s.fbm(g, 0.6, 2, 0.7, 98) * 0.03;
+                let (h, on, ..) = self.thatch(&s, uv, uv.extend(p.z));
+                // Rows meet at one height in the mesh, or their ragged step turns into pits.
+                (h * smoothstep(0.0, 0.25, on) * smoothstep(1.0, 0.8, on), p.z - rag - (p.y + under).max(0.0) * 0.3 + p.y.max(0.0) * 0.55)
             } else {
                 let t = self.tile(&s, uv);
                 // Rows below the first are not there.
@@ -89,8 +101,18 @@ impl Roof {
             (p.y - top).max(-under - p.y).max(rim).max(-p.x).max(p.x - length).max(-p.z - deep)
         };
         let (pos, idx) = nets_soft(Vec3::new(-0.01, -under - 0.01, -deep - 0.01), Vec3::new(length + 0.01, 0.12, e * 0.5 + 0.1), cell, if self.cover == Cover::Thatch { 1 } else { 0 }, &field);
-        finish(levels(pos, idx, triangles as usize, 3), texture_size, seed, &|p, n| Spot { p, n: if n.y > 0.4 { Vec3::Y } else { n }, uv: up(p) + Vec2::new(0.0, p.y.min(0.0)), edge: 9.0, nook: 9.0, corner: None, open: 1.0, drip: 0.0, high: 9.0, stone: None }, &|s, q| {
+        finish(levels(pos, idx, triangles as usize, 3), texture_size, seed, &|p, n| Spot { p, n: if n.y > 0.4 && self.cover != Cover::Thatch { Vec3::Y } else { n }, uv: up(p) + Vec2::new(0.0, p.y.min(0.0)), edge: 9.0, nook: 9.0, corner: None, open: 1.0, drip: 0.0, high: 9.0, stone: None }, &|s, q| {
             let mut l = self.at(s, q);
+            if self.cover == Cover::Thatch {
+                // Seen from the front, straw is a wall of cut ends.
+                let end = s.fbm(q.p, 0.007, 2, 0.5, 98);
+                let tuft = s.fbm(q.p, 0.05, 3, 0.6, 99);
+                let front = smoothstep(0.62, 0.38, q.n.y);
+                let c = hex(0xa08a60).lerp(hex(0x6f6452), self.age * 0.7) * (0.92 + 0.55 * end + 0.25 * tuft);
+                // The mesh already has the broad shape.
+                let fine = l.height - self.thatch(s, q.uv, q.uv.extend(q.p.z)).0;
+                return Look { color: l.color.lerp(c.max(Vec3::splat(0.01)) * self.tint, front), height: lerp(fine, 0.003 * end, front), ..l };
+            }
             if q.n.y < 0.5 { l.height = 0.0; if l.color == hex(0x1c1814) { l.color = hex(0x6b5a45) * self.tint } }
             l
         }, &super::Growth::NONE, 0.25, clock)
@@ -99,18 +121,14 @@ impl Roof {
         let g = q.uv.extend(q.p.z);
         if self.cover == Cover::Thatch {
             // Bundles of straw, combed down the roof. Each layer ends in a thick, ragged brush.
-            let e = self.tile.y;
-            let bent = q.uv + Vec2::new(s.fbm3(g, Vec3::new(0.10, 0.5, 1.0), 3, 0.7, 83) * 0.03, s.fbm3(g, Vec3::new(0.05, 0.25, 1.0), 4, 0.5, 84) * 0.13);
-            let (row, lo, hi) = s.stretch(bent.y, e, 0.15, 0.0, 0, 0x85, false, true);
-            let up = (bent.y - lo) / (hi - lo);
+            let (base, up, row, bunch) = self.thatch(s, q.uv, g);
             let shade = (row % 89) as f32;
             let straw = s.fbm3(g + Vec3::Z * shade, Vec3::new(0.007, 0.28, 1.0), 3, 0.35, 86);
-            let bunch = s.fbm3(g + Vec3::Z * shade, Vec3::new(0.055, 0.45, 1.0), 3, 0.6, 87);
             let broad = s.fbm(g, 0.9, 4, 0.7, 88);
             let old = (self.age + 0.35 * broad).clamp(0.0, 1.0);
             let c = hex(0x9a8257).lerp(hex(0x7b7060), smoothstep(0.1, 0.8, old)).lerp(hex(0x4b443a), smoothstep(0.65, 1.1, old));
             let c = c * (1.0 + 0.38 * straw + 0.18 * bunch) * lerp(0.62, 1.0, smoothstep(0.0, 0.16, up));
-            return Look { color: c * self.tint, height: 0.050 * (1.0 - up) + 0.007 * straw + 0.016 * bunch, rough: 0.95, metal: 0.0, grip: smoothstep(0.85, 1.0, up) * 0.6 };
+            return Look { color: c * self.tint, height: base + 0.004 * straw, rough: 0.95, metal: 0.0, grip: smoothstep(0.85, 1.0, up) * 0.6 };
         }
         let (id, up, side, thick) = self.tile(s, q.uv);
         if thick == 0.0 {

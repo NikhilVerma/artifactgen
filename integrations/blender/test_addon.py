@@ -21,7 +21,18 @@ assert all(abs(a - b) < 0.05 for a, b in zip(d, (1.2, 1.0, 0.8))), f"wrong size 
 rock.location.z -= 0.08
 plants = {n: make(what="plant", species=n, variants=4, seed=2) for n in ("Clover", "Fern", "Meadow")}
 fungi = make(what="plant", species="Mushroom", fungus="FlyAgaric", variants=3, seed=5)
-s.extra = "nonsense=1"
+gate = make(what="build", thing="Castle gate", texture="512", seed=2)
+assert {"wall", "ivy_leaves"} <= {o.name.split(".")[0] for o in gate}, [o.name for o in gate]
+oak = make(what="build", thing="Oak", own_size=True, size=(5, 5, 6))
+top = max((o.matrix_world @ v.co).z for o in oak for v in o.data.vertices)
+assert 5 < top < 7, f"the oak is {top} high"
+bpy.ops.mesh.primitive_cube_add(size=1, location=(3, 4, 1)); mine = bpy.context.active_object; mine.scale = (2, 1, 3); mine.rotation_euler = (0, 0, 0.4); bpy.context.view_layer.update()
+corners = [mine.matrix_world @ v.co for v in mine.data.vertices]
+new = make(what="dress", material="Limestone blocks", texture="512")[0]
+off = max(min((new.matrix_world @ v.co - c).length for c in corners) for v in new.data.vertices)
+assert off < 1e-3 and mine.hide_render, f"the dressed mesh moved by {off}"
+for o in gate + oak + [new, mine]: bpy.data.objects.remove(o)
+s.own_size = False; s.what = "rock"; s.extra = "nonsense=1"
 try:
     bpy.ops.artifactgen.make(); raise SystemExit("a wrong setting must fail")
 except RuntimeError as e: assert "no setting called" in str(e), e

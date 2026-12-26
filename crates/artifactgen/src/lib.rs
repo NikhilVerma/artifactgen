@@ -10,6 +10,7 @@ pub mod mesh;
 pub mod cover;
 pub mod rock;
 pub mod skin;
+pub mod thing;
 pub mod tree;
 pub mod util;
 pub use glam;

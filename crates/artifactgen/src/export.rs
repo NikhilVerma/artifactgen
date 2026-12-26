@@ -148,3 +148,26 @@ pub fn glb_bytes(materials: &[GlbMaterial], nodes: &[GlbNode]) -> std::io::Resul
     f.extend(bin);
     Ok(f)
 }
+
+/// Corners and triangles of an .obj file. Every other kind of line is skipped.
+pub fn read_obj(t: &str) -> Result<(Vec<Vec3>, Vec<u32>), String> {
+    let (mut pos, mut idx) = (vec![], vec![]);
+    for l in t.lines() {
+        let mut w = l.split_whitespace();
+        match w.next() {
+            Some("v") => {
+                let v: Vec<f32> = w.take(3).filter_map(|x| x.parse().ok()).collect();
+                pos.push(<[f32; 3]>::try_from(v).map(Vec3::from).map_err(|_| "a corner is not three numbers".to_string())?);
+            }
+            Some("f") => {
+                let f: Vec<i64> = w.filter_map(|x| x.split('/').next()?.parse().ok()).collect();
+                let at = |i: i64| if i < 0 { (pos.len() as i64 + i) as u32 } else { (i - 1) as u32 };
+                for k in 2..f.len() {
+                    idx.extend([at(f[0]), at(f[k - 1]), at(f[k])]);
+                }
+            }
+            _ => {}
+        }
+    }
+    if idx.is_empty() || idx.iter().any(|i| *i as usize >= pos.len()) { Err("the file has no usable triangles".into()) } else { Ok((pos, idx)) }
+}

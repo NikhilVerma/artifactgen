@@ -103,6 +103,7 @@ fn panel(mut ctx: EguiContexts, mut p: ResMut<Panel>, cur: Option<ResMut<Current
         });
         egui::CollapsingHeader::new("Shape").default_open(true).show(ui, |ui| shape(ui, &mut s));
         egui::CollapsingHeader::new("Break it").default_open(true).show(ui, |ui| smash(ui, p, &mut s));
+        egui::CollapsingHeader::new("Built and grown").default_open(s.thing.is_some()).show(ui, |ui| thing(ui, &mut s));
         ui.collapsing("Rock", |ui| rock(ui, &mut s));
         ui.collapsing("Ground cover", |ui| cover(ui, &mut s));
         ui.collapsing("Ground", |ui| {
@@ -207,6 +208,145 @@ fn size(ui: &mut egui::Ui, name: &str, v: &mut u32) {
     });
 }
 
+fn thing(ui: &mut egui::Ui, s: &mut Spec) {
+    use artifactgen::skin::*;
+    use artifactgen::thing::Thing;
+    ui.horizontal_wrapped(|ui| {
+        if ui.selectable_label(s.thing.is_none(), "None").clicked() {
+            (s.thing, s.show_rock) = (None, true);
+        }
+        for (n, t) in Thing::ready() {
+            if ui.button(n).clicked() {
+                // Stand back far enough to see all of it.
+                let (h, w) = match &t { Thing::Wall(b) => (b.wall.size.y, b.wall.size.x), Thing::Tree(t) => (t.height, t.height), Thing::Surface(p) => (p.metres.y, p.metres.x), Thing::Hedge(h) => (h.size.y, h.size.x), Thing::Reeds(r) => (r.size.y, r.size.x), Thing::Timber(t) => (t.size.y, t.size.max_element()), Thing::Eave { length, .. } => (0.6, *length) };
+                let flat = matches!(&t, Thing::Surface(p) if matches!(p.material, Material::Road(_)));
+                (s.cam.dist, s.cam.target, s.cam.on) = (h.max(w * 0.75) * 1.9 + 0.6, [0.0, if flat { 0.0 } else { h * 0.48 }, 0.0], None);
+                if flat { s.cam.pitch = 35.0 }
+                (s.cam.lens, s.cam.fstop) = (40.0, 16.0);
+                (s.thing, s.show_rock) = (Some(t), false);
+                s.cover.clear();
+            }
+        }
+    });
+    let Some(t) = &mut s.thing else { return };
+    seed(ui, t.seed());
+    fn grown(ui: &mut egui::Ui, g: &mut Growth) {
+        knob!(ui, g.wear, "wear", 0.0..=1.0, "Pale, rubbed edges");
+        knob!(ui, g.dirt, "dirt", 0.0..=1.0, "In corners and joints");
+        knob!(ui, g.drips, "drips", 0.0..=1.0, "Water stains below ledges");
+        knob!(ui, g.moss, "moss", 0.0..=1.0, "Where it stays damp");
+        knob!(ui, g.soil, "soil", 0.0..=1.0, "Splashed at the foot");
+    }
+    fn stones(ui: &mut egui::Ui, m: &mut Masonry) {
+        ui.horizontal(|ui| {
+            pick(ui, "laid", &mut m.style, &[Style::Rubble, Style::Slates, Style::Cut, Style::Ashlar, Style::Brick]);
+            pick(ui, "stone of the wall", &mut m.kind, &RockKind::ALL);
+        });
+        knob!(ui, m.block.x, "block length", 0.08..=1.5, "Metres");
+        knob!(ui, m.block.y, "block height", 0.03..=0.6, "Metres");
+        knob!(ui, m.age, "age", 0.0..=1.0, "Rounder, more broken stones");
+        knob!(ui, m.mortar, "mortar", 0.0..=1.0, "0 is a dry wall");
+    }
+    match t {
+        Thing::Wall(b) => {
+            let w = &mut b.wall;
+            knob!(ui, w.size.x, "length", 0.5..=8.0, "Metres");
+            knob!(ui, w.size.y, "height", 0.4..=5.0, "Metres");
+            knob!(ui, w.size.z, "thickness", 0.2..=1.5, "Metres");
+            stones(ui, &mut w.masonry);
+            knob!(ui, w.broken, "broken", 0.0..=0.9, "How much of one end has fallen");
+            knob!(ui, b.rubble, "fallen blocks", 0..=20, "Of the same stone");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut w.battlements, "battlements");
+                let mut on = w.arch.is_some();
+                if ui.checkbox(&mut on, "arch").changed() { w.arch = on.then_some(Vec2::new(1.1, 1.7).min(w.size.truncate() * 0.6)) }
+                let mut on = b.ivy.is_some();
+                if ui.checkbox(&mut on, "ivy").changed() { b.ivy = on.then(artifactgen::tree::Ivy::default) }
+                let mut on = b.snow.is_some();
+                if ui.checkbox(&mut on, "snow").changed() { b.snow = on.then(Snow::default); b.icicles = if on { 0.3 } else { 0.0 } }
+            });
+            if let Some(i) = &mut b.ivy {
+                knob!(ui, i.metres, "ivy stems", 5.0..=250.0, "Metres of stem");
+                knob!(ui, i.climb, "ivy climbs", 0.0..=1.0, "Up, or sideways");
+            }
+            if let Some(n) = &mut b.snow {
+                knob!(ui, n.depth, "snow depth", 0.02..=0.5, "Metres on level ground");
+                knob!(ui, n.wind.x, "wind along the wall", -1.0..=1.0, "Drifts gather in the lee");
+                knob!(ui, n.wind.y, "wind against the wall", -1.0..=1.0, "Drifts gather in the lee");
+                knob!(ui, b.icicles, "icicles", 0.0..=0.8, "Longest, in metres");
+            }
+            grown(ui, &mut w.growth);
+        }
+        Thing::Timber(t) => {
+            pick(ui, "cut", &mut t.cut, &[Cut::Sawn, Cut::Round, Cut::Pointed]);
+            ui.checkbox(&mut t.oak, "oak").on_hover_text("Off is pine");
+            knob!(ui, t.size.x, "wide", 0.02..=4.0, "Metres");
+            knob!(ui, t.size.y, "high", 0.02..=4.0, "Metres");
+            knob!(ui, t.size.z, "deep", 0.02..=4.0, "Metres");
+            knob!(ui, t.broken[0], "one end broken", 0.0..=3.0, "0 is sawn off");
+            knob!(ui, t.broken[1], "other end broken", 0.0..=3.0, "0 is sawn off");
+            knob!(ui, t.age, "age", 0.0..=1.0, "Grey and cracked");
+            knob!(ui, t.fresh, "fresh break", 0.0..=1.0, "Bright wood inside");
+            knob!(ui, t.nails, "nails", 0.0..=1.0, "Near the ends");
+        }
+        Thing::Eave { roof, length, .. } => {
+            pick(ui, "roof", &mut roof.cover, &Cover::ALL);
+            knob!(ui, *length, "length", 0.5..=5.0, "Metres");
+            knob!(ui, roof.age, "age", 0.0..=1.0, "Slipped and missing tiles");
+        }
+        Thing::Tree(t) => {
+            pick(ui, "tree", &mut t.kind, &TreeKind::ALL);
+            ui.checkbox(&mut t.dead, "dead");
+            knob!(ui, t.height, "height", 2.0..=28.0, "Metres");
+            knob!(ui, t.spread, "spread", 0.15..=1.4, "Crown width as a share of the height");
+            knob!(ui, t.girth, "girth", 0.01..=0.12, "Trunk width as a share of the height");
+            knob!(ui, t.leaves, "leaves", 0.0..=1.0, "0 is winter");
+            knob!(ui, t.gnarl, "gnarl", 0.0..=1.0, "Crooked limbs");
+            knob!(ui, t.roots, "root flare", 0.0..=1.5, "How the trunk spreads at the ground");
+            knob!(ui, t.moss, "moss", 0.0..=1.0, "On the bark");
+        }
+        Thing::Hedge(h) => {
+            knob!(ui, h.size.x, "wide", 0.3..=6.0, "Metres");
+            knob!(ui, h.size.y, "high", 0.3..=3.0, "Metres");
+            knob!(ui, h.size.z, "deep", 0.3..=3.0, "Metres");
+            knob!(ui, h.clipped, "clipped", 0.0..=1.0, "0 is a wild shrub");
+            knob!(ui, h.triangles, "triangles", 500..=60_000, "Fewer leaves grow larger");
+        }
+        Thing::Reeds(r) => {
+            knob!(ui, r.size.x, "wide", 0.3..=6.0, "Metres");
+            knob!(ui, r.size.y, "high", 0.5..=3.5, "Metres");
+            knob!(ui, r.size.z, "deep", 0.3..=6.0, "Metres");
+            knob!(ui, r.density, "stems a square metre", 5.0..=150.0, "");
+            knob!(ui, r.heads, "seed heads", 0.0..=1.0, "Share of the stems");
+            knob!(ui, r.triangles, "triangles", 500..=60_000, "Fewer stems grow wider");
+        }
+        Thing::Surface(p) => {
+            egui::ComboBox::from_id_salt("surface").selected_text("Change material").show_ui(ui, |ui| {
+                for (n, m) in artifactgen::thing::materials() {
+                    if ui.selectable_label(p.material == m, n).clicked() { p.material = m }
+                }
+            });
+            knob!(ui, p.metres.x, "tile width", 0.5..=20.0, "Metres");
+            knob!(ui, p.metres.y, "tile height", 0.5..=20.0, "Metres");
+            knob!(ui, p.variant, "variant", 0..=7, "Variants fit each other on every side");
+            ui.checkbox(&mut p.far, "far version").on_hover_text("Only broad shapes, for beyond a hundred metres");
+            match &mut p.material {
+                Material::Masonry(m) => stones(ui, m),
+                Material::Plaster(m) => { knob!(ui, m.left, "plaster left", 0.0..=1.0, "How much still holds"); }
+                Material::Metal(m) => { knob!(ui, m.rust, "rust", 0.0..=1.0, "A flat stain, not craters"); knob!(ui, m.dents, "dents", 0.0..=1.0, ""); }
+                Material::Road(m) => { knob!(ui, m.ruts, "ruts", 0.0..=1.0, "From wheels"); knob!(ui, m.hooves, "hoof prints", 0.0..=1.0, ""); knob!(ui, m.puddles, "puddles", 0.0..=1.0, "In the low places"); knob!(ui, m.stones, "stones", 0.0..=1.0, "Trodden in"); }
+                Material::Roof(m) => { knob!(ui, m.age, "age", 0.0..=1.0, "Slipped and missing tiles"); }
+                Material::Ice(m) => { knob!(ui, m.clear, "clear", 0.0..=1.0, "Blue, or milky"); knob!(ui, m.snow, "snow", 0.0..=1.0, ""); }
+                Material::Bark(m) => { knob!(ui, m.age, "age", 0.0..=1.0, "Deeper furrows"); knob!(ui, m.dead, "dead", 0.0..=1.0, "Grey"); }
+                _ => {}
+            }
+            grown(ui, &mut p.growth);
+        }
+    }
+    size(ui, "texture", s.thing.as_mut().unwrap().texture_size());
+    #[cfg(not(target_arch = "wasm32"))]
+    knob!(ui, s.copies, "copies", 0..=400, "More of the same behind it, to see what it costs");
+}
 const OUTLINES: [(&str, Outline); 8] = Outline::READY;
 fn shape(ui: &mut egui::Ui, s: &mut Spec) {
     ui.horizontal_wrapped(|ui| {
@@ -486,6 +626,13 @@ fn export(f: &Forge, name: &str) -> std::io::Result<String> {
         }
         mats.push(GlbMaterial { name: n, tex: &c.tex, double_sided: true });
     }
+    if let Some((_, b)) = &m.thing {
+        for p in &b.parts {
+            let Some(l) = p.levels.iter().find(|l| !l.mesh.idx.is_empty()).filter(|_| p.name != "far") else { continue };
+            nodes.push(GlbNode { name: p.name.clone(), mesh: &l.mesh, material: mats.len(), at: p.at });
+            mats.push(GlbMaterial { name: p.name.clone(), tex: &b.tex[l.tex], double_sided: p.leafy });
+        }
+    }
     if let Some((_, g)) = &m.ground {
         nodes.push(GlbNode { name: "ground".into(), mesh: &g.mesh, material: mats.len(), at: Vec3::ZERO });
         mats.push(GlbMaterial { name: "ground".into(), tex: &g.tex, double_sided: false });
@@ -507,6 +654,9 @@ fn export(f: &Forge, name: &str) -> std::io::Result<String> {
         for (k, v) in c.variants.iter().enumerate() {
             write_glb(&dir.join(format!("{}_{:?}_{k}.glb", i + 1, p.species).to_lowercase()), &[GlbPart { mesh: &v[0], tex: &c.tex, double_sided: true }])?;
         }
+    }
+    if let Some((_, b)) = &m.thing {
+        std::fs::write(dir.join("thing.glb"), artifactgen::thing::to_glb(b, false)?)?;
     }
     if let Some((_, g)) = &m.ground {
         write_glb(&dir.join("ground.glb"), &[GlbPart { mesh: &g.mesh, tex: &g.tex, double_sided: false }])?;
@@ -598,25 +748,7 @@ fn drop_file(mut files: MessageReader<bevy::window::FileDragAndDrop>, cur: Optio
     }
 }
 fn read_obj(t: &str) -> Result<Outline, String> {
-    let (mut pos, mut idx) = (vec![], vec![]);
-    for l in t.lines() {
-        let mut w = l.split_whitespace();
-        match w.next() {
-            Some("v") => {
-                let v: Vec<f32> = w.take(3).filter_map(|x| x.parse().ok()).collect();
-                pos.push(<[f32; 3]>::try_from(v).map(Vec3::from).map_err(|_| "a corner is not three numbers".to_string())?);
-            }
-            Some("f") => {
-                let f: Vec<i64> = w.filter_map(|x| x.split('/').next()?.parse().ok()).collect();
-                let at = |i: i64| if i < 0 { (pos.len() as i64 + i) as u32 } else { (i - 1) as u32 };
-                for k in 2..f.len() {
-                    idx.extend([at(f[0]), at(f[k - 1]), at(f[k])]);
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(Outline::Mesh { pos, idx })
+    artifactgen::export::read_obj(t).map(|(pos, idx)| Outline::Mesh { pos, idx })
 }
 
 /// Clicks by itself, for `--clicks`: same path as a hand, without touching the real mouse.

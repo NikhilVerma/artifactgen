@@ -10,12 +10,14 @@ pub enum Job {
     Ground(GroundParams),
     Cover(CoverParams),
     Grain(RockKind),
+    Thing(crate::thing::Thing),
 }
 pub enum Done {
     Rock(Result<RockAsset, String>),
     Ground(Ground),
     Cover(CoverAsset),
     Grain(Detail),
+    Thing(crate::thing::Baked),
 }
 type Grain = (PbrTextures, f32);
 fn pack<T: Serialize>(kind: u8, v: &T) -> Vec<u8> {
@@ -32,6 +34,7 @@ impl Job {
             Job::Ground(p) => pack(2, &generate_ground(p)),
             Job::Cover(p) => pack(3, &generate_cover(p)),
             Job::Grain(k) => { let d = generate_detail(*k, 1, 1024); pack(4, &(d.tex, d.metres)) }
+            Job::Thing(t) => pack(5, &t.bake()),
         }
     }
 }
@@ -47,6 +50,7 @@ impl Done {
             2 => Done::Ground(get(b)?),
             3 => Done::Cover(get(b)?),
             4 => { let (tex, metres): Grain = get(b)?; Done::Grain(Detail { tex, metres }) }
+            5 => Done::Thing(get(b)?),
             _ => return Err("unknown kind of bake".into()),
         })
     }

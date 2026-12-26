@@ -1,4 +1,4 @@
-"""Makes rocks, soil and ground plants with the artifactgen program and brings them into the scene."""
+"""Makes rocks, soil, plants, walls, timber and trees with the artifactgen program and brings them into the scene."""
 import json
 import os
 import shutil
@@ -8,7 +8,7 @@ import tempfile
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
 
-NAMES = {"rocks": [], "plants": [], "presets": []}
+NAMES = {"rocks": [], "plants": [], "presets": [], "things": [], "materials": []}
 FUNGI = ["PennyBun", "FlyAgaric", "Chanterelle", "Bonnet", "SulphurTuft", "Parasol"]
 CONES = ["Pine", "Spruce", "Larch"]
 
@@ -49,7 +49,7 @@ def forget(self, context):
 
 
 class Settings(bpy.types.PropertyGroup):
-    what: EnumProperty(name="Make", items=[("rock", "Rock", ""), ("plant", "Plant", ""), ("ground", "Ground", "")])
+    what: EnumProperty(name="Make", items=[("rock", "Rock", ""), ("plant", "Plant", ""), ("ground", "Ground", ""), ("build", "Build", "Walls, timber, roof edges, trees, hedges, cliffs, roads"), ("dress", "Dress", "Puts stone, bark or plaster on the selected mesh. Its shape stays as it is")])
     seed: IntProperty(name="Seed", default=1, min=0, description="Another seed is another individual")
     kind: EnumProperty(name="Kind", items=lambda s, c: names("rocks"))
     size: FloatVectorProperty(name="Size", default=(1.2, 1.0, 0.8), min=0.03, max=40, subtype="XYZ_LENGTH", unit="LENGTH")
@@ -57,6 +57,9 @@ class Settings(bpy.types.PropertyGroup):
     weathering: FloatProperty(name="Weathering", default=0.4, min=0, max=1, subtype="FACTOR")
     moss: FloatProperty(name="Moss", default=0.0, min=0, max=1, subtype="FACTOR")
     lichen: FloatProperty(name="Lichen", default=0.3, min=0, max=1, subtype="FACTOR")
+    thing: EnumProperty(name="Name", items=lambda s, c: names("things"))
+    own_size: BoolProperty(name="Own size", default=False, description="Off uses the size it comes with")
+    material: EnumProperty(name="Material", items=lambda s, c: names("materials"))
     species: EnumProperty(name="Species", items=lambda s, c: names("plants"))
     fungus: EnumProperty(name="Mushroom", items=[(n, n, "") for n in FUNGI])
     cone: EnumProperty(name="Cone", items=[(n, n, "") for n in CONES])
@@ -83,6 +86,13 @@ def command(s, out):
             more["fungus"] = s.fungus
         if s.species == "Cones":
             more["cone"] = s.cone
+    elif s.what == "build":
+        c += [s.thing, "--texture", s.texture]
+        if s.own_size:
+            c += ["--size", f"{s.size[0]},{s.size[2]},{s.size[1]}"]
+    elif s.what == "dress":
+        c += [os.path.join(os.path.dirname(out), "mine.obj"), "--material", s.material, "--texture", s.texture]
+        more = {"growth.moss": s.moss}
     else:
         c += ["--texture", s.texture]
         more = {"organic": s.organic, "stones": s.stones}
@@ -112,14 +122,31 @@ def let_light_through(mat):
 SOLID = {"Mushroom", "Cones", "Twigs", "Gravel"}
 
 
-def bring_in(context, path, leafy):
+def write_mesh(context, ob, path):
+    """The mesh as it looks with its modifiers, in metres where it stands, as triangles. Blender has Z up, the program Y."""
+    seen = ob.evaluated_get(context.evaluated_depsgraph_get())
+    m = seen.to_mesh()
+    m.calc_loop_triangles()
+    flip = ob.matrix_world.determinant() < 0
+    with open(path, "w", encoding="ascii") as f:
+        for v in m.vertices:
+            p = ob.matrix_world @ v.co
+            f.write(f"v {p.x:.6f} {p.z:.6f} {-p.y:.6f}\n")
+        for t in m.loop_triangles:
+            a, b, c = (i + 1 for i in t.vertices)
+            f.write(f"f {a} {c} {b}\n" if flip else f"f {a} {b} {c}\n")
+    seen.to_mesh_clear()
+
+
+def bring_in(context, path, leafy, here=False):
     before = set(bpy.data.objects)
     bpy.ops.import_scene.gltf(filepath=path)
     new = [o for o in bpy.data.objects if o not in before]
     for o in new:
-        o.location += context.scene.cursor.location
+        if not here and o.parent is None:
+            o.location += context.scene.cursor.location
     if leafy:
-        for m in {m for o in new if o.type == "MESH" for m in o.data.materials}:
+        for m in {m for o in new if o.type == "MESH" and leafy(o.name) for m in o.data.materials}:
             let_light_through(m)
     return new
 
@@ -139,9 +166,19 @@ class ARTIFACTGEN_OT_make(bpy.types.Operator):
         if not program():
             self.report({"ERROR"}, "Cannot find the artifactgen program. Set its path in the add-on settings")
             return False
+        ob = context.active_object
+        if s.what == "dress" and (ob is None or ob.type != "MESH" or not ob.data.polygons):
+            self.report({"ERROR"}, "Select the mesh you want to dress first")
+            return False
         self.dir = tempfile.mkdtemp(prefix="artifactgen_")
         self.out = os.path.join(self.dir, "made.glb")
-        self.leafy = s.what == "plant" and s.species not in SOLID
+        if s.what == "plant":
+            self.leafy = (lambda name: True) if s.species not in SOLID else None
+        else:
+            self.leafy = (lambda name: name.split(".")[0] in {"leaves", "hedge", "reeds", "ivy_leaves"}) if s.what == "build" else None
+        self.mine = ob if s.what == "dress" else None
+        if self.mine:
+            write_mesh(context, ob, os.path.join(self.dir, "mine.obj"))
         self.log = open(os.path.join(self.dir, "log.txt"), "w+", encoding="utf-8", errors="replace")
         self.job = subprocess.Popen(command(s, self.out), stdout=self.log, stderr=self.log, **hidden())
         return True
@@ -152,7 +189,11 @@ class ARTIFACTGEN_OT_make(bpy.types.Operator):
                 self.log.seek(0)
                 self.report({"ERROR"}, self.log.read().strip() or "artifactgen stopped without a reason")
                 return {"CANCELLED"}
-            new = bring_in(context, self.out, self.leafy)
+            new = bring_in(context, self.out, self.leafy, self.mine is not None)
+            if self.mine:
+                # The dressed copy takes its place. Yours is only hidden.
+                self.mine.hide_set(True)
+                self.mine.hide_render = True
             self.report({"INFO"}, f"Made {len(new)} objects")
             return {"FINISHED"}
         finally:
@@ -200,7 +241,7 @@ class ARTIFACTGEN_PT_panel(bpy.types.Panel):
             box.operator("preferences.addon_show", text="Open settings").module = __package__
             return
         box.row().prop(s, "what", expand=True)
-        rows = {"rock": ["kind", "size", "weathering", "moss", "lichen", "texture"], "ground": ["organic", "stones", "texture"]}.get(s.what)
+        rows = {"rock": ["kind", "size", "weathering", "moss", "lichen", "texture"], "ground": ["organic", "stones", "texture"], "build": ["thing", "own_size"] + (["size"] if s.own_size else []) + ["texture"], "dress": ["material", "moss", "texture"]}.get(s.what)
         if rows is None:
             rows = ["species"] + {"Mushroom": ["fungus"], "Cones": ["cone"]}.get(s.species, []) + ["variants", "dryness", "damage"]
         for r in rows + ["seed", "extra"]:

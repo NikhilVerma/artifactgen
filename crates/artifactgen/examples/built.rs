@@ -14,7 +14,7 @@ fn main() {
             let nodes: Vec<_> = ps.iter().enumerate().map(|(i, p)| GlbNode { name: format!("{name}{i}"), mesh: &p.0.mesh, material: i, at: p.1 }).collect();
             std::fs::write(format!("{dir}/{name}.glb"), glb_bytes(&mats, &nodes).unwrap()).unwrap();
         }
-        println!("{n}: {:.1} s, {:?}, {:.1} mm a texel, open edges {}", ps.iter().map(|p| p.0.ms).sum::<f32>() / 1e3, ps[0].0.lods.iter().map(|l| l.mesh.tris()).collect::<Vec<_>>(), ps[0].0.lods[0].texel_mm, 0);
+        println!("{n}: {:.1} s, {:?}, {:.1} mm a texel, open edges {}", ps.iter().map(|p| p.0.ms).sum::<f32>() / 1e3, ps[0].0.lods.iter().map(|l| l.mesh.tris()).collect::<Vec<_>>(), ps[0].0.lods[0].texel_mm, ps.iter().flat_map(|p| &p.0.lods).map(|l| l.mesh.open_edges()).sum::<usize>());
     };
     let walls = [
         ("wall_castle", WallParams { size: Vec3::new(4.0, 3.2, 0.6), battlements: true, arch: Some(Vec2::new(1.1, 1.8)), masonry: Masonry { block: Vec2::new(0.55, 0.17), ..Masonry::of(Style::Cut, RockKind::Limestone) }, ..Default::default() }),

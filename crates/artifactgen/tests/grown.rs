@@ -108,3 +108,24 @@ fn hedges_and_reeds_keep_to_their_box() {
     assert!(r.mesh.tris() < 5000);
     clean(&hanging_moss(&[Vec3::Y * 2.0, Vec3::new(1.0, 2.0, 0.0)], 0.4, 1.0, 1, 256).mesh, "beard");
 }
+/// Share of the area that looks away from the direction its own corners shade with. It would show as black specks.
+fn folded(m: &MeshData) -> f32 {
+    let (mut bad, mut all) = (0.0, 0.0);
+    for t in m.idx.chunks(3) {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.pos[i as usize]);
+        let n = (b - a).cross(c - a);
+        all += n.length();
+        if n.normalize_or_zero().dot(m.nrm[t[0] as usize] + m.nrm[t[1] as usize] + m.nrm[t[2] as usize]) < -0.1 { bad += n.length() }
+    }
+    bad / all
+}
+#[test]
+fn roof_edges_have_no_holes() {
+    for cover in Cover::ALL {
+        for (i, l) in Roof::of(cover).eave(1.2, 1, 256, 20_000).lods.iter().enumerate() {
+            clean(&l.mesh, "eave");
+            assert_eq!(l.mesh.open_edges(), 0, "{cover:?}");
+            assert!(folded(&l.mesh) < [0.0005, 0.002, 0.01][i], "{cover:?} level {i}: {}", folded(&l.mesh));
+        }
+    }
+}

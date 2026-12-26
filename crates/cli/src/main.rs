@@ -1,26 +1,32 @@
-//! artifactgen: rocks, soil and ground plants as GLB files.
+//! artifactgen: rocks, soil, plants, walls, timber and trees as GLB files.
 use artifactgen::cover::*;
 use artifactgen::export::*;
 use artifactgen::glam::Vec3;
+use artifactgen::MeshData;
 use artifactgen::rock::*;
+use artifactgen::skin::{SheetParams, WeatherParams, weather};
+use artifactgen::thing::{Thing, materials, to_glb};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-const HELP: &str = "artifactgen: rocks, soil and ground plants from code, as GLB files
+const HELP: &str = "artifactgen: rocks, soil, plants, walls, timber and trees from code, as GLB files
 
   artifactgen rock [KIND] [--size X,Y,Z] [--preset NAME]
   artifactgen plant SPECIES [--variants N]
   artifactgen ground
-  artifactgen list              every kind, species and preset (--json for tools)
-  artifactgen knobs WHAT        every setting of rock, plant or ground, with its default
+  artifactgen build NAME        a wall, beam, roof edge, tree, hedge, reeds, cliff, road...
+  artifactgen dress FILE.obj --material NAME
+                                puts stone, bark, plaster... on a mesh of yours. Its shape stays as it is
+  artifactgen list              every name you can use (--json for tools)
+  artifactgen knobs WHAT        every setting of rock, plant, ground or a NAME, with its default
 
-Options for all three:
+Options:
   --seed N        another seed is another individual (default 1)
   --out FILE      where to write (default: named after what it is)
-  --texture N     texture side in pixels, for rock and ground
+  --texture N     texture side in pixels, for everything but plants
   --lods          also write the lighter levels, named _LOD0, _LOD1 and so on
-  --set KEY=VAL   change any setting; repeat it for more
+  --set KEY=VAL   change any setting; repeat it for more. Dots go deeper: wall.broken=0.4
   --spread        put plant variants side by side instead of on one spot
 
 Sizes are metres: width, height, depth. Y is up, as GLB asks.
@@ -28,6 +34,9 @@ Sizes are metres: width, height, depth. Y is up, as GLB asks.
   artifactgen rock granite --size 1.2,0.8,1 --seed 7 --set moss=0.6 --out boulder.glb
   artifactgen rock --preset \"River cobble\"
   artifactgen plant clover --variants 4 --set flowers=1
+  artifactgen build \"Ruined wall\" --size 4,2.5,0.6 --set wall.growth.moss=0.8 --lods
+  artifactgen build oak --size 9,12,9 --seed 4
+  artifactgen dress tower.obj --material \"Limestone blocks\" --set growth.moss=0.7
 ";
 
 type Res<T> = Result<T, String>;
@@ -46,7 +55,7 @@ impl Args {
             };
             match f {
                 "lods" | "spread" | "json" | "help" => flags.push((f.into(), String::new())),
-                "size" | "preset" | "variants" | "seed" | "out" | "texture" | "set" => flags.push((f.into(), all.next().ok_or(format!("--{f} needs a value"))?)),
+                "size" | "preset" | "variants" | "seed" | "out" | "texture" | "set" | "material" => flags.push((f.into(), all.next().ok_or(format!("--{f} needs a value"))?)),
                 _ => return Err(format!("unknown option --{f}. Try: artifactgen --help")),
             }
         }
@@ -78,13 +87,22 @@ fn species() -> Vec<(String, Species)> {
 /// Applies every --set through JSON, so new settings work here without new code.
 fn tune<T: Serialize + DeserializeOwned>(p: T, a: &Args) -> Res<T> {
     let mut v = serde_json::to_value(&p).map_err(|e| e.to_string())?;
-    let o = v.as_object_mut().unwrap();
     for (_, s) in a.flags.iter().filter(|f| f.0 == "set") {
         let (k, x) = s.split_once('=').ok_or(format!("--set {s}: write it as key=value"))?;
-        if !o.contains_key(k) {
-            return Err(format!("no setting called '{k}'. There are: {}", o.keys().cloned().collect::<Vec<_>>().join(", ")));
+        let mut at = &mut v;
+        for step in k.split('.') {
+            // A list, such as a size, counts from 0.
+            if let Some(i) = step.parse::<usize>().ok().filter(|_| at.is_array()) {
+                at = at.get_mut(i).ok_or(format!("--set {s}: the list is shorter than that"))?;
+                continue;
+            }
+            let Some(o) = at.as_object_mut() else { return Err(format!("--set {s}: there is nothing below that setting")) };
+            if !o.contains_key(step) {
+                return Err(format!("no setting called '{step}'. There are: {}", o.keys().cloned().collect::<Vec<_>>().join(", ")));
+            }
+            at = o.get_mut(step).unwrap();
         }
-        o.insert(k.into(), serde_json::from_str(x).unwrap_or_else(|_| json!(x)));
+        *at = serde_json::from_str(x).unwrap_or_else(|_| json!(x));
     }
     serde_json::from_value(v).map_err(|e| format!("a setting does not fit: {e}"))
 }
@@ -176,13 +194,77 @@ fn soil(a: &Args) -> Res<()> {
     }
     write(a, &name, &GlbMaterial { name: name.clone(), tex: &g.tex, double_sided: false }, &nodes)
 }
+fn save(a: &Args, name: &str, b: &[u8], note: &str) -> Res<()> {
+    let out = PathBuf::from(a.get("out").map_or(format!("{name}.glb"), |s| s.to_string()));
+    if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    std::fs::write(&out, b).map_err(|e| format!("{}: {e}", out.display()))?;
+    println!("{}: {note}, {:.1} MB", out.display(), b.len() as f32 / 1e6);
+    Ok(())
+}
+fn things() -> Vec<(String, Thing)> {
+    let mut v: Vec<(String, Thing)> = Thing::ready().into_iter().map(|(n, t)| (n.into(), t)).collect();
+    // Every material is also there as a flat tile.
+    for (n, m) in materials() {
+        if !v.iter().any(|t| flat(&t.0) == flat(n)) {
+            v.push((n.into(), Thing::Surface(SheetParams { material: m, ..Default::default() })));
+        }
+    }
+    v
+}
+/// The settings of a thing without the word that says what it is, so --set needs no extra step.
+fn tune_thing(t: Thing, a: &Args) -> Res<Thing> {
+    let v = serde_json::to_value(&t).map_err(|e| e.to_string())?;
+    let (k, inner) = v.as_object().unwrap().iter().next().unwrap();
+    let inner: Value = tune(inner.clone(), a)?;
+    serde_json::from_value(json!({ k.as_str(): inner })).map_err(|e| format!("a setting does not fit: {e}"))
+}
+fn build(a: &Args) -> Res<()> {
+    let name = a.words[1..].join(" ");
+    if name.is_empty() {
+        return Err("build what? Try: artifactgen list".into());
+    }
+    let mut t = find("thing", &name, &things())?;
+    if let Some(s) = a.num("seed")? { *t.seed() = s }
+    if let Some(n) = texture(a, 4096)? { *t.texture_size() = n }
+    if a.has("size") {
+        let s = size(a)?;
+        if !(s.min_element() >= 0.01 && s.max_element() <= 100.0) {
+            return Err("--size: every side must be from 0.01 to 100 metres".into());
+        }
+        t.resize(s);
+    }
+    let mut t = tune_thing(t, a)?;
+    let b = t.bake();
+    if b.parts.is_empty() {
+        return Err("nothing was left to write with these settings".into());
+    }
+    let tris: usize = b.parts.iter().filter_map(|p| p.levels.iter().find(|l| !l.mesh.idx.is_empty())).map(|l| l.mesh.tris()).sum();
+    let g = to_glb(&b, a.has("lods")).map_err(|e| e.to_string())?;
+    save(a, &format!("{}_{}", name.to_lowercase().replace(' ', "_"), t.seed()), &g, &format!("{} parts, {tris} triangles in the finest level", b.parts.len()))
+}
+fn dress(a: &Args) -> Res<()> {
+    let file = a.words.get(1).ok_or("dress what? Give it an .obj file")?;
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let (pos, idx) = read_obj(&text).map_err(|e| format!("{file}: {e}"))?;
+    let all: Vec<_> = materials().into_iter().map(|(n, m)| (n.to_string(), m)).collect();
+    let d = WeatherParams::default();
+    let p = tune(WeatherParams { material: find("material", a.get("material").ok_or("say which: --material NAME. Try: artifactgen list")?, &all)?, seed: a.num("seed")?.unwrap_or(1), texture_size: texture(a, 8192)?.unwrap_or(d.texture_size), ..d }, a)?;
+    let w = weather(&MeshData { pos, idx, ..Default::default() }, &p).map_err(|e| e.to_string())?;
+    let name = PathBuf::from(file).file_stem().map_or("dressed".into(), |s| s.to_string_lossy().to_string());
+    let g = glb_bytes(&[GlbMaterial { name: name.clone(), tex: &w.tex, double_sided: false }], &[GlbNode { name: name.clone(), mesh: &w.mesh, material: 0, at: Vec3::ZERO }]).map_err(|e| e.to_string())?;
+    save(a, &format!("{name}_dressed"), &g, &format!("{} triangles, {:.1} mm a texel", w.mesh.tris(), w.texel_mm))
+}
 fn list(a: &Args) {
     let names = |v: Vec<String>| v;
     let (k, s, p) = (names(kinds().into_iter().map(|k| k.0).collect()), names(species().into_iter().map(|k| k.0).collect()), names(presets().iter().map(|p| p.0.to_string()).collect()));
+    let t: Vec<String> = things().into_iter().map(|t| t.0).collect();
+    let m: Vec<&str> = materials().iter().map(|m| m.0).collect();
     if a.has("json") {
-        println!("{}", json!({"rocks": k, "plants": s, "presets": p}));
+        println!("{}", json!({"rocks": k, "plants": s, "presets": p, "things": t, "materials": m}));
     } else {
-        println!("Rocks:   {}\nPlants:  {}\nPresets: {}", k.join(", "), s.join(", "), p.join(" | "));
+        println!("Rocks:     {}\nPlants:    {}\nPresets:   {}\nBuild:     {}\nMaterials: {}", k.join(", "), s.join(", "), p.join(" | "), t.join(", "), m.join(", "));
     }
 }
 fn knobs(a: &Args) -> Res<()> {
@@ -190,7 +272,9 @@ fn knobs(a: &Args) -> Res<()> {
         Some("rock") => json!(RockParams::default()),
         Some("plant") => json!(CoverParams::default()),
         Some("ground") => json!(GroundParams::default()),
-        _ => return Err("say which: artifactgen knobs rock, plant or ground".into()),
+        Some("dress") => json!(WeatherParams::default()),
+        Some(_) => json!(find("thing", &a.words[1..].join(" "), &things())?).as_object().unwrap().values().next().unwrap().clone(),
+        None => return Err("say which: artifactgen knobs rock, plant, ground, dress or a name from the list".into()),
     };
     println!("{}", serde_json::to_string_pretty(&v).unwrap());
     Ok(())
@@ -205,6 +289,8 @@ fn main() {
             Some("rock") => rock(&a),
             Some("plant") => plant(&a),
             Some("ground") => soil(&a),
+            Some("build") => build(&a),
+            Some("dress") => dress(&a),
             Some("list") => { list(&a); Ok(()) }
             Some("knobs") => knobs(&a),
             None | Some("help") => { print!("{HELP}"); Ok(()) }
