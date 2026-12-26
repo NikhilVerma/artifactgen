@@ -32,3 +32,7 @@ sh tools/build_web.sh                  # the browser version, into dist/web
 | `docs/research.md` | What we read, tried and measured, dead ends included |
 
 A new plant is one `Species` in `cover/species.rs`: its leaf chemistry, its outline, its tissue and how it grows. Add it to a scene in `crates/playground/scenes.json`. The tests pick it up by themselves.
+
+## Publishing the playground
+
+The browser playground lives at [nikhil-verma.com/artifactgen](https://nikhil-verma.com/artifactgen/), inside the website's own repository. Run `sh tools/build_web.sh`, then `sh tools/sync_site.sh /path/to/the/website`, and commit there.

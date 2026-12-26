@@ -14,7 +14,9 @@ for n in baker playground; do
     wasm-opt -O2 $HAVE "dist/web/${n}_bg.wasm" -o "dist/web/$n.tmp" && mv "dist/web/$n.tmp" "dist/web/${n}_bg.wasm"
   fi
 done
+gzip -9 -n -c dist/web/playground_bg.wasm > dist/web/playground.pack && rm dist/web/playground_bg.wasm
+cp docs/blender.jpg dist/web/cover.jpg
 cp web/index.html web/page.js web/worker.js dist/web/
 for s in meadow_2 alps_field autumn_park rainforest_trail; do cp "skies/$s.hdr" dist/web/skies/; done
 cp LICENSE THIRD_PARTY.md dist/web/ 2> /dev/null || true
-du -sh dist/web; ls -la dist/web/*.wasm
+du -sh dist/web; ls -la dist/web/*.wasm dist/web/*.pack

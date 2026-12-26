@@ -5,7 +5,7 @@
 ![A mossy granite boulder with lichen, clover, grass and fly agarics, rendered in Blender](docs/blender.jpg)
 <sub>Everything on the ground here is generated. Rendered in Blender with Cycles. The sky is a CC0 photo from Poly Haven.</sub>
 
-**[Try it in your browser](https://nikhilverma.github.io/artifactgen/)**. Nothing to install. It needs WebGPU: a recent Chrome, Edge or Safari on a computer. Your machine makes every leaf and stone on the spot, so a scene takes from 5 seconds to a minute. The desktop version is faster and sharper.
+**[Try it in your browser](https://nikhil-verma.com/artifactgen/)**. Nothing to install. It needs WebGPU: a recent Chrome, Edge or Safari on a computer. Your machine makes every leaf and stone on the spot, so a scene takes from 5 seconds to a minute. The desktop version is faster and sharper.
 
 ![Nine generated assets](docs/gallery.jpg)
 

@@ -65,12 +65,14 @@ window.page = {
 // The right button moves the camera.
 $('view').addEventListener('contextmenu', e => e.preventDefault());
 
-async function load(url, say) {
+// `zipped`: the file is gzip. Some hosts refuse files over 25 MB, and not every host zips .wasm on the way.
+async function load(url, say, zipped) {
   const r = await fetch(url), all = +r.headers.get('content-length'), coded = r.headers.get('content-encoding');
   if (!r.ok) throw new Error(`${url}: ${r.status}`);
   let got = 0;
   const count = new TransformStream({ transform(c, t) { got += c.length; say(all && !coded ? Math.min(99, got / all * 100 | 0) + '%' : (got / 1e6 | 0) + ' MB'); t.enqueue(c); } });
-  return new Response(r.body.pipeThrough(count), { headers: { 'content-type': 'application/wasm' } });
+  const raw = r.body.pipeThrough(count);
+  return new Response(zipped ? raw.pipeThrough(new DecompressionStream('gzip')) : raw, { headers: { 'content-type': 'application/wasm' } });
 }
 if (!navigator.gpu || !await navigator.gpu.requestAdapter().catch(() => null)) {
   stop('This browser cannot show it', 'The playground needs WebGPU. Try a recent Chrome, Edge or Safari on a computer, or get the desktop version.');
@@ -78,7 +80,7 @@ if (!navigator.gpu || !await navigator.gpu.requestAdapter().catch(() => null)) {
   try {
     bakerModule = WebAssembly.compileStreaming(await load('baker_bg.wasm', () => {}));
     app = await import('./playground.js');
-    await app.default({ module_or_path: await load('playground_bg.wasm', p => $('say').textContent = `Fetching the program: ${p}`) });
+    await app.default({ module_or_path: await load('playground.pack', p => $('say').textContent = `Fetching the program: ${p}`, true) });
   } catch (e) {
     // Winit leaves its start function by throwing. That is not a fault.
     if (!String(e).includes('Using exceptions for control flow')) { console.error(e); stop('It did not start', String(e.message || e)); }
