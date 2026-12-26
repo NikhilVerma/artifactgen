@@ -1,5 +1,5 @@
 //! Roofs, trodden roads and ice.
-use super::{space::Space, stuff::*};
+use super::{piece::*, space::Space, stuff::*};
 use crate::rock::RockKind;
 use crate::util::*;
 use glam::{Vec2, Vec3};
@@ -60,6 +60,40 @@ impl Roof {
             }
         }
         (0, 1.0, 0.0, 0.0)
+    }
+    /// The lower edge of a roof as a strip with real thickness, since it shows against the sky. It lies flat: x runs along
+    /// the eave, y points out of the roof, and the roof goes on towards -z. Tiles hang over z = 0 by a few centimetres.
+    pub fn eave(&self, length: f32, seed: u32, texture_size: u32, triangles: u32) -> Piece {
+        let clock = Clock::start();
+        let e = self.tile.y;
+        let deep = if self.cover == Cover::Thatch { 0.5 } else { e * 1.6 };
+        let under = if self.cover == Cover::Thatch { 0.22 } else { 0.004 };
+        let cell = if self.cover == Cover::Thatch { 0.012 } else { 0.0035f32.max((length * deep / 90_000.0).sqrt()) };
+        let s = Space::solid(seed, cell * 2.0);
+        // Far enough up that no row starts below the edge.
+        let up = |p: Vec3| Vec2::new(p.x, -p.z + e);
+        let field = |p: Vec3| {
+            let uv = up(p);
+            let q = Spot { p, n: Vec3::Y, uv, edge: 9.0, nook: 9.0, corner: None, open: 1.0, drip: 0.0, high: 9.0, stone: None };
+            let (top, rim) = if self.cover == Cover::Thatch {
+                // Cut straws of unequal length, thickest a little way in.
+                let g = Vec3::new(p.x, p.y * 1.0, seed as f32);
+                let rag = s.fbm(g, 0.05, 3, 0.5, 97) * 0.05 + s.fbm(g, 0.35, 2, 0.7, 98) * 0.05;
+                (self.at(&s, &q).height, p.z - rag - (p.y + under).max(0.0) * 0.35)
+            } else {
+                let t = self.tile(&s, uv);
+                // Rows below the first are not there.
+                let gone = t.3 == 0.0 || uv.y - t.1 < e * 0.7;
+                (if t.3 == 0.0 { -under - 0.01 } else { self.at(&s, &q).height }, if gone { 0.006 } else { -(t.1.min(t.2)) })
+            };
+            (p.y - top).max(-under - p.y).max(rim).max(-p.x).max(p.x - length).max(-p.z - deep)
+        };
+        let (pos, idx) = nets_soft(Vec3::new(-0.01, -under - 0.01, -deep - 0.01), Vec3::new(length + 0.01, 0.12, e * 0.5 + 0.1), cell, if self.cover == Cover::Thatch { 1 } else { 0 }, &field);
+        finish(levels(pos, idx, triangles as usize, 3), texture_size, seed, &|p, n| Spot { p, n: if n.y > 0.4 { Vec3::Y } else { n }, uv: up(p) + Vec2::new(0.0, p.y.min(0.0)), edge: 9.0, nook: 9.0, corner: None, open: 1.0, drip: 0.0, high: 9.0, stone: None }, &|s, q| {
+            let mut l = self.at(s, q);
+            if q.n.y < 0.5 { l.height = 0.0; if l.color == hex(0x1c1814) { l.color = hex(0x6b5a45) * self.tint } }
+            l
+        }, &super::Growth::NONE, 0.25, clock)
     }
     pub(super) fn at(&self, s: &Space, q: &Spot) -> Look {
         let g = q.uv.extend(q.p.z);

@@ -102,7 +102,9 @@ pub fn glb_bytes(materials: &[GlbMaterial], nodes: &[GlbNode]) -> std::io::Resul
                 texs.len() - 1
             })
             .collect();
-        mats.push(json!({"name":m.name,"doubleSided":m.double_sided,"pbrMetallicRoughness":{"baseColorTexture":{"index":id[0]},"metallicFactor":0.0,"metallicRoughnessTexture":{"index":id[2]}},"normalTexture":{"index":id[1]},"occlusionTexture":{"index":id[2]}}));
+        // A colour with holes in it is a cut-out.
+        let cut = m.tex.albedo.mips[0].iter().skip(3).step_by(4).any(|a| *a < 128);
+        mats.push(json!({"name":m.name,"alphaMode":if cut { "MASK" } else { "OPAQUE" },"doubleSided":m.double_sided,"pbrMetallicRoughness":{"baseColorTexture":{"index":id[0]},"metallicFactor":0.0,"metallicRoughnessTexture":{"index":id[2]}},"normalTexture":{"index":id[1]},"occlusionTexture":{"index":id[2]}}));
     }
     let fl = |i: &mut dyn Iterator<Item = f32>| i.flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
     let (mut meshes, mut list) = (vec![], vec![]);

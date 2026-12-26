@@ -430,7 +430,7 @@ impl Plaster {
         let top = Look { color: c, height: face * 0.15 + self.thick + lumps + trowel + sand * 0.00018 - hair * 0.0015, rough: 0.88, metal: 0.0, grip: hair * 0.6 };
         // Plaster dust stays on bricks that were covered.
         let dusty = smoothstep(-0.30, 0.0, rim) * smoothstep(-0.2, 0.5, s.fbm(q.p, 0.07, 4, 0.6, 67) + 0.25);
-        let wall = Look { color: wall.color.lerp(rough_coat, dusty * 0.6), ..wall };
+        let wall = Look { color: wall.color.lerp(rough_coat, dusty * 0.6), grip: 0.6 + 0.4 * wall.grip, ..wall };
         wall.over(base, coat).over(top, skin * coat)
     }
 }
@@ -504,7 +504,7 @@ impl Metal {
         let head = (1.0 - (rivet / 0.0095).powi(2)).max(0.0).sqrt() * 0.0045;
         let height = dent * dent.abs() * 0.010 * self.dents - lap * 0.0025 + head - bare * 0.00035 + bare * speck * 0.00025;
         let c = paint.lerp(rust, bare).lerp(hex(0x1c1512), lap * 0.8);
-        Look { color: c, height, rough: lerp(0.48 + 0.12 * chalk + 0.25 * run, 0.90, bare), metal: 0.0, grip: lap }
+        Look { color: c, height, rough: lerp(0.48 + 0.12 * chalk + 0.25 * run, 0.90, bare), metal: 0.0, grip: lap.max(bare) }
     }
 }
 

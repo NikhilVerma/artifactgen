@@ -24,10 +24,21 @@ pub(super) type Stuff<'a> = dyn Fn(&Space, &Spot) -> Look + Sync + 'a;
 
 /// Surface nets over a box of cells. `f` is below zero inside.
 pub(crate) fn nets(lo: Vec3, hi: Vec3, cell: f32, f: &(dyn Fn(Vec3) -> f32 + Sync)) -> (Vec<Vec3>, Vec<u32>) {
+    nets_soft(lo, hi, cell, 0, f)
+}
+/// The same, after `soft` rounds of smoothing. A field that jumps from stone to stone would fold the surface over itself.
+pub(super) fn nets_soft(lo: Vec3, hi: Vec3, cell: f32, soft: u32, f: &(dyn Fn(Vec3) -> f32 + Sync)) -> (Vec<Vec3>, Vec<u32>) {
     let lo = lo - cell * 1.5;
     let n = ((hi - lo) / cell).ceil().as_uvec3() + 2;
     let (w, h, d) = (n.x as usize, n.y as usize, n.z as usize);
-    let val: Vec<f32> = (0..w * h * d).into_par_iter().map(|i| f(lo + Vec3::new((i % w) as f32, (i / w % h) as f32, (i / (w * h)) as f32) * cell)).collect();
+    let mut val: Vec<f32> = (0..w * h * d).into_par_iter().map(|i| f(lo + Vec3::new((i % w) as f32, (i / w % h) as f32, (i / (w * h)) as f32) * cell)).collect();
+    for _ in 0..soft {
+        for (step, n) in [(1, w), (w, h), (w * h, d)] {
+            // Jumps count no more than a few cells, or one far value would drown the near ones.
+            let c = |v: f32| v.clamp(-3.0 * cell, 3.0 * cell);
+            val = (0..val.len()).into_par_iter().map(|i| { let k = i / step % n; if k == 0 || k == n - 1 { val[i] } else { 0.5 * c(val[i]) + 0.25 * (c(val[i - step]) + c(val[i + step])) } }).collect();
+        }
+    }
     let at = |x: usize, y: usize, z: usize| val[(z * h + y) * w + x];
     let mut id = vec![u32::MAX; w * h * d];
     let mut pos = vec![];

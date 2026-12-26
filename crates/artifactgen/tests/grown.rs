@@ -1,0 +1,110 @@
+//! Walls, timber, snow, trees and climbers: sound meshes, the asked size, the asked cost, and the same bytes every time.
+use artifactgen::MeshData;
+use artifactgen::glam::{Vec2, Vec3};
+use artifactgen::rock::RockKind;
+use artifactgen::skin::*;
+use artifactgen::tree::*;
+
+fn clean(m: &MeshData, what: &str) {
+    let n = m.pos.len();
+    assert!(m.tris() > 0 && m.nrm.len() == n && m.uv.len() == n && m.tan.len() == n, "{what}: uneven");
+    assert!(m.idx.iter().all(|i| (*i as usize) < n), "{what}: index out of range");
+    for i in 0..n {
+        assert!(m.pos[i].is_finite() && m.uv[i].is_finite() && (m.nrm[i].length() - 1.0).abs() < 0.02 && (m.tan[i].truncate().length() - 1.0).abs() < 0.02, "{what}: bad corner {i}: {} {} {}", m.pos[i], m.nrm[i], m.tan[i]);
+    }
+}
+fn wall(style: Style, broken: f32) -> WallParams {
+    WallParams { size: Vec3::new(2.0, 1.6, 0.4), masonry: Masonry::of(style, RockKind::Limestone), broken, texture_size: 256, triangles: 12_000, lods: 4, ..Default::default() }
+}
+#[test]
+fn walls_are_sealed_and_get_lighter() {
+    for (style, broken) in [(Style::Cut, 0.0), (Style::Brick, 0.5), (Style::Slates, 0.4)] {
+        let p = WallParams { battlements: broken == 0.0, arch: (broken == 0.0).then_some(Vec2::new(0.7, 1.0)), ..wall(style, broken) };
+        let w = generate_wall(&p);
+        assert_eq!(w.lods.len(), 4);
+        for l in &w.lods {
+            clean(&l.mesh, "wall");
+            assert_eq!(l.mesh.open_edges(), 0, "{style:?}");
+        }
+        assert!(w.lods.windows(2).all(|l| l[1].mesh.tris() * 2 < l[0].mesh.tris()), "{style:?}: {:?}", w.lods.iter().map(|l| l.mesh.tris()).collect::<Vec<_>>());
+        let (lo, hi) = w.lods[0].mesh.bounds();
+        assert!((hi.y - 1.6).abs() < 0.12 && lo.y.abs() < 0.02 && (hi.x - lo.x - 2.0).abs() < 0.3, "{lo} {hi}");
+    }
+    let b = fallen_blocks(&wall(Style::Cut, 0.5), 3);
+    assert!(b.iter().all(|b| b.lods[0].mesh.open_edges() == 0 && b.lods[0].mesh.bounds().0.y.abs() < 0.02));
+}
+#[test]
+fn timber_fills_its_box() {
+    for (cut, size) in [(Cut::Sawn, Vec3::new(1.5, 0.16, 0.14)), (Cut::Sawn, Vec3::new(0.2, 0.03, 1.2)), (Cut::Round, Vec3::new(0.2, 2.0, 0.2)), (Cut::Pointed, Vec3::new(0.2, 2.0, 0.2))] {
+        let whole = generate_timber(&Timber { texture_size: 256, ..Timber::fit(cut, size, 3) });
+        let (lo, hi) = whole.lods[0].mesh.bounds();
+        assert!(((hi - lo) - size).abs().max_element() < 0.12 * size.min_element() + 0.012, "{cut:?}: {} for {size}", hi - lo);
+        let snapped = generate_timber(&Timber { texture_size: 256, broken: [0.0, 1.5], ..Timber::fit(cut, size, 3) });
+        for l in whole.lods.iter().chain(&snapped.lods) { clean(&l.mesh, "timber") }
+    }
+}
+fn table() -> MeshData {
+    let mut m = MeshData::default();
+    for (c, s) in [(Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.4, 0.1, 1.0)), (Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.3, 1.0, 0.3))] {
+        let q = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        let b = m.pos.len() as u32;
+        m.pos.extend((0..8).map(|i: u32| c + s * (Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2) as f32) - 0.5)));
+        m.idx.extend(q.iter().flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]]).map(|i| i + b));
+    }
+    m
+}
+#[test]
+fn snow_lies_on_top_only() {
+    let s = Snow { depth: 0.1, ..Default::default() };
+    let cap = s.settle(&table());
+    clean(&cap, "cap");
+    // Nothing under the table, and no thicker than asked, give or take its lumps.
+    assert!(cap.pos.iter().all(|p| p.y > 1.03 && p.y < 1.25), "{:?}", cap.bounds());
+    let d = s.drift(&table(), 0.0, 0.8);
+    clean(&d, "drift");
+    let rim = d.pos.iter().filter(|p| p.x.hypot(p.z) > 1.1).map(|p| p.y).fold(0.0, f32::max);
+    assert!(rim < 0.03, "the drift ends {rim} m high");
+    clean(&icicles(&[Vec3::Y, Vec3::new(1.0, 1.0, 0.0)], 0.3, 0.5, 1), "icicles");
+}
+#[test]
+fn trees_get_light_enough_for_the_distance() {
+    for kind in TreeKind::ALL {
+        for dead in [false, true] {
+            let p = TreeParams { texture_size: 256, ..TreeParams::fit(kind, 9.0, 4) };
+            let p = if dead { p.dead() } else { p };
+            let t = generate_tree(&p);
+            for l in &t.lods {
+                clean(&l.wood, "wood");
+                if !dead { clean(&l.leaves, "leaves") }
+                let top = l.wood.bounds().1.y;
+                assert!(top > 5.0 && top < 11.0, "{kind:?} is {top} m tall");
+            }
+            clean(&t.far.mesh, "far");
+            assert!(t.far.mesh.tris() < 200 && t.lods[2].wood.tris() + t.lods[2].leaves.tris() < 4000);
+            assert!(t.leaves.is_some() != dead);
+            let again = generate_tree(&p);
+            assert!(again.lods[0].wood.pos == t.lods[0].wood.pos && again.far.tex.albedo.mips == t.far.tex.albedo.mips);
+        }
+    }
+}
+#[test]
+fn ivy_stays_on_its_wall_and_in_its_budget() {
+    let wall = table();
+    let i = Ivy { metres: 12.0, triangles: 5000, ..Default::default() }.climb(&wall, Vec3::new(0.4, 0.1, 0.0), 256);
+    clean(&i.stems, "stems");
+    clean(&i.leaves.mesh, "ivy");
+    assert!(i.stems.tris() + i.leaves.mesh.tris() < 5600);
+    let (lo, hi) = i.leaves.mesh.bounds();
+    assert!(lo.cmpgt(Vec3::new(-0.95, -0.2, -0.75)).all() && hi.cmplt(Vec3::new(0.95, 1.3, 0.75)).all(), "{lo} {hi}");
+}
+#[test]
+fn hedges_and_reeds_keep_to_their_box() {
+    let h = Hedge { triangles: 6000, texture_size: 256, ..Hedge::fit(Vec3::new(1.5, 1.0, 0.6), 2) }.grow();
+    clean(&h.mesh, "hedge");
+    let (lo, hi) = h.mesh.bounds();
+    assert!(h.mesh.tris() <= 6000 && (hi - lo - Vec3::new(1.5, 1.0, 0.6)).abs().max_element() < 1e-3, "{}", hi - lo);
+    let r = Reeds { triangles: 4000, texture_size: 256, ..Default::default() }.grow();
+    clean(&r.mesh, "reeds");
+    assert!(r.mesh.tris() < 5000);
+    clean(&hanging_moss(&[Vec3::Y * 2.0, Vec3::new(1.0, 2.0, 0.0)], 0.4, 1.0, 1, 256).mesh, "beard");
+}

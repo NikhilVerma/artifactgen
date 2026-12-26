@@ -29,6 +29,10 @@ fn main() {
         }
         save(n, &all);
     }
+    for c in Cover::ALL {
+        let n = format!("eave_{c:?}");
+        if n.contains(&only) { save(&n, &[(Roof::of(c).eave(2.0, 1, 1024, 30_000), Vec3::ZERO)]) }
+    }
     let t = |cut, x, y, z, seed| Timber::fit(cut, Vec3::new(x, y, z), seed);
     let wood = [
         ("wood_beams", (0..5).map(|i| Timber { broken: [0.0, 1.0 + 0.25 * i as f32], oak: i % 2 == 0, age: 0.3 + 0.14 * i as f32, ..t(Cut::Sawn, 1.6, 0.17, 0.15, 10 + i) }).collect::<Vec<_>>()),

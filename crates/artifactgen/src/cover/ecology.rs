@@ -264,3 +264,18 @@ pub fn carpet(site: &Site, layers: &[Layer], covers: &[std::sync::Arc<super::Cov
     }
     out
 }
+/// Fits a patch into a budget: at most this many triangles for each 100 square metres, on average. It takes one level of detail for
+/// all plants, the finest that fits. If even the lightest is too dear, some plants go and the others grow to cover for them.
+/// Returns the plants that stay and the level to draw them with.
+pub fn afford(plants: Vec<Plant>, covers: &[std::sync::Arc<super::CoverAsset>], area: f32, per_100m2: f32) -> (Vec<Plant>, usize) {
+    let most = per_100m2 * area / 100.0;
+    let cost = |l: usize| plants.iter().map(|p| { let v = &covers[p.layer].variants; v[p.variant % v.len()][l].tris() as f32 }).sum::<f32>();
+    if let Some(l) = (0..super::LEVELS).find(|l| cost(*l) <= most) {
+        return (plants, l);
+    }
+    let last = super::LEVELS - 1;
+    let share = most / cost(last).max(1.0);
+    let grow = share.powf(-0.30).min(1.8);
+    let kept = plants.into_iter().enumerate().filter(|(i, _)| unit(hash_u32(*i as u32 ^ 0xb0d6)) < share * 0.97).map(|(_, mut p)| { p.scale *= grow; p }).collect();
+    (kept, last)
+}

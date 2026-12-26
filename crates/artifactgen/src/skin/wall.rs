@@ -163,9 +163,15 @@ pub fn generate_wall(p: &WallParams) -> Piece {
         }
         d.max(-v.y)
     };
-    let (pos, idx) = nets(Vec3::new(-deep, -cell, -p.size.z * 0.5 - deep), Vec3::new(p.size.x + deep, p.size.y + deep, p.size.z * 0.5 + deep), cell, &solid);
-    let (pos, idx) = largest(pos, idx);
-    let meshes = levels(pos, idx, p.triangles as usize, p.lods);
+    let (lo, hi) = (Vec3::new(-deep, -cell, -p.size.z * 0.5 - deep), Vec3::new(p.size.x + deep, p.size.y + deep, p.size.z * 0.5 + deep));
+    let mesh = |cell: f32, soft: u32| { let (pos, idx) = nets_soft(lo, hi, cell, soft, &solid); largest(pos, idx) };
+    let (pos, idx) = mesh(cell, 1);
+    let mut meshes = levels(pos, idx, p.triangles as usize, p.lods.min(2));
+    if p.lods > 2 {
+        // From afar the joints close, so start again from a surface too coarse to hold them.
+        let (pos, idx) = mesh((p.size.z * 0.09).clamp(cell * 1.6, 0.07), 1);
+        meshes.extend(levels(pos, idx, p.triangles as usize / 16, p.lods - 2));
+    }
     let fine = Space::solid(p.seed, 0.002);
     finish(meshes, p.texture_size, p.seed, &|v, n| w.spot(&fine, v, Some(n)), &|s, q| {
         let mut l = m.at(s, q);

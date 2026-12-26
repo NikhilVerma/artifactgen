@@ -1,0 +1,273 @@
+//! Paints sprigs, leaves, reeds and beard moss into one cut-out texture. A tree has too many leaves to model each.
+use crate::mesh::*;
+use crate::rock::bake::bleed;
+use crate::util::*;
+use glam::{Vec2, Vec3};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Leafage {
+    Pine,
+    Oak,
+    Beech,
+    Birch,
+    /// Small glossy leaves for hedges and shrubs.
+    Hedge,
+    /// One leaf in each picture.
+    Ivy,
+    /// Blades (slots 0..12) and seed heads (12..16).
+    Reed,
+    /// Hanging threads of moss and beard lichen.
+    Beard,
+}
+/// Pictures on one texture: four across and four down.
+pub(super) const SIDE: usize = 4;
+pub(super) const SLOTS: usize = SIDE * SIDE;
+impl Leafage {
+    /// Width and length of what one picture shows, in metres.
+    pub(super) fn span(self) -> Vec2 {
+        match self {
+            Self::Pine => Vec2::new(0.20, 0.30),
+            Self::Oak => Vec2::new(0.34, 0.40),
+            Self::Beech => Vec2::new(0.28, 0.38),
+            Self::Birch => Vec2::new(0.22, 0.34),
+            Self::Hedge => Vec2::new(0.13, 0.17),
+            Self::Ivy => Vec2::new(0.075, 0.075),
+            Self::Reed => Vec2::new(0.026, 0.9),
+            Self::Beard => Vec2::new(0.11, 0.40),
+        }
+    }
+    fn colors(self) -> (Vec3, Vec3, f32) {
+        // Young, old, and how much light comes through.
+        match self {
+            Self::Pine => (hex(0x4f6338), hex(0x33472f), 0.10),
+            Self::Oak => (hex(0x5f7534), hex(0x3f5527), 0.30),
+            Self::Beech => (hex(0x64803a), hex(0x40602a), 0.38),
+            Self::Birch => (hex(0x71863c), hex(0x4f6a2e), 0.38),
+            Self::Hedge => (hex(0x55702f), hex(0x2f4a20), 0.20),
+            Self::Ivy => (hex(0x4b662f), hex(0x263f1f), 0.14),
+            Self::Reed => (hex(0x75803f), hex(0x9a8a5c), 0.25),
+            Self::Beard => (hex(0x7c8768), hex(0x596344), 0.30),
+        }
+    }
+}
+/// Texture coordinates in slot `k`. `u` runs -1..1 across, `v` 0..1 from the root up.
+pub(super) fn slot(k: usize, u: f32, v: f32) -> Vec2 {
+    Vec2::new((k % SIDE) as f32 + 0.5 + 0.47 * u, (k / SIDE) as f32 + 0.985 - 0.97 * v) / SIDE as f32
+}
+struct Leaf {
+    at: Vec2,
+    dir: Vec2,
+    len: f32,
+    half: f32,
+    color: Vec3,
+    /// How the blade leans, seen from the front.
+    lean: Vec2,
+    seed: u32,
+    line: bool,
+}
+/// Half width of a leaf at `v` from stalk to tip, widest 1.
+fn shape(k: Leafage, v: f32, side: f32, seed: u32) -> f32 {
+    let bell = |peak: f32, a: f32| { let x = if v < peak { v / peak } else { (1.0 - v) / (1.0 - peak) }; (x.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin().powf(a) };
+    match k {
+        Leafage::Oak => bell(0.62, 0.62) * (0.72 + 0.28 * (1.7 * (v * 23.0 - 0.8 + side * 0.5 + (seed % 7) as f32 * 0.1).sin()).clamp(-1.0, 1.0)),
+        Leafage::Birch => bell(0.28, 0.85) * (0.94 + 0.06 * (v * 60.0).sin()),
+        Leafage::Beech => bell(0.45, 0.72),
+        Leafage::Hedge => bell(0.55, 0.60),
+        _ => bell(0.4, 0.8),
+    }
+}
+fn line(out: &mut Vec<Leaf>, a: Vec2, b: Vec2, half: f32, color: Vec3) {
+    out.push(Leaf { at: a, dir: (b - a).normalize_or(Vec2::Y), len: a.distance(b), half, color, lean: Vec2::ZERO, seed: 0, line: true });
+}
+/// What one picture holds, in metres: x across, y up from the root. Later things lie on top.
+fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
+    let span = k.span();
+    let (young, old, _) = k.colors();
+    let mut out = vec![];
+    let twig = hex(0x54432f);
+    let sway = r.normal() * 0.10;
+    let spine = |v: f32| Vec2::new(sway * span.x * (v * 2.6).sin(), v * span.y);
+    let grown = |r: &mut Rng| { let t = r.f(); young.lerp(old, t) * r.range(0.82, 1.18) };
+    match k {
+        Leafage::Pine => {
+            for s in 0..8 { line(&mut out, spine(s as f32 / 9.0), spine((s + 1) as f32 / 9.0), 0.0022, twig) }
+            let n = 230;
+            for j in 0..n {
+                let v = 0.02 + 0.80 * j as f32 / n as f32;
+                let side = if j % 2 == 0 { 1.0 } else { -1.0 };
+                // Needles point forward and splay out, less so near the tip.
+                let a = side * r.range(0.10, 1.15) * lerp(1.0, 0.5, v);
+                let len = r.range(0.045, 0.070) * (1.0 - 0.3 * v);
+                let c = if r.chance(0.02) { hex(0x8a6a3c) } else { grown(r) };
+                line(&mut out, spine(v), spine(v) + Vec2::new(a.sin(), a.cos()) * len, 0.0009, c);
+            }
+        }
+        Leafage::Oak | Leafage::Beech | Leafage::Birch | Leafage::Hedge => {
+            let (len, wide, n) = match k { Leafage::Oak => (0.105, 0.032, 14), Leafage::Beech => (0.078, 0.024, 17), Leafage::Birch => (0.055, 0.020, 20), _ => (0.030, 0.0095, 30) };
+            let mut blades = vec![];
+            for s in 0..8 { line(&mut out, spine(s as f32 / 9.0), spine((s + 1) as f32 / 9.0), lerp(0.0020, 0.0009, s as f32 / 8.0) * if k == Leafage::Hedge { 0.6 } else { 1.0 }, twig) }
+            for j in 0..n {
+                let v = 0.10 + 0.68 * j as f32 / (n - 1) as f32;
+                let side = if j % 2 == 0 { 1.0 } else { -1.0 };
+                let a = if j == n - 1 { r.normal() * 0.2 } else { side * r.range(0.55, 1.35) };
+                // Side twigs carry some of the leaves further out.
+                let away = if r.chance(0.55) { r.range(0.06, 0.24) * span.x } else { 0.0 };
+                let dir = Vec2::new(a.sin(), a.cos());
+                let at = spine(v) + dir * away;
+                line(&mut out, spine(v), at + dir * len * 0.1, 0.0007, twig);
+                let s = r.log_normal(1.0, 0.16);
+                let color = if r.chance(0.03) { hex(0x9a8a42) } else { grown(r) };
+                blades.push(Leaf { at: at + dir * len * 0.08, dir: (dir + Vec2::new(r.normal(), r.normal()) * 0.15).normalize(), len: len * s, half: wide * s * r.range(0.6, 1.0), color, lean: Vec2::new(r.normal(), r.normal()) * 0.28, seed: r.u32(), line: false });
+            }
+            out.extend(blades);
+        }
+        Leafage::Ivy => out.push(Leaf { at: Vec2::ZERO, dir: Vec2::Y, len: span.y, half: span.x * 0.5, color: grown(r), lean: Vec2::ZERO, seed: r.u32(), line: false }),
+        Leafage::Reed if i < 12 => out.push(Leaf { at: Vec2::ZERO, dir: Vec2::Y, len: span.y, half: span.x * 0.46, color: young.lerp(old, r.f().powf(1.6)) * r.range(0.8, 1.1), lean: Vec2::ZERO, seed: r.u32(), line: false }),
+        Leafage::Reed => {
+            // A seed head: brown-purple when young, a grey brush in winter. All in the narrow picture, so it is drawn stretched.
+            let c = hex(0x6a5446).lerp(hex(0x8f8271), r.f());
+            line(&mut out, Vec2::ZERO, Vec2::new(0.0, span.y * 0.9), 0.0007, c * 0.7);
+            for j in 0..150 {
+                let v = 0.02 + 0.86 * j as f32 / 150.0;
+                let side = if j % 2 == 0 { 1.0 } else { -1.0 };
+                let reach = span.x * 0.44 * (v * 3.0).min(1.0) * (1.05 - v).sqrt() * r.range(0.3, 1.0);
+                line(&mut out, Vec2::new(0.0, v * span.y), Vec2::new(side * reach, (v + r.range(0.03, 0.10)) * span.y), 0.0006, c * r.range(0.7, 1.25));
+            }
+        }
+        Leafage::Beard => {
+            for _ in 0..46 {
+                let mut p = Vec2::new(r.normal() * 0.22 * span.x, 0.0);
+                let len = r.range(0.25, 0.97) * span.y;
+                let (c, w) = (grown(r), r.range(0.0006, 0.0014));
+                let mut d = 0.0;
+                for _ in 0..12 {
+                    d = d * 0.7 + r.normal() * 0.16;
+                    let q = p + Vec2::new(d, 1.0) * len / 12.0;
+                    let q = Vec2::new(q.x.clamp(-0.45 * span.x, 0.45 * span.x), q.y);
+                    line(&mut out, p, q, w, c);
+                    if r.chance(0.5) { line(&mut out, q, q + Vec2::new(r.normal() * 0.7, r.range(0.3, 1.0)) * 0.018, w * 0.7, c * 1.1) }
+                    p = q;
+                }
+            }
+        }
+    }
+    out
+}
+/// An ivy leaf: five lobes round the end of the stalk. Returns how far inside (0..1) and how near a vein.
+fn ivy(p: Vec2, seed: u32) -> (f32, f32) {
+    let q = p - Vec2::new(0.0, 0.24);
+    let a = q.x.atan2(q.y);
+    let r = q.length();
+    let old = unit(hash_u32(seed));
+    let mut reach = 0.20f32;
+    let mut vein = 0f32;
+    for (at, len) in [(0.0f32, 0.74), (1.05, lerp(0.50, 0.40, old)), (-1.05, lerp(0.50, 0.40, old)), (2.15, 0.30), (-2.15, 0.30)] {
+        let len = len * (1.0 + 0.10 * (unit(hash_u32(seed ^ (at * 100.0) as i32 as u32)) - 0.5));
+        let off = (a - at).abs();
+        reach = smax(reach, len * (1.0 - (off / 0.80).powf(1.35)).max(0.0), 0.10);
+        let v = Vec2::from_angle(std::f32::consts::FRAC_PI_2 - at);
+        if q.dot(v) > 0.0 { vein = vein.max(smoothstep(0.022, 0.006, q.perp_dot(v).abs()) * smoothstep(len, len * 0.4, r)) }
+    }
+    // The stalk.
+    let stalk = if q.y < 0.0 && p.y > 0.0 { smoothstep(0.022, 0.016, p.x.abs()) } else { 0.0 };
+    (((reach - r) / reach.max(0.05)).max(stalk * 0.5), vein.max(stalk))
+}
+/// All sixteen pictures of one kind. Cut-out: alpha is 1 on the leaf and 0 beside it. The packed map's alpha says how much light passes.
+pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures {
+    let n = size.next_power_of_two().clamp(256, 4096) as usize;
+    let cell = n / SIDE;
+    let span = k.span();
+    let through = k.colors().2;
+    let things: Vec<Vec<Leaf>> = (0..SLOTS).map(|i| arrange(k, i, &mut Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf))).collect();
+    let texel = (span.x / 0.94 / cell as f32).max(span.y / 0.97 / cell as f32);
+    let dots: Vec<([u8; 4], [u8; 4], [u8; 4], bool)> = (0..n * n).into_par_iter().map(|o| {
+        let (x, y) = (o % n, o / n);
+        let i = y / cell * SIDE + x / cell;
+        let u = (((x % cell) as f32 + 0.5) / cell as f32 - 0.5) / 0.47;
+        let v = (0.985 - ((y % cell) as f32 + 0.5) / cell as f32) / 0.97;
+        let p = Vec2::new(u * span.x * 0.5, v * span.y);
+        let mut hit: Option<(Vec3, Vec3, f32)> = None;
+        if u.abs() <= 1.0 && (0.0..=1.0).contains(&v) {
+            for l in &things[i] {
+                let q = p - l.at;
+                let along = q.dot(l.dir) / l.len.max(1e-5);
+                if !(-0.03..=1.03).contains(&along) { continue }
+                let side = l.dir.perp_dot(q) * -1.0;
+                if l.line {
+                    // A thread thinner than a texel still has to show.
+                    let half = l.half.max(texel * 0.55);
+                    if side.abs() < half {
+                        let t = side / half;
+                        let across = Vec2::new(l.dir.y, -l.dir.x) * t * 0.7;
+                        hit = Some((l.color * (1.0 - 0.25 * t.abs()), across.extend(0.7).normalize(), 0.7));
+                    }
+                    continue;
+                }
+                if side.abs() > l.half { continue }
+                if k == Leafage::Ivy {
+                    let (deep, vein) = ivy(Vec2::new(u * 0.5, v), l.seed);
+                    if deep > 0.0 {
+                        let patch = fbm(Vec3::new(u * 1.5, v * 3.0, i as f32 * 5.0), 4, 0.6, seed ^ 5);
+                        let c = l.color * (1.0 + 0.22 * patch) * (1.0 - 0.18 * smoothstep(0.12, 0.0, deep));
+                        hit = Some((c.lerp(hex(0x9aa87c), vein * 0.55), Vec3::new(noise(Vec3::new(u * 2.0, v * 4.0, i as f32), seed) * 0.35 - vein * 0.05, noise(Vec3::new(u * 2.0, v * 4.0, i as f32 + 40.0), seed) * 0.35, 1.0).normalize(), 0.42 + 0.1 * patch));
+                    }
+                    continue;
+                }
+                if k == Leafage::Reed {
+                    let w = (1.0 - ((v - 0.25).max(0.0) / 0.75).powf(1.8)).max(0.0) * lerp(0.7, 1.0, smoothstep(0.0, 0.2, v));
+                    if u.abs() < w * 0.92 {
+                        let rib = (u * 26.0 + unit(l.seed) * 6.0).cos();
+                        let dry = smoothstep(0.55, 1.0, v + 0.35 * fbm(Vec3::new(u * 2.0, v * 7.0, i as f32 * 3.0), 3, 0.6, seed) + 0.5 * (unit(hash_u32(l.seed)) - 0.5));
+                        hit = Some((l.color.lerp(hex(0x8f7d58), dry) * (1.0 + 0.10 * rib) * lerp(0.7, 1.0, smoothstep(0.0, 0.3, v)), Vec3::new(-u.signum() * 0.35 + 0.15 * rib, 0.0, 1.0).normalize(), 0.62));
+                    }
+                    continue;
+                }
+                let s = side / l.half;
+                if along > 0.0 && along < 1.0 && s.abs() < shape(k, along, s.signum(), l.seed) {
+                    let mid = smoothstep(0.14, 0.03, s.abs());
+                    let rib = ((along * if k == Leafage::Oak { 7.0 } else { 9.0 } - s.abs() * 1.4) * std::f32::consts::TAU).cos();
+                    let vein = mid.max(smoothstep(0.90, 1.0, rib) * 0.5);
+                    // Each half of the blade folds up a little from the midrib and puffs between its veins.
+                    let across = Vec2::new(l.dir.y, -l.dir.x);
+                    let tilt = across * (-s.signum() * 0.28 * (1.0 - mid)) + l.dir * (0.12 * (along * 2.0 - 1.0) + 0.06 * (rib + 1.0).sin()) + l.lean;
+                    let c = l.color * (1.0 + 0.10 * noise(Vec3::new(p.x * 90.0, p.y * 90.0, i as f32), seed)) * (1.0 - 0.12 * smoothstep(0.7, 1.0, along));
+                    hit = Some((c.lerp(c * 1.5 + 0.02, vein * 0.5), tilt.extend(1.0).normalize(), if k == Leafage::Hedge { 0.42 } else { 0.55 }));
+                }
+            }
+        }
+        match hit {
+            Some((c, m, r)) => {
+                let c = c * tint;
+                let m = m * 0.5 + 0.5;
+                ([to_srgb8(c.x), to_srgb8(c.y), to_srgb8(c.z), 255], [to_u8(m.x), to_u8(m.y), to_u8(m.z), 255], [255, to_u8(r), 0, to_u8(through)], true)
+            }
+            None => ([0; 4], [128, 128, 255, 255], [255, 150, 0, 0], false),
+        }
+    }).collect();
+    let mut full: Vec<bool> = dots.iter().map(|d| d.3).collect();
+    let cut = full.clone();
+    let mut maps = [0, 1, 2].map(|k| dots.iter().flat_map(|d| [d.0, d.1, d.2][k]).collect::<Vec<u8>>());
+    let [a, b, c] = &mut maps;
+    bleed(&mut [a, b, c], &mut full, n);
+    a.chunks_exact_mut(4).zip(&cut).for_each(|(t, c)| t[3] = if *c { 255 } else { 0 });
+    let [a, b, c] = maps;
+    let mut albedo = Tex::new(n as u32, n as u32, TexKind::Color, a);
+    keep_cover(&mut albedo);
+    PbrTextures { albedo, normal: Tex::new(n as u32, n as u32, TexKind::Normal, b), orm: Tex::new(n as u32, n as u32, TexKind::Linear, c) }
+}
+/// Smaller copies of a cut-out blur its alpha, and the tree goes bald in the distance. This keeps the share above one half.
+pub(super) fn keep_cover(t: &mut Tex) {
+    let share = |m: &[u8], cut: f32| m.chunks_exact(4).filter(|p| p[3] as f32 >= cut).count() as f32 * 4.0 / m.len() as f32;
+    let want = share(&t.mips[0], 128.0);
+    for m in t.mips.iter_mut().skip(1).filter(|m| m.len() >= 64) {
+        let (mut lo, mut hi) = (1.0f32, 255.0f32);
+        for _ in 0..10 {
+            let c = (lo + hi) * 0.5;
+            if share(m, c) > want { lo = c } else { hi = c }
+        }
+        let k = 128.0 / hi;
+        m.chunks_exact_mut(4).for_each(|p| p[3] = (p[3] as f32 * k).min(255.0) as u8);
+    }
+}

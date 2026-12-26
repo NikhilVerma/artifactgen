@@ -1,0 +1,48 @@
+//! Writes trees, ivy, hedges and reeds as GLB: cargo run --release --example trees -- FOLDER [FILTER]
+use artifactgen::export::*;
+use artifactgen::glam::Vec3;
+use artifactgen::skin::TreeKind;
+use artifactgen::tree::*;
+use artifactgen::{MeshData, PbrTextures};
+fn save(path: String, parts: &[(&MeshData, &PbrTextures, Vec3)]) {
+    let parts: Vec<_> = parts.iter().filter(|p| !p.0.idx.is_empty()).collect();
+    let mats: Vec<_> = parts.iter().map(|p| GlbMaterial { name: "m".into(), tex: p.1, double_sided: true }).collect();
+    let nodes: Vec<_> = parts.iter().enumerate().map(|(i, p)| GlbNode { name: format!("part{i}"), mesh: p.0, material: i, at: p.2 }).collect();
+    std::fs::write(path, glb_bytes(&mats, &nodes).unwrap()).unwrap();
+}
+fn main() {
+    let dir = std::env::args().nth(1).unwrap_or("out/trees".into());
+    let only = std::env::args().nth(2).unwrap_or_default();
+    std::fs::create_dir_all(&dir).unwrap();
+    let all = [("oak", TreeParams::fit(TreeKind::Oak, 12.0, 1)), ("pine", TreeParams::fit(TreeKind::Pine, 16.0, 2)), ("beech", TreeParams::fit(TreeKind::Beech, 14.0, 3)), ("birch", TreeParams::fit(TreeKind::Birch, 12.0, 4)), ("dead", TreeParams::fit(TreeKind::Oak, 9.0, 5).dead()), ("deadpine", TreeParams::fit(TreeKind::Pine, 12.0, 6).dead())];
+    for (n, p) in all.iter().filter(|t| t.0.contains(&only)) {
+        let t = generate_tree(p);
+        println!("{n}: {:.1} s, wood {:?} leaves {:?} triangles, far {}", t.ms / 1e3, t.lods.iter().map(|l| l.wood.tris()).collect::<Vec<_>>(), t.lods.iter().map(|l| l.leaves.tris()).collect::<Vec<_>>(), t.far.mesh.tris());
+        let leaf = t.leaves.as_ref().unwrap_or(&t.bark.tex);
+        let gap = Vec3::X * p.height * 1.05;
+        save(format!("{dir}/{n}.glb"), &[(&t.lods[0].wood, &t.bark.tex, Vec3::ZERO), (&t.lods[0].leaves, leaf, Vec3::ZERO), (&t.lods[2].wood, &t.bark.tex, gap), (&t.lods[2].leaves, leaf, gap), (&t.far.mesh, &t.far.tex, gap * 2.0)]);
+        if let Some(l) = &t.leaves { std::fs::write(format!("{dir}/{n}_leaves.png"), png(&l.albedo)).unwrap() }
+    }
+    if "low".contains(&only) {
+        let (h, w, r) = (Hedge::fit(Vec3::new(2.0, 1.2, 0.7), 1).grow(), Hedge { clipped: 0.0, size: Vec3::new(1.4, 1.1, 1.3), seed: 2, ..Default::default() }.grow(), Reeds::default().grow());
+        let limb: Vec<Vec3> = (0..=20).map(|i| Vec3::new(i as f32 * 0.08, 1.7 + 0.2 * (i as f32 * 0.2).sin(), 0.0)).collect();
+        let b = hanging_moss(&limb, 0.7, 0.8, 1, 512);
+        println!("hedge {} shrub {} reeds {} beard {} triangles", h.mesh.tris(), w.mesh.tris(), r.mesh.tris(), b.mesh.tris());
+        save(format!("{dir}/low.glb"), &[(&h.mesh, &h.tex, Vec3::ZERO), (&w.mesh, &w.tex, Vec3::X * 2.2), (&r.mesh, &r.tex, Vec3::X * 4.2), (&b.mesh, &b.tex, Vec3::X * 5.4)]);
+    }
+    if "ivy".contains(&only) {
+        use artifactgen::skin::*;
+        let p = WallParams { size: Vec3::new(4.0, 3.0, 0.6), arch: Some(artifactgen::glam::Vec2::new(1.1, 1.8)), lods: 3, texture_size: 1024, ..Default::default() };
+        let w = generate_wall(&p);
+        for l in &w.lods {
+            let m = &l.mesh;
+            let bad = m.idx.chunks_exact(3).filter(|t| { let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize); (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).normalize_or_zero().dot((m.nrm[a] + m.nrm[b] + m.nrm[c]).normalize_or_zero()) < 0.1 }).count();
+            println!("wall: {} triangles, {bad} turned away from their normals", m.tris());
+        }
+        let t = std::time::Instant::now();
+        let i = Ivy { metres: 130.0, triangles: 40_000, ..Default::default() }.climb(&w.lods[2].mesh, Vec3::new(3.6, 0.05, 0.4), 1024);
+        println!("ivy: {:.2} s, stems {} leaves {} triangles", t.elapsed().as_secs_f32(), i.stems.tris(), i.leaves.mesh.tris());
+        let bark = generate_sheet(&SheetParams { material: Material::Bark(Bark::default()), metres: artifactgen::glam::Vec2::ONE, texture_size: 512, ..Default::default() });
+        save(format!("{dir}/ivy.glb"), &[(&w.lods[0].mesh, &w.lods[0].tex, Vec3::ZERO), (&i.stems, &bark.tex, Vec3::ZERO), (&i.leaves.mesh, &i.leaves.tex, Vec3::ZERO)]);
+    }
+}
