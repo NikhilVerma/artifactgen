@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Built {
     pub wall: WallParams,
-    /// Blocks on the ground in front of its broken end.
+    /// Stones of its face that lie at the foot of the break, with chips and a heap of crumbs in step with them.
     pub rubble: u32,
     pub ivy: Option<Ivy>,
     pub snow: Option<Snow>,
@@ -169,11 +169,8 @@ impl Thing {
                 // A light level is close enough for things to grow on and to catch snow.
                 let shape = w.lods[w.lods.len().min(3) - 1].mesh.clone();
                 out.solid("wall", mid, w);
-                for (i, f) in fallen_blocks(p, b.rubble).into_iter().enumerate() {
-                    let mut r = Rng::new(p.seed as u64 * 131 + i as u64);
-                    let side = if r.chance(0.72) { 1.0 } else { -1.0 };
-                    let at = Vec3::new(p.size.x * (1.0 - p.broken * r.range(0.0, 0.8)) + r.range(-0.2, 0.5), 0.0, side * (p.size.z * 0.5 + p.masonry.block.x * 0.6 + r.f().powi(2) * 1.1));
-                    out.solid(&format!("block{i}"), mid + at, f);
+                for (i, (name, f, at)) in fallen(p, b.rubble).into_iter().enumerate() {
+                    out.solid(&if name == "block" { format!("block{i}") } else { name.into() }, mid + at, f);
                 }
                 if let Some(ivy) = &b.ivy {
                     let c = ivy.climb(&shape, Vec3::new(p.size.x * 0.86, 0.05, p.size.z * 0.5 + 0.1), 1024);

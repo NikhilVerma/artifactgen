@@ -33,6 +33,55 @@ fn walls_are_sealed_and_get_lighter() {
     let b = fallen_blocks(&wall(Style::Cut, 0.5), 3);
     assert!(b.iter().all(|b| b.lods[0].mesh.open_edges() == 0 && b.lods[0].mesh.bounds().0.y.abs() < 0.02));
 }
+/// A whole wall never changes for its seed: these numbers come from before walls learned to come down stone by stone.
+#[test]
+fn whole_walls_stay_as_they_were() {
+    for (style, seed, tris, mean) in [
+        (Style::Rubble, 1, 12000, Vec3::new(1.0286698, 0.86088276, -0.0008116723)),
+        (Style::Rubble, 2, 12000, Vec3::new(0.9928517, 0.8959175, 0.00013761043)),
+        (Style::Cut, 1, 12000, Vec3::new(1.0133544, 0.850612, -0.00036831739)),
+        (Style::Cut, 2, 12000, Vec3::new(0.9884877, 0.83711284, -0.000059477054)),
+        (Style::Brick, 1, 12000, Vec3::new(1.0080668, 0.8080673, 0.003269519)),
+        (Style::Brick, 2, 12000, Vec3::new(1.0128579, 0.82875276, 0.0025585906)),
+    ] {
+        let fancy = seed == 2;
+        let w = generate_wall(&WallParams { battlements: fancy, arch: fancy.then_some(Vec2::new(0.7, 1.0)), seed, ..wall(style, 0.0) });
+        let m = &w.lods[0].mesh;
+        let now = m.pos.iter().sum::<Vec3>() / m.pos.len() as f32;
+        // Room for the last digit of another machine's sine, and no more.
+        assert!(m.tris().abs_diff(tris) < 20 && now.distance(mean) < 1e-3, "{style:?} {seed}: {} {now}", m.tris());
+    }
+}
+/// The break is no staircase: coming from the open end in steps of 45 cm, nobody gets to the top.
+#[test]
+fn nobody_walks_up_a_ruin() {
+    for seed in 1..=4 {
+        let p = WallParams { size: Vec3::new(4.0, 2.6, 0.6), broken: 0.6, seed, texture_size: 64, triangles: 20_000, lods: 1, ..Default::default() };
+        let w = generate_wall(&p);
+        let m = &w.lods[0].mesh;
+        assert_eq!(m.open_edges(), 0);
+        let mut line = [0f32; 80];
+        for v in &m.pos { let k = ((v.x / 0.05) as usize).min(79); line[k] = line[k].max(v.y) }
+        let climb = line.iter().rev().fold((0f32, true), |(y, on), t| if on && *t - y <= 0.45 { (y.max(*t), true) } else { (y, false) }).0;
+        assert!(climb < 1.6 && line[0] > 2.4, "seed {seed}: climbed to {climb} of {}", line[0]);
+    }
+}
+#[test]
+fn fallen_stones_lie_at_the_foot() {
+    for (style, broken) in [(Style::Cut, 0.5), (Style::Brick, 0.5), (Style::Rubble, 0.3), (Style::Cut, 0.0)] {
+        let p = wall(style, broken);
+        let all = fallen(&p, 4);
+        assert_eq!(all.iter().filter(|f| f.0 == "block").count(), 4);
+        for (name, b, at) in &all {
+            for l in &b.lods { clean(&l.mesh, name); assert_eq!(l.mesh.open_edges(), 0, "{name}") }
+            let (lo, hi) = b.lods[0].mesh.bounds();
+            assert!(lo.y + at.y < 0.35 && hi.y + at.y > 0.0 && hi.y + at.y < 0.9, "{style:?} {name}: {lo} {hi} at {at}");
+        }
+        let again = fallen(&p, 4);
+        assert!(all.iter().zip(&again).all(|(a, b)| a.2 == b.2 && a.1.lods[0].mesh.pos == b.1.lods[0].mesh.pos));
+    }
+    assert!(fallen(&wall(Style::Cut, 0.5), 0).is_empty());
+}
 #[test]
 fn timber_fills_its_box() {
     for (cut, size) in [(Cut::Sawn, Vec3::new(1.5, 0.16, 0.14)), (Cut::Sawn, Vec3::new(0.2, 0.03, 1.2)), (Cut::Round, Vec3::new(0.2, 2.0, 0.2)), (Cut::Pointed, Vec3::new(0.2, 2.0, 0.2))] {

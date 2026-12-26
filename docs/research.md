@@ -330,6 +330,7 @@ A game asked for them, because boulders fill little of its picture and most of i
 
 - **One set of materials for every form.** A material answers one question: what does this spot look like, given its place, its edges and its shelter? A flat tile, a wall mesh and a mesh from a game ask the same question, so they match.
 - **A mesh grid must not see what is thinner than its cells.** Thatch had pits, because a 12 mm grid caught 7 mm straws at random. The mesh now carries bundles, and the texture carries straws.
+- **A ruin is what still stands, not a line that was cut.** A sloped cut through whole stones gave a staircase. Now the worst held stone falls, then all it carried, until enough is gone. Three things make the outline: patches of bad mortar bite caves, a stone held down from above may jut out, and the heap shelters the lowest courses, so a stump stays. Weight must count for little: with much of it the slope comes back.
 - **Tiles that fit each other repeat their borders.** Four variants hide the inside of a tile, not its edge. From 50 m the 16 m grid showed. One broad tile, 6.7 times as wide, tints and tilts the near ones and takes over far away. The repeat is gone at 300 m and weaker at 50 m, not gone.
 - **BC1 colour is good enough for big stone surfaces**: above 30 dB on test blocks, against 38 for BC7, at half the size.
 - **A cut-out needs its cut in every pass.** Our wind shader cut the leaves in the depth and shadow passes only, so trees showed as square cards.

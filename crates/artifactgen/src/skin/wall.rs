@@ -1,5 +1,5 @@
 //! Pieces of real wall: stones that turn the corner, battlements, an arch, a broken end, and the blocks that fell off.
-use super::{Growth, piece::*, space::Space, stuff::*};
+use super::{Growth, piece::*, ruin::*, space::Space, stuff::*};
 use crate::util::*;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -132,34 +132,42 @@ impl Wall<'_> {
     fn top(&self, x: f32) -> f32 {
         if self.teeth.is_empty() || self.teeth.iter().any(|t| x > t.0 && x < t.1) { self.p.size.y } else { self.walk }
     }
-    /// Whole stones are missing beyond a stepped line. Below zero the stone is still there.
-    fn fallen(&self, s: &Space, p: Vec3) -> f32 {
-        let size = self.p.size;
-        let q = self.spot(s, Vec3::new(p.x, p.y, if p.z >= 0.0 { size.z * 0.5 } else { -size.z * 0.5 }), None);
-        let b = self.p.masonry.block(s, &q);
-        let h = (b.mid.y / size.y).clamp(0.0, 1.0);
-        // The higher, the more is gone, so nothing hangs in the air.
-        let line = size.x * (1.0 - self.p.broken * (0.12 + 0.88 * h.powf(0.75)));
-        let line = line + 0.22 * size.x * self.p.broken * s.noise(Vec3::new(0.0, b.mid.y, p.z.signum() * 0.35), 0.8, 91);
-        let mid = if q.corner.is_some_and(|c| c.1 < 0.5 && q.stone.is_none()) && b.mid == Vec2::ZERO { p.x } else { b.mid.x.abs() };
-        if mid > line { b.d.max(0.028) } else { -b.d.max(1e-4) }
+    /// The stones of the two faces, for the wall to come down in.
+    fn face(&self, s: &Space, p: Vec3) -> Option<Block> {
+        (self.plain(p) < 0.03).then(|| self.p.masonry.block(s, &self.spot(s, p, None)))
     }
+}
+/// Fine enough to give each joint a shadow of its own.
+fn grain(p: &WallParams) -> f32 {
+    (p.size.x * p.size.y / 45_000.0).sqrt().clamp(0.010, p.masonry.block.y * 0.16)
 }
 pub fn generate_wall(p: &WallParams) -> Piece {
     let clock = Clock::start();
     let w = Wall::new(p);
     let m = &p.masonry;
-    // Fine enough to give each joint a shadow of its own.
-    let cell = (p.size.x * p.size.y / 45_000.0).sqrt().clamp(0.010, m.block.y * 0.16);
+    let cell = grain(p);
     let s = Space::solid(p.seed, cell * 2.0);
+    let face = |s: &Space, v: Vec3| w.face(s, v);
+    let laid = Laid { size: p.size, block: m.block, mortar: m.mortar, face: &face };
+    let ruin = (p.broken > 0.0).then(|| Ruin::fall(&laid, &s, p.broken, p.seed));
+    // Between two broken stones the packing sits back this far.
+    let (gap, back) = ((m.block.y * 0.06).clamp(0.006, 0.014), (m.block.y * 0.22).clamp(0.015, 0.05));
     let deep = m.block.y * 0.35 + 0.03;
     let solid = |v: Vec3| {
         let d = w.plain(v);
         if d.abs() > deep + cell * 2.0 && !(d < 0.0 && p.broken > 0.0) { return d }
         let q = w.spot(&s, v, None);
         let mut d = if d.abs() > deep + cell * 2.0 { d } else { d - m.at(&s, &q).height };
-        if p.broken > 0.0 && v.x > p.size.x * (0.9 - p.broken) {
-            d = d.max(w.fallen(&s, v) + 0.012 * s.fbm(v, 0.12, 3, 0.7, 92));
+        if let Some(r) = &ruin {
+            let far = r.dist(v);
+            // A stone that stands keeps its own shape up to its joints. Only the skin of the break is opened, never the inside.
+            let edge = match laid.owner(&s, v) {
+                Some(o) if r.stands(v) => (gap - o.d).min(back + far),
+                Some(o) => gap + o.d.max(far - cell),
+                None => far,
+            };
+            let big = m.block.y.min(0.2);
+            d = d.max(if far.abs() > back + big { far } else { edge + s.facets(v, Vec3::splat(big * 0.7), 0.05, 92) * big * 0.16 + s.fbm(v, big * 0.4, 3, 0.7, 98) * big * 0.05 });
         }
         d.max(-v.y)
     };
@@ -176,51 +184,218 @@ pub fn generate_wall(p: &WallParams) -> Piece {
     finish(meshes, p.texture_size, p.seed, &|v, n| w.spot(&fine, v, Some(n)), &|s, q| {
         let mut l = m.at(s, q);
         if p.broken > 0.0 && w.plain(q.p) < -0.045 {
-            // The inside of a broken wall: rough stone with old mortar on it.
-            let (c, r) = stone(s, m.kind, q.p, 5, 0.5);
-            let t = smoothstep(-0.1, 0.35, s.fbm(q.p, 0.10, 4, 0.6, 93));
-            l = Look { color: (if m.style == Style::Brick { hex(0x8a5440) } else { c }).lerp(m.mortar_color * 0.9, t), height: s.facets(q.p, Vec3::splat(0.07), 0.05, 94) * 0.012 + s.fbm(q.p, 0.02, 3, 0.6, 95) * 0.003, rough: lerp(r, 0.95, t), metal: 0.0, grip: 0.3 };
+            // The inside of a broken wall: each stone of the core for itself, and pale packing between them. The surface runs along
+            // the joints, so look a little way in to see which stone it belongs to.
+            let o = laid.owner(s, q.p - q.n * gap * 2.2).unwrap_or(Owner { name: 5, d: 0.0, core: true });
+            let own = q.p + Vec3::Z * (o.name % 977) as f32 * 0.71;
+            let (c, r) = inside(m, s, own, o.name);
+            let sand = s.fbm(q.p, 0.02, 3, 0.6, 95);
+            let bare = smoothstep(gap * 0.7, gap * 1.5, o.d + 0.004 * sand);
+            // Mortar that tore loose with the next stone still sticks to some of them.
+            let smear = 0.75 * m.mortar * smoothstep(0.10, 0.45, s.fbm(own, 0.10, 4, 0.6, 93));
+            let t = (1.0 - bare).max(smear);
+            let pack = m.mortar_color * lerp(0.55, 1.0, m.mortar) * (1.0 + 0.16 * sand);
+            l = Look { color: (c * m.tint).lerp(pack, t), height: bare * (0.004 + s.facets(own, Vec3::splat(0.05), 0.05, 94) * 0.010) + sand * 0.003, rough: lerp(r, 0.95, t), metal: 0.0, grip: 0.7 * (1.0 - bare) };
         }
         l
     }, &p.growth, 0.8, clock)
 }
-/// Stones that fell from this wall: same stone, same size, worn the same. Each lies on y = 0.
+/// Colour and roughness of a stone or brick where it broke. `id` sets one apart from the next.
+fn inside(m: &Masonry, s: &Space, p: Vec3, id: u32) -> (Vec3, f32) {
+    if m.style == Style::Brick { (hex(0x8f5842) * lerp(0.75, 1.15, unit(hash_u32(id))) * (1.0 + 0.2 * s.fbm(p, 0.05, 4, 0.5, 40)), 0.9) } else { stone(s, m.kind, p, id, 0.75) }
+}
+/// What came down, or stones like it when the wall is whole.
+fn came_down(p: &WallParams, count: u32) -> Vec<Loose> {
+    let (w, s, m) = (Wall::new(p), Space::solid(p.seed, grain(p) * 2.0), &p.masonry);
+    let face = |s: &Space, v: Vec3| w.face(s, v);
+    let mut all = if p.broken > 0.0 { Ruin::fall(&Laid { size: p.size, block: m.block, mortar: m.mortar, face: &face }, &s, p.broken, p.seed).loose } else { vec![] };
+    if !all.iter().any(|l| !l.core) {
+        let mut r = Rng::new(p.seed as u64 * 7919);
+        all.extend((0..count).map(|_| {
+            let h = m.block.y * r.range(0.8, 1.3);
+            Loose { mid: Vec3::new(p.size.x + r.range(-0.2, 0.3), p.size.y * r.range(0.3, 1.0), if r.chance(0.72) { 0.3 } else { -0.3 } * p.size.z), size: Vec3::new(m.block.x * r.range(0.55, 1.1), h, (h * r.range(1.0, 1.7)).min(m.block.x)), core: false }
+        }));
+    }
+    all
+}
+/// A few of the face stones that fell, the same ones every time.
+fn picked(p: &WallParams, all: &[Loose], count: u32) -> Vec<Loose> {
+    let mut r = Rng::new(p.seed as u64 * 6271 + 5);
+    let mut face: Vec<Loose> = all.iter().filter(|l| !l.core && l.size.min_element() > p.masonry.block.y * 0.35).copied().collect();
+    if face.is_empty() { face = all.to_vec() }
+    (0..count).filter_map(|_| (!face.is_empty()).then(|| { let k = r.int(face.len()); if face.len() > 1 { face.swap_remove(k) } else { face[k] } })).collect()
+}
+/// Stones that fell from this wall: the sizes they had in it, worn the same. Each lies on y = 0. `fallen` also says where.
 pub fn fallen_blocks(p: &WallParams, count: u32) -> Vec<Piece> {
     use rayon::prelude::*;
+    picked(p, &came_down(p, count), count).into_par_iter().enumerate().map(|(i, l)| block(p, i as u64, l.size)).collect()
+}
+fn block(p: &WallParams, i: u64, size: Vec3) -> Piece {
     let m = &p.masonry;
-    (0..count).into_par_iter().map(|i| {
-        let clock = Clock::start();
-        let mut r = Rng::new(p.seed as u64 * 7919 + i as u64);
-        let h = m.block.y * r.range(0.8, 1.3);
-        let half = Vec3::new(m.block.x * r.range(0.55, 1.1), h, (h * r.range(1.0, 1.7)).min(m.block.x)) * 0.5;
-        let id = r.u32();
-        // Most lost a corner or two on the way down.
-        let cuts: Vec<(Vec3, f32)> = (0..2 + r.int(3)).map(|_| { let n = (r.dir() / half.normalize()).normalize(); (n, (n.abs() * half).element_sum() * r.range(0.62, 0.92)) }).collect();
-        let round = h * lerp(0.04, 0.14, m.age);
-        let turn = glam::Quat::from_axis_angle(r.dir(), if r.chance(0.35) { r.range(0.2, 0.6) } else { 0.04 }) * glam::Quat::from_rotation_y(r.range(0.0, 6.28));
-        let plain = |v: Vec3| cuts.iter().fold(boxed(v, Vec3::ZERO, half - round) - round, |d, (n, o)| smax(d, v.dot(*n) - o, round * 0.4));
-        let big = h.min(0.22);
-        let rough = |s: &Space, v: Vec3| {
-            let v = v + Vec3::splat((id % 977) as f32 * 0.7);
-            s.facets(v, Vec3::splat(big * 0.75), 0.04, 34) * big * 0.12 + s.facets(v, Vec3::splat(big * 0.22), 0.05, 35) * big * 0.04 + s.fbm(v, big * 0.35, 6, 0.7, 36) * big * 0.03
-        };
-        let cell = half.max_element() / 26.0;
-        let s = Space::solid(p.seed, cell * 2.0);
-        let (mut pos, idx) = nets(-half - big * 0.12, half + big * 0.12, cell, &|v| plain(v) - rough(&s, v));
-        // Drop it on the floor as it lies.
-        pos.iter_mut().for_each(|v| *v = turn * *v);
-        let low = pos.iter().fold(f32::MAX, |a, v| a.min(v.y));
-        pos.iter_mut().for_each(|v| v.y -= low);
-        let meshes = levels(pos, idx, 5000, p.lods.min(3));
-        let back = turn.inverse();
-        finish(meshes, (p.texture_size / 4).max(256), p.seed, &|v, n| {
-            let q = back * (v + Vec3::Y * low);
-            Spot { p: v, n, uv: Vec2::new(q.x, q.y), edge: 9.0, nook: 9.0, corner: None, open: 1.0, drip: 0.0, high: v.y, stone: None }
-        }, &|s, q| {
-            let v = back * (q.p + Vec3::Y * low);
-            let (c, ro) = if m.style == Style::Brick { (hex(0x8f5842) * (1.0 + 0.2 * s.fbm(v, 0.05, 4, 0.5, 40)), 0.9) } else { stone(s, m.kind, v + Vec3::splat((id % 97) as f32), id, 0.75) };
-            let mortar = smoothstep(0.25, 0.45, s.fbm(v, 0.14, 5, 0.6, 96)) * m.mortar;
-            Look { color: (c * m.tint).lerp(m.mortar_color, mortar), height: rough(s, v) + 0.003 * mortar, rough: lerp(ro, 0.95, mortar), metal: 0.0, grip: 0.0 }
-        }, &Growth { drips: 0.0, ..p.growth.clone() }, 0.3, clock)
-    }).collect()
+    let clock = Clock::start();
+    let mut r = Rng::new(p.seed as u64 * 7919 + i);
+    // No longer than a stone of its height can be without snapping when it lands.
+    let h = size.y.max(0.03);
+    let half = Vec3::new(size.x.min(h * r.range(1.6, 3.6)), h, size.z.min(h * 2.2)) * 0.5;
+    let id = r.u32();
+    // Most lost a corner or two on the way down.
+    let cuts: Vec<(Vec3, f32)> = (0..2 + r.int(4)).map(|_| { let n = (r.dir() / half.normalize()).normalize(); (n, (n.abs() * half).element_sum() * r.range(0.55, 0.92)) }).collect();
+    let round = h * lerp(0.04, 0.14, m.age);
+    let turn = glam::Quat::from_axis_angle(r.dir(), if r.chance(0.5) { r.range(0.2, 0.65) } else { 0.06 }) * glam::Quat::from_rotation_y(r.range(0.0, 6.28));
+    let plain = |v: Vec3| cuts.iter().fold(boxed(v, Vec3::ZERO, half - round) - round, |d, (n, o)| smax(d, v.dot(*n) - o, round * 0.4));
+    let big = h.min(0.22);
+    let rough = |s: &Space, v: Vec3| {
+        let v = v + Vec3::splat((id % 977) as f32 * 0.7);
+        s.facets(v, Vec3::splat(big * 0.75), 0.04, 34) * big * 0.12 + s.facets(v, Vec3::splat(big * 0.22), 0.05, 35) * big * 0.04 + s.fbm(v, big * 0.35, 6, 0.7, 36) * big * 0.03
+    };
+    let cell = half.max_element() / 26.0;
+    let s = Space::solid(p.seed, cell * 2.0);
+    let (mut pos, idx) = nets(-half - big * 0.12, half + big * 0.12, cell, &|v| plain(v) - rough(&s, v));
+    // Drop it on the floor as it lies.
+    pos.iter_mut().for_each(|v| *v = turn * *v);
+    let low = pos.iter().fold(f32::MAX, |a, v| a.min(v.y));
+    pos.iter_mut().for_each(|v| v.y -= low);
+    let meshes = levels(pos, idx, 5000, p.lods.min(3));
+    let back = turn.inverse();
+    finish(meshes, (p.texture_size / 4).max(256), p.seed, &|v, n| {
+        let q = back * (v + Vec3::Y * low);
+        Spot { p: v, n, uv: Vec2::new(q.x, q.y), edge: 9.0, nook: 9.0, corner: None, open: 1.0, drip: 0.0, high: v.y, stone: None }
+    }, &|s, q| {
+        let v = back * (q.p + Vec3::Y * low);
+        let (c, ro) = inside(m, s, v + Vec3::splat((id % 97) as f32), id);
+        let mortar = smoothstep(0.25, 0.45, s.fbm(v, 0.14, 5, 0.6, 96)) * m.mortar;
+        Look { color: (c * m.tint).lerp(m.mortar_color, mortar), height: rough(s, v) + 0.003 * mortar, rough: lerp(ro, 0.95, mortar), metal: 0.0, grip: 0.0 }
+    }, &Growth { drips: 0.0, ..p.growth.clone() }, 0.3, clock)
+}
+/// Where a stone comes to rest: out from the face it sat in, further the higher it was, and a little towards the open end.
+fn landing(p: &WallParams, l: &Loose, r: &mut Rng) -> Vec2 {
+    let side = if l.mid.z.abs() > 0.1 * p.size.z { l.mid.z.signum() } else if r.chance(0.5) { 1.0 } else { -1.0 };
+    let roll = l.mid.y * (0.06 + 0.36 * r.f().powi(2));
+    Vec2::new(l.mid.x + l.mid.y * r.range(-0.08, 0.30), side * (p.size.z * 0.5 + roll + 0.04))
+}
+/// Dust, mortar and crumbs under the fallen stones: how high they lie.
+struct Heap {
+    lo: Vec2,
+    n: [usize; 2],
+    h: Vec<f32>,
+}
+impl Heap {
+    const CELL: f32 = 0.06;
+    fn new(p: &WallParams, all: &[Loose], share: f32) -> Heap {
+        let wide = p.size.y * 0.45 + 1.0;
+        let (lo, hi) = (Vec2::new(-1.0, -p.size.z * 0.5 - wide), Vec2::new(p.size.x + wide, p.size.z * 0.5 + wide));
+        let n = ((hi - lo) / Self::CELL).ceil().as_uvec2() + 1;
+        let n = [n.x as usize, n.y as usize];
+        let mut h = vec![0f32; n[0] * n[1]];
+        let mut r = Rng::new(p.seed as u64 * 977 + 3);
+        const WIDE: f32 = 0.26;
+        for l in all {
+            // Half of it is stone that lies on top or was carried off.
+            let high = share * l.size.element_product() * 0.3 / (std::f32::consts::TAU * WIDE * WIDE);
+            let c = (landing(p, l, &mut r) - lo) / Self::CELL;
+            let k = (WIDE * 3.0 / Self::CELL) as i32;
+            for y in (c.y as i32 - k).max(0)..=(c.y as i32 + k).min(n[1] as i32 - 1) {
+                for x in (c.x as i32 - k).max(0)..=(c.x as i32 + k).min(n[0] as i32 - 1) {
+                    let d = (Vec2::new(x as f32, y as f32) - c) * Self::CELL;
+                    h[y as usize * n[0] + x as usize] += high * (-d.length_squared() / (2.0 * WIDE * WIDE)).exp();
+                }
+            }
+        }
+        // A heap that grows too steep slides, so high ones spread instead.
+        let most = p.size.y * 0.14;
+        h.iter_mut().for_each(|v| *v = most * (1.0 - (-*v / most).exp()));
+        Heap { lo, n, h }
+    }
+    fn at(&self, p: Vec2) -> f32 {
+        let q = ((p - self.lo) / Self::CELL).clamp(Vec2::ZERO, Vec2::new(self.n[0] as f32, self.n[1] as f32) - 1.001);
+        let (i, f) = (q.as_uvec2(), q.fract());
+        let v = |x: u32, y: u32| self.h[(i.y + y) as usize * self.n[0] + (i.x + x) as usize];
+        lerp(lerp(v(0, 0), v(1, 0), f.x), lerp(v(0, 1), v(1, 1), f.x), f.y)
+    }
+}
+/// Everything that lies at the foot of this wall and where, in the space of the wall: `count` of its face stones, then the
+/// chips and the heap they lie in. Stones land below the place they fell from.
+pub fn fallen(p: &WallParams, count: u32) -> Vec<(&'static str, Piece, Vec3)> {
+    use rayon::prelude::*;
+    if count == 0 { return vec![] }
+    let all = came_down(p, count);
+    let heap = Heap::new(p, &all, (count as f32 / 8.0).min(1.5));
+    let mut r = Rng::new(p.seed as u64 * 131);
+    let blocks: Vec<(Piece, Loose)> = picked(p, &all, count).into_par_iter().enumerate().map(|(i, l)| (block(p, i as u64, l.size), l)).collect();
+    let mut lies: Vec<(Vec2, f32)> = vec![];
+    let mut out: Vec<_> = blocks.into_iter().map(|(b, l)| {
+        let (lo, hi) = b.lods[0].mesh.bounds();
+        let wide = (hi - lo).truncate().max(Vec2::splat(hi.z - lo.z)).x * 0.5;
+        // It rolls on until it finds room.
+        let room = |v: Vec2| lies.iter().map(|q| q.1 + wide - q.0.distance(v)).fold(p.size.z * 0.5 + (hi.z - lo.z) * 0.45 - v.y.abs(), f32::max).max(0.0);
+        let at = (0..24).map(|k| { let v = landing(p, &l, &mut r); v + Vec2::new(r.range(-0.1, 0.2), v.y.signum() * (hi.z * 0.8 + r.f() * 0.05 * k as f32)) }).min_by(|a, b| room(*a).total_cmp(&room(*b))).unwrap();
+        lies.push((at, wide));
+        // The older the fall, the deeper it has sunk.
+        let sunk = (hi.y - lo.y) * r.range(0.06, 0.38);
+        ("block", b, Vec3::new(at.x, heap.at(at) - sunk, at.y))
+    }).collect();
+    let (chips, dust) = rayon::join(|| chips(p, &all, &heap, count * 28), || dust(p, &heap));
+    out.extend([("chips", chips), ("heap", dust)].into_iter().filter_map(|(n, b)| Some((n, b?, Vec3::ZERO))));
+    out
+}
+/// Broken corners and pieces of the core, most of them partly sunk. One mesh, each chip closed.
+fn chips(p: &WallParams, all: &[Loose], heap: &Heap, count: u32) -> Option<Piece> {
+    let clock = Clock::start();
+    let m = &p.masonry;
+    let mut r = Rng::new(p.seed as u64 * 4099 + 11);
+    let (mut pos, mut idx) = (vec![], vec![]);
+    let size = (m.block.y * 0.38).clamp(0.035, 0.075);
+    for _ in 0..if all.is_empty() { 0 } else { count } {
+        let l = all[r.int(all.len())];
+        let half = r.log_normal(size, 0.6).clamp(0.02, 0.18) * 0.72 * Vec3::new(r.range(0.9, 1.6), r.range(0.55, 0.95), r.range(0.8, 1.2));
+        let mut at = landing(p, &l, &mut r) + r.disc() * 0.16;
+        // Never inside the wall.
+        at.y = at.y.signum() * at.y.abs().max(p.size.z * 0.5 + half.z * 0.6);
+        // Flat breaks at all angles.
+        let cuts: Vec<(Vec3, f32)> = (0..10).map(|_| { let n = r.dir(); (n, r.range(0.42, 0.68)) }).collect();
+        let turn = glam::Quat::from_axis_angle(r.dir(), r.range(0.0, 0.5)) * glam::Quat::from_rotation_y(r.range(0.0, 6.28));
+        let (v, t) = nets(Vec3::splat(-1.05), Vec3::splat(1.05), 0.14, &|v| cuts.iter().fold(v.length() - 1.0, |d, (n, o)| d.max(v.dot(*n) - o)));
+        let up = heap.at(at) + half.y * r.range(-0.2, 0.6);
+        let first = pos.len() as u32;
+        pos.extend(v.into_iter().map(|v| turn * (v * half) + Vec3::new(at.x, up, at.y)));
+        idx.extend(t.into_iter().map(|i| i + first));
+    }
+    if idx.is_empty() { return None }
+    let meshes = levels(pos, idx, p.triangles as usize / 4, p.lods.min(3));
+    Some(finish(meshes, (p.texture_size / 2).max(256), p.seed, &loose_spot, &|s, q| {
+        let (_, id, _) = s.cells(q.p, Vec3::splat(size * 2.0), 141);
+        let (c, ro) = inside(m, s, q.p, id);
+        let t = 0.8 * m.mortar * smoothstep(0.05, 0.4, s.fbm(q.p, 0.07, 4, 0.6, 142));
+        Look { color: (c * m.tint).lerp(m.mortar_color, t), height: s.fbm(q.p, 0.02, 4, 0.6, 143) * 0.0025, rough: lerp(ro, 0.95, t), metal: 0.0, grip: 0.0 }
+    }, &Growth { drips: 0.0, moss: p.growth.moss * 0.7, ..p.growth.clone() }, 0.3, clock))
+}
+/// The heap itself. It thins out into the ground, and its underside lies below it.
+fn dust(p: &WallParams, heap: &Heap) -> Option<Piece> {
+    let clock = Clock::start();
+    let m = &p.masonry;
+    let top = heap.h.iter().copied().fold(0.0, f32::max) + 0.05;
+    let cell = 0.035;
+    let s = Space::solid(p.seed, cell * 2.0);
+    let hi = heap.lo + Vec2::new(heap.n[0] as f32 - 1.0, heap.n[1] as f32 - 1.0) * Heap::CELL;
+    const UNDER: f32 = 0.02;
+    let (pos, idx) = nets(Vec3::new(heap.lo.x, -UNDER, heap.lo.y), Vec3::new(hi.x, top, hi.y), cell, &|v| {
+        let h = heap.at(Vec2::new(v.x, v.z));
+        (v.y - h + 0.045 - (0.02 + 0.10 * h) * s.fbm(Vec3::new(v.x, 0.0, v.z), 0.22, 3, 0.7, 151)).max(-UNDER - v.y).max(heap.lo.x - v.x).max(heap.lo.y - v.z).max(v.x - hi.x).max(v.z - hi.y)
+    });
+    // Too little to show above the ground.
+    if !pos.iter().any(|v| v.y > 0.01) { return None }
+    let meshes = levels(pos, idx, p.triangles as usize / 10, p.lods.min(3));
+    Some(finish(meshes, (p.texture_size / 2).max(256), p.seed, &loose_spot, &|s, q| {
+        // Crumbs of two sizes in earth and lime.
+        let crumbs = |size: f32, salt: u32, share: f32| { let (gap, id, _) = s.cells(q.p, Vec3::splat(size), salt); (if unit(id) < share { smoothstep(0.04, 0.22, gap) } else { 0.0 }, id) };
+        let ((a, ia), (b, ib)) = (crumbs(0.055, 152, 0.45), crumbs(0.020, 153, 0.6));
+        let (t, id) = if a > 0.0 { (a, ia) } else { (b, ib) };
+        let (c, _) = inside(m, s, q.p, id);
+        let broad = s.fbm(q.p, 0.35, 4, 0.6, 154);
+        let earth = hex(0x5a4934).lerp(m.mortar_color, (0.35 + 0.45 * broad).clamp(0.0, 0.8) * m.mortar) * (1.0 + 0.2 * s.fbm(q.p, 0.03, 3, 0.6, 155));
+        Look { color: earth.lerp(c * m.tint * 0.9, t), height: a * 0.012 + b * 0.004 + broad * 0.004, rough: 0.95, metal: 0.0, grip: 0.4 * (1.0 - t) }
+    }, &Growth { drips: 0.0, wear: 0.0, moss: p.growth.moss * 0.4, ..p.growth.clone() }, 0.3, clock))
+}
+fn loose_spot(p: Vec3, n: Vec3) -> Spot {
+    Spot { p, n, uv: Vec2::new(p.x, p.z), edge: 9.0, nook: 9.0, corner: None, open: 1.0, drip: 0.0, high: p.y.max(0.0), stone: None }
 }

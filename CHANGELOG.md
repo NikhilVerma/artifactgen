@@ -8,6 +8,7 @@ The same settings and seed give the same asset on the same version. A new versio
 - **Dress a mesh you already have** (`skin::weather`): stone, brick, plaster, metal, bark and more on its own shape, worn and stained where it should be
 - **Surfaces that repeat** (`generate_sheet`): cliffs, masonry, plaster over brick, rusted metal, bark, roofs, roads, ice, snow. Variants fit each other, and a broad layer hides the repeat
 - **Built things:** walls with arches, battlements and broken ends, fallen blocks, timber with splintered ends, roof edges
+- **Broken walls come down stone by stone.** A stone falls when nothing holds it, so the break is steep and toothed, with a packed core and a low stump. `fallen` lays blocks, chips and a heap where they landed. A wall with `broken` above 0, and its fallen blocks, look different for the same seed. Whole walls do not change
 - **Grown things:** pine, oak, beech and birch, in leaf, bare or dead, down to a six-triangle far tree; hedges, reeds, ivy and hanging moss that climb what you give them; loose roots and broken limbs for a trunk of yours
 - **Snow** that settles, drifts and hangs in icicles
 - `thing::Thing` asks for any of these in one way. `artifactgen build` and `artifactgen dress`, the Blender panel and the playground use it

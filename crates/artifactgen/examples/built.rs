@@ -25,7 +25,7 @@ fn main() {
     for (n, p) in walls.iter().filter(|w| w.0.contains(&only)) {
         let mut all = vec![(generate_wall(p), Vec3::ZERO)];
         if p.broken > 0.0 {
-            all.extend(fallen_blocks(p, 6).into_iter().enumerate().map(|(i, b)| (b, Vec3::new(p.size.x - 0.9 + i as f32 * 0.33, 0.0, 0.75 + 0.35 * (i % 3) as f32 - 0.6 * (i % 2) as f32))));
+            all.extend(fallen(p, 6).into_iter().map(|(_, b, at)| (b, at)));
         }
         save(n, &all);
     }

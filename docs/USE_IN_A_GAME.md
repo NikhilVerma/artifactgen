@@ -246,7 +246,7 @@ spawn_thing(&mut commands, &handles, transform, 1.0);                           
 | You want | Call |
 |---|---|
 | A wall with an arch, battlements or a broken end | `generate_wall(&WallParams { .. })`, sealed mesh with real stones |
-| Blocks that fell out of it | `fallen_blocks(&the_same_params, count)` |
+| What fell out of it, and where it lies | `fallen(&the_same_params, count)`: that many blocks, the chips, and the heap under them. `fallen_blocks` gives the blocks alone |
 | Beams, planks, posts, palisades, splintered ends | `generate_timber(&Timber { broken: [0.0, 1.5], ..Timber::fit(Cut::Sawn, box, seed) })` |
 | The lower edge of a roof | `Roof::of(Cover::Slate).eave(length, seed, texture_size, triangles)` |
 | A tree, bare, dead or in leaf | `generate_tree(&TreeParams::fit(kind, height, seed))`, `.dead()` |
