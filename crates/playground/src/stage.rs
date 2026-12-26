@@ -39,10 +39,12 @@ pub struct Shots {
     /// Print how long frames take instead of saving pictures.
     time: bool,
     from: bevy::platform::time::Instant,
+    /// Save this many frames of every scene, a thirtieth of a second apart, with the wind blowing.
+    pub film: u32,
 }
 impl Shots {
     pub fn new(list: Vec<(String, Spec)>, out: String, quick: bool, time: bool) -> Self {
-        Shots { list, out, at: 0, frame: 0, size: UVec2::ZERO, target: Handle::default(), quick, time, from: bevy::platform::time::Instant::now() }
+        Shots { list, out, at: 0, frame: 0, size: UVec2::ZERO, target: Handle::default(), quick, time, from: bevy::platform::time::Instant::now(), film: 0 }
     }
 }
 /// A shot is a spec plus optional "name", "preset", and "fit": {"kind", "box", "seed", "cliff"} for a rock that suits its size.
@@ -197,6 +199,10 @@ impl Plugin for StagePlugin {
     fn build(&self, app: &mut App) {
         let (tx, rx) = mpsc::channel();
         let calm = app.world().contains_resource::<Shots>();
+        let film = app.world().get_resource::<Shots>().is_some_and(|s| s.film > 0);
+        if film {
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(1.0 / 30.0)));
+        }
         if app.world().get_resource::<Shots>().is_some_and(|s| s.time)
             && let Some(r) = app.get_sub_app_mut(bevy::render::RenderApp)
         {
@@ -207,7 +213,7 @@ impl Plugin for StagePlugin {
         #[cfg(target_arch = "wasm32")]
         app.init_non_send::<Orders>().add_systems(Update, gather.after(build).before(receive));
         app.add_plugins((CoverPlugin, StonePlugin))
-            .insert_resource(Wind { strength: if calm { 0.0 } else { 0.35 }, ..default() })
+            .insert_resource(Wind { strength: if calm && !film { 0.0 } else { 0.35 }, ..default() })
             .insert_resource(DefaultOpaqueRendererMethod::forward())
             .insert_resource(Forge { tx, rx: Mutex::new(rx), busy: false, rough: false, drafting: false, built: None, drafted: None, seen: String::new(), since: bevy::platform::time::Instant::now(), last: Made::default(), last_draft: Made::default(), stop: Arc::default() })
             .insert_resource(DirectionalLightShadowMap { size: 4096 })
@@ -295,6 +301,16 @@ fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge
     // Temporal filters need time to settle. The path tracer needs samples.
     let wait = match spec.light.renderer { Renderer::Raster => 90, Renderer::RayTraced => 200, Renderer::PathTraced => 500 };
     let wait = if s.quick { wait / 3 } else { wait };
+    if s.film > 0 {
+        if s.frame >= wait && s.frame < wait + s.film {
+            let path = format!("{}/{}_{:04}.png", s.out, s.list[s.at].0, s.frame - wait);
+            cmd.spawn(Screenshot::image(s.target.clone())).observe(save_to_disk(path));
+        } else if s.frame >= wait + s.film + 4 {
+            s.at += 1;
+            s.frame = 0;
+        }
+        return;
+    }
     if s.frame == wait {
         let path = if s.list.len() == 1 { s.out.clone() } else { format!("{}/{}.png", s.out, s.list[s.at].0) };
         println!("{path}: {}", info.0);

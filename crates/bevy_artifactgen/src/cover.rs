@@ -9,6 +9,7 @@ use bevy::shader::ShaderRef;
 #[derive(Clone, Copy, ShaderType, Debug, Default)]
 pub struct WindUniform {
     pub now: Vec4,
+    /// `y` holds how many times a second this kind of plant swings.
     pub before: Vec4,
 }
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
@@ -18,7 +19,7 @@ pub struct Sway {
 }
 pub type CoverMaterial = ExtendedMaterial<StandardMaterial, Sway>;
 
-/// Set this to change the wind everywhere.
+/// Set this to change the wind everywhere. 0.35 is a light breeze, 1 is a strong wind. Each kind of plant gives in its own way: `Species::give`.
 #[derive(Resource, Clone, Copy)]
 pub struct Wind {
     pub direction: Vec2,
@@ -59,7 +60,7 @@ fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<CoverMaterial>
     let d = wind.direction.normalize_or(Vec2::X);
     let t = time.elapsed_secs_wrapped();
     for (_, m) in mats.iter_mut() {
-        m.extension.wind = WindUniform { now: Vec4::new(d.x, d.y, wind.strength, t), before: Vec4::new(t - time.delta_secs(), 0.0, 0.0, 0.0) };
+        m.extension.wind = WindUniform { now: Vec4::new(d.x, d.y, wind.strength, t), before: Vec4::new(t - time.delta_secs(), m.extension.wind.before.y, 0.0, 0.0) };
     }
 }
 /// Every light must see the shadow stand-ins, or near plants would cast no shadow.

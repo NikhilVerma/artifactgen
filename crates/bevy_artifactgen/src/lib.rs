@@ -122,7 +122,7 @@ pub fn cover_base(c: &CoverAsset, images: &mut Assets<Image>) -> StandardMateria
 /// Raster path: wind and canopy shade.
 pub fn upload_cover(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, images: &mut Assets<Image>) -> CoverHandles<CoverMaterial> {
     let base = cover_base(c, images);
-    CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect(), shadows: c.shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), material: mats.add(CoverMaterial { base, extension: default() }) }
+    CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect(), shadows: c.shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), material: mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, c.params.species.give().1, 0.0, 0.0), ..default() } } }) }
 }
 /// Bevy's ray tracers shade a surface from its stored normal only, so a single sheet goes black from behind.
 /// This gives the leaf a real second side, each with its own normal.

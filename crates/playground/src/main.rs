@@ -20,7 +20,7 @@ use spec::Spec;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let shot = args.iter().position(|a| a == "--shot" || a == "--time");
+    let shot = args.iter().position(|a| a == "--shot" || a == "--time" || a == "--film");
     let mut app = App::new();
     let log = bevy::log::LogPlugin { filter: "error,playground=info".into(), ..default() };
     if let Some(i) = shot {
@@ -36,7 +36,11 @@ fn main() {
                 .disable::<WinitPlugin>(),
         )
         .add_plugins(ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO))
-        .insert_resource(stage::Shots::new(specs, out, args.iter().any(|a| a == "--quick"), args[i] == "--time"));
+        .insert_resource({
+            let mut s = stage::Shots::new(specs, out, args.iter().any(|a| a == "--quick"), args[i] == "--time");
+            s.film = if args[i] == "--film" { 120 } else { 0 };
+            s
+        });
     } else {
         app.add_plugins(DefaultPlugins.set(log).set(WindowPlugin {
             primary_window: Some(Window { title: "artifactgen playground".into(), resolution: (1600, 950).into(), present_mode: if args.iter().any(|a| a == "--smoke") { bevy::window::PresentMode::AutoNoVsync } else { bevy::window::PresentMode::AutoVsync }, canvas: Some("#view".into()), fit_canvas_to_parent: true, ..default() }),

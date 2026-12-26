@@ -9,7 +9,8 @@ pub struct MeshData {
     pub uv: Vec<Vec2>,
     /// xyz tangent, w handedness.
     pub tan: Vec<Vec4>,
-    /// x: how far the vertex may sway (metres at full wind), y: sky visibility 0..1. Empty for rocks.
+    /// x: the fraction is how far the vertex moves in full wind, in metres. The whole part names the stem or blade it belongs to
+    /// (0..64), so that all of it moves as one. y: sky visibility 0..1. Empty for rocks.
     pub aux: Vec<Vec2>,
     pub idx: Vec<u32>,
 }

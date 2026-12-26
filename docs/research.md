@@ -317,3 +317,9 @@ The generator is a 1.1 MB program that runs in up to six workers, one asset each
 ## Far moss, 26 December 2026
 
 A far tile merged every moss plant at 5,220 triangles each. Each kind now has a budget per square metre for the nearest far tile. Fly agaric scene: 143 to 89 ms a frame at 1920 x 1080. Mushrooms no longer widen with distance, which had turned them into plates.
+
+## Movement, 26 December 2026
+
+In motion the grass looked as if it had no spine. Cause: the shader worked out the wind, and a fast flutter, at every point by itself, so ripples ran along each blade. Every plant also had the same give, moss included.
+Now the mesh carries the bent shape of a rod fixed at the root, and a number for each stem. The shader sets one lean for the whole stem: a gust that travels with the wind, and a spring at the plant's own speed that comes in bursts. Blades that lie down stay down.
+To judge it, `playground --film shots.json folder` saves 120 frames, a thirtieth of a second apart. We stack one row of pixels over time: springy stems draw smooth curves, jelly draws zigzags, and moss draws straight lines.

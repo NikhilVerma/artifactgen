@@ -1,22 +1,41 @@
 struct Wind {
     // xy: direction, z: strength, w: time in seconds.
     now: vec4<f32>,
-    // x: time one frame ago.
+    // x: time one frame ago, y: swings per second of this kind of plant.
     before: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wind: Wind;
 
+// Gusts are metres long and travel with the wind, so a whole patch leans together, then the next. Between them it is nearly calm.
 fn gust(p: vec2<f32>, t: f32) -> f32 {
     let q = dot(p, wind.now.xy);
     let c = dot(p, vec2<f32>(-wind.now.y, wind.now.x));
-    return 0.55 + 0.30 * sin(q * 1.3 - t * 1.7 + sin(c * 0.9) * 1.4) + 0.15 * sin(q * 5.1 + c * 2.3 - t * 4.3);
+    let long = sin(q * 0.55 - t * 1.3 + 1.2 * sin(c * 0.4 + t * 0.17));
+    let short = sin(q * 1.4 + c * 0.7 - t * 3.1);
+    let lull = sin(t * 0.29 + q * 0.05);
+    return 0.12 + 0.88 * smoothstep(-0.8, 1.5, 0.75 * long + 0.25 * short + 0.5 * lull);
 }
-// `sway` is how far this point moves in full wind, in metres. `back` = 1 gives last frame, for motion vectors.
-fn bend(p: vec3<f32>, sway: f32, back: f32) -> vec3<f32> {
+// `part`: its fraction is how far this point moves in full wind, in metres. Its whole part names the blade or stem.
+// Time and place only ever set one lean for the whole stem. How that spreads from root to tip is in the mesh, so nothing ripples.
+// `back` = 1 gives last frame, for motion vectors.
+fn bend(p: vec3<f32>, part: f32, back: f32) -> vec3<f32> {
+    let strand = floor(part);
+    let give = part - strand;
+    if give <= 0.0 || wind.now.z <= 0.0 { return p; }
     let t = mix(wind.now.w, wind.before.x, back);
-    let g = gust(p.xz, t) * wind.now.z;
-    let flutter = sin(t * 11.0 + p.x * 41.0 + p.z * 37.0) * 0.12 * wind.now.z;
-    let push = wind.now.xy * g * sway + vec2<f32>(-wind.now.y, wind.now.x) * flutter * sway;
-    // Bending keeps the stem's length, so the tip also drops.
-    return p + vec3<f32>(push.x, -0.35 * g * g * sway, push.y);
+    let own = fract(strand * 0.618);
+    let g = gust(p.xz, t);
+    // The wind pushes a stem over, and the stem springs around that lean at its own speed.
+    let w = 6.2832 * wind.before.y * (0.8 + 0.4 * own);
+    let at = strand * 2.4 + dot(p.xz, vec2<f32>(1.9, 1.3));
+    // It dies down and starts again, since air pushes unevenly. A steady swing looks like a pendulum.
+    let burst = 0.5 + 0.5 * sin(t * (0.7 + 0.5 * own) + at * 3.1);
+    let spring = sin(t * w + at) * (0.02 + 0.13 * g * burst * burst);
+    let across = sin(t * w * 0.87 + at * 1.7) * (0.01 + 0.07 * g * burst);
+    // The further a stem leans, the less wind it catches.
+    let push = wind.now.z * (g * (0.8 + 0.4 * own) + spring);
+    let lean = push / (1.0 + 0.35 * abs(push));
+    let d = wind.now.xy * lean + vec2<f32>(-wind.now.y, wind.now.x) * across * wind.now.z;
+    // A stem keeps its length, so a leaning tip also drops.
+    return p + vec3<f32>(d.x, -0.2 * dot(d, d), d.y) * give;
 }

@@ -232,3 +232,24 @@ fn textures_do_not_streak() {
         }
     }
 }
+
+/// Wind moves a stem as one: its root stays, moss and loose things hardly move, and no part outruns its own length.
+#[test]
+fn wind_respects_the_plant() {
+    let most = |species| {
+        let c = generate_cover(&CoverParams { species, variants: 1, flowers: 1.0, ..Default::default() });
+        let m = &c.variants[0][0];
+        for (p, a) in m.pos.iter().zip(&m.aux) {
+            assert!(a.x >= 0.0 && a.x < 64.0, "{species:?}");
+            assert!(a.x.fract() <= p.y.max(0.0) * 1.5 * species.give().0 + 0.25 * species.give().0 + 1e-5, "{species:?}: {} at {p}", a.x.fract());
+        }
+        m.aux.iter().map(|a| a.x.fract()).fold(0.0, f32::max)
+    };
+    let all: Vec<_> = Species::ALL.into_iter().map(|s| (s, most(s))).collect();
+    println!("{all:?}");
+    let of = |s| all.iter().find(|a| a.0 == s).unwrap().1;
+    for s in [Species::FeatherMoss, Species::LeafLitter, Species::Gravel, Species::Mushroom, Species::Cones] {
+        assert_eq!(of(s), 0.0, "{s:?}");
+    }
+    assert!(of(Species::StarMoss) < 0.0005 && of(Species::Lawn) < 0.012 && of(Species::Meadow) > 0.04);
+}

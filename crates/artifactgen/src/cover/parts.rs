@@ -13,8 +13,10 @@ pub struct Builder {
     /// Canopy height and how fast light fades inside it.
     pub canopy: f32,
     pub shade: f32,
-    /// Sway per metre of height squared.
+    /// How far a stem gives in full wind, as a share of its height. See `Species::give`.
     pub sway: f32,
+    /// The stem or blade being built. Everything on it moves together.
+    pub strand: f32,
     /// How much has been eaten from the edges, 0..1.
     pub bites: f32,
     pub cols: usize,
@@ -78,11 +80,15 @@ pub struct Blade {
 
 impl Builder {
     pub fn new(detail: f32, canopy: f32, shade: f32) -> Builder {
-        Builder { m: MeshData::default(), detail, share: detail.sqrt(), canopy, shade, sway: 1.0, bites: 0.0, cols: super::leaf::LEAF_COLS, page: 0, pages: 1 }
+        Builder { m: MeshData::default(), detail, share: detail.sqrt(), canopy, shade, sway: 1.0, strand: 0.0, bites: 0.0, cols: super::leaf::LEAF_COLS, page: 0, pages: 1 }
     }
     /// Picks a sheet for the next part, so parts age apart.
     pub fn flip(&mut self, key: u32) {
         self.page = hash_u32(key ^ 0x9a6e) as usize % self.pages;
+    }
+    /// Starts a new stem: it and all it carries move as one.
+    pub fn stand(&mut self, key: u32) {
+        self.strand = (hash_u32(key ^ 0x57e3) % 64) as f32;
     }
     /// Keeps a stable share of the parts at lower detail, so levels match up.
     pub fn keep(&self, id: u32) -> bool {
@@ -96,7 +102,10 @@ impl Builder {
     fn aux(&self, p: Vec3) -> Vec2 {
         let h = (p.y / self.canopy).clamp(0.0, 1.0);
         // Beer-Lambert: light fades with the leaf area above.
-        Vec2::new(self.sway * p.y.max(0.0).powi(2) / self.canopy.max(0.01), (-self.shade * 0.42 * (1.0 - h).powf(1.4)).exp())
+        // Rooted at the ground, a stem bends more and more towards its top. Above the crowd it goes on as a straight line.
+        let (y, c) = (p.y.max(0.0), self.canopy.max(0.01));
+        let reach = if y < c { y * y / c } else { 2.0 * y - c };
+        Vec2::new(self.strand + (self.sway * reach).min(0.99), (-self.shade * 0.42 * (1.0 - h).powf(1.4)).exp())
     }
     pub fn strip(&mut self, st: &[Station], slot: usize, half: usize) {
         let row = half * 2 + 1;
@@ -210,7 +219,18 @@ impl Builder {
             // The mower tears at a slant, never square.
             e.edge = if b.twist > 0.0 { (1.0, b.twist.min(0.8)) } else { ((-b.twist).min(0.8), 1.0) };
         }
+        let from = self.m.pos.len();
         self.strip(&st, b.slot, if b.width > 0.004 && self.detail > 0.5 { 2 } else { 1 });
+        // The shape a rod takes when wind pushes evenly along it: still at the root, most at the tip. A blade that lies down is held by what it lies on.
+        let top = pts.iter().map(|p| p.0.y - b.base.y).fold(0.0, f32::max) / b.len.max(1e-4);
+        let give = self.sway * b.len * ((top - 0.12) / 0.5).clamp(0.0, 1.0);
+        let row = (self.m.pos.len() - from) / st.len();
+        self.stand(b.turn.to_bits());
+        for (i, a) in self.m.aux[from..].iter_mut().enumerate() {
+            let v = (i / row) as f32 / n as f32;
+            a.x = self.strand + (give * (6.0 * v * v - 4.0 * v.powi(3) + v.powi(4)) / 3.0).min(0.99);
+        }
+        self.strand = 0.0;
     }
     /// A broad leaf over a curved midrib. `outline(v)` gives the half width as a share of the widest point.
     #[allow(clippy::too_many_arguments)]

@@ -87,6 +87,24 @@ impl Species {
             Self::Oxtongue => 0.10,
         }
     }
+    /// How far a tip moves in full wind, as a share of the stem's length, and how many times a second the plant swings by itself.
+    /// Long grass gives most. Moss sits in still air close to the ground, and is stiff for its size. Loose things stay put.
+    pub fn give(self) -> (f32, f32) {
+        match self {
+            Self::Meadow => (0.32, 1.5),
+            Self::DryGrass => (0.28, 1.9),
+            Self::Fescue => (0.26, 2.3),
+            Self::RoughGrass => (0.24, 1.8),
+            Self::Lawn => (0.10, 4.0),
+            Self::Fern => (0.13, 1.2),
+            Self::Daisy | Self::Dandelion | Self::Plantain => (0.10, 2.2),
+            Self::Clover | Self::Cranesbill => (0.10, 2.6),
+            Self::Heather => (0.05, 2.8),
+            Self::Oxtongue => (0.03, 2.6),
+            Self::StarMoss => (0.006, 5.0),
+            Self::FeatherMoss | Self::LeafLitter | Self::Twigs | Self::Gravel | Self::Mushroom | Self::Cones | Self::Needles => (0.0, 1.0),
+        }
+    }
     fn chem(self) -> Chem {
         let c = |n, chl, car, water, dry| Chem { n, chl, car, ant: 0.0, brown: 0.0, water, dry };
         match self {
@@ -713,6 +731,7 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                     continue;
                 }
                 b.flip(i as u32);
+                b.stand(i as u32);
                 b.tube(&path, 0.00075, 0.0005, STEM + r.int(2), 6);
                 let top = *path.last().unwrap();
                 let size = r.log_normal(0.0160, 0.19) * p.width * b.fat();
@@ -738,6 +757,7 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 let (t, h) = (r.range(0.0, TAU), r.range(0.07, 0.11) * p.height);
                 let path = rooted(b.stem_path(Vec3::new(node.x, 0.0, node.z), t, r.range(0.05, 0.3), h, r.range(-0.2, 0.25), 7, &mut r));
                 b.flip(f as u32 ^ 0x77);
+                b.stand(f as u32 ^ 0x77);
                 b.tube(&path, 0.0010, 0.0008, STEM + 1, 7);
                 let top = *path.last().unwrap();
                 let axis = (top - path[path.len() - 2]).normalize_or(Vec3::Y);
@@ -871,6 +891,7 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 let old = r.chance(p.dryness * 0.35);
                 let path = b.stem_path(Vec3::new(turn.cos(), 0.0, turn.sin()) * 0.012, turn, r.range(0.25, 0.65) + if old { 0.7 } else { 0.0 }, len, r.range(0.4, 1.6) * p.droop, 22, &mut r);
                 b.bites = p.damage * 0.6;
+                b.stand(i as u32);
                 b.tube(&path, 0.0016, 0.0004, STEM + r.int(2), 5);
                 let pinnae = (30.0 * b.share.powf(0.6)) as usize;
                 for k in 0..pinnae {
@@ -917,6 +938,7 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 if !b.keep(i as u32) {
                     continue;
                 }
+                b.stand(i as u32);
                 b.tube(&path, 0.0013, 0.0005, STEM + r.int(2), 4);
                 let bloom = r.chance(p.flowers);
                 for k in 3..10 {
@@ -1059,7 +1081,7 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
 
 fn maker(p: &CoverParams, detail: f32, full: bool, canopy: f32, shade: f32) -> Builder {
     let b = Builder::new(detail, canopy, shade);
-    Builder { pages: if p.varied { 4 } else { 1 }, share: if full { 1.0 } else { b.share }, ..b }
+    Builder { sway: p.species.give().0, pages: if p.varied { 4 } else { 1 }, share: if full { 1.0 } else { b.share }, ..b }
 }
 fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
     let s = p.species;
@@ -1157,6 +1179,7 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
             let h = canopy * p.height * r.range(1.5, 2.4);
             let turn = r.range(0.0, TAU);
             let path = b.stem_path(base, turn, r.range(0.02, 0.28), h, r.range(0.0, 0.45) * p.droop, 12, &mut r);
+            b.stand(id ^ 0x5151);
             b.tube(&path, 0.0008, 0.0004, G_STEM + r.int(4), 4);
             // Ryegrass spike: flat spikelets, left then right, each a stack of scales.
             let first = 7;
@@ -1200,6 +1223,7 @@ fn cranesbill(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshDa
             continue;
         }
         b.flip(i as u32);
+        b.stand(i as u32);
         b.tube(&path, 0.00045, 0.0004, STEM + r.int(2), 4);
         let top = path[path.len() - 1];
         // The leaf looks outwards, with its gap towards the stalk.
@@ -1240,7 +1264,6 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
         _ => (12.0, 0.145, 0.019, 0.55, 0.65, 13, 2, 0.12),
     };
     let mut b = maker(p, detail, full, canopy * p.height, 1.1);
-    b.sway = 0.6;
     b.bites = p.damage * 0.7;
     let n = (count * p.density).round().max(2.0) as usize;
     let turn0 = rng.range(0.0, TAU);
@@ -1260,6 +1283,7 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
             continue;
         }
         let k = (slot % 6) as u32;
+        b.stand(i as u32);
         let from = b.m.pos.len();
         b.leaf(out * 0.003, d, up, l, wid * p.width * p.height * r.log_normal(1.0, 0.13), droop * p.droop * r.range(0.6, 1.3) * if old { 1.5 } else { 1.0 }, r.range(0.12, 0.36), 0.22, slot, st, half, &|v| outline(s, v, k), r.u32());
         for q in &mut b.m.pos[from..] {
@@ -1275,6 +1299,7 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
         let tall = match s { Species::Daisy => 0.075, Species::Dandelion => 0.15, _ => 0.27 } * p.height * r.log_normal(1.0, 0.2);
         let path = b.stem_path(Vec3::ZERO, turn, r.range(0.05, 0.35), tall, r.range(-0.15, 0.2), 9, &mut r);
         let rad = if s == Species::Dandelion { 0.0019 } else { 0.0008 };
+        b.stand(h as u32 ^ 0xf10);
         b.tube(&path, rad, rad * 0.85, STEM + r.int(2), 6);
         let top = path[9];
         let ax = ((path[9] - path[8]).normalize() + r.dir() * 0.15 + Vec3::Y * 0.3).normalize();
