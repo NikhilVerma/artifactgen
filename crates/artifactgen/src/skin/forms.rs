@@ -1,0 +1,188 @@
+//! What a cliff shows from hundreds of metres. Few forms, strong ones, unevenly spread, with calm rock between them.
+//! Real walls were the guide: limestone breaks at a few ledges and water stains hang from those; granite is nearly bare, with
+//! long streaks, flakes and corners; slate breaks along steep slabs; basalt stands in columns.
+use super::{space::Space, stuff::*};
+use crate::rock::{RockKind, material::pal};
+use crate::util::*;
+use glam::Vec3;
+
+fn r(id: u32, k: u32) -> f32 {
+    unit(hash_u32(id ^ k))
+}
+/// Pieces of different height side by side: a step at each border, halfway between both, and never a groove.
+/// `d`: metres to the lower and the upper border. `h`: height of the piece below, of ours, and of the one above.
+fn step(d: [f32; 2], h: [f32; 3], soft: f32) -> f32 {
+    h[1] + (h[0] - h[1]) * 0.5 * smoothstep(soft, 0.0, d[0]) + (h[2] - h[1]) * 0.5 * smoothstep(soft, 0.0, d[1])
+}
+impl Cliff {
+    /// Slate splits along steep planes. How much a plane rises for each metre along the wall, so that it still fits the tile.
+    pub(super) fn slant(&self, s: &Space) -> f32 {
+        const STEEP: f32 = 1.9;
+        if self.kind != RockKind::Slate { return 0.0 }
+        s.wrap.map_or(STEEP, |w| (STEEP * w.x / w.y).round().max(1.0) * w.y / w.x)
+    }
+    /// Metres of height, and the colour to multiply with.
+    pub(super) fn forms(&self, s: &Space, q: &Spot) -> (f32, Vec3) {
+        let b = self.block;
+        let bent = q.p + Vec3::new(s.fbm(q.p, b * 3.0, 3, 1.1, 301) * 0.35, s.fbm(q.p, b * 8.0, 4, 1.0, 302) * 0.7, 0.0) * b;
+        // Buttresses lean out between hollows.
+        let bulge = s.fbm3(bent, Vec3::new(b * 8.0, b * 15.0, b * 8.0), 3, 1.1, 303) * b * 1.6;
+        let (h, c) = match self.kind {
+            RockKind::Granite => self.massive(s, q),
+            RockKind::Slate => self.slabs(s, q, bent),
+            RockKind::Basalt => self.columns(s, q, bent),
+            _ => self.beds(s, q, bent),
+        };
+        // Rock that fell not long ago left clean, warm scars with sharp rims.
+        let (gap, scar, _) = s.cells(bent + Vec3::Z * 3.0, Vec3::new(b * 3.4, b * 2.7, b * 3.4), 308);
+        let warm = pal(self.kind).warm / pal(self.kind).base.max(Vec3::splat(0.02));
+        ((bulge + h) * self.relief, c.lerp(c * warm * 1.1, smoothstep(0.93, 0.95, unit(scar)) * smoothstep(0.0, 0.05, gap) * 0.35))
+    }
+    /// Colours against the plain stone: pale, dark.
+    fn shades(&self) -> (Vec3, Vec3) {
+        let k = pal(self.kind);
+        let base = k.base.max(Vec3::splat(0.02));
+        (k.pale / base, k.dark / base)
+    }
+    fn beds(&self, s: &Space, q: &Spot, bent: Vec3) -> (f32, Vec3) {
+        let b = self.block;
+        let (pale, dark) = self.shades();
+        let y = bent.y;
+        let bed = |y: f32| s.stretch(y, b * 4.2, 0.95, 0.0, 0, 0x171, false, true);
+        // A border belongs to the bed below it. Most are faint, a few are strong, and even those come and go.
+        let ledge = |id: u32| self.ledges.sqrt() * lerp(0.10, 1.0, r(id, 31).powi(2)) * smoothstep(-0.45, 0.50, s.fbm(q.p.with_y(0.0) + Vec3::Z * r(id, 32) * 400.0, b * 5.0, 4, 0.8, 311));
+        let (id, lo, hi) = bed(y);
+        let under = ledge(bed(lo - b * 0.01).0);
+        let soft = |d: f32| smoothstep(0.0, 0.10 * b, d);
+        let mut h = b * 0.85 * under * soft(y - lo) * (-(y - lo) / (b * 1.8)).exp() - b * 0.30 * ledge(id) * soft(hi - y) * (-(hi - y) / (b * 0.35)).exp();
+        let mut shade = 0.70 * ledge(id) * (-(hi - y) / (b * 0.40)).exp();
+        // Whole beds stand forward or back, and wear off towards their upper rim.
+        let set = |id: u32| (r(id, 36) - 0.5) * 0.9 * self.ledges;
+        h += b * step([y - lo, hi - y], [set(bed(lo - b * 0.01).0), set(id), set(bed(hi + b * 0.01).0)], 0.16 * b);
+        // Some beds split into thin ones, most stay whole.
+        if r(id, 33) < 0.35 {
+            let (thin, a, z) = s.stretch(y, b * 0.55, 0.95, 0.0, 0, 0x172, false, true);
+            let on = smoothstep(-0.1, 0.4, s.fbm(q.p, b * 3.0, 2, 0.8, 312));
+            h += b * 0.10 * on * (r(thin, 1) - 0.5) * smoothstep(0.0, 0.05 * b, (y - a).min(z - y));
+            shade += 0.30 * on * r(thin, 2) * (-(z - y) / (b * 0.05)).exp();
+        }
+        // Joints stop at a bed. Few are open.
+        let lean = bent.x + b * (0.8 * s.fbm(q.p, b * 4.0, 3, 0.9, 306) + 0.16 * s.fbm(q.p, b, 3, 0.7, 307));
+        let joint = |len: f32, row: u32, salt: u32, wide: f32, share: f32| {
+            let (id, a, z) = s.stretch(lean, len, 0.95, 0.0, row, salt, true, true);
+            let (d, name) = if lean - a < z - lean { (lean - a, id) } else { (z - lean, s.stretch(z + len * 0.02, len, 0.95, 0.0, row, salt, true, true).0) };
+            if r(name, 41) < share { smoothstep(1.0, 0.1, d / (wide * lerp(0.5, 1.5, r(name, 42)))) } else { 0.0 }
+        };
+        let crack = joint(b * 3.6, id, 0x173, 0.09 * b, 0.10 + 0.25 * self.cracks);
+        // A gully or two cut through everything.
+        let gully = joint(b * 15.0, 0, 0x174, 0.9 * b, 0.5) * smoothstep(-0.25, 0.25, s.fbm(q.p, b * 6.0, 3, 0.8, 308));
+        h -= b * (0.10 * crack + 0.42 * gully * self.cracks);
+        shade += 0.45 * crack + 0.12 * gully;
+        // Old rock is dark and young rock is pale, in large ragged patches that rain has pulled downwards.
+        let comb = s.fbm3(q.p, Vec3::new(b * 0.22, b * 5.0, b * 0.22), 3, 0.5, 309);
+        let old = s.fbm3(q.p, Vec3::new(b * 6.0, b * 7.0, b * 6.0), 6, 0.55, 310) + 0.20 * comb;
+        let mut c = Vec3::ONE.lerp(pale, 0.60 * smoothstep(-0.02, -0.36, old)).lerp(dark, 0.85 * self.age.sqrt() * smoothstep(0.05, 0.28, old));
+        c *= 1.0 + 0.16 * (r(id, 34) - 0.5);
+        // Water seeps out below strong ledges, in groups, and dries on its way down.
+        let mut wet = 0f32;
+        let (mut name, mut from) = (id, hi);
+        for _ in 0..3 {
+            let line = q.p.with_y(0.0) + Vec3::Z * r(name, 35) * 700.0;
+            let seep = smoothstep(-0.05, 0.30, s.fbm(line, b * 3.2, 3, 0.7, 313));
+            let far = b * lerp(0.8, 7.0, smoothstep(-0.5, 0.6, s.fbm(line, b * 0.7, 3, 0.6, 314)));
+            wet = wet.max(ledge(name).sqrt() * seep * (-(from - y) / far).exp() * smoothstep(-0.35, 0.15, comb));
+            let up = bed(from + b * 0.01);
+            (name, from) = (up.0, from + (up.2 - up.1));
+        }
+        c *= Vec3::ONE.lerp(Vec3::new(0.20, 0.20, 0.21), (wet * (0.70 + 0.6 * self.age)).min(0.95));
+        (h, c * (1.0 - shade.min(0.75)))
+    }
+    fn massive(&self, s: &Space, q: &Spot) -> (f32, Vec3) {
+        let b = self.block;
+        let (pale, dark) = self.shades();
+        let k = pal(self.kind);
+        // Corners: whole pillars stand a little further out than their neighbours.
+        let lean = q.p.x + b * (1.6 * s.fbm(q.p, b * 14.0, 2, 1.2, 321) + 0.10 * s.fbm(q.p, b * 0.9, 3, 0.7, 330));
+        let (_, a, z) = s.stretch(lean, b * 8.0, 0.95, 0.0, 0, 0x181, true, true);
+        let out = |x: f32| (r(s.stretch(x, b * 8.0, 0.95, 0.0, 0, 0x181, true, true).0, 1) - 0.5) * 1.3;
+        let mut h = b * step([lean - a, z - lean], [out(a - b * 0.01), out(lean), out(z + b * 0.01)], 0.30 * b);
+        let mut shade = 0.0;
+        // Flakes with curved rims, here and there.
+        let curl = q.p + Vec3::new(s.fbm(q.p, b * 7.0, 2, 1.2, 322), s.fbm(q.p, b * 8.0, 2, 1.2, 323), 0.0) * b * 2.4;
+        let (gap, flake, _) = s.cells(curl, Vec3::new(b * 3.4, b * 8.0, b * 3.4), 324);
+        if unit(flake) < 0.22 {
+            h += b * 0.20 * smoothstep(0.0, 0.05, gap) * lerp(0.4, 1.0, r(flake, 3));
+            shade += 0.22 * smoothstep(0.035, 0.0, gap);
+        }
+        // One long crack in a while, and hardly a ledge.
+        let (thin, c0, c1) = s.stretch(lean + 0.25 * b * s.fbm(q.p, b * 2.0, 3, 0.9, 325) * 0.4, b * 4.3, 0.95, 0.0, 7, 0x182, true, true);
+        let live = smoothstep(0.0, 0.3, s.fbm(q.p + Vec3::Z * r(thin, 4) * 300.0, b * 6.0, 2, 0.8, 326) - 0.05);
+        shade += 0.55 * live * self.cracks * smoothstep(0.045 * b, 0.0, lean + 0.25 * b * s.fbm(q.p, b * 2.0, 3, 0.9, 325) * 0.4 - c0) * ((c1 - c0) > b) as u32 as f32;
+        // Water has drawn long streaks from the top.
+        let wide = s.fbm3(q.p, Vec3::new(b * 2.6, b * 22.0, b * 2.6), 3, 0.7, 327);
+        let fine = s.fbm3(q.p, Vec3::new(b * 0.42, b * 11.0, b * 0.42), 3, 0.5, 328);
+        let where_ = s.fbm(q.p, b * 9.0, 3, 0.9, 329);
+        let mut c = Vec3::ONE * (1.0 + 0.10 * where_);
+        c = c.lerp(k.warm / k.base.max(Vec3::splat(0.02)), 0.30 * smoothstep(-0.05, 0.5, wide - 0.4 * where_));
+        c = c.lerp(pale, 0.50 * smoothstep(0.05, 0.5, -wide + 0.25 * fine));
+        c = c.lerp(dark, 0.70 * self.age.sqrt() * smoothstep(0.02, 0.62, fine + 0.7 * where_ + 0.35 * wide - 0.10));
+        (h, c * (1.0 - shade.min(0.7)))
+    }
+    fn slabs(&self, s: &Space, q: &Spot, bent: Vec3) -> (f32, Vec3) {
+        let b = self.block;
+        let (pale, dark) = self.shades();
+        let k = self.slant(s);
+        // Metres across the slabs, times `long`.
+        let long = (1.0 + k * k).sqrt();
+        let v = bent.y + k * q.p.x;
+        let hold = |id: u32, cell: f32| smoothstep(-0.30, 0.15, s.fbm(q.p + Vec3::Z * r(id, 51) * 300.0, cell, 3, 0.8, 331));
+        // Each slab leans out towards its upper rim and breaks off there. Some are thick, some split into thin ones.
+        let (id, lo, hi) = s.stretch(v, b * 2.4 * long, 0.95, 0.0, 0, 0x191, false, true);
+        let up = (v - lo) / (hi - lo);
+        let power = smoothstep(0.25, 0.95, r(id, 52)) * hold(id, b * 7.0);
+        let mut h = b * 0.75 * power * up * smoothstep(0.0, 0.07 * b * long, hi - v);
+        let mut shade = 0.0;
+        if r(id, 53) < 0.45 {
+            let (thin, a, z) = s.stretch(v, b * 0.42 * long, 0.95, 0.0, 0, 0x192, false, true);
+            let on = hold(thin, b * 2.5) * r(thin, 54);
+            h += b * 0.16 * on * (v - a) / (z - a) * smoothstep(0.0, 0.03 * b * long, z - v);
+            shade += 0.25 * on * smoothstep(0.05 * b * long, 0.0, z - v);
+        }
+        // Breaks across a slab stop at its rims, and leave steps like stairs.
+        // Square to the slabs, unless the tile has to fit itself.
+        let cross = q.p.y - if s.wrap.is_none() { q.p.x / k } else { 0.0 } + 0.15 * b * s.fbm(q.p, b, 3, 0.8, 332);
+        let piece = |x: f32| s.stretch(x, b * 5.0, 0.95, 0.0, id, 0x193, false, true);
+        let (part, a, z) = piece(cross);
+        // Half the slabs run on without a break.
+        let broken = b * 0.34 * smoothstep(0.45, 0.65, r(id, 60)) * hold(id, b * 4.0);
+        let out = |p: u32| broken * (r(p, 55) - 0.5);
+        h += step([cross - a, z - cross], [out(piece(a - b * 0.01).0), out(part), out(piece(z + b * 0.01).0)], 0.08 * b);
+        shade += 0.45 * (r(part, 56) < 0.3 && broken > 0.05 * b) as u32 as f32 * smoothstep(0.05 * b, 0.0, cross - a);
+        let mut c = Vec3::ONE.lerp(pale, 0.35 * smoothstep(0.55, 0.95, r(id, 57)) * hold(id, b * 5.0)).lerp(dark, 0.40 * smoothstep(0.45, 0.05, r(id, 57))) * (1.0 + 0.5 * broken / b * (r(part, 58) - 0.5));
+        // Iron runs out of a few slabs, and quartz fills a few cracks.
+        let rust = smoothstep(0.10, 0.50, s.fbm3(q.p, Vec3::new(b * 1.1, b * 4.0, b * 1.1), 4, 0.6, 333) + 0.35 * s.fbm(q.p, b * 8.0, 2, 0.9, 334));
+        c = c.lerp(c * Vec3::new(1.45, 0.92, 0.58), rust * self.age);
+        let (vein, a, _) = s.stretch(v + 0.5 * b * s.fbm(q.p, b * 2.5, 3, 0.8, 335), b * 7.0 * long, 0.95, 0.0, 0, 0x194, false, true);
+        let d = v + 0.5 * b * s.fbm(q.p, b * 2.5, 3, 0.8, 335) - a;
+        c = c.lerp(Vec3::splat(2.3), 0.6 * (r(vein, 59) < 0.5) as u32 as f32 * hold(vein, b * 3.0) * smoothstep(0.06 * b * long, 0.02 * b * long, d));
+        (h, c * (1.0 - shade.min(0.7)))
+    }
+    fn columns(&self, s: &Space, q: &Spot, bent: Vec3) -> (f32, Vec3) {
+        let b = self.block;
+        let (pale, dark) = self.shades();
+        // Lava flows on top of each other. Each cooled into columns, or into rubble where water reached it.
+        let (flow, lo, hi) = s.stretch(bent.y, b * 7.5, 0.95, 0.0, 0, 0x1a1, false, true);
+        let neat = smoothstep(0.75, 0.55, (bent.y - lo) / (hi - lo) + 0.25 * s.fbm(q.p, b * 2.0, 3, 0.8, 341) + 0.3 * (r(flow, 61) - 0.5));
+        let x = q.p.x + 0.5 * b * s.fbm(q.p, b * 5.0, 2, 1.0, 342);
+        let (id, a, z) = s.stretch(x, b * 0.55, 0.6, 0.0, flow, 0x1a2, true, true);
+        let t = ((x - a) / (z - a)) * 2.0 - 1.0;
+        let edge = (x - a).min(z - x);
+        // Whole columns have broken off in places.
+        let gone = smoothstep(0.62, 0.70, r(id, 62)) * smoothstep(0.0, 0.15, s.fbm(q.p + Vec3::Z * r(id, 63) * 200.0, b * 3.0, 2, 0.8, 343));
+        let h = neat * b * (0.16 * (1.0 - t * t) - 0.30 * gone) + (1.0 - neat) * b * 0.35 * s.facets(q.p, Vec3::splat(b * 0.7), 0.03, 344) + b * 0.35 * smoothstep(0.0, 0.2 * b, bent.y - lo) * (-(bent.y - lo) / (b * 1.5)).exp();
+        let mut c = Vec3::ONE * (1.0 + neat * 0.22 * (r(id, 64) - 0.5));
+        let old = s.fbm(q.p, b * 6.0, 4, 0.8, 345);
+        c = c.lerp(pale, 0.5 * smoothstep(0.0, 0.4, old)).lerp(dark, 0.5 * smoothstep(0.0, 0.4, -old));
+        (h, c * (1.0 - 0.55 * neat * smoothstep(0.05 * b, 0.0, edge) - 0.45 * smoothstep(0.10 * b, 0.0, bent.y - lo)))
+    }
+}

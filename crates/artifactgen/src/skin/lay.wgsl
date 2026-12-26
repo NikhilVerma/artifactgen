@@ -1,6 +1,6 @@
 // Lays one artifactgen tile over a large surface without a grid. `size` and `rule` come from `Laying::uniform`.
-// Read colour, normal and orm at every tap with a weight, with textureSampleGrad and the slopes of at / size.xy, since uv jumps
-// at the borders. Then blend them with lay_meet(weights, the red of orm at each tap).
+// Read colour, normal and orm at every tap with a weight, with textureSampleGrad and the slopes of lay_place(..).xy / size.xy,
+// since uv jumps at the borders. Then blend them with lay_meet(weights, the red of orm at each tap).
 struct LayTap { uv: vec2<f32>, weight: f32 }
 struct LaySplit { own: i32, other: i32, weight: f32 }
 
@@ -17,7 +17,7 @@ fn lay_edge(i: i32, len: f32, blend: f32, salt: i32) -> f32 {
     return (f32(i) + select(0.0, 0.6 * (lay_hash(i, salt, 1) - 0.5), blend > 0.0)) * len;
 }
 fn lay_split(x: f32, len: f32, blend: f32, salt: i32) -> LaySplit {
-    var i = i32(floor(x / len));
+    var i = i32(clamp(floor(x / len), -1e9, 1e9));
     if x < lay_edge(i, len, blend, salt) { i -= 1; } else if x >= lay_edge(i + 1, len, blend, salt) { i += 1; }
     let a = x - lay_edge(i, len, blend, salt);
     let b = lay_edge(i + 1, len, blend, salt) - x;
@@ -32,30 +32,45 @@ fn lay_jag(x: f32) -> f32 {
     let a = x * 6.2831853;
     return 0.5 * sin(a) + 0.4 * sin(a * 3.0 + 1.0) + 0.3 * sin(a * 5.0 + 2.0);
 }
+// The place in the bent bands (xy), and how much its depth changes for a metre along the surface and a metre down it (zw).
+fn lay_place(at: vec2<f32>, size: vec4<f32>, rule: vec4<f32>) -> vec4<f32> {
+    if size.w <= 0.0 { return vec4(at, 0.0, 0.0); }
+    let a = at.x * 0.11;
+    let b = at.x * 0.27 + at.y * 0.05 + 1.7;
+    return vec4(at.x, at.y + rule.w * (sin(a) + 0.6 * sin(b)), rule.w * (0.11 * cos(a) + 0.162 * cos(b)), rule.w * 0.03 * cos(b));
+}
 // `at`: metres along the surface and down it.
 fn lay_taps(at: vec2<f32>, size: vec4<f32>, rule: vec4<f32>) -> array<LayTap, 4> {
     let free = size.w > 0.0;
-    let p = at + vec2(0.0, select(0.0, rule.w, free) * (sin(at.x * 0.11) + 0.6 * sin(at.x * 0.27 + at.y * 0.05 + 1.7)));
+    let p = lay_place(at, size, rule).xy;
     let rag = vec2(sin(p.y * 1.9) + 0.6 * sin(p.y * 4.7 + p.x), sin(p.x * 1.3) + 0.6 * sin(p.x * 3.7 + p.y)) * rule.z;
     var rise = 0.0;
     var side = 0.0;
     if !free && rule.w > 0.0 {
         rise = rule.w * lay_jag(p.x / rule.y);
         side = rule.w * lay_jag(-p.y / size.z);
+    } else if !free && rule.y > 0.0 {
+        let course = floor(-p.y / size.z * 2.0);
+        side = rule.y * 0.5 * (course - 2.0 * floor(course * 0.5));
     }
     let row = lay_split(p.y + rag.y + rise, size.z, rule.z, 0);
     let rows = vec2<i32>(row.own, row.other);
     let row_weight = vec2(1.0 - row.weight, row.weight);
     var out: array<LayTap, 4>;
     for (var k = 0; k < 2; k++) {
-        let end = i32(floor((p.x - side + lay_along(rows[k], 0, size.x, rule.y)) / size.x));
+        let end = i32(clamp(floor((p.x - side + lay_along(rows[k], 0, size.x, rule.y)) / size.x), -1e9, 1e9));
         var col = LaySplit(end, end, 0.0);
         if free { col = lay_split(p.x + rag.x, size.w, rule.z, rows[k] * 7 + 3); }
         let cols = vec2<i32>(col.own, col.other);
         let col_weight = vec2(1.0 - col.weight, col.weight);
         for (var j = 0; j < 2; j++) {
-            var shift = vec2(lay_along(rows[k], select(0, cols[j], free), size.x, rule.y), lay_hash(rows[k], select(cols[j], 0, free), 4) * size.y);
-            if !free { shift.y = floor(shift.y / rule.x) * rule.x; }
+            var shift = vec2(lay_along(rows[k], select(0, cols[j], free), size.x, rule.y), lay_hash(rows[k], 0, 4) * size.y);
+            if !free {
+                let all = i32(round(size.y / rule.x));
+                let stride = 1 + i32(lay_hash(rows[k], 0, 5) * f32(all - 1));
+                let turn = ((cols[j] % all) + all) % all;
+                shift.y = f32((i32(shift.y / rule.x) + turn * stride) % all) * rule.x;
+            }
             out[k * 2 + j] = LayTap((p + shift) / size.xy, row_weight[k] * col_weight[j]);
         }
     }

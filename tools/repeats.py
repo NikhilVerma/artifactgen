@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """How much a picture repeats. Needs numpy.
-  repeats.py METRES_ACROSS TILE_METRES picture.ppm...
-shift: how strongly the picture matches itself one tile further along, and one tile further down (0 none, 1 a perfect copy).
-worst: the strongest match at any shift longer than 2 m.
-twins: share of pieces that turn up a second time within the picture, at any place (a match above 0.7). Pieces are a seventh
-of a tile wide, at least 30 pixels."""
+  repeats.py METRES_ACROSS TILES picture.ppm...      TILES: one or more sizes in metres, such as 16,32 or 5,20x5
+along, down: how strongly the picture matches itself one tile further that way (0 none, 1 a perfect copy). Measure every
+size that a tile has or had: a wall that repeats every 20 m scores nothing at 5.
+worst: the strongest match at any shift longer than 2 m that leaves a quarter of the picture overlapping, and where it is.
+twins: share of 150 square cut-outs that turn up a second time anywhere in the picture (a match above 0.7). A cut-out is a
+seventh of the first tile wide, at least 30 pixels. It counts squares, not stones."""
 import sys
 import numpy as np
 
 def load(path):
     b = open(path, "rb").read()
-    head, rest = b.split(b"\n", 1)
-    w, h = map(int, head.split()[1:3])
-    return np.frombuffer(rest, np.uint8, w * h * 3).reshape(h, w, 3).astype(float).mean(2)
+    head = b.split(None, 4)
+    w, h = int(head[1]), int(head[2])
+    return np.frombuffer(b[-w * h * 3:], np.uint8, w * h * 3).reshape(h, w, 3).astype(float).mean(2)
 
 def flat(g, r):
     """Takes away everything broader than r pixels, so only the pattern counts."""
@@ -47,19 +48,26 @@ def twins(g, n, count=150):
         best.append(m.max())
     return np.mean(np.array(best) > 0.7)
 
-metres, tile = float(sys.argv[1]), float(sys.argv[2])
+metres = float(sys.argv[1])
+tiles = [tuple(map(float, (s.split("x") * 2)[:2])) for s in sys.argv[2].split(",")]
 for path in sys.argv[3:]:
     g = load(path)
     h, w = g.shape
     px = metres / w
-    t = round(tile / px)
-    s = shifts(flat(g, max(8, round(tile / px / 4))))
-    # Up to two pixels off still counts.
-    near = lambda y, x: s[np.ix_(np.arange(y - 2, y + 3), np.arange(x - 2, x + 3))].max()
-    ok = lambda n, y, x: f"{near(y, x):.3f}" if n else "-"
-    far = s[:h * 3 // 4, :w * 3 // 4].copy()
-    k = max(3, round(2 / px))
-    far[:k, :k] = 0
-    n = max(30, round(tile / px / 7))
-    tw = twins(flat(g, max(8, round(tile / px / 4))), n) if n < h / 3 else float("nan")
-    print(f"{path.split('/')[-1]:26} along {ok(t < w * 3 // 4, 0, t)}  down {ok(t < h * 3 // 4, t, 0)}  worst {far.max():.3f}  twins {tw * 100:.0f}%")
+    r = max(8, round(tiles[0][0] / px / 4))
+    g = flat(g, r)
+    s = shifts(g)
+    # Shifts in both directions along, so slanting copies count both ways. Up to two pixels off still counts.
+    s = np.concatenate([s[:h, -w:], s[:h, :w]], 1)
+    near = lambda y, x: s[max(0, y - 2):y + 3, w + x - 2:w + x + 3].max()
+    line = f"{path.split('/')[-1]:26}"
+    for a, b in tiles:
+        x, y = round(a / px), round(b / px)
+        line += f" {a:g}x{b:g} m: along {near(0, x):.3f}" if x < w * 0.8 else f" {a:g}x{b:g} m: along -"
+        line += f" down {near(y, 0):.3f} |" if y < h * 0.8 else " down - |"
+    yy, xx = np.mgrid[0:h, -w:w]
+    s[(np.hypot(yy, xx) * px < 2) | ((h - yy) * (w - abs(xx)) < h * w / 4)] = 0
+    at = np.unravel_index(s.argmax(), s.shape)
+    n = max(30, round(tiles[0][0] / px / 7))
+    tw = twins(g, n) if n < h / 3 else float("nan")
+    print(f"{line} worst {s.max():.3f} at {(at[1] - w) * px:.1f},{at[0] * px:.1f} m | twins {tw * 100:.0f}%")

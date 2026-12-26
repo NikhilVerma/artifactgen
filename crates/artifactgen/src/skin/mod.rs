@@ -3,6 +3,7 @@
 mod bvh;
 mod chip;
 mod dress;
+mod forms;
 mod lay;
 mod more;
 mod piece;
@@ -24,7 +25,7 @@ pub use piece::{Piece, PieceLod};
 pub use timber::{Cut, Timber, generate_timber};
 pub use wall::{WallParams, fallen, fallen_blocks, generate_wall};
 pub(crate) use wall::{come_down, laid_out};
-pub use sheet::{Heights, Sheet, SheetParams, generate_sheet};
+pub use sheet::{Heights, Sheet, SheetParams, Spread, generate_sheet};
 pub use space::Space;
 pub use stuff::{Bark, Block, Cliff, Look, Masonry, Material, Metal, Plaster, Spot, Style, TreeKind};
 use crate::util::*;

@@ -1,9 +1,11 @@
 //! Hands artifactgen assets to Bevy as plain meshes and `StandardMaterial`s.
 pub mod cover;
 pub mod hdri;
+pub mod laid;
 pub mod stone;
 pub mod sky;
 pub use cover::*;
+pub use laid::*;
 pub use stone::*;
 pub use artifactgen;
 

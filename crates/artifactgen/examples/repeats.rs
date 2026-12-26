@@ -1,6 +1,6 @@
 //! Lays tiles over a whole cliff or wall and looks at it from several distances under two suns, to find repeats by eye and with
 //! `tools/repeats.py`. "grid" lays four fitting tiles in a square grid, the way it was before `Laying`, with as many pixels.
-//! cargo run --release --example repeats -- FOLDER [cliff|wall|rubble|brick] [grid]
+//! cargo run --release --example repeats -- FOLDER [cliff|granite|slate|basalt|sandstone|wall|rubble|mossy|brick] [grid]
 use artifactgen::Tex;
 use artifactgen::glam::{Vec2, Vec3};
 use artifactgen::rock::RockKind;
@@ -17,7 +17,8 @@ fn read(t: &Tex, uv: Vec2, l: usize) -> Vec3 {
     at(0, 0).lerp(at(1, 0), d.x).lerp(at(0, 1).lerp(at(1, 1), d.x), d.y)
 }
 fn look(s: &Sheet, uv: Vec2, px: f32) -> (Vec3, Vec3, f32) {
-    let l = ((px / (s.params.metres.x / s.tex.albedo.size as f32)).log2().round().max(0.0) as usize).min(s.tex.albedo.mips.len() - 1);
+    let pixel = s.params.metres / Vec2::new(s.tex.albedo.size as f32, s.tex.albedo.height as f32);
+    let l = ((px / pixel.max_element()).log2().round().max(0.0) as usize).min(s.tex.albedo.mips.len() - 1);
     let c = read(&s.tex.albedo, uv, l).to_array().map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
     (Vec3::from(c), read(&s.tex.normal, uv, l) * 2.0 - 1.0, read(&s.tex.orm, uv, l).x)
 }
@@ -32,16 +33,22 @@ fn main() {
     let wall = SheetParams { material: Material::Masonry(Masonry::of(Style::Cut, RockKind::Sandstone)), metres: Vec2::new(20.0, 5.0), texture_size: 4096, ..Default::default() };
     let other = |style, kind| SheetParams { material: Material::Masonry(Masonry::of(style, kind)), ..wall.clone() };
     let (rubble, brick) = (other(Style::Rubble, RockKind::Granite), other(Style::Brick, RockKind::Granite));
-    for (name, p, old, whole, views) in [("cliff", cliff, 16.0, Vec2::new(200.0, 60.0), vec![("10m", 14.0, 1.0), ("50m", 70.0, 0.85), ("300m", 200.0, 0.15)]), ("wall", wall, 5.0, Vec2::new(30.0, 15.0), vec![("10m", 14.0, 1.0), ("all", 30.0, 1.0)]), ("rubble", rubble, 5.0, Vec2::new(30.0, 15.0), vec![("10m", 14.0, 1.0)]), ("brick", brick, 5.0, Vec2::new(30.0, 15.0), vec![("5m", 6.0, 1.0)])] {
+    let rock = |kind| SheetParams { material: Material::Cliff(Cliff::of(kind)), ..cliff.clone() };
+    let far = || vec![("50m", 70.0, 0.85), ("300m", 200.0, 0.15)];
+    let size = Vec2::new(200.0, 60.0);
+    let (granite, slate, basalt, sandstone) = (rock(RockKind::Granite), rock(RockKind::Slate), rock(RockKind::Basalt), rock(RockKind::Sandstone));
+    for (name, p, old, whole, views) in [("granite", granite, 16.0, size, far()), ("slate", slate, 16.0, size, far()), ("basalt", basalt, 16.0, size, far()), ("sandstone", sandstone, 16.0, size, far()), ("cliff", cliff, 16.0, Vec2::new(200.0, 60.0), vec![("10m", 14.0, 1.0), ("50m", 70.0, 0.85), ("300m", 200.0, 0.15)]), ("wall", wall, 5.0, Vec2::new(30.0, 15.0), vec![("10m", 14.0, 1.0), ("all", 30.0, 1.0)]), ("rubble", rubble.clone(), 5.0, Vec2::new(30.0, 15.0), vec![("10m", 14.0, 1.0)]), ("mossy", SheetParams { growth: Growth { moss: 0.55, ..Default::default() }, ..rubble.clone() }, 5.0, Vec2::new(30.0, 15.0), vec![("10m", 14.0, 1.0)]), ("brick", brick, 5.0, Vec2::new(30.0, 15.0), vec![("5m", 6.0, 1.0), ("all", 30.0, 1.0)])] {
         if !name.contains(&only) { continue }
         let small = SheetParams { metres: Vec2::splat(old), texture_size: 1024, ..p.clone() };
-        let near: Vec<Sheet> = if grid { (0..4).map(|v| generate_sheet(&SheetParams { variant: v, ..small.clone() })).collect() } else { vec![generate_sheet(&p)] };
-        let far = if grid { small.broad(1024) } else { p.broad_over(whole, 2048) };
+        let spread = (!grid).then(|| p.spread(whole, 2048).unwrap());
+        let near: Vec<Sheet> = if grid { (0..4).map(|v| generate_sheet(&SheetParams { variant: v, ..small.clone() })).collect() } else { vec![] };
+        let old_far = grid.then(|| small.broad(1024));
+        let (near, far): (Vec<&Sheet>, &Sheet) = match &spread { Some(s) => (vec![&s.near], &s.wide), None => (near.iter().collect(), old_far.as_ref().unwrap()) };
         println!("{name}: near {:.1} s, wide layer {:.1} s", near.iter().map(|s| s.ms).sum::<f32>() / 1e3, far.ms / 1e3);
-        let (mean, lay) = (far.mean(), p.laying().unwrap());
+        let (mean, lay) = (spread.as_ref().map_or(far.mean(), |s| s.mean), p.laying().unwrap());
         for (view, across, keep) in views {
-            // The grid had to fade out with distance. Without one the near tile may stay.
-            let keep = if grid { keep } else { 1.0 };
+            // The grid had to fade out with distance. Without one the near tile stays, only softer.
+            let keep = if grid { keep } else { lerp(1.0, 0.45, smoothstep(0.04, 0.13, across / 1500.0)) };
             let (w, h) = (1500usize, (1500.0 * (whole.y / whole.x).max(if across < whole.x { 0.6 } else { 0.0 })) as usize);
             let px = across / w as f32;
             let start = if across < whole.x { (whole - Vec2::new(w as f32, h as f32) * px).max(Vec2::ZERO) * 0.3 } else { Vec2::ZERO };
@@ -53,17 +60,21 @@ fn main() {
                     let mut reads = 1;
                     if grid {
                         let cell = (at / small.metres).floor();
-                        n = look(&near[(hash3(cell.x as i32, cell.y as i32, 0, 5) % 4) as usize], at / small.metres, px);
+                        n = look(near[(hash3(cell.x as i32, cell.y as i32, 0, 5) % 4) as usize], at / small.metres, px);
                     } else {
                         let taps = lay.taps(at);
-                        let got = taps.map(|t| if t.weight > 0.0 { look(&near[0], t.uv, px) } else { n });
+                        let got = taps.map(|t| if t.weight > 0.0 { look(near[0], t.uv, px) } else { n });
                         reads = taps.iter().filter(|t| t.weight > 0.0).count() as u32;
                         for (g, w) in got.iter().zip(meet(taps.map(|t| t.weight), got.map(|g| g.2))) {
                             n = (n.0 + g.0 * w, n.1 + g.1 * w, n.2 + g.2 * w);
                         }
+                        // The bands are bent, and the relief bends with them.
+                        let bend = lay.place(at).1;
+                        n.1 = Vec3::new(n.1.x - bend.x * n.1.y, n.1.y * (1.0 + bend.y), n.1.z);
                     }
-                    let f = look(&far, at / far.params.metres, px);
-                    let c = f.0.lerp(n.0 * f.0 / mean, keep);
+                    let f = look(far, at / far.params.metres, px);
+                    let moss = if grid { 0.0 } else { read(&far.tex.orm, at / far.params.metres, 0).z };
+                    let c = f.0.lerp(n.0 * f.0 / mean, keep * (1.0 - moss));
                     // The wide layer tilts the near one.
                     let d = Vec3::new(n.1.x * keep + f.1.x, n.1.y * keep + f.1.y, n.1.z).normalize();
                     let light = 2.2 * d.dot(sun).max(0.0) * Vec3::new(1.0, 0.95, 0.86) + lerp(1.0, n.2, keep) * f.2 * 0.6 * Vec3::new(0.75, 0.87, 1.0);

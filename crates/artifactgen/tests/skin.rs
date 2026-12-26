@@ -106,40 +106,111 @@ fn a_big_surface_fits_the_card() {
     assert!(mb < 45.0, "{mb} MB at 4096");
 }
 
-/// Every place on a laid surface is covered once, and bands of stones only move by whole bands and end at joints.
+/// Which shift each tap has, as a name.
+fn shift(t: &Tap, at: Vec2, lay: &Laying) -> (i32, i32) {
+    let s = (t.uv * lay.metres - lay.place(at).0) * 1000.0;
+    // A whole tile further is the same place.
+    ((s.x.round() as i32).rem_euclid((lay.metres.x * 1000.0).round() as i32), (s.y.round() as i32).rem_euclid((lay.metres.y * 1000.0).round() as i32))
+}
+/// Walk over a laid cliff in tiny steps. What is seen may never jump, on large and on small tiles.
 #[test]
-fn a_laid_surface_has_no_grid_and_cuts_no_stone() {
-    let cliff = SheetParams { material: Material::Cliff(Cliff::default()), metres: Vec2::splat(32.0), ..Default::default() }.laying().unwrap();
-    let mut shifts = std::collections::BTreeSet::new();
-    for i in 0..20_000 {
-        let at = Vec2::new((i % 200) as f32 * 1.03, (i / 200) as f32 * 0.61) - 40.0;
-        let taps = cliff.taps(at);
-        let w = taps.map(|t| t.weight);
-        assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-4 && w.iter().all(|w| *w >= 0.0));
-        assert!((meet(w, [0.2, 0.9, 0.5, 1.0]).iter().sum::<f32>() - 1.0).abs() < 1e-4);
-        if w[0] == 1.0 { let s = ((taps[0].uv - at / 32.0).x * 50.0).round() as i32; shifts.insert(s); }
-    }
-    assert!(shifts.len() > 30, "{}", shifts.len());
-    assert!(SheetParams { material: Material::Road(Road::default()), ..Default::default() }.laying().is_none());
-    for style in Style::ALL {
-        let p = SheetParams { material: Material::Masonry(Masonry::of(style, RockKind::Granite)), metres: Vec2::new(8.0, 4.0), texture_size: 1024, ..Default::default() };
-        let lay = p.laying().unwrap();
-        for i in 0..500 {
-            let at = Vec2::new(i as f32 * 0.37, i as f32 * 0.113);
-            let t = lay.taps(at)[0];
-            assert_eq!(t.weight, 1.0);
-            let k = (t.uv.y * 4.0 - at.y) / lay.band;
-            assert!((k - k.round()).abs() < 0.01, "{style:?}: {k}");
+fn a_laid_cliff_has_no_grid_and_no_jumps() {
+    for metres in [Vec2::splat(32.0), Vec2::new(32.0, 1.0), Vec2::new(32.0, 0.5), Vec2::new(3.0, 8.0)] {
+        let lay = SheetParams { material: Material::Cliff(Cliff::default()), metres, ..Default::default() }.laying().unwrap();
+        // The worst case for blending: some pieces are wide open, others shut.
+        let open = |s: (i32, i32)| 0.5 + 0.5 * ((s.0 + s.1 * 3) as f32 * 0.013).sin();
+        let same = |a: i32, b: i32, m: f32| { let m = (m * 1000.0).round() as i32; let d = (a - b).rem_euclid(m); d.min(m - d) <= 3 };
+        let mut seen = std::collections::BTreeSet::new();
+        for (from, step) in [(Vec2::new(4.0, -3.0), Vec2::new(0.0, 2e-5)), (Vec2::new(-20.0, 3.3), Vec2::new(1e-4, 0.0)), (Vec2::new(-9.0, -7.0), Vec2::new(1e-4, 5e-5))] {
+            let mut last: Vec<((i32, i32), f32)> = vec![];
+            for i in 0..200_000 {
+                let at = from + step * i as f32;
+                let taps = lay.taps(at);
+                let w = taps.map(|t| t.weight);
+                assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-4 && w.iter().all(|w| *w >= 0.0));
+                let names = taps.map(|t| shift(&t, at, &lay));
+                let now: Vec<_> = names.into_iter().zip(meet(w, names.map(open))).filter(|n| n.1 > 0.0).collect();
+                let share = |list: &[((i32, i32), f32)], n: (i32, i32)| list.iter().filter(|o| same(o.0.0, n.0, metres.x) && same(o.0.1, n.1, metres.y)).map(|o| o.1).sum::<f32>();
+                if i > 0 {
+                    let change = now.iter().chain(&last).map(|n| (share(&now, n.0) - share(&last, n.0)).abs()).fold(0.0, f32::max);
+                    assert!(change < 0.1, "{metres}: a jump of {change} at {at}");
+                }
+                if w[0] == 1.0 { seen.insert((names[0].0 / 100, names[0].1 / 100)); }
+                last = now;
+            }
         }
-        // Red of the mask is the joint. Rubble has crooked ones, which the picture shows and this does not follow.
-        if style == Style::Rubble { continue }
+        assert!(seen.len() > 6, "{metres}: only {} shifts", seen.len());
+    }
+}
+/// Wherever a wall goes on as another piece of the tile, both sides must be joint. In a bond that place moves with the course.
+#[test]
+fn a_laid_wall_changes_only_at_joints() {
+    for style in Style::ALL {
+        let p = SheetParams { material: Material::Masonry(Masonry::of(style, RockKind::Granite)), metres: Vec2::new(8.0, 4.0), texture_size: 2048, ..Default::default() };
+        let lay = p.laying().unwrap();
         let s = generate_sheet(&p);
         let (w, h) = (s.mask.size as usize, s.mask.height as usize);
-        let red = |x: usize, y: usize| s.mask.mips[0][(y % h * w + x % w) * 4] as f32 / 255.0;
-        let all = (0..w * h).map(|o| red(o % w, o / w)).sum::<f32>() / (w * h) as f32;
-        let bands = (4.0 / lay.band).round() as usize;
-        let level = (0..bands).flat_map(|b| (0..w).map(move |x| (x, b * h / bands))).map(|(x, y)| red(x, y).max(red(x, y + h - 1))).sum::<f32>() / (w * bands) as f32;
-        let end = (0..h).map(|y| red(0, y).max(red(w - 1, y))).sum::<f32>() / h as f32;
-        assert!(level > all + 0.3 && end > all + 0.3, "{style:?}: joints {level} between bands, {end} at the ends, {all} everywhere");
+        // Red of the mask is the joint. A joint may be crooked by a pixel or two.
+        let red = |uv: Vec2| {
+            let (x, y) = ((uv.x.rem_euclid(1.0) * w as f32) as usize, (uv.y.rem_euclid(1.0) * h as f32) as usize);
+            (0..9).map(|k| s.mask.mips[0][((y + h + k / 3 - 1) % h * w + (x + w + k % 3 - 1) % w) * 4] as f32 / 255.0).fold(0.0, f32::max)
+        };
+        let all = (0..4000).map(|i| red(Vec2::new(i as f32 * 0.618, i as f32 * 0.414))).sum::<f32>() / 4000.0;
+        let mut shifts = std::collections::BTreeSet::new();
+        for (name, step) in [("down", Vec2::new(0.0, 0.002)), ("along", Vec2::new(0.002, 0.0))] {
+            let (mut n, mut joint) = (0, 0.0);
+            for line in 0..60 {
+                let from = Vec2::new(line as f32 * 1.37 - 20.0, line as f32 * 0.731 - 9.0);
+                let tap = |i: i32| { let at = from + step * i as f32; let t = lay.taps(at)[0]; assert_eq!(t.weight, 1.0); (t, shift(&t, at, &lay)) };
+                let mut last = tap(0);
+                for i in 1..8000 {
+                    let now = tap(i);
+                    if (now.1.0 - last.1.0).abs() > 2 || (now.1.1 - last.1.1).abs() > 2 {
+                        n += 1;
+                        joint += red(now.0.uv).min(red(last.0.uv));
+                        shifts.insert((now.1.0 / 5, now.1.1 / 5));
+                    }
+                    last = now;
+                }
+            }
+            assert!(n > 30, "{style:?}: only {n} changes {name}");
+            assert!(joint / n as f32 > all + (1.0 - all) * 0.6, "{style:?}: joint {} where the wall changes {name}, {all} everywhere", joint / n as f32);
+        }
+        assert!(shifts.len() > 8, "{style:?}: {} shifts", shifts.len());
+        if matches!(style, Style::Brick | Style::Ashlar) {
+            // Two courses share a band. They must not change at the same place, or one joint would run through both.
+            let course = lay.band * 0.5;
+            let ends = |y: f32| (0..16_000i32).filter(|i| { let a = Vec2::new(*i as f32 * 0.001, y); (shift(&lay.taps(a)[0], a, &lay).1 - shift(&lay.taps(a + Vec2::X * 0.001)[0], a + Vec2::X * 0.001, &lay).1).abs() > 2 }).collect::<Vec<_>>();
+            let mut n = 0;
+            for band in 0..12 {
+                let (a, b) = (ends(lay.band * band as f32 + course * 0.5), ends(lay.band * band as f32 + course * 1.5));
+                for i in &a { for j in &b { n += 1; assert!((*i - *j).abs() as f32 * 0.001 > lay.stone * 0.4, "{style:?}: a joint through both courses") } }
+            }
+            assert!(n > 4, "{style:?}: {n}");
+        }
     }
+}
+/// Tiles that cannot be shifted say so, and nonsense does not panic.
+#[test]
+fn laying_knows_its_limits() {
+    let wall = |style, x, y| SheetParams { material: Material::Masonry(Masonry::of(style, RockKind::Granite)), metres: Vec2::new(x, y), ..Default::default() };
+    assert!(SheetParams { material: Material::Road(Road::default()), ..Default::default() }.laying().is_none());
+    assert!(wall(Style::Rubble, 2.0, 0.9).laying().is_none() && wall(Style::Cut, 2.0, 0.8).laying().is_none());
+    assert!(wall(Style::Cut, 0.0, 5.0).laying().is_none() && wall(Style::Cut, 20.0, f32::NAN).laying().is_none());
+    for far in [Vec2::new(0.0, 4e8), Vec2::splat(-1e30)] {
+        wall(Style::Brick, 20.0, 5.0).laying().unwrap().taps(far);
+        SheetParams { material: Material::Cliff(Cliff::default()), ..Default::default() }.laying().unwrap().taps(far);
+    }
+    let odd = SheetParams { material: Material::Cliff(Cliff { cracks: -0.01, ledges: -1.0, age: -1.0, ..Default::default() }), texture_size: 128, ..Default::default() }.broad_over(Vec2::new(60.0, 30.0), 128);
+    assert!(odd.mean().min_element() > 0.05 && odd.mean().is_finite() && odd.height.high.is_finite(), "{}", odd.mean());
+}
+/// Moss lies on the wide layer only, so no band can cut it.
+#[test]
+fn moss_is_not_on_the_tile_that_moves() {
+    let p = SheetParams { metres: Vec2::new(8.0, 4.0), texture_size: 256, growth: Growth { moss: 0.7, ..Default::default() }, ..Default::default() };
+    let s = p.spread(Vec2::new(20.0, 10.0), 512).unwrap();
+    assert!(s.near.mask.mips[0].chunks_exact(4).all(|m| m[3] == 0));
+    let moss: Vec<u8> = s.wide.tex.orm.mips[0].chunks_exact(4).map(|m| m[2]).collect();
+    let share = moss.iter().filter(|m| **m > 128).count() as f32 / moss.len() as f32;
+    assert!(share > 0.05 && share < 0.95, "{share}");
 }

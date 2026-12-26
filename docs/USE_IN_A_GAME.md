@@ -225,9 +225,19 @@ let near = generate_sheet(&SheetParams { material: Material::Cliff(Cliff::of(Roc
 
 - Materials: `Cliff`, `Masonry` (rubble, slates, cut, ashlar, brick), `Plaster`, `Metal`, `Bark` (pine, oak, beech, birch), `Roof` (slate, shingle, thatch), `Road`, `Ice`, `Powder` (snow).
 - `variant: 0..` gives tiles that **fit each other on every side**, in any order.
-- **Something larger than a tile:** do not lay tiles in a grid. Bake one large tile (cliff 32 x 32 m, wall 20 x 5 m, as many pixels as four small ones) and paste `skin::LAY_WGSL` into your shader. `lay_taps(at, size, rule)` says where to read the tile and `lay_meet` how to blend; both `vec4` come from `params.laying().unwrap().uniform()`. `at` is metres along the surface and down it. Use `textureSampleGrad` with the slopes of `at / size.xy`. For cliffs and masonry; roofs and roads return `None`.
-- **Then add the big forms:** `params.broad_over(Vec2::new(200.0, 60.0), 2048)` covers the whole cliff once, with thick beds, ledges, joints and water stains. Multiply the near colour by `broad colour / broad.mean()`, multiply both occlusions, and add the x and y of both normals. No fading with distance is needed. If you do not know the size, `params.broad(1024)` repeats every 6.7 tiles.
-- **What that costs:** masonry reads the tile once a pixel, as before. Cliffs read it 1.2 times on average and up to 4 at a corner, for each of the three textures; skip taps that weigh nothing. The wide layer is three reads more. `examples/repeats.rs` shows all the sums, and `tools/repeats.py` measures how much a picture repeats.
+- **Something larger than a tile, in Bevy:** add `LaidPlugin`, then
+
+```rust
+let sheet = SheetParams { material: Material::Cliff(Cliff::of(RockKind::Limestone)), metres: Vec2::splat(32.0), ..Default::default() };
+let spread = sheet.spread(Vec2::new(200.0, 60.0), 2048).unwrap();   // one near tile, and one wide layer over the whole cliff
+let material = upload_laid(&spread, Across::Uv, &mut laid_materials, &mut images);
+let mesh = to_mesh(&spread.wide.relief(800, 240), false);           // or your own mesh
+```
+
+  `Across::Uv`: your mesh's UVs run from 0 to 1 over the surface. `Across::World(corner)`: any upright mesh, no UVs. Nothing shows a grid, moss is never cut, and each kind of rock has its own big forms. Good near tiles: cliff 32 x 32 m, wall 20 x 5 m. The example is `crates/bevy_artifactgen/examples/cliff.rs`.
+- **In your own engine:** `skin::LAY_WGSL` has the sums. `lay_taps(at, size, rule)` says where to read the tile, `lay_meet` how to blend. Both `vec4` come from `spread.laying.uniform()`, and `at` is metres along the surface and down it. Read with `textureSampleGrad` and the slopes of `lay_place(..).xy / size.xy`. Multiply the near colour by `wide colour / spread.mean`, multiply both occlusions, add the x and y of both normals, and lay the wide colour over it where the blue of the wide `orm` says moss. `laid.wesl` is the whole shader. Keep `at` within some ten kilometres of zero.
+- `laying()` and `spread()` give `None` for roofs and roads, which must keep their order, and for wall tiles with a single band.
+- **What that costs:** walls read the near tile once a pixel, cliffs 1.2 times on average and 4 at worst, for three textures. The wide layer is three reads more. On an M3 Pro at 1920 x 1080 a cliff that fills the picture took 0.3 to 0.5 ms longer than a plain tile on the same mesh. `params.broad(1024)` is a wide layer that repeats, if you do not know the size.
 - `Plaster` and `Metal` write how damaged each spot is into the red of `mask`: above 0.6 where plaster is gone, and the amount of rust on metal.
 - **Another mood without a new bake:** set the material's base colour. It multiplies the texture.
 - **Memory:** `tex.compress_small()` takes 39 MB at 4096, `tex.compress()` 67 MB. The height as BC4 at half size adds 3 MB.

@@ -283,9 +283,13 @@ fn thatch_has_no_dents() {
     let m = &Roof::of(Cover::Thatch).eave(1.2, 1, 64, 30_000).lods[0].mesh;
     let top: Vec<Vec3> = m.pos.iter().zip(&m.nrm).filter(|(p, n)| n.y > 0.5 && p.x > 0.1 && p.x < 1.1 && p.z < -0.08 && p.z > -0.42).map(|(p, _)| *p).collect();
     // Only where the whole ring lies inside.
+    let mut seen = 0;
     for p in top.iter().filter(|p| p.x > 0.16 && p.x < 1.04 && p.z < -0.14 && p.z > -0.36).step_by(5) {
         let ring: Vec<f32> = top.iter().filter(|q| { let d = (**q - *p).with_y(0.0).length(); d > 0.04 && d < 0.06 }).map(|q| q.y).collect();
         let mean = ring.iter().sum::<f32>() / ring.len() as f32;
-        assert!(ring.is_empty() || mean - p.y < 0.010, "a dent of {} mm at {p}", (mean - p.y) * 1e3);
+        if ring.len() < 6 { continue }
+        seen += 1;
+        assert!(mean - p.y < 0.010, "a dent of {} mm at {p}", (mean - p.y) * 1e3);
     }
+    assert!(seen > 200, "only {seen} places looked at");
 }

@@ -1,5 +1,5 @@
 //! Repeating surfaces with real height, for walls, cliffs and trunks that a game already has.
-use super::{Growth, space::Space, stuff::*};
+use super::{Growth, Laying, space::Space, stuff::*};
 use crate::mesh::*;
 use crate::util::*;
 use glam::{Vec2, Vec3};
@@ -67,15 +67,77 @@ impl SheetParams {
     /// both normals. With `laying` the near tile may stay at any distance. In a plain grid, fade it out from 40 m.
     pub fn broad(&self, texture_size: u32) -> Sheet {
         // Not a whole number, so the two grids never line up.
-        self.broad_over(self.metres * 6.7, texture_size)
+        bake(&SheetParams { metres: self.metres * 6.7, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size, ..self.clone() }, false)
     }
     /// The wide layer for one surface of known size, such as a whole cliff. It covers all of it once, so it never repeats, and
     /// costs no more than `broad`. `whole` is its width and height in metres.
     pub fn broad_over(&self, whole: Vec2, texture_size: u32) -> Sheet {
-        generate_sheet(&SheetParams { metres: whole, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size, ..self.clone() })
+        bake(&SheetParams { metres: whole, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size, ..self.clone() }, true)
+    }
+}
+/// A near tile, the wide layer over it, and the rule that lays the tile. Everything a shader needs for one large cliff or wall.
+pub struct Spread {
+    pub near: Sheet,
+    /// Covers the whole surface once. The blue of its `orm` is moss, to be laid over the stone: a shift would cut moss on the near tile.
+    pub wide: Sheet,
+    pub laying: Laying,
+    /// Average colour of the wide layer without moss, linear.
+    pub mean: Vec3,
+}
+impl SheetParams {
+    /// `whole`: width and height of the surface in metres. `metres` stays the size of the near tile: 32 x 32 for a cliff and
+    /// 20 x 5 for a wall are good. None where `laying` gives none.
+    pub fn spread(&self, whole: Vec2, wide_texture: u32) -> Option<Spread> {
+        let laying = self.laying()?;
+        let near = generate_sheet(&SheetParams { growth: Growth { moss: 0.0, ..self.growth.clone() }, ..self.clone() });
+        let mut wide = self.broad_over(whole, wide_texture);
+        let (mut sum, mut all) = (Vec3::ZERO, 0.0);
+        let mut orm = wide.tex.orm.mips[0].clone();
+        for ((o, c), m) in orm.chunks_exact_mut(4).zip(wide.tex.albedo.mips[0].chunks_exact(4)).zip(wide.mask.mips[0].chunks_exact(4)) {
+            o[2] = m[3];
+            let bare = 1.0 - m[3] as f32 / 255.0;
+            sum += Vec3::from([0, 1, 2].map(|k| hex((c[k] as u32) << 16).x)) * bare;
+            all += bare;
+        }
+        wide.tex.orm = Tex::new(wide.tex.orm.size, wide.tex.orm.height, TexKind::Linear, orm);
+        let mean = if all > 1.0 { sum / all } else { wide.mean() };
+        Some(Spread { near, wide, laying, mean })
     }
 }
 impl Sheet {
+    /// The surface as a mesh with its real relief, standing on y = 0, middle at x = 0, looking to +z. Its normals stay plain,
+    /// because the normal map holds the slopes. Made for a wide layer: ledges then catch the light and cast shadows.
+    pub fn relief(&self, across: u32, up: u32) -> MeshData {
+        let m = self.params.metres;
+        let mut out = MeshData::default();
+        let (w, h) = (self.height.width as f32, self.height.height as f32);
+        // Each corner takes the mean of the pixels round it, so a steep rim does not turn into saw teeth.
+        let half = Vec2::new(w / across as f32, h / up as f32) * 0.5;
+        let mean = |uv: Vec2| {
+            let at = uv * Vec2::new(w, h);
+            let pixel = |v: f32, n: f32| v.clamp(0.0, n - 1.0) as u32;
+            let mut s = 0.0;
+            for a in [-0.75, -0.25, 0.25, 0.75] { for b in [-0.75, -0.25, 0.25, 0.75] { s += self.height.metres(pixel(at.x + a * half.x, w), pixel(at.y + b * half.y, h)); } }
+            s / 16.0
+        };
+        for j in 0..=up {
+            for i in 0..=across {
+                let uv = Vec2::new(i as f32 / across as f32, j as f32 / up as f32);
+                out.push(Vec3::new((uv.x - 0.5) * m.x, (1.0 - uv.y) * m.y, mean(uv)), Vec3::Z, uv, Vec3::X.extend(1.0), Vec2::new(0.0, 1.0));
+            }
+        }
+        for j in 0..up {
+            for i in 0..across {
+                let a = j * (across + 1) + i;
+                let b = a + across + 1;
+                // Split each square along its flatter diagonal.
+                let z = |i: u32| out.pos[i as usize].z;
+                let flat = (z(b) - z(a + 1)).abs() <= (z(a) - z(b + 1)).abs();
+                out.idx.extend(if flat { [a, b, a + 1, a + 1, b, b + 1] } else { [a, b, b + 1, a, b + 1, a + 1] });
+            }
+        }
+        out
+    }
     /// Its average colour, linear.
     pub fn mean(&self) -> Vec3 {
         let m = self.tex.albedo.mips.last().unwrap();
@@ -83,6 +145,11 @@ impl Sheet {
     }
 }
 pub fn generate_sheet(p: &SheetParams) -> Sheet {
+    bake(p, false)
+}
+/// `once`: the picture is used a single time, so its forms need not fit each other at the rims.
+fn bake(p: &SheetParams, once: bool) -> Sheet {
+    let p = &SheetParams { material: p.material.tidy(), ..p.clone() };
     let t = Clock::start();
     let w = p.texture_size.next_power_of_two().clamp(64, 8192) as usize;
     let h = ((w as f32 * p.metres.y / p.metres.x).log2().round().exp2() as usize).clamp(64, 8192);
@@ -103,7 +170,7 @@ pub fn generate_sheet(p: &SheetParams) -> Sheet {
         looks.iter_mut().zip(&c).zip(&high).for_each(|((l, c), h)| { l.color = *c; l.height = *h; });
         if let Material::Cliff(cliff) = &p.material {
             // Big forms keep their edges, or a cliff turns to fog from afar.
-            let s = Space { least: px.max_element() * 2.0, ..s.clone() };
+            let s = Space { least: px.max_element() * 2.0, wrap: if once { None } else { s.wrap }, ..s.clone() };
             looks.par_iter_mut().zip(&mut high).enumerate().for_each(|(o, (l, h))| {
                 let (rise, tint) = cliff.forms(&s, &spot(o % w, o / w));
                 *h += rise;
@@ -112,18 +179,20 @@ pub fn generate_sheet(p: &SheetParams) -> Sheet {
             });
         }
     }
-    let open = openness(&high, w, h, px);
+    // What grows on it is finer than the broad shapes.
+    let fine = Space { least: if once { px.max_element() * 2.0 } else { s.least }, ..s.clone() };
+    let open = openness(&high, w, h, px, once);
     let grown: Vec<([f32; 4], f32)> = looks
         .par_iter_mut()
         .enumerate()
         .map(|(o, l)| {
             let q = Spot { open: open[o], ..spot(o % w, o / w) };
-            let m = p.growth.dress(&s, &q, l);
+            let m = p.growth.dress(&fine, &q, l);
             (m, l.height)
         })
         .collect();
     let high: Vec<f32> = grown.iter().map(|g| g.1).collect();
-    let at = |x: i64, y: i64| high[y.rem_euclid(h as i64) as usize * w + x.rem_euclid(w as i64) as usize];
+    let at = |x: i64, y: i64| high[around(y, h, once) * w + around(x, w, once)];
     let (mut al, mut no, mut or, mut ma) = (vec![0u8; w * h * 4], vec![0u8; w * h * 4], vec![0u8; w * h * 4], vec![0u8; w * h * 4]);
     al.par_chunks_mut(4).zip(no.par_chunks_mut(4)).zip(or.par_chunks_mut(4)).zip(ma.par_chunks_mut(4)).enumerate().for_each(|(o, (((al, no), or), ma))| {
         let (x, y) = ((o % w) as i64, (o / w) as i64);
@@ -156,8 +225,12 @@ fn soften(v: &mut [f32], w: usize, h: usize, r: usize) {
         v.par_chunks_mut(w).enumerate().for_each(|(y, row)| row.iter_mut().enumerate().for_each(|(x, o)| *o = cols[x][y]));
     }
 }
+/// Past the rim comes the other side, or the rim itself.
+fn around(i: i64, n: usize, once: bool) -> usize {
+    if once { i.clamp(0, n as i64 - 1) as usize } else { i.rem_euclid(n as i64) as usize }
+}
 /// How much of the sky each spot sees: looks for the horizon in eight directions.
-fn openness(high: &[f32], w: usize, h: usize, px: Vec2) -> Vec<f32> {
+fn openness(high: &[f32], w: usize, h: usize, px: Vec2, once: bool) -> Vec<f32> {
     const FAR: [f32; 7] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
     (0..w * h)
         .into_par_iter()
@@ -170,7 +243,7 @@ fn openness(high: &[f32], w: usize, h: usize, px: Vec2) -> Vec<f32> {
                 for f in FAR {
                     let (i, j) = ((d.x * f).round() as i64, (d.y * f).round() as i64);
                     if i == 0 && j == 0 { continue }
-                    let q = high[(y + j).rem_euclid(h as i64) as usize * w + (x + i).rem_euclid(w as i64) as usize];
+                    let q = high[around(y + j, h, once) * w + around(x + i, w, once)];
                     up = up.max((q - high[o]) / (Vec2::new(i as f32, j as f32) * px).length());
                 }
                 // The share of light cut off by a horizon at this slope.

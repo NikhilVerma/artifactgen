@@ -93,11 +93,16 @@ impl Space {
     }
     /// The nearest seed: distance to the border with the next one (cell units), its name, and where we are from it (cell units).
     pub fn cells(&self, p: Vec3, cell: Vec3, salt: u32) -> (f32, u32, Vec3) {
+        self.cells_where(p, cell, salt, |_| true)
+    }
+    /// The same, but only seeds count whose offset from us, in metres, passes `keep`.
+    pub fn cells_where(&self, p: Vec3, cell: Vec3, salt: u32, keep: impl Fn(Vec3) -> bool) -> (f32, u32, Vec3) {
+        let size = self.grid(cell).cell;
         let mut near = [(9f32, 0u32, Vec3::ZERO); 27];
         let mut n = 0;
         let mut best = 0;
         self.points(p, cell, salt, |h, d| {
-            near[n] = (d.length_squared(), h, d);
+            near[n] = (d.length_squared() + if keep(-d * size) { 0.0 } else { 1e3 }, h, d);
             if near[n].0 < near[best].0 {
                 best = n;
             }
