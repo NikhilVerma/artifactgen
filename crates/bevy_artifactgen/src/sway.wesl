@@ -4,9 +4,11 @@ import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_functions,
     view_transformations::position_world_to_clip,
+    pbr_bindings::base_color_sampler,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+import bevy_artifactgen::crown::own_shade;
 import bevy_artifactgen::wind::bend;
 
 @if(ENVIRONMENT_MAP)
@@ -15,9 +17,32 @@ import bevy_artifactgen::leaf::sky_through_leaf;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
+// Only trees have these: their size as in `turn.wesl`, and the depth pictures. A width of 0 means there are none.
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> shape: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var depths: texture_2d<f32>;
+
+// Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes.
+struct Placed {
+    @invariant @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @if(VERTEX_UVS_A)
+    @location(2) uv: vec2<f32>,
+    @if(VERTEX_UVS_B)
+    @location(3) uv_b: vec2<f32>,
+    @if(VERTEX_TANGENTS)
+    @location(4) world_tangent: vec4<f32>,
+    @if(VERTEX_COLORS)
+    @location(5) color: vec4<f32>,
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    @location(6) @interpolate(flat) instance_index: u32,
+    @if(VISIBILITY_RANGE_DITHER)
+    @location(7) @interpolate(flat) visibility_range_dither: i32,
+}
+
 @vertex
-fn vertex(v: Vertex) -> VertexOutput {
-    var out: VertexOutput;
+fn vertex(v: Vertex) -> Placed {
+    var out: Placed;
     let vertex = decompress_vertex(v, v.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(v.instance_index);
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, v.instance_index);
@@ -39,19 +64,17 @@ fn vertex(v: Vertex) -> VertexOutput {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    // Any discard here would make the GPU give up its early depth test, so there is none after a prepass.
-@if(VISIBILITY_RANGE_DITHER && !ALREADY_CUT)
+@if(VISIBILITY_RANGE_DITHER)
     visibility_range_dither(in.position, in.visibility_range_dither);
     var pbr = pbr_input_from_standard_material(in, is_front);
     // Leaf cards are cut out of their texture.
 @if(MAY_DISCARD)
     pbr.material.base_color = alpha_discard(pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
-@if(ALREADY_CUT)
-    pbr.material.base_color.a = 1.0;
 @if(VERTEX_UVS_B) {
     pbr.diffuse_occlusion *= in.uv_b.y;
     pbr.specular_occlusion *= in.uv_b.y;
 }
+    pbr.directional_shadow_factor = own_shade(depths, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index), in.world_position.xyz);
     var out: FragmentOutput;
     var color = apply_pbr_lighting(pbr);
 @if(ENVIRONMENT_MAP)

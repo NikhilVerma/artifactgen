@@ -12,7 +12,8 @@ import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
 struct Out {
-    @builtin(position) position: vec4<f32>,
+    // Both passes must land on the very same depth.
+    @invariant @builtin(position) position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
     @location(1) card: vec2<f32>,
     @location(2) @interpolate(flat) eye: vec4<f32>,
@@ -47,8 +48,8 @@ fn vertex(v: Vertex) -> Out {
     out.eye = vec4<f32>(c.eye, 0.0);
     out.instance_index = v.instance_index;
 @if(MOTION_VECTOR_PREPASS)
-    // The card turns with the camera, the tree does not. So only wind counts as motion.
-    out.previous_world_position = vec4<f32>(bend(rest.xyz, give_at(c.at.y), 1.0), 1.0);
+    // The card turns with the camera, the tree does not. So only wind and moving the tree itself count as motion.
+    out.previous_world_position = vec4<f32>(bend(mesh_functions::mesh_position_local_to_world(mesh_functions::get_previous_world_from_local(v.instance_index), vec4<f32>(c.at + vec3<f32>(0.0, shape.x, 0.0), 1.0)).xyz, give_at(c.at.y), 1.0), 1.0);
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(v.instance_index, world_from_local[3]);
     return out;
@@ -70,7 +71,7 @@ fn fragment(in: Out) -> Drawn {
     out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
 @if(SUN_SHADOW)
     // The shadow starts at the leaf, not at the card. A little deeper, as these leaves stand in for others that lie slightly elsewhere.
-    out.depth = clamp(position_world_to_clip(in.world_position.xyz + turned * (in.eye.xyz * (surface_at(spot).z - 0.04 * shape.y))).z, 0.0, 1.0);
+    out.depth = clamp(position_world_to_clip(in.world_position.xyz + turned * (in.eye.xyz * (surface_at(spot).z - 0.015 * shape.y))).z, 0.0, 1.0);
     return out;
 }
 @else

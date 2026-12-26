@@ -4,8 +4,10 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin, MeshPipelineKey};
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, CompareFunction, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
+use bevy::render::render_resource::{AsBindGroup, CompareFunction, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, WgpuFeatures};
+use bevy::render::renderer::RenderDevice;
 use bevy::shader::ShaderRef;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, ShaderType, Debug, Default)]
 pub struct WindUniform {
@@ -17,6 +19,11 @@ pub struct WindUniform {
 pub struct Sway {
     #[uniform(100)]
     pub wind: WindUniform,
+    /// For trees, as in `Turn`: what they need to shade themselves past the range of the sun's shadow maps.
+    #[uniform(101)]
+    pub shape: Vec4,
+    #[texture(102)]
+    pub depths: Option<Handle<Image>>,
 }
 pub type CoverMaterial = ExtendedMaterial<StandardMaterial, Sway>;
 
@@ -46,6 +53,7 @@ impl MaterialExtension for Sway {
     }
     /// The depth prepass already cut the leaves out. So the main pass draws only where the depth is equal, and lights each
     /// pixel once. Without this it also lights every hole of every card in front, only to throw the result away.
+    /// The cut stays, for two cards at the very same depth. It costs nothing here, since no depth is written.
     fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         cut_once(d, key.mesh_key);
         Ok(())
@@ -54,14 +62,15 @@ impl MaterialExtension for Sway {
 fn cut_once(d: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
     let main = !d.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into());
     if main && key.contains(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::MAY_DISCARD)
-        && let (Some(depth), Some(f)) = (&mut d.depth_stencil, &mut d.fragment)
+        && let Some(depth) = &mut d.depth_stencil
     {
         (depth.depth_compare, depth.depth_write_enabled) = (Some(CompareFunction::Equal), Some(false));
-        f.shader_defs.retain(|s| *s != "MAY_DISCARD".into());
-        f.shader_defs.push("ALREADY_CUT".into());
     }
 }
 /// Trees in the distance, and the shadows of trees that are not close by. See `artifactgen::tree::Turning`.
+///
+/// Its limits: scale trees evenly, since a stretched one gets the wrong view. Something that stands inside a far crown cuts it
+/// along a flat plane, and lamps see that plane too; only the sun sees the real depth. From below it shows its side.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
 pub struct Turn {
     #[uniform(100)]
@@ -97,6 +106,7 @@ impl Plugin for CoverPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "wind.wesl");
         bevy::shader::load_shader_library!(app, "leaf.wesl");
+        bevy::shader::load_shader_library!(app, "crown.wesl");
         bevy::shader::load_shader_library!(app, "turn.wesl");
         embedded_asset!(app, "far.wesl");
         embedded_asset!(app, "far_prepass.wesl");
@@ -104,7 +114,13 @@ impl Plugin for CoverPlugin {
         embedded_asset!(app, "sway_prepass.wesl");
         app.add_plugins((MaterialPlugin::<CoverMaterial>::default(), MaterialPlugin::<FarMaterial>::default())).init_resource::<Wind>().add_systems(PostUpdate, (blow, show_stand_ins.before(bevy::camera::visibility::VisibilitySystems::CheckVisibility)));
     }
+    fn finish(&self, app: &mut App) {
+        let bc = app.world().get_resource::<RenderDevice>().is_none_or(|d| d.features().contains(WgpuFeatures::TEXTURE_COMPRESSION_BC));
+        READS_BC.store(bc, Ordering::Relaxed);
+    }
 }
+/// Whether this GPU reads packed textures. Some phones and tablets do not.
+pub(crate) static READS_BC: AtomicBool = AtomicBool::new(true);
 fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>) {
     if wind.strength <= 0.0 && !wind.is_changed() {
         return;

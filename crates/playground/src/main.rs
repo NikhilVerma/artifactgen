@@ -5,6 +5,7 @@
 //!   playground --time in.json          print frame times at 1920x1080, without a window
 //!   playground --shot in.json out.png   render without a window; in.json holds one spec or a list; --quick for half size
 mod rt;
+mod sky_once;
 mod smash;
 mod spec;
 mod stage;
@@ -38,7 +39,7 @@ fn main() {
         .add_plugins(ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO))
         .insert_resource({
             let mut s = stage::Shots::new(specs, out, args.iter().any(|a| a == "--quick"), args[i] == "--time");
-            s.film = if args[i] == "--film" { 120 } else { 0 };
+            s.film = if args[i] == "--film" { std::env::var("FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(120) } else { 0 };
             s
         });
     } else {

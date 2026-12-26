@@ -2,12 +2,13 @@
 import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_functions,
-    pbr_bindings::material,
+    pbr_bindings::{material, base_color_sampler, metallic_roughness_texture},
     pbr_fragment::pbr_input_from_vertex_output,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     view_transformations::position_world_to_clip,
 };
 import bevy_artifactgen::turn::{turn, give_at, find, is_leaf, color_at, normal_at, surface_at, shape};
+import bevy_artifactgen::crown::own_shade;
 import bevy_artifactgen::wind::bend;
 
 @if(ENVIRONMENT_MAP)
@@ -16,7 +17,8 @@ import bevy_artifactgen::leaf::sky_through_leaf;
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
 struct Out {
-    @builtin(position) position: vec4<f32>,
+    // Both passes must land on the very same depth.
+    @invariant @builtin(position) position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
     @location(1) card: vec2<f32>,
     @location(2) @interpolate(flat) eye: vec4<f32>,
@@ -44,7 +46,7 @@ fn vertex(v: Vertex) -> Out {
 
 @fragment
 fn fragment(in: Out) -> FragmentOutput {
-@if(VISIBILITY_RANGE_DITHER && !ALREADY_CUT)
+@if(VISIBILITY_RANGE_DITHER)
     visibility_range_dither(in.position, in.visibility_range_dither);
     let spot = find(in.card, in.eye.xyz, in.position.xy);
 @if(MAY_DISCARD)
@@ -68,6 +70,7 @@ fn fragment(in: Out) -> FragmentOutput {
     pbr.material.diffuse_transmission = surface.w;
     pbr.diffuse_occlusion = vec3<f32>(surface.x);
     pbr.specular_occlusion = surface.x;
+    pbr.directional_shadow_factor = own_shade(metallic_roughness_texture, base_color_sampler, shape, m, v.world_position.xyz);
     var out: FragmentOutput;
     var color = apply_pbr_lighting(pbr);
 @if(ENVIRONMENT_MAP)

@@ -14,6 +14,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{RenderLayers, VisibilityRange};
 use bevy::light::NotShadowCaster;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::material::OpaqueRendererMethod;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -133,7 +134,7 @@ pub fn cover_base(c: &CoverAsset, images: &mut Assets<Image>) -> StandardMateria
 /// Raster path: wind and canopy shade.
 pub fn upload_cover(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, images: &mut Assets<Image>) -> CoverHandles<CoverMaterial> {
     let base = cover_base(c, images);
-    CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect(), shadows: c.shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), material: mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, c.params.species.give().1, 0.0, 0.0), ..default() } } }) }
+    CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect(), shadows: c.shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), material: mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, c.params.species.give().1, 0.0, 0.0), ..default() }, ..default() } }) }
 }
 /// Bevy's ray tracers shade a surface from its stored normal only, so a single sheet goes black from behind.
 /// This gives the leaf a real second side, each with its own normal.
@@ -210,9 +211,11 @@ pub struct ThingHandles {
     far: Option<(Handle<Mesh>, Handle<FarMaterial>, f32, f32)>,
 }
 fn upload_far(t: &Turning, swings: f32, meshes: &mut Assets<Mesh>, mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> (Handle<Mesh>, Handle<FarMaterial>) {
-    let base = to_material(&t.tex, images, false);
+    let mut tex = t.tex.clone();
+    if !cover::READS_BC.load(std::sync::atomic::Ordering::Relaxed) { for t in [&mut tex.albedo, &mut tex.normal, &mut tex.orm] { t.unpack() } }
+    let base = to_material(&tex, images, false);
     filter_less(&base, images);
-    let base = StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, double_sided: true, cull_mode: None, occlusion_texture: None, ..base };
+    let base = StandardMaterial { opaque_render_method: OpaqueRendererMethod::Forward, alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, double_sided: true, cull_mode: None, occlusion_texture: None, ..base };
     let shape = Vec4::new(t.centre.y, t.wide, t.tall, t.give);
     let mat = mats.add(FarMaterial { base, extension: Turn { wind: WindUniform { before: Vec4::new(0.0, swings, 0.0, 0.0), ..default() }, shape } });
     // The shader turns the card, so its corners here only span the space the tree takes. Bevy leaves out what it cannot see by that.
@@ -224,20 +227,27 @@ fn upload_far(t: &Turning, swings: f32, meshes: &mut Assets<Mesh>, mats: &mut As
         .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
     (meshes.add(mesh), mat)
 }
-pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, far: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> ThingHandles {
+pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, far_mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> ThingHandles {
     let mut made: Vec<((usize, bool, u32), Handle<CoverMaterial>)> = vec![];
+    let far = b.turning.as_ref().map(|t| {
+        let (mesh, mat) = upload_far(t, b.parts.iter().map(|p| p.swings).fold(0.0, f32::max), meshes, far_mats, images);
+        (mesh, mat, b.parts[0].levels[0].until, t.from)
+    });
+    let own = far.as_ref().and_then(|f: &(_, Handle<FarMaterial>, _, _)| far_mats.get(&f.1)).map_or_else(Sway::default, |m| Sway { shape: m.extension.shape, depths: m.base.metallic_roughness_texture.clone(), ..default() });
     // The turning picture replaces the crossed ones, which are there for engines without it.
     let parts = b.parts.iter().filter(|p| b.turning.is_none() || p.name != "far").map(|p| {
         let levels = p.levels.iter().map(|l| {
             let key = (l.tex, p.leafy, p.swings.to_bits());
             let mat = made.iter().find(|m| m.0 == key).map(|m| m.1.clone()).unwrap_or_else(|| {
                 let base = to_material(&b.tex[l.tex], images, !p.leafy);
+                // Our shaders do the wind, and Bevy's deferred path would skip them.
+                let base = StandardMaterial { opaque_render_method: OpaqueRendererMethod::Forward, ..base };
                 let base = if p.leafy {
                     filter_less(&base, images);
                     let through = base.metallic_roughness_texture.clone();
                     StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, diffuse_transmission_texture: through, double_sided: true, cull_mode: None, occlusion_texture: None, ..base }
                 } else { base };
-                let m = mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, p.swings, 0.0, 0.0), ..default() } } });
+                let m = mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, p.swings, 0.0, 0.0), ..default() }, ..own.clone() } });
                 made.push((key, m.clone()));
                 m
             });
@@ -245,10 +255,6 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
         }).collect();
         (p.at, p.leafy, levels)
     }).collect();
-    let far = b.turning.as_ref().map(|t| {
-        let (mesh, mat) = upload_far(t, b.parts.iter().map(|p| p.swings).fold(0.0, f32::max), meshes, far, images);
-        (mesh, mat, b.parts[0].levels[0].until, t.from)
-    });
     ThingHandles { parts, far }
 }
 /// Spawns a thing with all its levels of detail. `quality` stretches the switch distances.

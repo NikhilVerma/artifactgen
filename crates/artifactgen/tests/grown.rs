@@ -260,6 +260,10 @@ fn trees_get_light_enough_for_the_distance() {
 #[test]
 fn a_turning_tree_fills_every_view() {
     let t = generate_tree(&TreeParams { texture_size: 512, ..TreeParams::fit(TreeKind::Oak, 9.0, 3) }).turning;
+    let mb = [&t.tex.albedo, &t.tex.normal, &t.tex.orm].map(|t| t.bytes()).iter().sum::<usize>() as f32 / 1e6;
+    assert!(mb < 3.3, "{mb} MB at a quarter of the usual pixels");
+    let mut t = t;
+    t.tex.albedo.unpack();
     let (n, cell) = (t.tex.albedo.size as usize, t.tex.albedo.size as usize / TURNS as usize);
     assert!(t.tex.normal.size == t.tex.albedo.size && t.tex.orm.size * 2 == t.tex.albedo.size);
     assert!((t.centre.y + t.tall) > 7.0 && t.wide > 2.0 && t.from > 20.0);

@@ -1,12 +1,36 @@
 import bevy_pbr::{
-    prepass::{bindings as prepass_bindings, io::{Vertex, VertexOutput, decompress_vertex}},
+    prepass::{bindings as prepass_bindings, io::{Vertex, decompress_vertex}},
     render::{mesh_functions, view_transformations::position_world_to_clip},
 };
 import bevy_artifactgen::wind::bend;
 
+// Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes.
+struct Placed {
+    @invariant @builtin(position) position: vec4<f32>,
+    @if(VERTEX_UVS_A)
+    @location(0) uv: vec2<f32>,
+    @if(VERTEX_UVS_B)
+    @location(1) uv_b: vec2<f32>,
+    @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS)
+    @location(2) world_normal: vec3<f32>,
+    @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS)
+    @location(3) world_tangent: vec4<f32>,
+    @location(4) world_position: vec4<f32>,
+    @if(MOTION_VECTOR_PREPASS)
+    @location(5) previous_world_position: vec4<f32>,
+    @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
+    @location(6) unclipped_depth: f32,
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    @location(7) @interpolate(flat) instance_index: u32,
+    @if(VERTEX_COLORS)
+    @location(8) color: vec4<f32>,
+    @if(VISIBILITY_RANGE_DITHER)
+    @location(9) @interpolate(flat) visibility_range_dither: i32,
+}
+
 @vertex
-fn vertex(v: Vertex) -> VertexOutput {
-    var out: VertexOutput;
+fn vertex(v: Vertex) -> Placed {
+    var out: Placed;
     let vertex = decompress_vertex(v, v.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(v.instance_index);
     let rest = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));

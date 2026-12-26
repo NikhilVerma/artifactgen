@@ -165,7 +165,35 @@ fn bc1(px: &[[u8; 4]; 16]) -> [u8; 8] {
     let bits = idx.iter().enumerate().fold(q[0] as u64 | (q[1] as u64) << 16, |b, (k, i)| b | (*i as u64) << (32 + 2 * k));
     bits.to_le_bytes()
 }
+/// Reads back what `bc7` wrote. It knows only the one mode used here.
+fn un7(b: &[u8]) -> [[u8; 4]; 16] {
+    let v = u128::from_le_bytes(b.try_into().unwrap());
+    let mut at = 7;
+    let mut get = |n: u32| { let r = (v >> at) & ((1 << n) - 1); at += n; r as i32 };
+    let mut e = [[0i32; 4]; 2];
+    for c in 0..4 { for s in 0..2 { e[s][c] = get(7); } }
+    for s in 0..2 { let p = get(1); e[s].iter_mut().for_each(|v| *v = *v * 2 + p); }
+    std::array::from_fn(|k| { let w = W[get(if k == 0 { 3 } else { 4 }) as usize]; std::array::from_fn(|c| (((64 - w) * e[0][c] + w * e[1][c] + 32) >> 6) as u8) })
+}
 impl Tex {
+    /// Turns BC7 back into plain colours, for devices that cannot read it. Only for textures packed here.
+    pub fn unpack(&mut self) {
+        if self.format != TexFormat::Bc7 { return }
+        let (mut w, mut h) = (self.size as usize, self.height as usize);
+        for m in &mut self.mips {
+            let bw = w.div_ceil(4);
+            let mut out = vec![0u8; w * h * 4];
+            for (i, b) in m.chunks_exact(16).enumerate() {
+                for (k, p) in un7(b).iter().enumerate() {
+                    let (x, y) = (i % bw * 4 + k % 4, i / bw * 4 + k / 4);
+                    if x < w && y < h { out[(y * w + x) * 4..][..4].copy_from_slice(p) }
+                }
+            }
+            *m = out;
+            (w, h) = ((w / 2).max(1), (h / 2).max(1));
+        }
+        self.format = TexFormat::Rgba8;
+    }
     /// Leaves out the finest level: a quarter of the memory. It does nothing to a texture with one level.
     pub fn halve(&mut self) {
         if self.mips.len() > 1 {
@@ -225,15 +253,6 @@ impl PbrTextures {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn un7(b: &[u8]) -> [[u8; 4]; 16] {
-        let v = u128::from_le_bytes(b.try_into().unwrap());
-        let mut at = 7;
-        let mut get = |n: u32| { let r = (v >> at) & ((1 << n) - 1); at += n; r as i32 };
-        let mut e = [[0i32; 4]; 2];
-        for c in 0..4 { for s in 0..2 { e[s][c] = get(7); } }
-        for s in 0..2 { let p = get(1); e[s].iter_mut().for_each(|v| *v = *v * 2 + p); }
-        std::array::from_fn(|k| { let w = W[get(if k == 0 { 3 } else { 4 }) as usize]; std::array::from_fn(|c| (((64 - w) * e[0][c] + w * e[1][c] + 32) >> 6) as u8) })
-    }
     #[test]
     fn blocks_keep_the_picture() {
         let mut r = crate::util::Rng::new(4);

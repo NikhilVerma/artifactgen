@@ -55,6 +55,12 @@ pub struct Cam {
     /// Aim at the plant of this layer nearest the middle; `target` counts from its foot.
     pub on: Option<usize>,
 }
+impl Cam {
+    pub fn towards(&self, to: &Cam, t: f32) -> Cam {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Cam { yaw: mix(self.yaw, to.yaw), pitch: mix(self.pitch, to.pitch), dist: mix(self.dist, to.dist), target: std::array::from_fn(|i| mix(self.target[i], to.target[i])), lens: mix(self.lens, to.lens), fstop: mix(self.fstop, to.fstop), on: self.on }
+    }
+}
 impl Default for Cam {
     fn default() -> Self {
         Cam { yaw: 20.0, pitch: 14.0, dist: 3.6, target: [0.0, 0.35, 0.0], lens: 50.0, fstop: 8.0, on: None }
@@ -101,9 +107,11 @@ pub struct Spec {
     pub copies: u32,
     /// What to leave out, to see what it costs. `stage::without` lists the names.
     pub off: Vec<String>,
+    /// For films: where the camera ends. It moves there evenly.
+    pub to: Option<Cam>,
 }
 impl Default for Spec {
     fn default() -> Self {
-        Spec { show_rock: true, rock: RockParams::default(), hits: vec![], moment: -1.0, clay: false, dress: false, sink: 0.05, debris: 0, rubble: 0, settle: false, foot: 0.35, top: 0.15, grain: true, tufts: true, packed: false, lod: -1, ground: GroundParams::default(), site: Site::default(), cover: vec![], light: Light::default(), cam: Cam::default(), thing: None, copies: 0, off: vec![] }
+        Spec { show_rock: true, rock: RockParams::default(), hits: vec![], moment: -1.0, clay: false, dress: false, sink: 0.05, debris: 0, rubble: 0, settle: false, foot: 0.35, top: 0.15, grain: true, tufts: true, packed: false, lod: -1, ground: GroundParams::default(), site: Site::default(), cover: vec![], light: Light::default(), cam: Cam::default(), thing: None, copies: 0, off: vec![], to: None }
     }
 }

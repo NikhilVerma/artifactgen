@@ -10,7 +10,7 @@ use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
 use bevy::camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget};
 use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
 use bevy::core_pipeline::tonemapping::Tonemapping;
-use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, GeneratedEnvironmentMapLight, ShadowFilteringMethod, Skybox};
+use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, EnvironmentMapLight, GeneratedEnvironmentMapLight, ShadowFilteringMethod, Skybox};
 use bevy::pbr::{DefaultOpaqueRendererMethod, ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
 use bevy::post_process::bloom::Bloom;
 use bevy::post_process::dof::{DepthOfField, DepthOfFieldMode};
@@ -208,21 +208,17 @@ fn median(v: &mut [f32]) -> f32 {
     v.sort_by(f32::total_cmp);
     v.get(v.len() / 2).copied().unwrap_or(0.0)
 }
-/// Leaves out what `Spec::off` names: ssao, contact, soft (sun shadows), dof, taa, bloom, sky (filtering the sky's light every frame), sun_shadow, prepass (needs ssao, contact, taa and dof off too).
-/// `receive` handles the parts of a thing: its part names, a name with a level such as leaves:2, tree_shadow, through (light through leaves), cut (holes in leaves).
+/// Leaves out what `Spec::off` names: ssao, contact, soft (sun shadows), dof, taa, bloom, sky_once (filters the sky's light every frame, as Bevy does), sun_shadow, prepass (needs ssao, contact, taa and dof off too).
+/// `receive` handles the parts of a thing: its part names, a name with a level such as leaves:2, turning (the old far tree), tree_shadow, through (light through leaves), cut (holes in leaves).
 #[allow(clippy::type_complexity)]
-fn without(mut cmd: Commands, cur: Option<Res<Current>>, cam: Single<(Entity, Option<&GeneratedEnvironmentMapLight>), With<MainCam>>, sun: Single<(Entity, &mut DirectionalLight), With<Sun>>, mut sky: Local<Option<GeneratedEnvironmentMapLight>>, mut last: Local<Vec<String>>) {
+fn without(mut cmd: Commands, cur: Option<Res<Current>>, cam: Single<Entity, With<MainCam>>, sun: Single<(Entity, &mut DirectionalLight), With<Sun>>, mut last: Local<Vec<String>>) {
     let Some(cur) = cur else { return };
     let off = &cur.0.off;
     let has = |n: &str| off.iter().any(|o| o == n);
-    let (e, env) = *cam;
+    let e = *cam;
     let (_, mut d) = sun.into_inner();
     // `light` turns the shadows on again whenever the light changes.
     if has("sun_shadow") && d.shadow_maps_enabled { d.shadow_maps_enabled = false }
-    if has("sky") && let Some(l) = env {
-        *sky = Some(l.clone());
-        cmd.entity(e).remove::<GeneratedEnvironmentMapLight>();
-    }
     if *off == *last { return }
     if !has("sun_shadow") { d.shadow_maps_enabled = cur.0.light.renderer == Renderer::Raster }
     d.contact_shadows_enabled = !has("contact");
@@ -235,7 +231,6 @@ fn without(mut cmd: Commands, cur: Option<Res<Current>>, cam: Single<(Entity, Op
     if has("bloom") { c.remove::<Bloom>(); } else { c.insert(Bloom { intensity: 0.04, ..Bloom::NATURAL }); }
     if has("dof") { c.remove::<DepthOfField>(); }
     if has("prepass") { c.remove::<(DepthPrepass, NormalPrepass, MotionVectorPrepass)>(); } else { c.insert((DepthPrepass, NormalPrepass, MotionVectorPrepass)); }
-    if !has("sky") && let Some(l) = sky.take() { c.insert(l); }
     *last = off.clone();
 }
 fn ssao() -> ScreenSpaceAmbientOcclusion {
@@ -261,7 +256,7 @@ impl Plugin for StagePlugin {
         app.add_plugins((SolariPlugins, PathtracingPlugin));
         #[cfg(target_arch = "wasm32")]
         app.init_non_send::<Orders>().add_systems(Update, gather.after(build).before(receive));
-        app.add_plugins((CoverPlugin, StonePlugin))
+        app.add_plugins((CoverPlugin, StonePlugin, crate::sky_once::SkyOncePlugin))
             .insert_resource(Wind { strength: std::env::var("WIND").ok().and_then(|w| w.parse().ok()).unwrap_or(if calm && !film { 0.0 } else { 0.35 }), ..default() })
             .insert_resource(DefaultOpaqueRendererMethod::forward())
             .insert_resource(Forge { tx, rx: Mutex::new(rx), busy: false, rough: false, drafting: false, built: None, drafted: None, seen: String::new(), since: bevy::platform::time::Instant::now(), last: Made::default(), last_draft: Made::default(), stop: Arc::default() })
@@ -301,12 +296,12 @@ fn setup(mut cmd: Commands, shots: Option<ResMut<Shots>>, mut images: ResMut<Ass
     cmd.spawn((
         Sun,
         DirectionalLight { shadow_maps_enabled: true, contact_shadows_enabled: true, #[cfg(not(target_arch = "wasm32"))] soft_shadow_size: Some(0.6), shadow_depth_bias: 0.01, shadow_normal_bias: 0.6, ..default() },
-        CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, maximum_distance: 40.0, first_cascade_far_bound: 2.5, overlap_proportion: 0.2 }.build(),
+        CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, maximum_distance: std::env::var("SHADOWS").ok().and_then(|m| m.parse().ok()).unwrap_or(40.0), first_cascade_far_bound: 2.5, overlap_proportion: 0.2 }.build(),
         Transform::default(),
     ));
 }
 
-fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge>, cur: Option<ResMut<Current>>, mut exit: MessageWriter<AppExit>, info: Res<Info>, busy: Query<(), With<bevy::render::view::screenshot::Capturing>>) {
+fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge>, mut cur: Option<ResMut<Current>>, mut exit: MessageWriter<AppExit>, info: Res<Info>, busy: Query<(), With<bevy::render::view::screenshot::Capturing>>) {
     let Some(mut s) = shots else { return };
     if s.at >= s.list.len() {
         if busy.is_empty() {
@@ -324,8 +319,8 @@ fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge
         spec.ground.texture_size = spec.ground.texture_size.min(2048);
     }
     if s.frame == 0 {
-        match cur {
-            Some(mut c) => c.0 = spec.clone(),
+        match &mut cur {
+            Some(c) => c.0 = spec.clone(),
             None => cmd.insert_resource(Current(spec.clone())),
         }
         s.frame = 1;
@@ -356,6 +351,7 @@ fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge
         if s.frame >= wait && s.frame < wait + s.film {
             let path = format!("{}/{}_{:04}.png", s.out, s.list[s.at].0, s.frame - wait);
             cmd.spawn(Screenshot::image(s.target.clone())).observe(save_to_disk(path));
+            if let (Some(to), Some(c)) = (&spec.to, &mut cur) { c.0.cam = spec.cam.towards(to, (s.frame - wait + 1) as f32 / (s.film - 1) as f32) }
         } else if s.frame >= wait + s.film + 4 {
             s.at += 1;
             s.frame = 0;
@@ -751,7 +747,7 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         for p in &mut b.parts {
             for (_, l) in p.levels.iter_mut().enumerate().filter(|(i, _)| has(&p.name) || has(&format!("{}:{i}", p.name))) { l.mesh = Default::default() }
         }
-        if has("far") { b.turning = None }
+        if has("far") || has("turning") { b.turning = None }
         let b = &b;
         let h = upload_thing(b, &mut meshes, &mut leaf, &mut far, &mut images);
         for (_, m) in leaf.iter_mut().filter(|_| has("through") || has("cut")) {
@@ -927,7 +923,8 @@ fn light(mut cmd: Commands, #[cfg(target_arch = "wasm32")] mut asked: Local<Opti
     let mut e = cmd.entity(*cam);
     if !same {
         let map = images.add(photo.map_or_else(|| sky.cubemap(512), |h| h.cubemap(1024, l.hdri_turn)));
-        e.insert((Skybox { image: Some(map.clone()), brightness: 1000.0, ..default() }, GeneratedEnvironmentMapLight { environment_map: map, intensity: 1000.0, ..default() }));
+        crate::sky_once::again();
+        e.remove::<EnvironmentMapLight>().insert((Skybox { image: Some(map.clone()), brightness: 1000.0, ..default() }, GeneratedEnvironmentMapLight { environment_map: map, intensity: 1000.0, ..default() }));
     }
     e.insert((
         Exposure { ev100: l.exposure },

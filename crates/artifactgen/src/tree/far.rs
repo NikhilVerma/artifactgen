@@ -127,7 +127,7 @@ pub const TURNS: u32 = 8;
 pub struct Turning {
     /// Colour with a cut at one half. Normals seen from each view, with a real z: the back of a leaf points away. Red of the packed map is sky light, green roughness, alpha light let through,
     /// and blue is depth: 0 to 1 from `-(wide * cos + tall * sin)` to plus that, towards the eye, counted from `centre`.
-    /// The packed map has half the size of the others.
+    /// The packed map has half the size of the others. All three come as BC7; `Tex::unpack` gives plain colours for a device that cannot read that.
     pub tex: PbrTextures,
     pub centre: Vec3,
     /// Half the width and half the height of the tree, in metres.
@@ -141,10 +141,6 @@ pub struct Turning {
 impl Turning {
     /// Share of a view left empty on each side, so neighbours do not run into each other in the distance.
     pub const RIM: f32 = 6.0 / 256.0;
-    /// Packs the textures for the GPU: 13 MB instead of 50 at the usual size. The normals need all three numbers, so do not use `PbrTextures::compress`.
-    pub fn compress(&mut self) {
-        for t in [&mut self.tex.albedo, &mut self.tex.normal, &mut self.tex.orm] { t.compress(TexFormat::Bc7) }
-    }
     /// Right, up and towards the eye.
     fn view(i: u32, j: u32) -> (Vec3, Vec3, Vec3) {
         let [a, b] = [i, j].map(|v| v as f32 / (TURNS - 1) as f32 * 2.0 - 1.0);
@@ -184,6 +180,9 @@ impl Turning {
         let half = |kind, base| { let mut t = Tex::new(n as u32, n as u32, kind, base); t.mips.remove(0); (t.size, t.height) = (t.size / 2, t.height / 2); t };
         let mut albedo = Tex::new(n as u32, n as u32, TexKind::Color, map(0));
         keep_cover(&mut albedo);
-        Turning { tex: PbrTextures { albedo, normal: Tex::new(n as u32, n as u32, TexKind::Normal, map(1)), orm: half(TexKind::Linear, map(2)) }, centre, wide, tall, give, from }
+        let mut tex = PbrTextures { albedo, normal: Tex::new(n as u32, n as u32, TexKind::Normal, map(1)), orm: half(TexKind::Linear, map(2)) };
+        // The normals need all three numbers, so this is not `PbrTextures::compress`.
+        for t in [&mut tex.albedo, &mut tex.normal, &mut tex.orm] { t.compress(TexFormat::Bc7) }
+        Turning { tex, centre, wide, tall, give, from }
     }
 }
