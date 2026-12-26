@@ -4,7 +4,7 @@
 use super::{space::Space, stuff::*};
 use crate::rock::{RockKind, material::pal};
 use crate::util::*;
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 fn r(id: u32, k: u32) -> f32 {
     unit(hash_u32(id ^ k))
@@ -16,10 +16,10 @@ fn step(d: [f32; 2], h: [f32; 3], soft: f32) -> f32 {
 }
 impl Cliff {
     /// Slate splits along steep planes. How much a plane rises for each metre along the wall, so that it still fits the tile.
-    pub(super) fn slant(&self, s: &Space) -> f32 {
-        const STEEP: f32 = 1.9;
+    pub(super) fn slant(&self, wrap: Option<Vec2>) -> f32 {
+        const STEEP: f32 = 2.0;
         if self.kind != RockKind::Slate { return 0.0 }
-        s.wrap.map_or(STEEP, |w| (STEEP * w.x / w.y).round().max(1.0) * w.y / w.x)
+        wrap.map_or(STEEP, |w| (STEEP * w.x / w.y).round().max(1.0) * w.y / w.x)
     }
     /// Metres of height, and the colour to multiply with.
     pub(super) fn forms(&self, s: &Space, q: &Spot) -> (f32, Vec3) {
@@ -131,7 +131,7 @@ impl Cliff {
     fn slabs(&self, s: &Space, q: &Spot, bent: Vec3) -> (f32, Vec3) {
         let b = self.block;
         let (pale, dark) = self.shades();
-        let k = self.slant(s);
+        let k = self.slant(s.wrap);
         // Metres across the slabs, times `long`.
         let long = (1.0 + k * k).sqrt();
         let v = bent.y + k * q.p.x;

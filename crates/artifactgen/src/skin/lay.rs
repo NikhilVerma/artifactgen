@@ -23,6 +23,8 @@ pub struct Laying {
     pub stone: f32,
     /// Half the width in which two pieces meet. 0 for a plain cut along a joint.
     pub blend: f32,
+    /// How steeply the bands run, in metres down for each metre along. 0 for level beds. Slate is laid along its splits.
+    pub tilt: f32,
     /// How far the bands bend up and down. For rubble: how far the joint between two bands strays.
     pub fold: f32,
 }
@@ -43,9 +45,9 @@ impl SheetParams {
         if let Material::Masonry(k) = &self.material && !(good(k.block.x) && good(k.block.y)) { return None }
         let lay = match &self.material {
             Material::Cliff(c) => {
-                let (band, patch) = ((c.block * 2.2).min(m.y * 0.5), (c.block * 4.0).min(m.x * 0.5));
+                let (band, patch) = ((c.block * 2.2).min(m.y * 0.5), if c.slant(Some(m)) > 0.0 { m.x * 0.5 } else { (c.block * 4.0).min(m.x * 0.5) });
                 // Two borders may lie 0.4 of a band apart, so half of that is all the room a blend has.
-                Laying { metres: m, band, patch, step: 0.0, stone: 0.0, blend: (c.block * 0.16).min(band.min(patch) * 0.2), fold: c.block * 0.22 }
+                Laying { metres: m, band, patch, step: 0.0, stone: 0.0, tilt: c.slant(Some(m)), blend: (c.block * if c.slant(Some(m)) > 0.0 { 0.07 } else { 0.16 }).min(band.min(patch) * 0.2), fold: c.block * 0.22 }
             }
             Material::Masonry(k) => {
                 let bands = k.bands(m);
@@ -54,12 +56,12 @@ impl SheetParams {
                     // The line repeats after so many metres, so shifts keep it in place.
                     _ => k.wander(m).unwrap_or((0.0, 0.0)),
                 };
-                Laying { metres: m, stone, band: m.y / bands as f32, patch: 0.0, step: m.y / bands as f32, blend: 0.0, fold }
+                Laying { metres: m, stone, band: m.y / bands as f32, patch: 0.0, step: m.y / bands as f32, tilt: 0.0, blend: 0.0, fold }
             }
             _ => return None,
         };
-        // Bands that can only repeat themselves hide nothing.
-        (lay.step == 0.0 || (m.y / lay.band > 1.5 && (lay.stone == 0.0 || m.x / lay.stone > 1.5))).then_some(lay)
+        // Bands that can only repeat themselves hide nothing. More than some thousands no longer count safely in 32 bits.
+        (m.y / lay.band < 1e4 && m.x / lay.patch.max(lay.stone).max(1e-3 * m.x) < 1e4 && (lay.step == 0.0 || (m.y / lay.band > 1.5 && (lay.stone == 0.0 || m.x / lay.stone > 1.5)))).then_some(lay)
     }
 }
 /// Cuts a line into uneven pieces: ours, the nearest other one, and how much that one counts here.
@@ -73,7 +75,7 @@ fn split(x: f32, len: f32, blend: f32, salt: i32) -> (i32, i32, f32) {
 }
 impl Laying {
     pub fn uniform(&self) -> [Vec4; 2] {
-        [Vec4::new(self.metres.x, self.metres.y, self.band, self.patch), Vec4::new(self.step, self.stone, self.blend, self.fold)]
+        [Vec4::new(self.metres.x, self.metres.y, self.band, self.patch), Vec4::new(self.step, if self.patch > 0.0 { self.tilt } else { self.stone }, self.blend, self.fold)]
     }
     fn along(&self, row: i32, piece: i32) -> f32 {
         let x = unit(hash3(row, piece, 3, 0)) * self.metres.x;
@@ -97,16 +99,23 @@ impl Laying {
             // In a bond every other course has its joint half a stone further on, and there it turns into another one.
             else if !free && self.stone > 0.0 { (0.0, self.stone * 0.5 * (-p.y / self.band * 2.0).floor().rem_euclid(2.0)) }
             else { (0.0, 0.0) };
+        // Metres along the bands and across them.
+        let tilt = if free { self.tilt } else { 0.0 };
+        let q = Vec2::new(p.x + tilt * p.y, p.y - tilt * p.x) / (1.0 + tilt * tilt).sqrt();
         // Borders wander, so they never show as straight lines.
-        let rag = Vec2::new((p.y * 1.9).sin() + 0.6 * (p.y * 4.7 + p.x).sin(), (p.x * 1.3).sin() + 0.6 * (p.x * 3.7 + p.y).sin()) * self.blend;
-        let (r0, r1, wr) = split(p.y + rag.y + rise, self.band, self.blend, 0);
+        let rag = Vec2::new((q.y * 1.9).sin() + 0.6 * (q.y * 4.7 + q.x).sin(), (q.x * 1.3).sin() + 0.6 * (q.x * 3.7 + q.y).sin()) * self.blend;
+        let (r0, r1, wr) = split(q.y + rag.y + rise, self.band, self.blend, 0);
         let mut out = [Tap { uv: Vec2::ZERO, weight: 0.0 }; 4];
         for (k, (r, w)) in [(r0, 1.0 - wr), (r1, wr)].into_iter().enumerate() {
-            let (c0, c1, wc) = if free { split(p.x + rag.x, self.patch, self.blend, r.wrapping_mul(7) + 3) } else { { let c = ((p.x - side + self.along(r, 0)) / self.metres.x).floor().clamp(-1e9, 1e9) as i32; (c, c, 0.0) } };
+            // Steep rock splits lengthwise, so there a piece ends in a long point and not in a cut across.
+            let lean = if tilt > 0.0 { 5.0 - 10.0 * (r & 1) as f32 } else { 0.0 };
+            let (c0, c1, wc) = if free { split(q.x + rag.x + lean * q.y, self.patch, self.blend * (1.0 + lean * lean).sqrt(), r.wrapping_mul(7) + 3) } else { { let c = ((p.x - side + self.along(r, 0)) / self.metres.x).floor().clamp(-1e9, 1e9) as i32; (c, c, 0.0) } };
             for (j, (c, v)) in [(c0, 1.0 - wc), (c1, wc)].into_iter().enumerate() {
-                // The whole band moves up or down together, so its beds go on across the pieces.
+                // The whole band moves across its beds together, so they go on from piece to piece.
                 // Without patches a band goes on as another one wherever the tile ends, since every course has a joint there.
                 let mut shift = Vec2::new(self.along(r, if free { c } else { 0 }), unit(hash3(r, 0, 4, 0)) * self.metres.y);
+                // Whoever moves along a steep bed moves down as well.
+                shift.y += tilt * shift.x;
                 if !free {
                     // Step by step through the bands, so a piece never follows itself.
                     let all = (self.metres.y / self.step).round() as i32;

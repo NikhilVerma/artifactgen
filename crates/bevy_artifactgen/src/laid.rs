@@ -3,6 +3,7 @@
 use crate::{to_image, to_material};
 use artifactgen::skin::{LAY_WGSL, Spread};
 use bevy::asset::{embedded_asset, embedded_path, io::embedded::EmbeddedAssetRegistry};
+use bevy::material::OpaqueRendererMethod;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
@@ -12,9 +13,11 @@ use bevy::shader::{Shader, ShaderRef};
 pub struct LaidUniform {
     size: Vec4,
     rule: Vec4,
-    /// The whole surface in metres, and where its lower left corner is in the world along x (or z) and y.
+    /// The whole surface in metres.
     whole: Vec4,
-    /// Average colour of the wide layer. Alpha: 1 to find the place in the world, 0 from the mesh's UVs.
+    /// The lower left corner of a box's front, in metres from the mesh's origin.
+    corner: Vec4,
+    /// Average colour of the wide layer. Alpha: 1 to find the place on a box, 0 from the mesh's UVs.
     mean: Vec4,
 }
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
@@ -29,7 +32,8 @@ pub struct Laid {
     #[texture(103)]
     pub orm: Option<Handle<Image>>,
 }
-/// The base's own texture slots hold the near tile. `base_color` tints everything. Other settings of the base count as usual.
+/// The base's own texture slots hold the near tile. `base_color` tints everything. Draw it forward: Bevy's deferred pass and its
+/// normal prepass know nothing of the bands, so with SSAO the fine relief is missing there.
 pub type LaidMaterial = ExtendedMaterial<StandardMaterial, Laid>;
 impl MaterialExtension for Laid {
     fn fragment_shader() -> ShaderRef {
@@ -40,22 +44,25 @@ impl MaterialExtension for Laid {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Across {
     /// The first UVs run from 0 to 1 over the whole surface, with v pointing down. `Sheet::relief` makes such a mesh. Needed for
-    /// surfaces that bend.
+    /// surfaces that bend, such as a round tower: let u run once round it. Its stones are cut at the one line where u starts anew.
     Uv,
-    /// Along x or z, whichever the face looks away from, and down y. Any upright mesh will do, without UVs. This is the lower
-    /// left corner of the surface in the world: along x (or z), and y. Where a wall turns a corner the pattern starts anew.
-    World(Vec2),
+    /// For walls and square towers that are boxes, without UVs. The stones keep their size and hold on to the mesh at any angle, scale
+    /// or place, moving or not, so many walls can share one material. This is the lower left corner of the front (which looks along
+    /// +z), in metres from the mesh's origin along its own axes: `(-x / 2, -y / 2, z / 2)` for a `Cuboid`. The pattern runs on round
+    /// both front corners and starts anew at the back and on top. Not for smooth or round meshes.
+    Box(Vec3),
 }
 /// Puts both layers on the GPU as one material. Six textures; the near tile is read once a pixel on walls and about 1.2 times on
 /// cliffs. Compress the sheets first with `tex.compress_small()` on desktop.
 pub fn upload_laid(s: &Spread, across: Across, mats: &mut Assets<LaidMaterial>, images: &mut Assets<Image>) -> Handle<LaidMaterial> {
     let whole = s.wide.params.metres;
-    let (from, world) = match across { Across::Uv => (Vec2::ZERO, 0.0), Across::World(at) => (at, 1.0) };
+    let (corner, world) = match across { Across::Uv => (Vec4::ZERO, 0.0), Across::Box(corner) => (corner.extend(0.0), 1.0) };
     let [size, rule] = s.laying.uniform();
-    let values = LaidUniform { size, rule, whole: Vec4::new(whole.x, whole.y, from.x, from.y), mean: s.mean.extend(world) };
+    let values = LaidUniform { size, rule, whole: Vec4::new(whole.x, whole.y, 0.0, 0.0), corner, mean: s.mean.extend(world) };
     let mut put = |t| Some(images.add(to_image(t, true)));
     let extension = Laid { values, color: put(&s.wide.tex.albedo), normal: put(&s.wide.tex.normal), orm: put(&s.wide.tex.orm) };
-    mats.add(LaidMaterial { base: to_material(&s.near.tex, images, true), extension })
+    let base = StandardMaterial { opaque_render_method: OpaqueRendererMethod::Forward, ..to_material(&s.near.tex, images, true) };
+    mats.add(LaidMaterial { base, extension })
 }
 /// Keeps the shared sums loaded for as long as the app runs.
 #[derive(Resource)]

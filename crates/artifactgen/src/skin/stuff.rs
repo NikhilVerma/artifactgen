@@ -161,7 +161,7 @@ impl Cliff {
         // Joints run nearly straight. Folding of the rock bends them a little.
         let w = Vec3::new(s.fbm(q.p, b * 0.9, 3, 0.8, 1), s.fbm(q.p, b * 0.9, 3, 0.8, 2), 0.0) * b * 0.10;
         // Slate breaks along steep planes.
-        let slant = Vec3::Y * (self.slant(s) * q.p.x);
+        let slant = Vec3::Y * (self.slant(s.wrap) * q.p.x);
         let p = q.p + w + slant;
         // Rock breaks in places. Between them it stays calm.
         let (least, share) = if self.kind == RockKind::Granite { (0.12, -0.14) } else { (0.22, 0.03) };
@@ -308,9 +308,11 @@ impl Masonry {
         let level_jag = |x: f32| stray * jag(x / long);
         let far_jag = |y: f32, b: f32| stray * jag(y / b);
         let (rise, side) = (level_jag(q.uv.x), band.map_or(0.0, |b| far_jag(q.uv.y, b)));
-        let level = band.map_or(9.0, |b| { let y = (q.uv.y - rise).rem_euclid(b); y.min(b - y) });
+        // In a bond the lower and the upper course of a band turn into others by themselves, so both lie level and true there.
+        let bond = matches!(self.style, Style::Brick | Style::Ashlar);
+        let level = band.map(|b| if bond { b * 0.5 } else { b }).map_or(9.0, |b| { let y = (q.uv.y - rise).rem_euclid(b); y.min(b - y) });
         // And to the ends of the tile, where every course has an upright joint: there a band may go on as another one.
-        let end = s.wrap.map_or(9.0, |k| { let x = (q.uv.x - side).rem_euclid(k.x); x.min(k.x - x) });
+        let end = s.wrap.map_or(9.0, |k| { let far = |at: f32| { let x = (q.uv.x - side - at).rem_euclid(k.x); x.min(k.x - x) }; if bond { far(0.0).min(far(w * 0.5)) } else { far(0.0) } });
         let uv = q.uv + sag * Vec2::new(smoothstep(0.0, w, end), smoothstep(0.0, h * 1.5, level));
         let deep = q.uv.extend(0.0);
         if self.style == Style::Rubble && q.corner.is_none_or(|c| c.1 > w) {
@@ -342,7 +344,7 @@ impl Masonry {
             Some(w) => {
                 let all = (w.y / tall).round() as i32;
                 let name = |i: i32| hash3(i.rem_euclid(all), 0, 0, s.seed.wrapping_mul(0x9e37_79b1) ^ 0x26);
-                let edge = |i: i32| (i as f32 + if i.rem_euclid(n) == 0 { 0.0 } else { jy * 0.9 * (unit(hash_u32(name(i) ^ 0x31)) - 0.5) }) * tall;
+                let edge = |i: i32| (i as f32 + if bond || i.rem_euclid(n) == 0 { 0.0 } else { jy * 0.9 * (unit(hash_u32(name(i) ^ 0x31)) - 0.5) }) * tall;
                 let mut i = (uv.y / tall).floor() as i32;
                 if uv.y < edge(i) { i -= 1 } else if uv.y >= edge(i + 1) { i += 1 }
                 (name(i), edge(i), edge(i + 1), i)
@@ -364,7 +366,6 @@ impl Masonry {
             _ => (w, if s.wrap.is_some() { 0.0 } else { 0.10 * loose }) };
         let (id, mut x0, mut x1) = s.stretch(uv.x, len, jx, shift, row, 0x27, true, s.wrap.is_some_and(|w| y0 < tall * 1.2 || y1 > w.y - tall * 1.2));
         // A bond runs on over the end of the tile. Other stones stop there.
-        let bond = matches!(self.style, Style::Brick | Style::Ashlar);
         if let Some(k) = s.wrap.filter(|_| !bond) {
             if x0 < 0.0 && x1 > 0.0 { if uv.x < 0.0 { x1 = 0.0 } else { x0 = 0.0 } }
             if x0 < k.x && x1 > k.x { if uv.x < k.x { x1 = k.x } else { x0 = k.x } }

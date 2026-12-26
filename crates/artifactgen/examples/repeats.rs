@@ -63,13 +63,14 @@ fn main() {
                         n = look(near[(hash3(cell.x as i32, cell.y as i32, 0, 5) % 4) as usize], at / small.metres, px);
                     } else {
                         let taps = lay.taps(at);
-                        let got = taps.map(|t| if t.weight > 0.0 { look(near[0], t.uv, px) } else { n });
+                        let bend = lay.place(at).1;
+                        let wide = px * (1.0 + bend.y).hypot(bend.x).max(1.0);
+                        let got = taps.map(|t| if t.weight > 0.0 { look(near[0], t.uv, wide) } else { n });
                         reads = taps.iter().filter(|t| t.weight > 0.0).count() as u32;
                         for (g, w) in got.iter().zip(meet(taps.map(|t| t.weight), got.map(|g| g.2))) {
                             n = (n.0 + g.0 * w, n.1 + g.1 * w, n.2 + g.2 * w);
                         }
                         // The bands are bent, and the relief bends with them.
-                        let bend = lay.place(at).1;
                         n.1 = Vec3::new(n.1.x - bend.x * n.1.y, n.1.y * (1.0 + bend.y), n.1.z);
                     }
                     let f = look(far, at / far.params.metres, px);

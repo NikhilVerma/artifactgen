@@ -115,8 +115,8 @@ fn shift(t: &Tap, at: Vec2, lay: &Laying) -> (i32, i32) {
 /// Walk over a laid cliff in tiny steps. What is seen may never jump, on large and on small tiles.
 #[test]
 fn a_laid_cliff_has_no_grid_and_no_jumps() {
-    for metres in [Vec2::splat(32.0), Vec2::new(32.0, 1.0), Vec2::new(32.0, 0.5), Vec2::new(3.0, 8.0)] {
-        let lay = SheetParams { material: Material::Cliff(Cliff::default()), metres, ..Default::default() }.laying().unwrap();
+    for (kind, metres) in [(RockKind::Granite, Vec2::splat(32.0)), (RockKind::Granite, Vec2::new(32.0, 1.0)), (RockKind::Granite, Vec2::new(32.0, 0.5)), (RockKind::Granite, Vec2::new(3.0, 8.0)), (RockKind::Slate, Vec2::splat(32.0)), (RockKind::Slate, Vec2::new(8.0, 3.0))] {
+        let lay = SheetParams { material: Material::Cliff(Cliff::of(kind)), metres, ..Default::default() }.laying().unwrap();
         // The worst case for blending: some pieces are wide open, others shut.
         let open = |s: (i32, i32)| 0.5 + 0.5 * ((s.0 + s.1 * 3) as f32 * 0.013).sin();
         let same = |a: i32, b: i32, m: f32| { let m = (m * 1000.0).round() as i32; let d = (a - b).rem_euclid(m); d.min(m - d) <= 3 };
@@ -135,18 +135,23 @@ fn a_laid_cliff_has_no_grid_and_no_jumps() {
                     let change = now.iter().chain(&last).map(|n| (share(&now, n.0) - share(&last, n.0)).abs()).fold(0.0, f32::max);
                     assert!(change < 0.1, "{metres}: a jump of {change} at {at}");
                 }
-                if w[0] == 1.0 { seen.insert((names[0].0 / 100, names[0].1 / 100)); }
                 last = now;
             }
         }
-        assert!(seen.len() > 6, "{metres}: only {} shifts", seen.len());
+        for i in 0..20_000 {
+            let at = Vec2::new((i % 200) as f32 * 1.03, (i / 200) as f32 * 0.61) - 40.0;
+            let t = lay.taps(at)[0];
+            if t.weight == 1.0 { let n = shift(&t, at, &lay); seen.insert((n.0 / 100, n.1 / 100)); }
+        }
+        assert!(seen.len() > 30, "{metres}: only {} shifts", seen.len());
     }
 }
 /// Wherever a wall goes on as another piece of the tile, both sides must be joint. In a bond that place moves with the course.
 #[test]
 fn a_laid_wall_changes_only_at_joints() {
-    for style in Style::ALL {
-        let p = SheetParams { material: Material::Masonry(Masonry::of(style, RockKind::Granite)), metres: Vec2::new(8.0, 4.0), texture_size: 2048, ..Default::default() };
+    // The last one is as crooked as ashlar can be.
+    for (style, regular) in Style::ALL.map(|s| (s, Masonry::of(s, RockKind::Granite).regular)).into_iter().chain([(Style::Ashlar, 0.0)]) {
+        let p = SheetParams { material: Material::Masonry(Masonry { regular, ..Masonry::of(style, RockKind::Granite) }), metres: Vec2::new(8.0, 4.0), texture_size: 2048, ..Default::default() };
         let lay = p.laying().unwrap();
         let s = generate_sheet(&p);
         let (w, h) = (s.mask.size as usize, s.mask.height as usize);
@@ -197,6 +202,8 @@ fn laying_knows_its_limits() {
     assert!(SheetParams { material: Material::Road(Road::default()), ..Default::default() }.laying().is_none());
     assert!(wall(Style::Rubble, 2.0, 0.9).laying().is_none() && wall(Style::Cut, 2.0, 0.8).laying().is_none());
     assert!(wall(Style::Cut, 0.0, 5.0).laying().is_none() && wall(Style::Cut, 20.0, f32::NAN).laying().is_none());
+    assert!(wall(Style::Brick, 20.0, 9000.0).laying().is_none(), "too many bands to count");
+    assert!(wall(Style::Cut, 20.0, 5.0).spread(Vec2::new(0.0, 60.0), 64).is_none());
     for far in [Vec2::new(0.0, 4e8), Vec2::splat(-1e30)] {
         wall(Style::Brick, 20.0, 5.0).laying().unwrap().taps(far);
         SheetParams { material: Material::Cliff(Cliff::default()), ..Default::default() }.laying().unwrap().taps(far);
@@ -213,4 +220,43 @@ fn moss_is_not_on_the_tile_that_moves() {
     let moss: Vec<u8> = s.wide.tex.orm.mips[0].chunks_exact(4).map(|m| m[2]).collect();
     let share = moss.iter().filter(|m| **m > 128).count() as f32 / moss.len() as f32;
     assert!(share > 0.05 && share < 0.95, "{share}");
+}
+/// Slate splits along steep planes: two metres down for each metre along. The pieces of a laid slate cliff must meet along those
+/// planes, and inside a band the planes must run on from one piece to the next.
+#[test]
+fn slate_is_laid_along_its_splits() {
+    let p = SheetParams { material: Material::Cliff(Cliff::of(RockKind::Slate)), metres: Vec2::splat(32.0), ..Default::default() };
+    let lay = p.laying().unwrap();
+    let down = Vec2::new(1.0, 2.0).normalize();
+    // Which plane of the tile a place shows, against the plane it lies in: the same for a whole band.
+    let plane = |t: &Tap, at: Vec2| { let s = t.uv * lay.metres - lay.place(at).0; (s.y - 2.0 * s.x).rem_euclid(32.0) };
+    let far = |a: f32, b: f32| { let d = (a - b).rem_euclid(32.0); d.min(32.0 - d) > 0.02 };
+    // Follows a line in the bent bands, and counts how often the plane changes.
+    let count = |from: Vec2, dir: Vec2| {
+        let (mut n, mut last) = (0, None);
+        for i in 0..6000 {
+            let want = from + dir * 0.01 * i as f32;
+            let mut at = want;
+            for _ in 0..4 { at += want - lay.place(at).0 }
+            let top = lay.taps(at).into_iter().max_by(|a, b| a.weight.total_cmp(&b.weight)).unwrap();
+            let now = plane(&top, at);
+            if last.is_some_and(|l| far(l, now)) { n += 1 }
+            last = Some(now);
+        }
+        n
+    };
+    // Every border, the ends of pieces too: steps to a place's neighbours along the splits change the piece far less often.
+    let piece = |at: Vec2| { let top = lay.taps(at).into_iter().max_by(|a, b| a.weight.total_cmp(&b.weight)).unwrap(); shift(&top, at, &lay) };
+    let ends = |dir: Vec2| (0..60_000).filter(|i| { let at = Vec2::new((i % 300) as f32 * 0.37 - 50.0, (i / 300) as f32 * 0.41 - 40.0); let (a, b) = (piece(at), piece(at + dir * 0.25)); (a.0 - b.0).abs() > 3 && (a.0 - b.0).abs() < 31_997 }).count();
+    let (with, against) = (ends(down), ends(Vec2::new(-down.y, down.x)));
+    assert!(with * 3 < against && against > 2000, "{with} pieces end along the splits, {against} across them");
+    let (mut along, mut across) = (0, 0);
+    for line in 0..40 {
+        let from = Vec2::new(line as f32 * 3.7 - 70.0, line as f32 * 1.3 - 30.0);
+        along += count(from, down);
+        across += count(from, Vec2::new(-down.y, down.x));
+    }
+    assert!(across > 200, "only {across} changes across the slabs");
+    // A line that runs beside a ragged border may still touch it.
+    assert!(along * 4 < across, "{along} changes along the slabs, {across} across them");
 }

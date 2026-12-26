@@ -69,8 +69,8 @@ impl SheetParams {
         // Not a whole number, so the two grids never line up.
         bake(&SheetParams { metres: self.metres * 6.7, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size, ..self.clone() }, false)
     }
-    /// The wide layer for one surface of known size, such as a whole cliff. It covers all of it once, so it never repeats, and
-    /// costs no more than `broad`. `whole` is its width and height in metres.
+    /// The wide layer for one surface of known size, such as a whole cliff. It covers all of it once, so it never repeats.
+    /// `texture_size` is its width in pixels; the height follows, to the next power of two. `whole` is its width and height in metres.
     pub fn broad_over(&self, whole: Vec2, texture_size: u32) -> Sheet {
         bake(&SheetParams { metres: whole, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size, ..self.clone() }, true)
     }
@@ -86,8 +86,9 @@ pub struct Spread {
 }
 impl SheetParams {
     /// `whole`: width and height of the surface in metres. `metres` stays the size of the near tile: 32 x 32 for a cliff and
-    /// 20 x 5 for a wall are good. None where `laying` gives none.
+    /// 20 x 5 for a wall are good. None where `laying` gives none, or for a size that makes no sense.
     pub fn spread(&self, whole: Vec2, wide_texture: u32) -> Option<Spread> {
+        if !(whole.is_finite() && whole.min_element() > 0.0) { return None }
         let laying = self.laying()?;
         let near = generate_sheet(&SheetParams { growth: Growth { moss: 0.0, ..self.growth.clone() }, ..self.clone() });
         let mut wide = self.broad_over(whole, wide_texture);
@@ -108,6 +109,7 @@ impl Sheet {
     /// The surface as a mesh with its real relief, standing on y = 0, middle at x = 0, looking to +z. Its normals stay plain,
     /// because the normal map holds the slopes. Made for a wide layer: ledges then catch the light and cast shadows.
     pub fn relief(&self, across: u32, up: u32) -> MeshData {
+        let (across, up) = (across.max(1), up.max(1));
         let m = self.params.metres;
         let mut out = MeshData::default();
         let (w, h) = (self.height.width as f32, self.height.height as f32);

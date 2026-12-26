@@ -32,6 +32,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let kind = RockKind::ALL.into_iter().find(|k| args.iter().any(|a| format!("{k:?}").eq_ignore_ascii_case(a))).unwrap_or(RockKind::Limestone);
     let wall = args.iter().any(|a| a == "wall");
+    assert!(!(wall && args[0] == "time"), "only the cliff has a plain twin to compare with");
     let mut app = App::new();
     let tour = matches!(args.first().map(String::as_str), Some("shot" | "time"));
     if tour {
@@ -50,16 +51,17 @@ fn main() {
 #[derive(Resource)]
 struct Kind(RockKind, bool);
 
-fn setup(mut cmd: Commands, kind: Res<Kind>, tour: Option<ResMut<Tour>>, mut meshes: ResMut<Assets<Mesh>>, mut laid: ResMut<Assets<LaidMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+fn setup(mut cmd: Commands, kind: Res<Kind>, device: Res<RenderDevice>, tour: Option<ResMut<Tour>>, mut meshes: ResMut<Assets<Mesh>>, mut laid: ResMut<Assets<LaidMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(900.0, 900.0))), MeshMaterial3d(plain.add(StandardMaterial { base_color: Color::srgb(0.30, 0.31, 0.20), perceptual_roughness: 1.0, ..default() }))));
+    // Phones and some browsers cannot read packed textures.
+    let packs = device.features().contains(bevy::render::settings::WgpuFeatures::TEXTURE_COMPRESSION_BC);
     if kind.1 {
         // Any upright mesh will do, without UVs. This one is a box.
         let p = SheetParams { material: artifactgen::skin::Material::Masonry(Masonry::of(Style::Rubble, kind.0)), metres: glam::Vec2::new(20.0, 5.0), texture_size: 4096, growth: Growth { moss: 0.45, ..default() }, ..default() };
         let mut stone = p.spread(glam::Vec2::new(30.0, 15.0), 2048).unwrap();
-        stone.near.tex.compress_small();
-        stone.wide.tex.compress_small();
-        cmd.spawn((Shifted, Mesh3d(meshes.add(Cuboid::new(30.0, 15.0, 4.0))), MeshMaterial3d(upload_laid(&stone, Across::World(Vec2::new(-29.0, 0.0)), &mut laid, &mut images)), Transform::from_xyz(-14.0, 7.5, -2.0)));
-    } else { cliff(kind.0, tour.as_ref().is_some_and(|t| t.folder.is_none()), &mut cmd, &mut meshes, &mut laid, &mut plain, &mut images) }
+        if packs { stone.near.tex.compress_small(); stone.wide.tex.compress_small() }
+        cmd.spawn((Shifted, Mesh3d(meshes.add(Cuboid::new(30.0, 15.0, 4.0))), MeshMaterial3d(upload_laid(&stone, Across::Box(Vec3::new(-15.0, -7.5, 2.0)), &mut laid, &mut images)), Transform::from_xyz(-14.0, 7.5, -2.0)));
+    } else { cliff(kind.0, packs, tour.as_ref().is_some_and(|t| t.folder.is_none()), &mut cmd, &mut meshes, &mut laid, &mut plain, &mut images) }
     cmd.spawn((Sun, DirectionalLight { illuminance: 90_000.0, shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: 500.0, first_cascade_far_bound: 25.0, ..default() }.build(), sun(false)));
     let mut cam = cmd.spawn((Camera3d::default(), view(1), bevy::camera::Exposure { ev100: 14.3 }, Projection::from(PerspectiveProjection { fov: 0.75, far: 1000.0, ..default() }), AmbientLight { color: Color::srgb(0.75, 0.87, 1.0), brightness: 9_000.0, ..default() }, Camera { clear_color: Color::srgb(0.55, 0.68, 0.82).into(), ..default() }));
     if let Some(mut t) = tour {
@@ -67,11 +69,11 @@ fn setup(mut cmd: Commands, kind: Res<Kind>, tour: Option<ResMut<Tour>>, mut mes
         cam.insert(RenderTarget::Image(t.target.clone().into()));
     }
 }
-fn cliff(kind: RockKind, timing: bool, cmd: &mut Commands, meshes: &mut Assets<Mesh>, laid: &mut Assets<LaidMaterial>, plain: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) {
+#[allow(clippy::too_many_arguments)]
+fn cliff(kind: RockKind, packs: bool, timing: bool, cmd: &mut Commands, meshes: &mut Assets<Mesh>, laid: &mut Assets<LaidMaterial>, plain: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) {
     // In a game, bake in a task or a build step, as in the `game` example.
     let mut cliff = SheetParams { material: artifactgen::skin::Material::Cliff(Cliff::of(kind)), metres: glam::Vec2::splat(32.0), texture_size: 2048, ..default() }.spread(WHOLE, 2048).unwrap();
-    cliff.near.tex.compress_small();
-    cliff.wide.tex.compress_small();
+    if packs { cliff.near.tex.compress_small(); cliff.wide.tex.compress_small() }
     // The wide layer also gives the shape, so ledges cast shadows.
     let mesh = cliff.wide.relief(800, 240);
     // The same mesh with the bare tile, only to compare times.

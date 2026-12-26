@@ -43,7 +43,10 @@ fn lay_place(at: vec2<f32>, size: vec4<f32>, rule: vec4<f32>) -> vec4<f32> {
 fn lay_taps(at: vec2<f32>, size: vec4<f32>, rule: vec4<f32>) -> array<LayTap, 4> {
     let free = size.w > 0.0;
     let p = lay_place(at, size, rule).xy;
-    let rag = vec2(sin(p.y * 1.9) + 0.6 * sin(p.y * 4.7 + p.x), sin(p.x * 1.3) + 0.6 * sin(p.x * 3.7 + p.y)) * rule.z;
+    // Metres along the bands and across them. Steep beds, such as slate, have steep bands.
+    let tilt = select(0.0, rule.y, free);
+    let q = vec2(p.x + tilt * p.y, p.y - tilt * p.x) / sqrt(1.0 + tilt * tilt);
+    let rag = vec2(sin(q.y * 1.9) + 0.6 * sin(q.y * 4.7 + q.x), sin(q.x * 1.3) + 0.6 * sin(q.x * 3.7 + q.y)) * rule.z;
     var rise = 0.0;
     var side = 0.0;
     if !free && rule.w > 0.0 {
@@ -53,18 +56,21 @@ fn lay_taps(at: vec2<f32>, size: vec4<f32>, rule: vec4<f32>) -> array<LayTap, 4>
         let course = floor(-p.y / size.z * 2.0);
         side = rule.y * 0.5 * (course - 2.0 * floor(course * 0.5));
     }
-    let row = lay_split(p.y + rag.y + rise, size.z, rule.z, 0);
+    let row = lay_split(q.y + rag.y + rise, size.z, rule.z, 0);
     let rows = vec2<i32>(row.own, row.other);
     let row_weight = vec2(1.0 - row.weight, row.weight);
     var out: array<LayTap, 4>;
     for (var k = 0; k < 2; k++) {
         let end = i32(clamp(floor((p.x - side + lay_along(rows[k], 0, size.x, rule.y)) / size.x), -1e9, 1e9));
         var col = LaySplit(end, end, 0.0);
-        if free { col = lay_split(p.x + rag.x, size.w, rule.z, rows[k] * 7 + 3); }
+        // Steep rock splits lengthwise, so there a piece ends in a long point and not in a cut across.
+        let lean = select(0.0, 5.0 - 10.0 * f32(rows[k] & 1), tilt > 0.0);
+        if free { col = lay_split(q.x + rag.x + lean * q.y, size.w, rule.z * sqrt(1.0 + lean * lean), rows[k] * 7 + 3); }
         let cols = vec2<i32>(col.own, col.other);
         let col_weight = vec2(1.0 - col.weight, col.weight);
         for (var j = 0; j < 2; j++) {
-            var shift = vec2(lay_along(rows[k], select(0, cols[j], free), size.x, rule.y), lay_hash(rows[k], 0, 4) * size.y);
+            var shift = vec2(lay_along(rows[k], select(0, cols[j], free), size.x, select(rule.y, 0.0, free)), lay_hash(rows[k], 0, 4) * size.y);
+            shift.y += tilt * shift.x;
             if !free {
                 let all = i32(round(size.y / rule.x));
                 let stride = 1 + i32(lay_hash(rows[k], 0, 5) * f32(all - 1));

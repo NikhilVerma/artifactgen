@@ -59,7 +59,8 @@ for path in sys.argv[3:]:
     s = shifts(g)
     # Shifts in both directions along, so slanting copies count both ways. Up to two pixels off still counts.
     s = np.concatenate([s[:h, -w:], s[:h, :w]], 1)
-    near = lambda y, x: s[max(0, y - 2):y + 3, w + x - 2:w + x + 3].max()
+    # The same shift backwards scores the same, which matters next to zero.
+    near = lambda y, x: max(s[abs(j), w + (i if j >= 0 else -i)] for j in range(y - 2, y + 3) for i in range(x - 2, x + 3))
     line = f"{path.split('/')[-1]:26}"
     for a, b in tiles:
         x, y = round(a / px), round(b / px)

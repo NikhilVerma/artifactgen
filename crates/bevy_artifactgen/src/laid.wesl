@@ -4,7 +4,8 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_bindings::{material, base_color_texture, base_color_sampler, normal_map_texture, metallic_roughness_texture},
     pbr_fragment::pbr_input_from_vertex_output,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    mesh_functions::get_world_from_local,
     pbr_types::STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT,
 };
 import bevy_artifactgen::lay::{lay_place, lay_taps, lay_meet};
@@ -16,6 +17,7 @@ struct Laid {
     size: vec4<f32>,
     rule: vec4<f32>,
     whole: vec4<f32>,
+    corner: vec4<f32>,
     mean: vec4<f32>,
 }
 // The near tile sits in the base's own slots and its sampler serves all six textures, since both are scarce.
@@ -36,25 +38,55 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var pbr = pbr_input_from_vertex_output(in, is_front, (material.flags & STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u);
     let tint = pbr.material.base_color * material.base_color;
     pbr.material = material;
+    pbr.material.base_color = alpha_discard(material.flags, material.alpha_cutoff, tint);
 
-    // Metres along the surface and down it.
-    let up = normalize(in.world_normal);
+    // This normal already looks at us, on the back of a two-sided face as well.
+    let up = normalize(pbr.world_normal);
     let world = in.world_position.xyz;
-    let sideways = abs(up.x) > abs(up.z);
-    let along = select(world.x * select(-1.0, 1.0, up.z > 0.0), world.z * select(1.0, -1.0, up.x > 0.0), sideways);
-    var at = vec2(along - laid.whole.z, laid.whole.w + laid.whole.y - world.y);
-@if(VERTEX_UVS_A)
-    at = select(in.uv * laid.whole.xy, at, laid.mean.a > 0.5);
-
-    // All slopes are taken here, before any branch and from values without jumps.
-    let place = lay_place(at, laid.size, laid.rule);
-    let near_x = dpdx(place.xy) / laid.size.xy;
-    let near_y = dpdy(place.xy) / laid.size.xy;
     let world_x = dpdx(world);
     let world_y = dpdy(world);
-    let at_x = dpdx(at);
-    let at_y = dpdy(at);
-    let uv = at / laid.whole.xy;
+    // Metres along the surface and down it, and how both change from pixel to pixel.
+    var at = vec2(0.0);
+    var at_x = vec2(0.0);
+    var at_y = vec2(0.0);
+@if(VERTEX_UVS_A) {
+    at = in.uv * laid.whole.xy;
+    at_x = dpdx(at);
+    at_y = dpdy(at);
+}
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+    if laid.mean.a > 0.5 {
+        // In the wall's own frame, but in metres, so the stones turn and travel with it and scale does not stretch them.
+        let own = get_world_from_local(in.instance_index);
+        let frame = mat3x3(normalize(own[0].xyz), normalize(own[1].xyz), normalize(own[2].xyz));
+        let spot = (world - own[3].xyz) * frame - laid.corner.xyz;
+        let looks = up * frame;
+        let size = abs(looks);
+        // Which way is along and which is down on this face. The pattern runs on round both front corners.
+        var along = vec3(1.0, 0.0, 0.0);
+        var down = vec3(0.0, -1.0, 0.0);
+        var start = vec2(0.0, laid.whole.y);
+        if size.y > max(size.x, size.z) { down = vec3(0.0, 0.0, 1.0); start.y = 0.0; }
+        else if size.x > size.z {
+            along = vec3(0.0, 0.0, -sign(looks.x));
+            if looks.x > 0.0 { start.x = laid.whole.x; }
+        } else if looks.z < 0.0 { along.x = -1.0; start.x = laid.whole.x; }
+        at = start + vec2(dot(spot, along), dot(spot, down));
+        let spot_x = world_x * frame;
+        let spot_y = world_y * frame;
+        at_x = vec2(dot(spot_x, along), dot(spot_x, down));
+        at_y = vec2(dot(spot_y, along), dot(spot_y, down));
+    }
+}
+    // The bands bend, and the slopes with them.
+    let place = lay_place(at, laid.size, laid.rule);
+    let near_x = vec2(at_x.x, at_x.y + dot(place.zw, at_x)) / laid.size.xy;
+    let near_y = vec2(at_y.x, at_y.y + dot(place.zw, at_y)) / laid.size.xy;
+    // The sampler repeats, for the near tile's sake. The wide layer must not see its own far rim, so past a rim it turns back like a
+    // mirror. That has no jumps, so plain reads find the right mip level. They are much cheaper than reads with given slopes.
+    let part = at / laid.whole.xy;
+    let rim = min(max(0.5 / vec2<f32>(textureDimensions(wide_color)), 0.5 * (abs(at_x) + abs(at_y)) / laid.whole.xy), vec2(0.5));
+    let uv = clamp(abs(part - 2.0 * round(part * 0.5)), rim, 1.0 - rim);
     let wide = textureSample(wide_color, base_color_sampler, uv).rgb;
     let wide_n = unpack(textureSample(wide_normal, base_color_sampler, uv).xy);
     let wide_o = textureSample(wide_orm, base_color_sampler, uv).xyz;
@@ -78,13 +110,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // From afar the fine cracks calm down and the big forms speak. Moss hides the stone.
     let moss = wide_o.z;
     let keep = mix(1.0, 0.45, smoothstep(60.0, 250.0, length(at_x) * 1500.0)) * (1.0 - moss);
-    pbr.material.base_color = vec4(mix(wide, near * wide / laid.mean.rgb, keep) * tint.rgb, tint.a);
+    pbr.material.base_color = vec4(mix(wide, near * wide / laid.mean.rgb, keep) * tint.rgb, pbr.material.base_color.a);
     pbr.material.perceptual_roughness = clamp(mix(wide_o.y, near_o.y, keep) * material.perceptual_roughness, 0.05, 1.0);
     pbr.diffuse_occlusion = vec3(mix(1.0, near_o.x, keep) * wide_o.x);
 
     // The relief as metres of height for each metre along and down. The bands are bent, and the relief bends with them.
-    let bent = vec2(near_n.x - place.z * near_n.y, near_n.y * (1.0 + place.w)) * keep + wide_n.xy;
-    let slope = vec2(-bent.x, bent.y) / max(near_n.z, 0.2);
+    // Each layer gives its own slope. Neither may be steeper than about five to one.
+    let fine = near_n.xy / max(near_n.z, 0.2) * keep;
+    let bent = vec2(fine.x - place.z * fine.y, fine.y * (1.0 + place.w)) + wide_n.xy / max(wide_n.z, 0.2);
+    let slope = vec2(-bent.x, bent.y);
     // Which way those metres run in the world, from how both change across the screen. No tangents needed.
     let a = cross(world_y, up);
     let b = cross(up, world_x);
