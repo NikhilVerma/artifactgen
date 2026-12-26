@@ -67,12 +67,15 @@ fn sky_through_leaf(pbr: PbrInput) -> vec3<f32> {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-@if(VISIBILITY_RANGE_DITHER)
+    // Any discard here would make the GPU give up its early depth test, so there is none after a prepass.
+@if(VISIBILITY_RANGE_DITHER && !ALREADY_CUT)
     visibility_range_dither(in.position, in.visibility_range_dither);
     var pbr = pbr_input_from_standard_material(in, is_front);
     // Leaf cards are cut out of their texture.
 @if(MAY_DISCARD)
     pbr.material.base_color = alpha_discard(pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
+@if(ALREADY_CUT)
+    pbr.material.base_color.a = 1.0;
 @if(VERTEX_UVS_B) {
     pbr.diffuse_occlusion *= in.uv_b.y;
     pbr.specular_occlusion *= in.uv_b.y;

@@ -1,9 +1,10 @@
 //! Ground-cover material: Bevy's own `StandardMaterial` plus wind and canopy shade.
 use bevy::asset::{embedded_asset, embedded_path};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin, MeshPipelineKey};
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::render_resource::{AsBindGroup, CompareFunction, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::shader::ShaderRef;
 
 #[derive(Clone, Copy, ShaderType, Debug, Default)]
@@ -42,6 +43,19 @@ impl MaterialExtension for Sway {
     }
     fn prepass_vertex_shader() -> ShaderRef {
         path(embedded_path!("sway_prepass.wesl"))
+    }
+    /// The depth prepass already cut the leaves out. So the main pass draws only where the depth is equal, and lights each
+    /// pixel once. Without this it also lights every hole of every card in front, only to throw the result away.
+    fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        let main = !d.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into());
+        if main && key.mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::MAY_DISCARD)
+            && let (Some(depth), Some(f)) = (&mut d.depth_stencil, &mut d.fragment)
+        {
+            (depth.depth_compare, depth.depth_write_enabled) = (Some(CompareFunction::Equal), Some(false));
+            f.shader_defs.retain(|s| *s != "MAY_DISCARD".into());
+            f.shader_defs.push("ALREADY_CUT".into());
+        }
+        Ok(())
     }
 }
 pub struct CoverPlugin;

@@ -40,12 +40,14 @@ pub struct Shots {
     /// Print how long frames take instead of saving pictures.
     time: bool,
     from: bevy::platform::time::Instant,
+    /// Milliseconds of each frame, and the part of it spent waiting for the GPU.
+    took: Vec<(f32, f32)>,
     /// Save this many frames of every scene, a thirtieth of a second apart, with the wind blowing.
     pub film: u32,
 }
 impl Shots {
     pub fn new(list: Vec<(String, Spec)>, out: String, quick: bool, time: bool) -> Self {
-        Shots { list, out, at: 0, frame: 0, size: UVec2::ZERO, target: Handle::default(), quick, time, from: bevy::platform::time::Instant::now(), film: 0 }
+        Shots { list, out, at: 0, frame: 0, size: UVec2::ZERO, target: Handle::default(), quick, time, from: bevy::platform::time::Instant::now(), took: vec![], film: 0 }
     }
 }
 /// A shot is a spec plus optional "name", "preset", and "fit": {"kind", "box", "seed", "cliff"} for a rock that suits its size.
@@ -193,9 +195,52 @@ pub struct MainCam;
 struct Sun;
 
 pub struct StagePlugin;
+/// How long the last frame waited for the GPU, in microseconds.
+static GPU: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Waits until the GPU is done with each frame, so times are true.
 fn finish_frame(dev: Res<bevy::render::renderer::RenderDevice>) {
+    let t = bevy::platform::time::Instant::now();
     let _ = dev.poll(bevy::render::render_resource::PollType::wait_indefinitely());
+    GPU.store(t.elapsed().as_micros() as u32, Ordering::Relaxed);
+}
+fn median(v: &mut [f32]) -> f32 {
+    v.sort_by(f32::total_cmp);
+    v.get(v.len() / 2).copied().unwrap_or(0.0)
+}
+/// Leaves out what `Spec::off` names: ssao, contact, soft (sun shadows), dof, taa, bloom, sky (filtering the sky's light every frame), sun_shadow.
+/// `receive` handles the parts of a thing: its part names, a name with a level such as leaves:2, tree_shadow, through (light through leaves), cut (holes in leaves).
+#[allow(clippy::type_complexity)]
+fn without(mut cmd: Commands, cur: Option<Res<Current>>, cam: Single<(Entity, Option<&GeneratedEnvironmentMapLight>), With<MainCam>>, sun: Single<(Entity, &mut DirectionalLight), With<Sun>>, mut sky: Local<Option<GeneratedEnvironmentMapLight>>, mut last: Local<Vec<String>>) {
+    let Some(cur) = cur else { return };
+    let off = &cur.0.off;
+    let has = |n: &str| off.iter().any(|o| o == n);
+    let (e, env) = *cam;
+    let (_, mut d) = sun.into_inner();
+    // `light` turns the shadows on again whenever the light changes.
+    if has("sun_shadow") && d.shadow_maps_enabled { d.shadow_maps_enabled = false }
+    if has("sky") && let Some(l) = env {
+        *sky = Some(l.clone());
+        cmd.entity(e).remove::<GeneratedEnvironmentMapLight>();
+    }
+    if *off == *last { return }
+    if !has("sun_shadow") { d.shadow_maps_enabled = cur.0.light.renderer == Renderer::Raster }
+    d.contact_shadows_enabled = !has("contact");
+    #[cfg(not(target_arch = "wasm32"))]
+    { d.soft_shadow_size = (!has("soft")).then_some(0.6); }
+    let mut c = cmd.entity(e);
+    if has("ssao") { c.remove::<ScreenSpaceAmbientOcclusion>(); } else { c.insert(ssao()); }
+    if has("contact") { c.remove::<ContactShadows>(); } else { c.insert(contact()); }
+    if has("taa") { c.remove::<TemporalAntiAliasing>(); } else { c.insert(TemporalAntiAliasing::default()); }
+    if has("bloom") { c.remove::<Bloom>(); } else { c.insert(Bloom { intensity: 0.04, ..Bloom::NATURAL }); }
+    if has("dof") { c.remove::<DepthOfField>(); }
+    if !has("sky") && let Some(l) = sky.take() { c.insert(l); }
+    *last = off.clone();
+}
+fn ssao() -> ScreenSpaceAmbientOcclusion {
+    ScreenSpaceAmbientOcclusion { quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Ultra, radius: 0.22, constant_object_thickness: 0.03 }
+}
+fn contact() -> ContactShadows {
+    ContactShadows { linear_steps: 24, thickness: 0.004, length: 0.03 }
 }
 impl Plugin for StagePlugin {
     fn build(&self, app: &mut App) {
@@ -215,7 +260,7 @@ impl Plugin for StagePlugin {
         #[cfg(target_arch = "wasm32")]
         app.init_non_send::<Orders>().add_systems(Update, gather.after(build).before(receive));
         app.add_plugins((CoverPlugin, StonePlugin))
-            .insert_resource(Wind { strength: if calm && !film { 0.0 } else { 0.35 }, ..default() })
+            .insert_resource(Wind { strength: std::env::var("WIND").ok().and_then(|w| w.parse().ok()).unwrap_or(if calm && !film { 0.0 } else { 0.35 }), ..default() })
             .insert_resource(DefaultOpaqueRendererMethod::forward())
             .insert_resource(Forge { tx, rx: Mutex::new(rx), busy: false, rough: false, drafting: false, built: None, drafted: None, seen: String::new(), since: bevy::platform::time::Instant::now(), last: Made::default(), last_draft: Made::default(), stop: Arc::default() })
             .insert_resource(DirectionalLightShadowMap { size: 4096 })
@@ -223,7 +268,7 @@ impl Plugin for StagePlugin {
             .init_resource::<Info>()
             .init_resource::<Falling>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (drive_shots, build, light, receive, drop_pieces, camera).chain());
+            .add_systems(Update, (drive_shots, build, light, receive, drop_pieces, camera, without).chain());
     }
 }
 
@@ -240,11 +285,12 @@ fn setup(mut cmd: Commands, shots: Option<ResMut<Shots>>, mut images: ResMut<Ass
         Bloom { intensity: 0.04, ..Bloom::NATURAL },
         TemporalAntiAliasing::default(),
         ShadowFilteringMethod::Temporal,
-        ContactShadows { linear_steps: 24, thickness: 0.004, length: 0.03 },
-        ScreenSpaceAmbientOcclusion { quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Ultra, radius: 0.22, constant_object_thickness: 0.03 },
+        contact(),
+        ssao(),
     ));
     if let Some(mut s) = shots {
-        s.size = if s.time { UVec2::new(1920, 1080) } else if s.quick { UVec2::new(1500, 1000) } else if std::env::var_os("HALF").is_some() { UVec2::new(1500, 1000) } else { UVec2::new(3000, 2000) };
+        let half = std::env::var_os("HALF").is_some();
+        s.size = if s.time && half { UVec2::new(960, 540) } else if s.time { UVec2::new(1920, 1080) } else if s.quick { UVec2::new(1500, 1000) } else if half { UVec2::new(1500, 1000) } else { UVec2::new(3000, 2000) };
         let mut img = Image::new_target_texture(s.size.x, s.size.y, TextureFormat::Rgba8UnormSrgb, None);
         img.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         s.target = images.add(img);
@@ -289,14 +335,15 @@ fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge
     s.frame += 1;
     if s.time {
         // A covered window is not drawn at all, which makes its times worthless. So this runs without one.
-        match s.frame {
-            40 => s.from = bevy::platform::time::Instant::now(),
-            140 => {
-                println!("{}: {:.1} ms a frame; {}", s.list[s.at].0, s.from.elapsed().as_secs_f32() * 10.0, info.0);
-                s.at += 1;
-                s.frame = 0;
-            }
-            _ => {}
+        let now = bevy::platform::time::Instant::now();
+        let ms = (now - s.from).as_secs_f32() * 1e3;
+        s.from = now;
+        if s.frame > 30 { s.took.push((ms, GPU.load(Ordering::Relaxed) as f32 / 1e3)) }
+        if s.frame == 90 {
+            let (mut a, mut b): (Vec<f32>, Vec<f32>) = s.took.drain(..).unzip();
+            println!("{}: {:.1} ms a frame, {:.1} of it waiting for the GPU; {}", s.list[s.at].0, median(&mut a), median(&mut b), info.0);
+            s.at += 1;
+            s.frame = 0;
         }
         return;
     }
@@ -697,8 +744,19 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         }
     }
     if let Some((_, b)) = &made.thing {
+        let has = |n: &str| s.off.iter().any(|o| o == n);
+        let mut b = Baked::clone(b);
+        for p in &mut b.parts {
+            for (_, l) in p.levels.iter_mut().enumerate().filter(|(i, _)| has(&p.name) || has(&format!("{}:{i}", p.name))) { l.mesh = Default::default() }
+        }
+        let b = &b;
         let h = upload_thing(b, &mut meshes, &mut leaf, &mut images);
-        let wide = b.parts.iter().filter_map(|p| p.levels.iter().find(|l| !l.mesh.idx.is_empty())).map(|l| { let (a, b) = l.mesh.bounds(); (b - a).xz().max_element() }).fold(0.3, f32::max) * 1.15;
+        for (_, m) in leaf.iter_mut().filter(|_| has("through") || has("cut")) {
+            if has("through") { (m.base.diffuse_transmission, m.base.diffuse_transmission_texture) = (0.0, None) }
+            if has("cut") { m.base.alpha_mode = AlphaMode::Opaque }
+        }
+        // The rows keep their places whatever is left out.
+        let wide = made.thing.iter().flat_map(|t| t.1.parts.iter()).filter_map(|p| p.levels.iter().find(|l| !l.mesh.idx.is_empty())).map(|l| { let (a, b) = l.mesh.bounds(); (b - a).xz().max_element() }).fold(0.3, f32::max) * 1.15;
         let row = (s.copies as f32 + 1.0).sqrt().ceil() as u32;
         for i in 0..=s.copies {
             // Rows go away from the camera's first place, middle first.
@@ -707,6 +765,7 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
             let t = if i == 0 { Transform::default() } else { Transform::from_xyz(x + (r(1) - 0.5) * wide * 0.5, 0.0, z + (r(2) - 0.5) * wide * 0.5).with_rotation(Quat::from_rotation_y(r(3) * 6.28)).with_scale(Vec3::splat(0.8 + 0.4 * r(4))) };
             let e = spawn_thing(&mut cmd, &h, t, 1.0);
             cmd.entity(e).insert(Content);
+            if has("tree_shadow") { cmd.entity(e).insert_recursive::<Children>(bevy::light::NotShadowCaster); }
         }
         tris += b.parts.iter().map(|p| p.levels[0].mesh.tris()).sum::<usize>();
         text += &format!("{} parts in {:.1} s; ", b.parts.len(), b.ms / 1e3);
