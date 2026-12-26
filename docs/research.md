@@ -333,4 +333,4 @@ A game asked for them, because boulders fill little of its picture and most of i
 - **Tiles that fit each other repeat their borders.** Four variants hide the inside of a tile, not its edge. From 50 m the 16 m grid showed. One broad tile, 6.7 times as wide, tints and tilts the near ones and takes over far away. The repeat is gone at 300 m and weaker at 50 m, not gone.
 - **BC1 colour is good enough for big stone surfaces**: above 30 dB on test blocks, against 38 for BC7, at half the size.
 - **A cut-out needs its cut in every pass.** Our wind shader cut the leaves in the depth and shadow passes only, so trees showed as square cards.
-- Not measured: a forest's frame time. The computer was busy with other work, and an empty scene swung between 61 and 177 ms.
+- A forest costs too much: 300 oaks add 10 ms a frame on an M3 Pro (31 ms without, 41 with; 1920 x 1080), 300 pines 11 ms. One run. Earlier runs were useless, because another program held the GPU and an empty scene swung between 61 and 177 ms.
