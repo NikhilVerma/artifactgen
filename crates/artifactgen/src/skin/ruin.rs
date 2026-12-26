@@ -31,7 +31,8 @@ impl Laid<'_> {
     pub fn owner(&self, s: &Space, p: Vec3) -> Option<Owner> {
         let half = self.size.z * 0.5;
         // Just inside the outline, where every place belongs to a stone of the face.
-        let q = Vec3::new(p.x.clamp(0.004, self.size.x - 0.004), p.y.clamp(0.004, self.size.y - 0.004), if p.z >= 0.0 { half } else { -half });
+        let rim = |v: f32, len: f32| { let e = len.min(0.008) * 0.5; v.clamp(e, len - e) };
+        let q = Vec3::new(rim(p.x, self.size.x), rim(p.y, self.size.y), if p.z >= 0.0 { half } else { -half });
         let b = (self.face)(s, q)?;
         // Some stones reach far into the wall and tie it together.
         let r = unit(hash_u32(b.id ^ 0x71e5));
@@ -63,7 +64,7 @@ struct Stone {
 }
 /// A stone that came down: where it sat, and its size.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Loose {
+pub(crate) struct Loose {
     pub mid: Vec3,
     pub size: Vec3,
     pub core: bool,
@@ -125,34 +126,65 @@ impl Ruin {
         // Good mortar in one place, washed-out mortar in the next. Neighbours share their luck.
         let bond: Vec<f32> = stones.iter().enumerate().map(|(i, t)| {
             let own = unit(hash3(i as i32, 0, 0, seed ^ 0xb0d));
-            let luck = s.noise(t.mid, w.size.y * 0.35, 97);
-            (1.3 * (own - 0.5) + 2.6 * luck).exp() * if t.core { 0.75 } else { 1.0 }
+            let luck = s.noise(t.mid, w.size.y * 0.25, 97);
+            (1.3 * (own - 0.5) + 3.5 * luck + 2.0 * s.noise(t.mid, w.block.x * 0.9, 100)).exp() * if t.core { 0.75 } else { 1.0 }
         }).collect();
         let reach = w.size.x * lerp(0.03, 0.135, broken);
         let mut gone = 0.0;
-        while gone < goal {
-            let mut load = vec![0f32; stones.len()];
+        // Every round takes at least one stone, so this ends.
+        loop {
+            // What rests on each stone: how high it is piled, how much it weighs, and where that weight pulls.
+            let (mut load, mut pull) = (vec![0f32; stones.len()], vec![(0f32, 0f32); stones.len()]);
             for &i in &order {
+                if !up[i] { continue }
                 let t = &stones[i];
-                if up[i] { load[i] = t.near.iter().filter(|q| up[q.0 as usize] && q.1[3] > 0.0).map(|q| load[q.0 as usize] + (stones[q.0 as usize].hi.y - t.hi.y).max(0.0)).fold(0.0, f32::max) }
+                load[i] = t.near.iter().filter(|q| up[q.0 as usize] && q.1[3] > 0.0).map(|q| load[q.0 as usize] + (stones[q.0 as usize].hi.y - t.hi.y).max(0.0)).fold(0.0, f32::max);
+                pull[i] = (pull[i].0 + t.cells, pull[i].1 + t.cells * t.mid.x);
+                let bed = t.near.iter().filter(|q| up[q.0 as usize]).map(|q| q.1[2]).sum::<f32>();
+                for q in t.near.iter().filter(|q| up[q.0 as usize] && q.1[2] > 0.0) {
+                    let (u, share) = (&stones[q.0 as usize], pull[i].0 * q.1[2] / bed);
+                    let x = (u.lo.x.max(t.lo.x) + u.hi.x.min(t.hi.x)) * 0.5;
+                    let d = &mut pull[q.0 as usize];
+                    *d = (d.0 + share, d.1 + share * x);
+                }
             }
-            let worst = (0..stones.len()).filter(|i| up[*i]).map(|i| {
+            let holds = |up: &[bool], k: usize| holds(&stones, up, k, pull[k].1 / pull[k].0.max(1e-6), w.mortar, seed);
+            let tips: Vec<usize> = (0..stones.len()).filter(|k| up[*k] && !holds(&up, *k)).collect();
+            if tips.is_empty() && gone >= goal { break }
+            let mut worst: Vec<(f32, usize)> = (0..stones.len()).into_par_iter().filter(|i| up[*i]).map(|i| {
                 let t = &stones[i];
                 let bare = t.out + t.near.iter().filter(|q| !up[q.0 as usize]).map(|q| q.1.iter().sum::<f32>()).sum::<f32>();
                 // The shaking comes from the far end and fades. Weight holds a stone in its bed.
                 // What fell before lies against the lowest courses and shelters them, so a low stump stays.
-                let shake = (-(w.size.x - t.mid.x) / reach).exp();
+                let end = w.size.x - t.mid.x;
+                // Rain and frost get in from above, where no stone covers the next one, and reach a course or two down. The near end stays whole,
+                // so the next piece of wall fits.
+                let frost = 0.15 * (-(w.size.y - t.mid.y) / (0.09 * w.size.y) - end / w.size.x).exp() * smoothstep(0.02, 0.2, t.mid.x / w.size.x);
+                let shake = (-end / reach).exp() + frost;
                 let hold = bond[i] * (0.25 + 0.3 * load[i] / w.size.y) * (1.0 + 30.0 * smoothstep(0.25, 0.11, t.mid.y / w.size.y + 0.10 * s.noise(t.mid, w.size.y * 0.5, 99)));
                 ((bare / t.sides).min(0.25) * shake / hold, i)
-            }).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
-            let Some((score, i)) = worst else { break };
-            if score <= 0.0 { break }
-            up[i] = false;
-            gone += stones[i].cells;
-            let mut look: Vec<u32> = stones[i].near.iter().map(|q| q.0).collect();
+            }).filter(|w| w.0 > 0.0).collect();
+            if worst.is_empty() && tips.is_empty() { break }
+            // One at a time, or a few at once in a wall of many thousand stones.
+            let order = |a: &(f32, usize), b: &(f32, usize)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
+            if tips.is_empty() {
+                let few = (1 + stones.len() / 4000).min(worst.len());
+                worst.select_nth_unstable_by(few - 1, order);
+                worst.truncate(few);
+                worst.sort_by(order);
+            } else {
+                // First whatever can't keep its balance any more.
+                worst = tips.into_iter().map(|k| (0.0, k)).collect();
+            }
+            let mut look: Vec<u32> = vec![];
+            for (_, i) in worst {
+                up[i] = false;
+                gone += stones[i].cells;
+                look.extend(stones[i].near.iter().map(|q| q.0));
+            }
             while let Some(k) = look.pop() {
                 let k = k as usize;
-                if !up[k] || holds(&stones, &up, k, w.mortar, seed) { continue }
+                if !up[k] || holds(&up, k) { continue }
                 up[k] = false;
                 gone += stones[k].cells;
                 look.extend(stones[k].near.iter().map(|q| q.0));
@@ -175,9 +207,9 @@ impl Ruin {
     /// Metres to the edge of what stands, below zero inside. True to about half a cell.
     pub fn dist(&self, p: Vec3) -> f32 {
         let q = (p - self.lo) / self.cell - 0.5;
-        let q = q.clamp(Vec3::ZERO, Vec3::new(self.n[0] as f32, self.n[1] as f32, self.n[2] as f32) - 1.001);
-        let f = q.fract();
-        let i = q.as_uvec3();
+        // Never past the last pair of cells, however long the wall is.
+        let i = q.max(Vec3::ZERO).as_uvec3().min(glam::UVec3::from(self.n.map(|n| n as u32 - 2)));
+        let f = (q - i.as_vec3()).clamp(Vec3::ZERO, Vec3::ONE);
         let at = |x: u32, y: u32, z: u32| self.dist[((i.z + z) as usize * self.n[1] + (i.y + y) as usize) * self.n[0] + (i.x + x) as usize];
         let row = |y, z| lerp(at(0, y, z), at(1, y, z), f.x);
         lerp(lerp(row(0, 0), row(1, 0), f.y), lerp(row(0, 1), row(1, 1), f.y), f.z)
@@ -189,27 +221,30 @@ impl Ruin {
         self.dist[(c[2].min(self.n[2] - 1) * self.n[1] + c[1].min(self.n[1] - 1)) * self.n[0] + c[0].min(self.n[0] - 1)] < 0.0
     }
 }
-/// Does the rest of the wall still carry this stone?
-fn holds(stones: &[Stone], up: &[bool], i: usize, mortar: f32, seed: u32) -> bool {
+/// Does the rest of the wall still carry this stone? `x` is where its own weight and all that rests on it pull.
+fn holds(stones: &[Stone], up: &[bool], i: usize, x: f32, mortar: f32, seed: u32) -> bool {
     let t = &stones[i];
     if t.ground { return true }
     let on = |side: usize| t.near.iter().filter(|q| up[q.0 as usize]).map(|q| q.1[side]).sum::<f32>();
     let whole = |side: usize| t.near.iter().map(|q| q.1[side]).sum::<f32>().max(1.0);
     let under = on(2) / whole(2);
     let stuck = unit(hash3(i as i32, 1, 0, seed ^ 0x57c)) < mortar;
-    if t.core {
-        // Mortar binds the core into one lump. A stone in it hangs on while enough of it is still held.
-        let held = t.near.iter().filter(|q| up[q.0 as usize]).map(|q| q.1.iter().sum::<f32>()).sum::<f32>() / t.sides;
-        return under > 0.3 || (stuck && held > 0.5);
-    }
-    // Where its bed ends against where its weight is. A stone held down from above may lean out further.
+    // Where its bed ends against where the weight is.
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
     for q in t.near.iter().filter(|q| up[q.0 as usize] && q.1[2] > 0.0) {
         let b = &stones[q.0 as usize];
         (lo, hi) = (lo.min(b.lo.x.max(t.lo.x)), hi.max(b.hi.x.min(t.hi.x)));
     }
-    let lean = (t.hi.x - t.lo.x) * (if on(3) > 0.0 { 0.3 } else { 0.0 } + if stuck { 0.2 } else { 0.0 });
-    if under > 0.2 && t.mid.x > lo - lean && t.mid.x < hi + lean { return true }
+    // Mortar carries a little beyond that, and a thick stone more than a thin one.
+    let size = t.hi - t.lo;
+    let lean = if stuck || t.core { (0.2 * size.x).min(0.4 * size.y) } else { 0.0 };
+    let level = x > lo - lean && x < hi + lean;
+    if t.core {
+        // Mortar binds the core into one lump. A stone in it hangs on while enough of it is still held.
+        let held = t.near.iter().filter(|q| up[q.0 as usize]).map(|q| q.1.iter().sum::<f32>()).sum::<f32>() / t.sides;
+        return (under > 0.3 && level) || (stuck && held > 0.5);
+    }
+    if under > 0.2 && level { return true }
     // Wedged from both sides, like a stone in an arch.
     on(0) > 0.0 && on(1) > 0.0 && (stuck || under > 0.0)
 }

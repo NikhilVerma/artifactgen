@@ -1,6 +1,7 @@
 //! Surfaces for shapes you already have. One set of materials feeds repeating tiles (`generate_sheet`) and
 //! a mesh of your own (`weather`), so a cliff, the wall beside it and the rubble below look like one place.
 mod bvh;
+mod chip;
 mod dress;
 mod more;
 mod piece;
@@ -20,6 +21,7 @@ pub(crate) use piece::nets;
 pub use piece::{Piece, PieceLod};
 pub use timber::{Cut, Timber, generate_timber};
 pub use wall::{WallParams, fallen, fallen_blocks, generate_wall};
+pub(crate) use wall::{come_down, laid_out};
 pub use sheet::{Heights, Sheet, SheetParams, generate_sheet};
 pub use space::Space;
 pub use stuff::{Bark, Block, Cliff, Look, Masonry, Material, Metal, Plaster, Spot, Style, TreeKind};

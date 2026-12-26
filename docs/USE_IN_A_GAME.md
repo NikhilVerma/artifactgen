@@ -241,12 +241,12 @@ let handles = upload_thing(&baked, &mut meshes, &mut cover_materials, &mut image
 spawn_thing(&mut commands, &handles, transform, 1.0);                              // needs CoverPlugin
 ```
 
-`Thing::ready()` lists 26 to start from. In your own engine, read `Baked::parts`: each part has its place, its levels with the distance up to which to draw them, and a flag for cut-out leaves (alpha test at 0.5, both sides). The whole example is `crates/bevy_artifactgen/examples/town.rs`.
+`Thing::ready()` lists 26 to start from. In your own engine, read `Baked::parts`: each part has its place, its levels with the distance up to which to draw them (nothing beyond the last one), and a flag for cut-out leaves (alpha test at 0.5, both sides). The whole example is `crates/bevy_artifactgen/examples/town.rs`.
 
 | You want | Call |
 |---|---|
 | A wall with an arch, battlements or a broken end | `generate_wall(&WallParams { .. })`, sealed mesh with real stones |
-| What fell out of it, and where it lies | `fallen(&the_same_params, count)`: that many blocks, the chips, and the heap under them. `fallen_blocks` gives the blocks alone |
+| What fell out of it, and where it lies | `fallen(&the_same_params, count)`: up to that many blocks, the chips, and the heap under them. `fallen_blocks` gives the blocks alone. Stop drawing chips and heap where the last level of the wall begins |
 | Beams, planks, posts, palisades, splintered ends | `generate_timber(&Timber { broken: [0.0, 1.5], ..Timber::fit(Cut::Sawn, box, seed) })` |
 | The lower edge of a roof | `Roof::of(Cover::Slate).eave(length, seed, texture_size, triangles)` |
 | A tree, bare, dead or in leaf | `generate_tree(&TreeParams::fit(kind, height, seed))`, `.dead()` |

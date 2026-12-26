@@ -3,6 +3,7 @@ use artifactgen::MeshData;
 use artifactgen::glam::{Vec2, Vec3};
 use artifactgen::rock::RockKind;
 use artifactgen::skin::*;
+use artifactgen::thing::*;
 use artifactgen::tree::*;
 
 fn clean(m: &MeshData, what: &str) {
@@ -52,18 +53,89 @@ fn whole_walls_stay_as_they_were() {
         assert!(m.tris().abs_diff(tris) < 20 && now.distance(mean) < 1e-3, "{style:?} {seed}: {} {now}", m.tris());
     }
 }
-/// The break is no staircase: coming from the open end in steps of 45 cm, nobody gets to the top.
+/// One number for every byte of a wall: corners, triangles and textures of all levels.
+fn print(w: &Piece) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    let mut eat = |b: &[u8]| for x in b { h = (h ^ *x as u64).wrapping_mul(0x100000001b3) };
+    for l in &w.lods {
+        for v in &l.mesh.pos { v.to_array().iter().for_each(|f| eat(&f.to_le_bytes())) }
+        for i in &l.mesh.idx { eat(&i.to_le_bytes()) }
+        for t in [&l.tex.albedo, &l.tex.normal, &l.tex.orm, &l.mask] { t.mips.iter().for_each(|m| eat(m)) }
+    }
+    h
+}
+/// The same, for every byte of every level. Only where the numbers were taken, since another machine rounds sines its own way.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-fn nobody_walks_up_a_ruin() {
-    for seed in 1..=4 {
+fn whole_walls_stay_byte_for_byte() {
+    use rayon::prelude::*;
+    // Plain, with battlements, with an arch, with both.
+    let was = [
+        (Style::Rubble, [0xf91499a63b5da824, 0xb898a6941f9bfd5d, 0xf198bbaad8fc1d53, 0xb29aacaf6a6e160e]),
+        (Style::Slates, [0x2aafa19d41e09e43, 0xe469c7cfb3c697f6, 0x5ae6c8d1dc1bc74e, 0x93c68cf611ffac90]),
+        (Style::Cut, [0x072a5985768d27c2, 0x94cdd61ed005fc5b, 0x88246672ac85719e, 0xe5a553ebd8a4321f]),
+        (Style::Ashlar, [0x72d469cbc20e9320, 0x2a94e5f5f92e7a9d, 0x88d48b71193f26d7, 0xefc3b9c1bd2acc82]),
+        (Style::Brick, [0xdf4e792abb49b350, 0xa85c871e2bdec940, 0x458e76aad277c62c, 0xbba25f2d64e78656]),
+    ];
+    was.into_par_iter().for_each(|(style, was)| {
+        for (k, was) in was.into_iter().enumerate() {
+            let w = generate_wall(&WallParams { size: Vec3::new(1.6, 1.4, 0.4), masonry: Masonry::of(style, RockKind::Limestone), battlements: k & 1 > 0, arch: (k & 2 > 0).then_some(Vec2::new(0.6, 0.8)), seed: 1 + k as u32, texture_size: 128, triangles: 8_000, ..Default::default() });
+            assert_eq!(print(&w), was, "{style:?} {k}");
+        }
+    });
+}
+/// How high someone gets who walks up the outline from the open end, 45 cm a step at most. Only what lies in front of `from` counts.
+fn climb(m: &MeshData, long: f32, from: f32) -> f32 {
+    const C: f32 = 0.05;
+    let n = (long / C) as usize;
+    let mut top = vec![0f32; n];
+    for t in m.idx.chunks(3) {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.pos[i as usize]);
+        let k = ((b - a).length().max((c - a).length()).max((c - b).length()) / (C * 0.5)).ceil().max(1.0) as usize;
+        for (i, j) in (0..=k).flat_map(|i| (0..=k - i).map(move |j| (i, j))) {
+            let v = a + (b - a) * (i as f32 / k as f32) + (c - a) * (j as f32 / k as f32);
+            let x = ((v.x / C).max(0.0) as usize).min(n - 1);
+            if v.z >= from { top[x] = top[x].max(v.y) }
+        }
+    }
+    let mut y = 0f32;
+    for t in top.iter().rev() { if *t - y > 0.45 { break } y = y.max(*t) }
+    y
+}
+/// The line of the break is no staircase, neither of the whole wall nor of its front alone.
+/// Someone who may also cross the core and the back can still scramble up some seeds, as on a real ruin.
+#[test]
+fn nobody_walks_up_the_outline() {
+    for seed in 1..=6 {
         let p = WallParams { size: Vec3::new(4.0, 2.6, 0.6), broken: 0.6, seed, texture_size: 64, triangles: 20_000, lods: 1, ..Default::default() };
         let w = generate_wall(&p);
         let m = &w.lods[0].mesh;
         assert_eq!(m.open_edges(), 0);
-        let mut line = [0f32; 80];
-        for v in &m.pos { let k = ((v.x / 0.05) as usize).min(79); line[k] = line[k].max(v.y) }
-        let climb = line.iter().rev().fold((0f32, true), |(y, on), t| if on && *t - y <= 0.45 { (y.max(*t), true) } else { (y, false) }).0;
-        assert!(climb < 1.6 && line[0] > 2.4, "seed {seed}: climbed to {climb} of {}", line[0]);
+        let (c, top) = (climb(m, 4.0, -9.0).max(climb(m, 4.0, 0.2)), m.bounds().1.y);
+        assert!(c < 1.9 && top > 2.4, "seed {seed}: climbed to {c} of {top}");
+    }
+}
+/// When the crown of an arch falls, both piers stay, near and far.
+#[test]
+fn both_piers_of_a_fallen_arch_stand() {
+    let p = WallParams { size: Vec3::new(3.2, 2.0, 0.4), arch: Some(Vec2::new(1.0, 1.4)), broken: 0.9, texture_size: 64, triangles: 8_000, ..Default::default() };
+    let mut split = 0;
+    for seed in 1..=6 {
+        let w = generate_wall(&WallParams { seed, ..p.clone() });
+        let gap = |m: &MeshData| !m.pos.iter().any(|v| v.x > 1.45 && v.x < 1.75);
+        if !gap(&w.lods[0].mesh) { continue }
+        split += 1;
+        for l in &w.lods { assert!(l.mesh.pos.iter().any(|v| v.x > 2.15) && l.mesh.pos.iter().any(|v| v.x < 1.05), "seed {seed} lost a pier") }
+    }
+    assert!(split > 0, "no seed broke the arch, so this proves nothing");
+}
+#[test]
+fn odd_sizes_do_not_crash() {
+    for (size, broken) in [(Vec3::new(0.009, 0.009, 0.03), 1.0), (Vec3::new(0.007, 0.5, 0.2), 0.5), (Vec3::new(1.0, 0.7, 0.2), 0.0), (Vec3::new(30.0, 0.3, 0.2), 0.9)] {
+        let mut b = Built { rubble: 2, wall: WallParams { size, broken, battlements: size.x == 1.0, arch: (size.x == 1.0).then_some(Vec2::new(0.6, 0.5)), texture_size: 64, triangles: 2_000, lods: 2, ..Default::default() }, ..Default::default() };
+        Thing::Wall(b.clone()).bake();
+        b.wall.masonry.block.y = 0.05;
+        Thing::Wall(b).bake();
     }
 }
 #[test]
@@ -71,16 +143,30 @@ fn fallen_stones_lie_at_the_foot() {
     for (style, broken) in [(Style::Cut, 0.5), (Style::Brick, 0.5), (Style::Rubble, 0.3), (Style::Cut, 0.0)] {
         let p = wall(style, broken);
         let all = fallen(&p, 4);
-        assert_eq!(all.iter().filter(|f| f.0 == "block").count(), 4);
+        let names: Vec<_> = all.iter().map(|f| f.0).collect();
+        assert_eq!(names, if broken > 0.0 { vec!["block", "block", "block", "block", "chips", "heap"] } else { vec!["block", "block", "block", "block", "chips"] }, "{style:?}");
+        let heap: Vec<Vec3> = all.iter().filter(|f| f.0 == "heap").flat_map(|f| f.1.lods[0].mesh.pos.clone()).collect();
         for (name, b, at) in &all {
             for l in &b.lods { clean(&l.mesh, name); assert_eq!(l.mesh.open_edges(), 0, "{name}") }
             let (lo, hi) = b.lods[0].mesh.bounds();
-            assert!(lo.y + at.y < 0.35 && hi.y + at.y > 0.0 && hi.y + at.y < 0.9, "{style:?} {name}: {lo} {hi} at {at}");
+            assert!(hi.y + at.y > 0.0 && hi.y + at.y < 0.9, "{style:?} {name}: {lo} {hi} at {at}");
+            // Nothing hovers: it reaches down to the heap, or to the ground where there is none.
+            let under = heap.iter().filter(|v| v.x - at.x < hi.x && v.x - at.x > lo.x && v.z - at.z < hi.z && v.z - at.z > lo.z).map(|v| v.y).fold(0.0, f32::max);
+            assert!(name != &"block" || lo.y + at.y < under + 0.005, "{style:?} hovers {} over {under}", lo.y + at.y);
         }
         let again = fallen(&p, 4);
-        assert!(all.iter().zip(&again).all(|(a, b)| a.2 == b.2 && a.1.lods[0].mesh.pos == b.1.lods[0].mesh.pos));
+        assert!(all.len() == again.len() && all.iter().zip(&again).all(|(a, b)| a.2 == b.2 && a.1.lods[0].mesh.pos == b.1.lods[0].mesh.pos));
     }
     assert!(fallen(&wall(Style::Cut, 0.5), 0).is_empty());
+}
+/// Chips and the heap are gone where the farthest level of the wall begins.
+#[test]
+fn small_debris_ends_far_away() {
+    let b = Thing::Wall(Built { rubble: 4, wall: wall(Style::Cut, 0.5), ..Default::default() }).bake();
+    let end = |n: &str| b.parts.iter().find(|p| p.name == n).unwrap().levels.last().unwrap().until;
+    let w = &b.parts[0].levels;
+    assert_eq!([end("chips"), end("heap")], [w[w.len() - 2].until; 2]);
+    assert!(end("wall") > 1e4 && end("block0") > 1e4);
 }
 #[test]
 fn timber_fills_its_box() {

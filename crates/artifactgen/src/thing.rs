@@ -80,9 +80,13 @@ impl Baked {
         if levels.iter().any(|l| !l.mesh.idx.is_empty()) { self.parts.push(Part { name: name.into(), at, levels, leafy, swings }) }
     }
     fn solid(&mut self, name: &str, at: Vec3, p: crate::skin::Piece) {
+        self.solid_until(name, at, p, EVER);
+    }
+    /// The same, but nothing of it is drawn beyond `end` metres.
+    fn solid_until(&mut self, name: &str, at: Vec3, p: crate::skin::Piece, end: f32) {
         let n = p.lods.len();
         let size = p.lods.first().map_or(1.0, |l| { let (a, b) = l.mesh.bounds(); (b - a).max_element() });
-        let levels = p.lods.into_iter().enumerate().map(|(i, l)| Level { mesh: l.mesh, tex: self.tex(l.tex), until: if i + 1 == n { EVER } else { (size * 3.0).max(1.5) * 2.4f32.powi(i as i32) } }).collect();
+        let levels = p.lods.into_iter().enumerate().map(|(i, l)| Level { mesh: l.mesh, tex: self.tex(l.tex), until: if i + 1 == n { end } else { ((size * 3.0).max(1.5) * 2.4f32.powi(i as i32)).min(end) } }).collect();
         self.part(name, at, levels, false, 0.0);
     }
 }
@@ -165,12 +169,16 @@ impl Thing {
             Thing::Wall(b) => {
                 let p = &b.wall;
                 let mid = Vec3::X * p.size.x * -0.5;
-                let w = generate_wall(p);
+                let (w, loose) = come_down(p);
+                // Nothing may be left of a tiny one.
+                if w.lods.is_empty() { return out }
                 // A light level is close enough for things to grow on and to catch snow.
                 let shape = w.lods[w.lods.len().min(3) - 1].mesh.clone();
                 out.solid("wall", mid, w);
-                for (i, (name, f, at)) in fallen(p, b.rubble).into_iter().enumerate() {
-                    out.solid(&if name == "block" { format!("block{i}") } else { name.into() }, mid + at, f);
+                // Chips and heap end where the farthest level of the wall begins.
+                let far = out.parts.last().map_or(EVER, |p| if p.levels.len() > 1 { p.levels[p.levels.len() - 2].until } else { EVER });
+                for (i, (name, f, at)) in laid_out(p, loose, b.rubble).into_iter().enumerate() {
+                    if name == "block" { out.solid(&format!("block{i}"), mid + at, f) } else { out.solid_until(name, mid + at, f, far) }
                 }
                 if let Some(ivy) = &b.ivy {
                     let c = ivy.climb(&shape, Vec3::new(p.size.x * 0.86, 0.05, p.size.z * 0.5 + 0.1), 1024);

@@ -82,6 +82,13 @@ pub(super) fn nets_soft(lo: Vec3, hi: Vec3, cell: f32, soft: u32, f: &(dyn Fn(Ve
 }
 /// Drops every loose part but the largest, so no crumbs hang in the air.
 pub(super) fn largest(pos: Vec<Vec3>, idx: Vec<u32>) -> (Vec<Vec3>, Vec<u32>) {
+    parts(pos, idx, None)
+}
+/// Keeps every part that reaches down to this height, such as both piers of an arch that fell in.
+pub(super) fn standing(pos: Vec<Vec3>, idx: Vec<u32>, foot: f32) -> (Vec<Vec3>, Vec<u32>) {
+    parts(pos, idx, Some(foot))
+}
+fn parts(pos: Vec<Vec3>, idx: Vec<u32>, foot: Option<f32>) -> (Vec<Vec3>, Vec<u32>) {
     let mut up: Vec<u32> = (0..pos.len() as u32).collect();
     fn root(up: &mut [u32], mut a: u32) -> u32 {
         while up[a as usize] != a {
@@ -100,9 +107,17 @@ pub(super) fn largest(pos: Vec<Vec3>, idx: Vec<u32>) -> (Vec<Vec3>, Vec<u32>) {
     let mut count = std::collections::BTreeMap::new();
     for t in idx.chunks_exact(3) { *count.entry(root(&mut up, t[0])).or_insert(0) += 1 }
     let Some(best) = count.iter().max_by_key(|c| c.1).map(|c| *c.0) else { return (pos, idx) };
+    let keep: std::collections::BTreeSet<u32> = match foot {
+        None => [best].into(),
+        Some(y) => {
+            let down: std::collections::BTreeSet<u32> = idx.iter().filter(|i| pos[**i as usize].y < y).map(|i| root(&mut up, *i)).collect();
+            // Crumbs of a few triangles are no wall.
+            count.iter().filter(|c| *c.1 > 40 && down.contains(c.0)).map(|c| *c.0).collect()
+        }
+    };
     let mut name = vec![u32::MAX; pos.len()];
     let mut out = vec![];
-    let idx = idx.chunks_exact(3).filter(|t| root(&mut up, t[0]) == best).flatten().map(|i| { let k = &mut name[*i as usize]; if *k == u32::MAX { *k = out.len() as u32; out.push(pos[*i as usize]) } *k }).collect();
+    let idx = idx.chunks_exact(3).filter(|t| keep.contains(&root(&mut up, t[0]))).flatten().map(|i| { let k = &mut name[*i as usize]; if *k == u32::MAX { *k = out.len() as u32; out.push(pos[*i as usize]) } *k }).collect();
     (out, idx)
 }
 /// The fine mesh and lighter ones: the first has at most `most` triangles, each next one a quarter.
@@ -120,10 +135,35 @@ pub(super) fn levels(pos: Vec<Vec3>, idx: Vec<u32>, most: usize, count: u32) -> 
 /// Bakes every level. The textures carry the relief that the mesh is too coarse for.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finish(meshes: Vec<MeshData>, size: u32, seed: u32, spot: &Where, stuff: &Stuff, growth: &Growth, reach: f32, clock: Clock) -> Piece {
+    bake(meshes, false, size, seed, spot, stuff, growth, reach, clock)
+}
+/// Gives every flat face corners of its own, so its edges stay sharp.
+fn sharpen(m: &mut MeshData) {
+    let mut out = MeshData::default();
+    let mut name = std::collections::HashMap::new();
+    for t in m.idx.chunks_exact(3) {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.pos[i as usize]);
+        let n = (b - a).cross(c - a).normalize_or(m.nrm[t[0] as usize]);
+        let key = (n * 500.0).round().as_ivec3();
+        for &i in t {
+            let k = *name.entry((i, key)).or_insert_with(|| {
+                let i = i as usize;
+                let x = m.tan[i].truncate();
+                out.push(m.pos[i], n, m.uv[i], (x - n * n.dot(x)).normalize_or(basis(n).0).extend(m.tan[i].w), m.aux.get(i).copied().unwrap_or_default())
+            });
+            out.idx.push(k);
+        }
+    }
+    *m = out;
+}
+/// `sharp` is for many small solids with flat faces in one mesh.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn bake(meshes: Vec<MeshData>, sharp: bool, size: u32, seed: u32, spot: &Where, stuff: &Stuff, growth: &Growth, reach: f32, clock: Clock) -> Piece {
     let lods = meshes.into_iter().enumerate().map(|(l, mut m)| {
         let size = (size >> l).clamp(64, 8192);
         let s = size as usize;
-        atlas::unwrap(&mut m, size);
+        atlas::unwrap_folding(&mut m, size, if sharp { 0.1 } else { 1.0 });
+        if sharp { sharpen(&mut m) }
         let (owner, texel) = cover(&m, s);
         let bvh = Bvh::new(&m.pos, &m.idx);
         let sky: Vec<f32> = m.pos.par_iter().zip(&m.nrm).enumerate().map(|(i, (p, n))| open(&bvh, *p + *n * 0.003, *n, reach, i as u32)).collect();

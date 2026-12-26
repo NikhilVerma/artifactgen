@@ -13,6 +13,10 @@ const AX: [(Vec3, Vec3, Vec3); 6] = [
 
 /// Writes UVs and tangents, splitting vertices along chart borders. Returns the share of the texture used.
 pub fn unwrap(m: &mut MeshData, size: u32) -> f32 {
+    unwrap_folding(m, size, 1.0)
+}
+/// `fold` scales what counts as a tiny chart. Many small solids in one mesh need a small one, or whole faces of theirs fold away.
+pub fn unwrap_folding(m: &mut MeshData, size: u32, fold: f32) -> f32 {
     let nt = m.idx.len() / 3;
     let tri = |t: usize| [m.idx[t * 3] as usize, m.idx[t * 3 + 1] as usize, m.idx[t * 3 + 2] as usize];
     let fnrm: Vec<Vec3> = (0..nt).map(|t| { let [a, b, c] = tri(t); (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).normalize_or(Vec3::Y) }).collect();
@@ -105,7 +109,7 @@ pub fn unwrap(m: &mut MeshData, size: u32) -> f32 {
         }
         faces.iter_mut().for_each(|f| *f = f.normalize_or_zero());
         // A few hundred triangles are a crumb of a near mesh, but all of a far one.
-        let small = ([48, 48, 48, 160, 160, 160, 320, 320][pass] as f32 * (nt as f32 / 20_000.0).clamp(0.02, 1.0)).ceil() as i32;
+        let small = ([48, 48, 48, 160, 160, 160, 320, 320][pass] as f32 * (nt as f32 / 20_000.0).clamp(0.02, 1.0) * fold).ceil() as i32;
         for t in 0..nt {
             if counts[chart[t] as usize] < small {
                 let pick = adj[t]
