@@ -249,9 +249,9 @@ impl Cliff {
             ])
         } else {
             ([
-                Bed { tilt: 0.09, round: 0.08, roll: 0.20 * b, worn: 0.62, sink: 0.05 * b, part: 1.0, ..bed(Vec3::new(1.9, 1.30, 1.9), 3, 0.0, 0.10) },
-                Bed { tilt: 0.14, round: 0.10, roll: 0.05 * b, worn: 0.45, sink: 0.02 * b, proud: 0.10, lift: 1.0, lip: 0.035 * b, split: 0.5, again: 0.45, thin: 0.02 * b, press: 0.30, crush: 0.4, ..bed(Vec3::new(0.52, 0.24, 0.52), 4, -0.11, 0.045) },
-                Bed { tilt: 0.20, round: 0.12, roll: 0.03 * b, worn: 0.6, sink: 0.008 * b, lip: 0.014 * b, split: 0.0, thin: 0.0, apart: apart * 0.3, ..bed(Vec3::new(0.16, 0.11, 0.16), 5, -0.20, 0.020) },
+                Bed { tilt: 0.09, round: 0.08, roll: 0.20 * b, sink: 0.05 * b, part: 1.0, ..bed(Vec3::new(1.9, 1.30, 1.9), 3, 0.0, 0.10) },
+                Bed { tilt: 0.14, round: 0.10, roll: 0.05 * b, sink: 0.02 * b, proud: 0.10, lift: 1.0, lip: 0.035 * b, split: 0.5, again: 0.45, thin: 0.02 * b, press: 0.30, crush: 0.4, ..bed(Vec3::new(0.52, 0.24, 0.52), 4, -0.11, 0.045) },
+                Bed { tilt: 0.20, round: 0.12, roll: 0.03 * b, sink: 0.008 * b, lip: 0.014 * b, split: 0.0, thin: 0.0, apart: apart * 0.3, ..bed(Vec3::new(0.16, 0.11, 0.16), 5, -0.20, 0.020) },
             ], [
                 Joints { way: [0, 1], far: b * 1.35, live: 0.70, long: b * 3.6, step: 0.008 * b + 0.065 * ledge, salt: 0x61 },
                 Joints { way: [1, 0], far: b * 2.1, live: 0.48, long: b * 2.6, step: 0.025 * b, salt: 0x62 },

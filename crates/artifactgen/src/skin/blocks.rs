@@ -126,7 +126,7 @@ pub(super) struct Bed {
     pub thin: f32,
     /// How gently a worn shoulder rolls over, in metres. 0 for none.
     pub roll: f32,
-    /// Share of shoulders that are worn, and how many metres they lie below the face where two blocks meet.
+    /// Share of shoulders that roll over where `soft` does not decide, and how many metres they lie below the face where two blocks meet.
     pub worn: f32,
     pub sink: f32,
     /// Shoulders are worn at joints and cuts too, and roll further where a gap stands open. Without it they stay sharp there.
@@ -279,13 +279,17 @@ impl Bed {
         !whole() && d > 0.0 && d * SLOPE + free > side + WIDEST * (self.roll + 2.0 * self.sink)
     }
     /// The worn shoulder of a side `d` metres away: how high it leaves the block, and how round it is. None for a sharp one.
-    /// It widens and steepens along its way, so no edge looks planed. `level`: 1 for a ledge, 0 for an upright side. Rain and frost
-    /// wear ledges round, and upright breaks stay sharp.
-    fn shoulder<const SOFT: bool>(&self, name: u32, d: f32, level: f32, air: Air, most: f32) -> Option<(f32, f32)> {
-        if !SOFT || r(name, 8) >= self.worn { return None }
+    /// It widens and steepens along its way, so no edge looks planed. `up`: 1 for the top edge of a block, -1 for its underside, 0
+    /// for an upright side. Rain and frost wear tops round. Undersides break off and overhang. Of the two upright sides at a joint
+    /// mostly one crumbles and the other stays sharp: `pair` names the joint, the same from both sides, and `one` tells them apart.
+    fn shoulder<const SOFT: bool>(&self, name: u32, (pair, one): (u32, bool), d: f32, up: f32, air: Air, most: f32) -> Option<(f32, f32)> {
+        if !SOFT { return None }
+        let dice = r(name, 8);
+        let worn = if up > 0.5 { dice < 0.88 } else if up < -0.5 { dice < 0.12 } else { (r(pair, 8) < 0.5) == one && dice < 0.85 || dice < 0.08 };
+        if !worn { return None }
         let sway = air.sway.dot(Vec2::new(r(name, 12), r(name, 13)) * 2.4 - 1.2);
         let wide = lerp(0.35, 1.25, r(name, 9)) * lerp(0.55, 1.15, (air.gape * 0.5).min(1.0)) * (1.0 + 1.1 * sway).clamp(0.3, 1.8);
-        let wide = wide.min(WIDEST) * lerp(0.3, 1.0, smoothstep(0.3, 0.8, level));
+        let wide = wide.min(WIDEST) * lerp(0.55, 1.0, smoothstep(0.3, 0.8, up.abs()));
         let slope = lerp(SLOPE, 1.7, (r(name, 10) - 0.8 * sway).clamp(0.0, 1.0));
         // A metre out it drops away, or a block would still show where the search has lost its joints.
         let far = 4.0 * (d + 0.4 * self.size).min(0.0);
@@ -341,7 +345,7 @@ impl Bed {
                 near.add(d + free, j.across * sign, self.thin);
                 if SOFT && d * 2.0 + free > side + 2.0 * self.lip && self.beyond(d, free, side) { continue }
                 let own = hash_u32(id ^ (gap as u32).wrapping_mul(0x51f1) ^ k as u32);
-                let worn = self.shoulder::<SOFT>(own, d, j.across.y.abs(), air, 1e3).map(|(z, k)| (z + free, k));
+                let worn = self.shoulder::<SOFT>(own, (hash_u32(k as u32 ^ if j.count > 0 { l.name.rem_euclid(j.count) } else { l.name } as u32 ^ 0x5e1f), sign > 0.0), d, -sign * j.across.y, air, 1e3).map(|(z, k)| (z + free, k));
                 // Too far away to touch it, or already lost.
                 if d > 0.0 && d * 2.0 + free > side + 2.0 * self.lip && worn.is_none_or(|(z, k)| z > side + k) && !whole() { continue }
                 if d < 0.0 && depth + d * if SOFT { SLOPE } else { 2.0 } + free < lost { return NOTHING }
@@ -379,7 +383,7 @@ impl Bed {
             // Seen from the block, the neighbour lies against `to`. Undersides are steep, upper sides lie back.
             let steep = lerp(1.5, if SOFT { 3.5 } else { 5.5 }, r(name, 5)) * if to.y > 0.0 { 1.25 } else { 0.8 };
             // Some shoulders are worn right round, and then no upright side is left.
-            let (z, k) = self.shoulder::<SOFT>(name, d, if SOFT { (to.y / size.y / long).abs() } else { 0.0 }, air, 1e3).unwrap_or_else(|| (d * steep, self.edge::<SOFT>(r(name, 4), 0.12, 2.0)));
+            let (z, k) = self.shoulder::<SOFT>(name, (id ^ o.id, id < o.id), d, if SOFT { -to.y / size.y / long } else { 0.0 }, air, 1e3).unwrap_or_else(|| (d * steep, self.edge::<SOFT>(r(name, 4), 0.12, 2.0)));
             (side, bend) = (low(side, z + free, k), if SOFT { bent(bend, side, z + free, k) } else { 0.0 });
             // It only gets lower from here.
             if depth + side < lost { return NOTHING }
@@ -404,7 +408,7 @@ impl Bed {
                 // Its two sides know of this cut, and nobody after them.
                 let sides = near.n;
                 near.add(x * w + gap, n * w, self.thin);
-                let (out, soft) = self.shoulder::<SOFT>(name, x * w + gap, n.y.abs(), air, 0.5 * half.min_element()).unwrap_or_else(|| ((x * w + gap) * steep, self.edge::<SOFT>(r(name, 25), 0.1, 1.5)));
+                let (out, soft) = self.shoulder::<SOFT>(name, (id, w > 0.0), x * w + gap, -n.y * w, air, 0.5 * half.min_element()).unwrap_or_else(|| ((x * w + gap) * steep, self.edge::<SOFT>(r(name, 25), 0.1, 1.5)));
                 let (wall, bend) = (low(side, out, soft), if SOFT { bent(bend, side, out, soft) } else { 0.0 });
                 let wall = wall - near.sliver(self.thin) * 2.0 * self.thin;
                 let rest = 0.5 * (long - cut * w);
