@@ -1,0 +1,125 @@
+//! One bounded cliff, bare and grown over, in Bevy's plain standard materials and Bevy's own light.
+//! cargo run --release -p playground --example overgrown -- FOLDER [limestone|granite] [SEED] [near,far,close] [low,cloud,back,SKY.hdr] [AMOUNT]
+use bevy::camera::{Exposure, Hdr, RenderTarget};
+use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, Skybox};
+use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy_artifactgen::artifactgen::{glam, rock::RockKind, skin::{self, *}};
+use bevy_artifactgen::{hdri::Hdri, sky::Sky, *};
+
+/// Width and height of the cliff in metres.
+const WHOLE: glam::Vec2 = glam::Vec2::new(16.0, 12.0);
+
+#[derive(Resource, Clone)]
+struct Plan { folder: String, name: String, kind: RockKind, seed: u32, amount: f32, shots: Vec<(String, String)> }
+#[derive(Resource, Default)]
+struct Tour { step: usize, frame: u32, target: Handle<Image> }
+/// False: only before. True: only after.
+#[derive(Component)]
+struct Side(bool);
+#[derive(Component)]
+struct Sun;
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let get = |i: usize, or: &str| a.get(i).cloned().unwrap_or(or.into());
+    let kind = RockKind::ALL.into_iter().find(|k| format!("{k:?}").eq_ignore_ascii_case(&get(1, "limestone"))).expect("a kind of rock");
+    let (seed, views, lights) = (get(2, "1").parse().unwrap(), get(3, "near"), get(4, "low"));
+    let shots = lights.split(',').flat_map(|l| views.split(',').map(move |v| (v.to_string(), l.to_string()))).collect();
+    let plan = Plan { folder: get(0, "out/overgrown"), name: format!("{}_{seed}", format!("{kind:?}").to_lowercase()), kind, seed, amount: get(5, "0.6").parse().unwrap(), shots };
+    std::fs::create_dir_all(&plan.folder).unwrap();
+    App::new()
+        .add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>())
+        .add_plugins(bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO))
+        .insert_resource(bevy::light::DirectionalLightShadowMap { size: 4096 })
+        .insert_resource(plan)
+        .init_resource::<Tour>()
+        .add_systems(Startup, setup)
+        .add_systems(Update, drive)
+        .run();
+}
+fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+    let clock = std::time::Instant::now();
+    let p = SheetParams { material: skin::Material::Cliff(Cliff::of(plan.kind)), metres: WHOLE, texture_size: 4096, seed: plan.seed, growth: Growth { moss: 0.0, ..Growth::NONE }, ..default() };
+    let sheet = generate_sheet(&p);
+    let mesh = sheet.relief(320, 240);
+    println!("bare cliff: {:.1} s, {} triangles", clock.elapsed().as_secs_f32(), mesh.tris());
+    let clock = std::time::Instant::now();
+    let bare = to_material(&sheet.tex, &mut images, false);
+    let grown = overgrow(Host { mesh: &mesh, tex: sheet.tex.clone(), mask: Some(&sheet.mask) }, &Overgrown { amount: plan.amount, seed: plan.seed, ..default() });
+    println!("grown over: {:.1} s", clock.elapsed().as_secs_f32());
+    let shape = meshes.add(to_mesh(&mesh, false));
+    cmd.spawn((Side(false), Mesh3d(shape.clone()), MeshMaterial3d(mats.add(bare))));
+    let over = to_material(&grown.tex, &mut images, false);
+    cmd.spawn((Side(true), Mesh3d(shape), MeshMaterial3d(mats.add(over))));
+    for (i, k) in grown.kinds.iter().enumerate() {
+        let mine: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind == i as u32).collect();
+        println!("{}: {}", k.name, mine.len());
+        let base = to_material(&k.tex, &mut images, false);
+        let mat = mats.add(StandardMaterial { double_sided: true, cull_mode: None, occlusion_texture: None, diffuse_transmission: k.transmission, alpha_mode: if k.cutout { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque }, ..base });
+        let all: Vec<Vec<Handle<Mesh>>> = k.variants.iter().map(|v| v.iter().map(|m| meshes.add(to_mesh(m, false))).collect()).collect();
+        for s in mine {
+            let at = Transform { translation: s.pos, rotation: s.rot, scale: Vec3::splat(s.scale) };
+            let levels = &all[s.variant as usize];
+            for (l, m) in levels.iter().enumerate() {
+                let mut e = cmd.spawn((Side(true), at, Mesh3d(m.clone()), MeshMaterial3d(mat.clone())));
+                if levels.len() == 4 { e.insert(cover_ranges(2.5 * s.scale)[l].clone()); }
+            }
+        }
+    }
+    if let Some(m) = &grown.moss {
+        let px = &m.mips[0];
+        println!("moss on {:.1} % of the map", px.chunks_exact(4).map(|c| c[0] as f32 / 2.55).sum::<f32>() / (px.len() / 4) as f32);
+    }
+    cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0))), MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::srgb(0.32, 0.30, 0.22), perceptual_roughness: 1.0, ..default() }))));
+    cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: 60.0, first_cascade_far_bound: 8.0, ..default() }.build()));
+    tour.target = images.add(Image::new_target_texture(1600, 1100, TextureFormat::Rgba8UnormSrgb, None));
+    cmd.spawn((Camera3d::default(), Hdr, Tonemapping::AgX, RenderTarget::Image(tour.target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.75, far: 500.0, ..default() })));
+}
+fn view(name: &str) -> Transform {
+    let (from, to) = match name {
+        "far" => (Vec3::new(-9.0, 5.0, 29.0), Vec3::new(0.0, 5.6, 0.0)),
+        "close" => (Vec3::new(1.2, 4.6, 2.6), Vec3::new(0.2, 4.4, 0.0)),
+        "all" => (Vec3::new(-4.0, 5.5, 14.5), Vec3::new(0.0, 5.8, 0.0)),
+        _ => (Vec3::new(-2.8, 5.0, 5.2), Vec3::new(0.0, 5.0, 0.0)),
+    };
+    Transform::from_translation(from).looking_at(to, Vec3::Y)
+}
+#[allow(clippy::type_complexity)]
+fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query<(Entity, &mut Transform), With<Camera3d>>, mut sun: Query<(&mut Transform, &mut DirectionalLight), (With<Sun>, Without<Camera3d>)>, mut sides: Query<(&Side, &mut Visibility)>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>) {
+    let (Ok((eye, mut cam)), Ok((mut at, mut light))) = (cam.single_mut(), sun.single_mut()) else { return };
+    let Some((v, l)) = plan.shots.get(t.step / 2) else { t.frame += 1; if t.frame > 40 { exit.write(AppExit::Success); } return };
+    let after = t.step % 2 == 1;
+    if t.frame == 0 {
+        *cam = view(v);
+        for (s, mut show) in &mut sides { *show = if s.0 == after { Visibility::Inherited } else { Visibility::Hidden } }
+        if t.step == 0 || (!after && plan.shots[t.step / 2 - 1].1 != *l) {
+            let (map, dir, color, lux, ev) = if l.ends_with(".hdr") {
+                let h = Hdri::load(std::path::Path::new(l)).unwrap();
+                let (d, c, s) = h.sun.unwrap_or((Vec3::Y, Color::WHITE, 0.0));
+                // Turned so that its sun looks at the cliff.
+                let turn = if s > 0.0 { 0.6 - d.x.atan2(d.z) } else { 0.0 };
+                (h.cubemap(256, turn), h.sun_dir(turn).unwrap_or(d), c, s, 14.0)
+            } else {
+                let (height, turn, cloud) = match l.as_str() { "cloud" => (45.0, 40.0, 1.0), "back" => (18.0, 65.0, 0.2), "high" => (62.0, -30.0, 0.2), _ => (18.0, -60.0, 0.2) };
+                let s = Sky { sun_height: height, sun_turn: turn, cloud, ..default() };
+                let (c, lux) = s.sun();
+                (s.cubemap(256), s.sun_dir(), c, lux, if cloud == 1.0 { 12.6 } else { 13.6 })
+            };
+            let map = images.add(map);
+            *at = Transform::from_translation(dir).looking_at(Vec3::ZERO, Vec3::Y);
+            (light.color, light.illuminance) = (color, lux);
+            cmd.entity(eye).remove::<bevy::light::EnvironmentMapLight>().insert((Exposure { ev100: ev }, Skybox { image: Some(map.clone()), brightness: 1000.0, ..default() }, GeneratedEnvironmentMapLight { environment_map: map, intensity: 1000.0, ..default() }));
+        }
+    }
+    t.frame += 1;
+    // Shaders compile and pictures load during the first frames.
+    let wait = if t.step < 2 { 200 } else { 40 };
+    if t.frame == wait {
+        let light = std::path::Path::new(l).file_stem().unwrap().to_string_lossy().to_string();
+        cmd.spawn(Screenshot::image(t.target.clone())).observe(save_to_disk(format!("{}/{}_{v}_{light}_{}.png", plan.folder, plan.name, ["before", "after"][after as usize])));
+    }
+    if t.frame >= wait + 8 { t.step += 1; t.frame = 0; }
+}
