@@ -283,3 +283,22 @@ fn slate_is_laid_along_its_splits() {
     // A line that runs beside a ragged border may still touch it.
     assert!(along * 4 < across, "{along} changes along the slabs, {across} across them");
 }
+/// Stones of one wall differ as much as asked: in hue only when `vary` is high. Their shape stays.
+#[test]
+fn stones_differ_as_much_as_asked() {
+    let with = |style, vary: Option<f32>| {
+        let m = Masonry::of(style, RockKind::Sandstone);
+        generate_sheet(&SheetParams { material: Material::Masonry(Masonry { vary: vary.unwrap_or(m.vary), ..m }), metres: Vec2::splat(if style == Style::Brick { 2.0 } else { 8.0 }), texture_size: 512, growth: Growth::NONE, ..Default::default() })
+    };
+    let spread = |v: Vec<f32>| { let mean = v.iter().sum::<f32>() / v.len() as f32; (v.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / v.len() as f32).sqrt() };
+    // Stone differs in hue: red against blue on places as large as a stone. Brick differs in how burnt it is: red, away from joints.
+    let hue = |s: &Sheet| spread(s.tex.albedo.mips[4].chunks_exact(4).map(|c| c[0] as f32 / c[2] as f32).collect());
+    let burnt = |s: &Sheet| spread(s.tex.albedo.mips[0].chunks_exact(4).zip(s.mask.mips[0].chunks_exact(4)).filter(|c| c.1[0] < 80).map(|c| c.0[0] as f32).collect());
+    for (style, less) in [(Style::Cut, 0.6), (Style::Brick, 0.85)] {
+        let [none, usual, full] = [Some(0.0), None, Some(1.0)].map(|v| with(style, v));
+        let hue = |s: &Sheet| if style == Style::Brick { burnt(s) } else { hue(s) };
+        assert!(hue(&none) < hue(&full) * less, "{style:?}: {} at 0, {} at 1", hue(&none), hue(&full));
+        if style == Style::Cut { assert!(hue(&usual) < hue(&full) * 0.75, "{} is not calm, 1 gives {}", hue(&usual), hue(&full)) }
+        assert!(none.height.data == full.height.data && usual.tex.normal.mips[0] == full.tex.normal.mips[0]);
+    }
+}

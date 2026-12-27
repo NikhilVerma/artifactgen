@@ -92,7 +92,7 @@ pub fn stone(s: &Space, kind: RockKind, p: Vec3, id: u32, vary: f32) -> (Vec3, f
     let mid = s.fbm(p, 0.10, 3, 0.5, 102);
     let mut col = k.base.lerp(k.warm, (smoothstep(0.45, 1.0, a) * vary * 0.6 + 0.35 * smoothstep(-0.1, 0.7, blotch)).min(1.0));
     col = col.lerp(k.pale, (smoothstep(0.55, 1.0, b) * vary * 0.8 + 0.30 * smoothstep(0.1, 0.8, -blotch + 0.4 * mid)).min(1.0));
-    col = col.lerp(k.dark, smoothstep(0.80, 1.0, c) * vary * 0.45);
+    col = col.lerp(k.dark, (smoothstep(0.80, 1.0, c) * vary * 0.45).min(1.0));
     col *= 1.0 + 0.10 * mid;
     // Grain, as fine as a pixel allows.
     let g = |mm: f32| (mm * 0.001).max(s.least);
@@ -245,6 +245,8 @@ pub struct Masonry {
     /// Share of stones that have fallen out.
     pub missing: f32,
     pub tint: Vec3,
+    /// How much the colour differs from stone to stone: 0 all from one bed, 1 from many quarries. `tint` moves them all together.
+    pub vary: f32,
 }
 impl Default for Masonry {
     fn default() -> Self {
@@ -276,7 +278,7 @@ impl Masonry {
             Style::Ashlar => (Vec2::new(0.70, 0.34), 0.95, 0.85, 0.35),
             Style::Brick => (Vec2::new(0.225, 0.075), 0.85, 0.7, 0.5),
         };
-        Masonry { kind, style, block, regular, mortar, mortar_color: hex(0x8d8270), age, missing: 0.0, tint: Vec3::ONE }
+        Masonry { kind, style, block, regular, mortar, mortar_color: hex(0x8d8270), age, missing: 0.0, tint: Vec3::ONE, vary: if style == Style::Brick { 1.0 } else { 0.3 } }
     }
     /// How many level bands a tile holds. Between two bands every joint runs straight, as
     /// where masons levelled up a day's work. A shader may shift each band along, and no stone is ever cut.
@@ -395,6 +397,13 @@ impl Masonry {
         }
         Block { id, d, at: Vec2::new((uv.x - x0) / (x1 - x0), (uv.y - lo) / (hi - lo)) * 2.0 - 1.0, mid: Vec2::new(x0 + x1, lo + hi) * 0.5 }
     }
+    /// The colour and roughness of one stone of this wall. In real walls the stones of one kind differ in how light they are, and
+    /// hardly in hue.
+    pub(super) fn stone(&self, s: &Space, p: Vec3, id: u32) -> (Vec3, f32) {
+        let v = self.vary.max(0.0);
+        let (c, rough) = stone(s, self.kind, p, id, 0.75 * v);
+        (c * (1.0 + 0.35 * (1.0 - v).max(0.0) * v.min(1.0).sqrt() * (unit(hash_u32(id ^ 14)) - 0.5)), rough)
+    }
     pub(super) fn at(&self, s: &Space, q: &Spot) -> Look {
         let h = self.block.y;
         let b = self.block(s, q);
@@ -428,15 +437,15 @@ impl Masonry {
         }
         let (mut c, mut rough) = if brick {
             // Clay takes its colour from its place in the kiln.
-            let (a, k) = (r(6), r(7));
-            let mut c = hex(0x87503c).lerp(hex(0x9f6b50), a).lerp(hex(0x5c3a33), smoothstep(0.7, 1.0, k) * 0.8).lerp(hex(0xb08d6c), smoothstep(0.80, 1.0, r(8)) * 0.8);
+            let (a, k, v) = (r(6), r(7), self.vary.max(0.0));
+            let mut c = hex(0x87503c).lerp(hex(0x9f6b50), (0.5 + (a - 0.5) * v).clamp(0.0, 1.0)).lerp(hex(0x5c3a33), (smoothstep(0.7, 1.0, k) * 0.8 * v).min(1.0)).lerp(hex(0xb08d6c), (smoothstep(0.80, 1.0, r(8)) * 0.8 * v).min(1.0));
             // Lime, soot and lost skin, brick by brick.
-            let sick = s.fbm(own, 0.05, 5, 0.6, 45) + 0.5 * (r(9) - 0.5);
+            let sick = s.fbm(own, 0.05, 5, 0.6, 45) + 0.5 * v * (r(9) - 0.5);
             c = c.lerp(hex(0xa79c8c), smoothstep(0.15, 0.7, sick) * 0.55 * self.age).lerp(hex(0x3a302b), smoothstep(0.15, 0.7, -sick) * 0.50 * self.age);
             c *= 1.0 + 0.12 * s.fbm(own, 0.06, 4, 0.5, 40) + 0.10 * s.noise(own, 0.003f32.max(s.least), 41);
             (c, 0.88)
         } else {
-            stone(s, self.kind, own, b.id, 0.75)
+            self.stone(s, own, b.id)
         };
         c *= self.tint;
         if gone {

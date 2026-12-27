@@ -216,7 +216,7 @@ pub(crate) fn come_down(p: &WallParams) -> (Piece, Vec<Loose>) {
 }
 /// Colour and roughness of a stone or brick where it broke. `id` sets one apart from the next.
 fn inside(m: &Masonry, s: &Space, p: Vec3, id: u32) -> (Vec3, f32) {
-    if m.style == Style::Brick { (hex(0x8f5842) * lerp(0.75, 1.15, unit(hash_u32(id))) * (1.0 + 0.2 * s.fbm(p, 0.05, 4, 0.5, 40)), 0.9) } else { stone(s, m.kind, p, id, 0.75) }
+    if m.style == Style::Brick { (hex(0x8f5842) * lerp(0.75, 1.15, unit(hash_u32(id))) * (1.0 + 0.2 * s.fbm(p, 0.05, 4, 0.5, 40)), 0.9) } else { m.stone(s, p, id) }
 }
 /// What came down of this wall, without making its mesh.
 fn came_down(p: &WallParams) -> Vec<Loose> {

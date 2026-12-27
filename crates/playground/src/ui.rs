@@ -245,6 +245,7 @@ fn thing(ui: &mut egui::Ui, s: &mut Spec) {
         knob!(ui, m.block.x, "block length", 0.08..=1.5, "Metres");
         knob!(ui, m.block.y, "block height", 0.03..=0.6, "Metres");
         knob!(ui, m.age, "age", 0.0..=1.0, "Rounder, more broken stones");
+        knob!(ui, m.vary, "colour spread", 0.0..=1.0, "How much the colour differs from stone to stone");
         knob!(ui, m.mortar, "mortar", 0.0..=1.0, "0 is a dry wall");
     }
     match t {
