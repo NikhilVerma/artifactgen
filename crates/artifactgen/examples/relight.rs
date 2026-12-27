@@ -1,5 +1,6 @@
 //! CPU check of exported maps. Rows: albedo, left sun, right sun, sky, sky with occlusion.
-//! Run with an output directory. Join matching strips from two runs horizontally.
+//! Run with an output directory. Add `moss` for a close crop and five-metre view.
+//! Join matching strips from different runs horizontally.
 use artifactgen::{
     export::png,
     glam::{Mat3, Vec2, Vec3},
@@ -13,6 +14,36 @@ const W: usize = 384;
 fn main() {
     let dir = std::env::args().nth(1).expect("output directory");
     std::fs::create_dir_all(&dir).unwrap();
+    // Compare a centre crop at one metre with the full rock at five metres.
+    if std::env::args().nth(2).as_deref() == Some("moss") {
+        let (_, p) = presets()
+            .into_iter()
+            .find(|(name, _)| *name == "Mossy quartzite")
+            .unwrap();
+        let r = generate(&RockParams {
+            sim_resolution: 64,
+            mesh_resolution: 96,
+            texture_size: 2048,
+            lods: 1,
+            ..p
+        })
+        .unwrap();
+        let l = &r.lods[0];
+        for distance in [1., 5.] {
+            // Orthographic equivalent of a 1080p camera with 60 degree vertical field of view.
+            let scale = 540. / (distance * 30f32.to_radians().tan());
+            let mip = (1000. / (scale * l.texel_mm)).log2().round().max(0.) as usize;
+            println!(
+                "{distance} m: {scale} px/m, {} mm/texel, mip {mip}",
+                l.texel_mm
+            );
+            let mut view = View::new();
+            view.mip = mip;
+            view.rock(&l.mesh, &l.tex, Some(scale));
+            view.write(&dir, &format!("{distance}m"));
+        }
+        return;
+    }
     let sheet = |name: &str, material, metres, far, growth| {
         let s = generate_sheet(&SheetParams {
             material,
@@ -82,7 +113,7 @@ fn main() {
         .unwrap();
         let l = &r.lods[0];
         let mut view = View::new();
-        view.rock(&l.mesh, &l.tex);
+        view.rock(&l.mesh, &l.tex, None);
         view.write(&dir, name);
     }
 }
@@ -90,6 +121,7 @@ struct View {
     pixels: Vec<u8>,
     sum: f64,
     count: usize,
+    mip: usize,
 }
 impl View {
     fn new() -> Self {
@@ -97,16 +129,17 @@ impl View {
             pixels: [60, 60, 60, 255].repeat(W * W * 5),
             sum: 0.,
             count: 0,
+            mip: 0,
         }
     }
     fn sample(&mut self, i: usize, t: &PbrTextures, uv: Vec2, frame: Mat3) {
-        let w = t.albedo.size as usize;
+        let w = (t.albedo.size >> self.mip) as usize;
         let [x, y] = (uv * w as f32)
             .as_uvec2()
             .to_array()
             .map(|a| (a as usize).min(w - 1));
         let o = 4 * (y * w + x);
-        let rgb = |t: &Tex| Vec3::from_array([0, 1, 2].map(|k| t.mips[0][o + k] as f32));
+        let rgb = |t: &Tex| Vec3::from_array([0, 1, 2].map(|k| t.mips[self.mip][o + k] as f32));
         let c = rgb(&t.albedo).map(|v| hex((v as u32) << 16).x);
         self.sum += c.dot(Vec3::new(0.2126, 0.7152, 0.0722)) as f64;
         self.count += 1;
@@ -122,15 +155,17 @@ impl View {
         }
     }
     // Orthographic view from slightly above. Resolve visibility before measuring mean albedo.
-    fn rock(&mut self, m: &MeshData, t: &PbrTextures) {
+    fn rock(&mut self, m: &MeshData, t: &PbrTextures, scale: Option<f32>) {
         let rot = Mat3::from_rotation_x(0.55);
         let (lo, hi) = m.bounds();
         let points: Vec<_> = m.pos.iter().map(|p| rot * (*p - (lo + hi) * 0.5)).collect();
-        let scale = W as f32 * 0.47
-            / points
-                .iter()
-                .map(|p| p.truncate().abs().max_element())
-                .fold(0., f32::max);
+        let scale = scale.unwrap_or_else(|| {
+            W as f32 * 0.47
+                / points
+                    .iter()
+                    .map(|p| p.truncate().abs().max_element())
+                    .fold(0., f32::max)
+        });
         let screen = |i: usize| {
             points[i].truncate() * Vec2::new(scale, -scale) + Vec2::splat(W as f32 * 0.5)
         };
@@ -144,7 +179,7 @@ impl View {
                 continue;
             }
             let lo = a.min(b).min(c).as_uvec2();
-            let hi = a.max(b).max(c).as_uvec2();
+            let hi = a.max(b).max(c).min(Vec2::splat((W - 1) as f32)).as_uvec2();
             for y in lo.y..=hi.y {
                 for x in lo.x..=hi.x {
                     let p = Vec2::new(x as f32, y as f32) + 0.5;
