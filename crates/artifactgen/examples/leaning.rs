@@ -165,7 +165,46 @@ fn numbers(m: &Maps) {
         println!("  joints cover {share:.1} %. Steeper than 2 in them {:.1} %, elsewhere {:.1} %. Steeper than 4: {:.1}, {:.1} %", steep(2.0, Some(true)), steep(2.0, Some(false)), steep(4.0, Some(true)), steep(4.0, Some(false)));
     }
 }
+/// The mean over a square of `wide` pixels round each pixel. The picture repeats.
+fn blur(map: &[f32], n: usize, wide: f32) -> Vec<f32> {
+    // Along the rows, and what comes out lies on its side. Twice is all of it, the right way up.
+    let pass = |map: &[f32]| -> Vec<f32> {
+        let mut rows = vec![0f32; n * n];
+        rows.par_chunks_mut(n).zip(map.par_chunks(n)).for_each(|(out, row)| {
+            let mut sum = vec![0f64; n + 1];
+            for x in 0..n { sum[x + 1] = sum[x] + row[x] as f64 }
+            let to = |x: f64| { let turn = (x / n as f64).floor(); let q = x - turn * n as f64; let i = (q as usize).min(n - 1); turn * sum[n] + sum[i] + (q - i as f64) * row[i] as f64 };
+            let half = wide as f64 * 0.5;
+            for (x, o) in out.iter_mut().enumerate() { *o = ((to(x as f64 + 0.5 + half) - to(x as f64 + 0.5 - half)) / wide as f64) as f32 }
+        });
+        (0..n * n).into_par_iter().map(|o| rows[o % n * n + o / n]).collect()
+    };
+    pass(&pass(map))
+}
+/// How strong the shapes of each size are: slope, and brightness against its mean. In metres, so two tiles can be compared.
+fn sizes(m: &Maps) {
+    let n = m.size;
+    let px = m.metres / n as f32;
+    let grey: Vec<f32> = m.color.iter().map(|c| c.element_sum() / 3.0).collect();
+    let mean = grey.iter().sum::<f32>() / (n * n) as f32;
+    let rms = |v: &(dyn Fn(usize) -> f32 + Sync)| ((0..n * n).into_par_iter().map(|o| v(o) as f64).sum::<f64>() / (n * n) as f64).sqrt();
+    let mut size = 0.02f32;
+    let mut fine = [blur(&m.high, n, size / px), blur(&grey, n, size / px)];
+    let (mut a, mut b, mut c) = (String::from("  size, m   "), String::from("  slope, %  "), String::from("  bright, % "));
+    while size < 3.0 {
+        let broad = [blur(&m.high, n, 2.0 * size / px), blur(&grey, n, 2.0 * size / px)];
+        let step = ((size * 0.5 / px).round() as usize).max(1);
+        let band = |o: usize| fine[0][o] - broad[0][o];
+        let slope = rms(&|o| { let (x, y) = (o % n, o / n); let h = band(o); Vec2::new(band(y * n + (x + step) % n) - h, band((y + step) % n * n + x) - h).length_squared() / (step as f32 * px).powi(2) });
+        let bright = rms(&|o| ((fine[1][o] - broad[1][o]) / mean).powi(2));
+        a += &format!("{size:>6.2}"); b += &format!("{:>6.1}", slope * 100.0); c += &format!("{:>6.1}", bright * 100.0);
+        fine = broad;
+        size *= 2.0;
+    }
+    println!("{a}\n{b}\n{c}");
+}
 fn show(m: &Maps, name: &str) {
+    sizes(m);
     numbers(m);
     let only = std::env::args().nth(5).unwrap_or_default();
     for (light, cloud) in [("sun", false), ("cloud", true)] {
