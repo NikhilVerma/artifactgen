@@ -242,6 +242,49 @@ fn the_ground_does_not_jump_as_one_walks() {
     let calm = step(13.0);
     for d in [12.0, 24.0, 48.0] { let s = step(d); println!("{d} m: {s:.2}, at 13 m {calm:.2}"); assert!(s < calm * 2.0 + 0.3, "the ground jumps by {s} at {d} m") }
 }
+/// The ground shows the tile that stands on it, turned as it is. One picture over and over made rows of pale bands.
+#[test]
+#[ignore = "needs a graphics card"]
+fn the_ground_shows_the_tile_that_stands_there() {
+    use bevy_artifactgen::artifactgen::{cover::{ecology::Layer, meadow::*}, mesh::{Tex, TexKind}};
+    let layers = [Layer { amount: 1.0, plant: CoverParams { texture_size: 256, variants: 1, ..default() } }];
+    let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
+    let mut m = meadow(&MeadowParams { variants: 3, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() }));
+    // Each tile gets a grey of its own, and one dark corner.
+    m.above = [70u8, 130, 220].iter().map(|g| Tex::new(64, 64, TexKind::Color, (0..64 * 64).flat_map(|i| { let v = if i % 64 < 32 && i / 64 < 32 { 10 } else { *g }; [v, v, v, 0] }).collect())).collect();
+    let m = std::sync::Arc::new(m);
+    let mut met: Vec<(usize, u32, f32)> = vec![];
+    for (x, z) in [(0, 0), (-7, 12), (31, -18)] {
+        let mut app = app(16);
+        let field = m.clone();
+        app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut turf: ResMut<Assets<TurfMaterial>>, mut images: ResMut<Assets<Image>>| {
+            let h = upload_meadow(&field, &Density::full(), &mut meshes, &mut leaves, &mut images);
+            cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0))), MeshMaterial3d(turf.add(h.turf(StandardMaterial::default())))));
+            let mut picture = Image::new_target_texture(400, 400, TextureFormat::Rgba8UnormSrgb, None);
+            picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+            let picture = images.add(picture);
+            let at = Vec3::new(x as f32 * TILE, 5.0, z as f32 * TILE);
+            // Four tiles fill the picture: x to the right, z down.
+            cmd.spawn((Camera3d::default(), Msaa::Off, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(PerspectiveProjection { fov: 2.0 * (TILE / 5.0).atan(), ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_translation(at).looking_at(at - Vec3::Y, Vec3::NEG_Z)));
+            cmd.spawn((DirectionalLight { illuminance: 3000.0, ..default() }, Transform::from_xyz(0.2, 3.0, 0.3).looking_at(Vec3::ZERO, Vec3::Y)));
+            cmd.insert_resource(Target(picture));
+        });
+        let p = photo(app).expect("the device refused").0;
+        for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let (tile, turns) = m.at(x - 1 + i, z - 1 + j);
+            // The four corners of this tile, and where its dark one lies.
+            let corner = |a: i32, b: i32| { let (u, v) = (i * 200 + a * 100 + 50, j * 200 + b * 100 + 50); (0..400).map(|k| p[((v - 10 + k / 20) * 400 + u - 10 + k % 20) as usize][1] as f32).sum::<f32>() / 400.0 };
+            let all: Vec<((i32, i32), f32)> = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| ((a, b), corner(a, b))).into();
+            let dark = all.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+            let want = Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2) * Vec3::new(-1.0, 0.0, -1.0);
+            assert_eq!(dark, ((want.x > 0.0) as i32, (want.z > 0.0) as i32), "tile {tile} after {turns} turns at {x} {z}, {i} {j}: {all:?}");
+            met.push((tile, turns, all.iter().map(|c| c.1).fold(0.0, f32::max)));
+        }
+    }
+    println!("tile, turns, brightness: {met:?}");
+    for a in &met { for b in &met { if a.0 < b.0 { assert!(a.2 + 10.0 < b.2, "the wrong tile: {a:?} {b:?}") } } }
+    assert!((0..3).all(|t| met.iter().any(|m| m.0 == t)) && met.iter().map(|m| m.1).collect::<std::collections::HashSet<_>>().len() > 2, "not all tiles were met");
+}
 /// How bright the plants are (green, 0 to 255) and what share of the ground they cover. The same field over red soil and over blue: what
 /// looks the same in both is plant, green or straw, and what is mixed with soil is not.
 fn plants_only(p: FromAbove) -> (f32, f32) {

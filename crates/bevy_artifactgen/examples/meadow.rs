@@ -114,7 +114,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let alone: usize = places.iter().filter(|p| p.2).map(|(at, ..)| (0..m.tiles[m.at(at.x, at.y).0].plants.len()).filter(|n| stands(*at, *n)).count()).sum();
     let own = alone as f64 * 4096.0;
     let kinds: f64 = covers.iter().map(|c| c.variants.iter().flatten().chain(&c.shadows).map(bytes).sum::<f64>() + [&c.tex.albedo, &c.tex.normal, &c.tex.orm].iter().map(|t| t.bytes() as f64).sum::<f64>()).sum();
-    let blade: f64 = m.tiles.iter().flat_map(|t| &t.levels).map(|l| l.1.bytes() as f64).sum::<f64>() + [&m.tex.albedo, &m.tex.orm, &m.above].iter().map(|t| t.bytes() as f64).sum::<f64>();
+    let blade: f64 = m.tiles.iter().flat_map(|t| &t.levels).map(|l| l.1.bytes() as f64).sum::<f64>() + [&m.tex.albedo, &m.tex.orm].into_iter().chain(&m.above).map(|t| t.bytes() as f64).sum::<f64>();
     // As it starts, a mesh lives three times: as it is made, on its way, and on the card.
     let gb = |b: f64| b / 1e9;
     let (card, worst) = (shared + own + kinds + blade, 3.0 * (shared + own + kinds + blade));

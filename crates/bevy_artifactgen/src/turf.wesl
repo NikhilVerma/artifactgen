@@ -20,7 +20,8 @@ struct Turf {
     b: vec4<f32>,
     // The rectangle of the density picture: corner, size.
     area: vec4<f32>,
-    // Average colour before shade, and average of the picture, which has the shade in it.
+    // Average colour before shade, and average of the pictures, which have the shade in them. The last numbers are the two halves of the
+    // meadow's seed.
     color: vec4<f32>,
     mean: vec4<f32>,
     answer: array<vec4<f32>, 100>,
@@ -28,7 +29,7 @@ struct Turf {
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> turf: Turf;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var density_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var density_way: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(104) var above_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var above_map: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var above_way: sampler;
 
 // `y`: how high the eye and the sun stand, as sines. `turn`: 0 with the sun behind, 1 against it.
@@ -51,9 +52,23 @@ fn sky_back(view_y: f32) -> f32 {
     return mix(turf.answer[SUNS * TURNS * c].a, turf.answer[SUNS * TURNS * (c + 1u)].a, p - f32(c));
 }
 
+fn hash(a: u32) -> u32 {
+    var x = a;
+    x ^= x >> 16u;
+    x *= 0x7feb352du;
+    x ^= x >> 15u;
+    x *= 0x846ca68bu;
+    return x ^ (x >> 16u);
+}
 fn doubling(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, k: f32) -> vec4<f32> {
     let s = exp2(-k);
-    return textureSampleGrad(above_map, above_way, at * s + 0.37 * k, dx * s, dy * s);
+    let p = at * s + 0.37 * k;
+    // The tile that stands here, turned as it is: `artifactgen::cover::meadow::Meadow::at`.
+    let c = bitcast<vec2<u32>>(vec2<i32>(floor(p)));
+    let h = hash((c.x * 0x8da6b343u) ^ (c.y * 0xd8163841u) ^ (5u * 0xcb1ab31fu) ^ ((u32(turf.color.w) << 16u) | u32(turf.mean.w)));
+    let turn = array<vec2<f32>, 4>(vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(-1.0, 0.0), vec2(0.0, -1.0))[(h >> 16u) % 4u];
+    let back = mat2x2<f32>(turn.x, turn.y, -turn.y, turn.x);
+    return textureSampleGrad(above_map, above_way, back * (fract(p) - 0.5) + 0.5, h % textureNumLayers(above_map), back * dx * s, back * dy * s);
 }
 
 @fragment

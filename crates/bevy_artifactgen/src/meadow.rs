@@ -10,7 +10,7 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexFormat};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
 use bevy::shader::ShaderRef;
 use bevy::platform::collections::HashMap;
 use std::sync::Arc;
@@ -79,7 +79,7 @@ pub struct Turf {
     #[texture(102)]
     #[sampler(103)]
     pub density: Option<Handle<Image>>,
-    #[texture(104)]
+    #[texture(104, dimension = "2d_array")]
     #[sampler(105)]
     pub above: Option<Handle<Image>>,
 }
@@ -127,14 +127,20 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
     let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, 0.0), c: Vec4::new(l.lost.0, l.lost.1, 0.0, 0.0), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y) };
     let base = blade_base(&m.tex, images);
     // The picture's own average, so that it evens out from afar.
-    let last = m.above.mips.last().unwrap();
-    let mean = Color::srgba_u8(last[0], last[1], last[2], last[3]).to_linear().to_vec4();
+    let mean = m.above.iter().map(|t| { let last = t.mips.last().unwrap(); Color::srgba_u8(last[0], last[1], last[2], last[3]).to_linear().to_vec3() }).sum::<Vec3>() / m.above.len().max(1) as f32;
+    // One layer for each tile.
+    let mut above = to_image(&m.above[0], true);
+    above.data = Some(m.above.iter().flat_map(|t| t.mips.iter().flatten().copied()).collect());
+    above.texture_descriptor.size.depth_or_array_layers = m.above.len() as u32;
+    above.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
+    // The shader picks the tiles as `Meadow::at` does. A float holds half of these bits for sure.
+    let seed = m.params.site.seed.wrapping_mul(0x9e37_79b9);
     MeadowHandles {
         tiles: m.tiles.iter().map(|t| t.levels.iter().map(|(from, b)| (*from, if b.idx.is_empty() { default() } else { meshes.add(blades_mesh(b)) })).collect()).collect(),
         material: mats.add(BladeMaterial { base, extension: Bladed { wind: default(), laws, density: Some(density_map.clone()) } }),
         density: density_map,
-        above: images.add(to_image(&m.above, true)),
-        turf: TurfUniform { b: Vec4::new(l.fade.0, l.fade.1, TILE, GAPS), area: laws.area, color: m.ground.extend(1.0), mean, answer: std::array::from_fn(|i| Vec4::from_array(m.answer.cells[i])) },
+        above: images.add(above),
+        turf: TurfUniform { b: Vec4::new(l.fade.0, l.fade.1, TILE, GAPS), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((seed & 0xffff) as f32), answer: std::array::from_fn(|i| Vec4::from_array(m.answer.cells[i])) },
     }
 }
 /// Single plants on the graphics card: `kinds[i][variant]`.
