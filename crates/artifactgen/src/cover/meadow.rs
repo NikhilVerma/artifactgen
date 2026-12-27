@@ -103,6 +103,13 @@ impl Blades {
     pub fn tris(&self) -> usize {
         self.idx.len() / 3
     }
+    /// Turns every face to look the way its normals do.
+    pub(super) fn face_normals(&mut self) {
+        for t in self.idx.chunks_exact_mut(3) {
+            let [p, q, r] = [0, 1, 2].map(|k| self.pos[t[k] as usize] + self.spread[t[k] as usize]);
+            if (q - p).cross(r - p).dot(self.nrm[t[0] as usize] + self.nrm[t[1] as usize] + self.nrm[t[2] as usize]) < 0.0 { t.swap(1, 2) }
+        }
+    }
     pub fn bytes(&self) -> usize {
         self.pos.len() * 76 + self.idx.len() * 4
     }
@@ -325,13 +332,13 @@ fn shine(n: Vec3, v: Vec3, l: Vec3, rough: f32) -> f32 {
     let f0 = 0.16 * 0.45 * 0.45;
     d * vis * (f0 + (1.0 - f0) * (1.0 - lh).powi(5))
 }
-fn texel(t: &Tex, uv: Vec2) -> [u8; 4] {
+pub(super) fn texel(t: &Tex, uv: Vec2) -> [u8; 4] {
     let l = t.mips.len().min(3) - 1;
     let s = (t.size >> l) as usize;
     let o = ((uv.y * s as f32) as usize).min(s - 1) * s + ((uv.x * s as f32) as usize).min(s - 1);
     std::array::from_fn(|c| t.mips[l][o * 4 + c])
 }
-fn linear(c: [u8; 4]) -> Vec3 {
+pub(super) fn linear(c: [u8; 4]) -> Vec3 {
     hex((c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32)
 }
 #[cfg_attr(feature = "job", derive(serde::Serialize, serde::Deserialize))]
@@ -414,26 +421,26 @@ fn triangles(s: &Part, rank: f32) -> usize {
     }
 }
 /// One blade or leaf, boiled down.
-struct Part {
+pub(super) struct Part {
     /// Foot, middle and tip: place, and half a width to one side.
-    line: [(Vec3, Vec3); 3],
-    nrm: Vec3,
+    pub line: [(Vec3, Vec3); 3],
+    pub nrm: Vec3,
     /// How much its two edges look away from each other.
-    round: f32,
-    uv: [Vec2; 3],
-    half_u: f32,
-    aux: [Vec2; 3],
+    pub round: f32,
+    pub uv: [Vec2; 3],
+    pub half_u: f32,
+    pub aux: [Vec2; 3],
     /// Half its width at one and two thirds of its length, against the middle.
-    shape: [f32; 2],
+    pub shape: [f32; 2],
     /// Broad leaves come to a point at both ends and grow in every direction.
-    broad: bool,
+    pub broad: bool,
     /// Large leaves, as they lie on the ground, keep their outline: on each side a lobe, a notch and a lobe. From the middle.
-    rim: Option<[[(Vec3, Vec2); 3]; 2]>,
+    pub rim: Option<[[(Vec3, Vec2); 3]; 2]>,
 }
 /// Leaves longer than this are known by their outline.
 const LARGE: f32 = 0.02;
 /// Splits a plant's mesh into the pieces it was built from. Also says to which piece each triangle belongs.
-fn parts(m: &MeshData) -> (Vec<Part>, Vec<u32>) {
+pub(super) fn parts(m: &MeshData) -> (Vec<Part>, Vec<u32>) {
     let mut up: Vec<u32> = (0..m.pos.len() as u32).collect();
     fn root(up: &mut [u32], mut i: u32) -> u32 {
         while up[i as usize] != i {
@@ -683,10 +690,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
                 }
             }
             // Renderers turn the normal of a face seen from behind. So faces must look the way their normals do.
-            for t in m.idx.chunks_exact_mut(3) {
-                let [p, q, r] = [0, 1, 2].map(|k| m.pos[t[k] as usize] + m.spread[t[k] as usize]);
-                if (q - p).cross(r - p).dot(m.nrm[t[0] as usize] + m.nrm[t[1] as usize] + m.nrm[t[2] as usize]) < 0.0 { t.swap(1, 2) }
-            }
+            m.face_normals();
             (from, m)
         }).collect();
         Tile { plants, levels }
@@ -720,7 +724,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
     Meadow { params: p.clone(), tiles, laws, tex, far, answer, above, ground, ms: t0.ms() }
 }
 /// All sheets side by side, small. Returns how many lie along each side.
-fn sheet(covers: &[Arc<CoverAsset>], size: u32) -> (PbrTextures, usize) {
+pub(super) fn sheet(covers: &[Arc<CoverAsset>], size: u32) -> (PbrTextures, usize) {
     if covers.is_empty() {
         let blank = |kind| Tex::new(1, 1, kind, vec![128; 4]);
         return (PbrTextures { albedo: blank(TexKind::Color), normal: blank(TexKind::Normal), orm: blank(TexKind::Linear) }, 1);

@@ -1,0 +1,199 @@
+//! Single plants beside their blades, without a window: stills at 1920 x 1080 from 1.5 m, the plant left, its blades right.
+//! `cargo run --release -p bevy_artifactgen --example singles -- <folder> [words]`
+//!
+//! - `far=3,5,10,20,40`  metres to the plants
+//! - `kind=meadow,rough,dry,clover,plantain,dandelion,fern,litter`, `variant=0`
+//! - `light=day,grey`
+//! - `patch=meadow|forest`  10 x 10 m with a mix of them; draws the plants first, then the blades
+//! - `seam`  no pictures: draws each variant alone at 2, 3 and 4 m from four sides, by day and overcast, and counts pixels
+//! - `triangles=30`  for each plant
+//! - `table`  only numbers: triangles for each level, and how well the outline and the colour match
+use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, mesh::MeshTag, prelude::*, render::{render_resource::{TextureFormat, TextureUsages}, view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk}}};
+use bevy_artifactgen::artifactgen::{cover::{CoverAsset, CoverParams, GroundParams, Species, generate_cover, generate_ground, single::*}, util::{hash3, unit}};
+use bevy_artifactgen::*;
+use std::sync::Arc;
+
+fn word(k: &str) -> Option<String> {
+    std::env::args().find_map(|a| a.strip_prefix(&format!("{k}=")).map(String::from))
+}
+fn asked(k: &str) -> bool {
+    std::env::args().any(|a| a == k)
+}
+/// Plants as a game grows them, and how many stand on 100 square metres of meadow and of forest.
+fn plants() -> Vec<(&'static str, CoverParams, [f32; 2])> {
+    let p = |species, seed| CoverParams { species, seed, texture_size: 1024, ..default() };
+    vec![
+        ("meadow", CoverParams { dryness: 0.35, flowers: 1.0, ..p(Species::Meadow, 3) }, [75.0, 0.0]),
+        ("rough", CoverParams { dryness: 0.4, rust: 0.2, ..p(Species::RoughGrass, 5) }, [22.0, 26.0]),
+        ("dry", p(Species::DryGrass, 6), [15.0, 0.0]),
+        ("clover", CoverParams { flowers: 0.3, ..p(Species::Clover, 2) }, [13.0, 0.0]),
+        ("plantain", p(Species::Plantain, 4), [5.0, 3.0]),
+        ("dandelion", CoverParams { flowers: 0.4, ..p(Species::Dandelion, 7) }, [3.0, 0.0]),
+        ("fern", CoverParams { variants: 4, density: 1.3, width: 1.3, vigor: 1.1, dryness: 0.7, damage: 0.7, ..p(Species::Fern, 8) }, [0.0, 1.5]),
+        ("litter", p(Species::LeafLitter, 9), [0.0, 105.0]),
+    ]
+}
+#[derive(Resource)]
+struct Plan { out: String, shots: Vec<Shot>, at: usize, frame: usize, target: Handle<Image> }
+#[derive(Clone)]
+struct Shot { name: String, light: String, kind: usize, far: f32, blades: bool, variant: usize, side: usize }
+/// Of each shot of the seam: pixels of the plant, their colour, and which.
+#[derive(Resource, Default)]
+struct Counted(std::collections::BTreeMap<usize, (Vec<bool>, Vec3)>);
+#[derive(Component)]
+struct Sun;
+#[derive(Component)]
+struct Stood;
+#[derive(Resource)]
+struct Made { covers: Vec<CoverHandles<CoverMaterial>>, singles: SingleHandles, pieces: Vec<Vec<u32>> }
+
+fn main() {
+    let all = plants();
+    let covers: Vec<Arc<CoverAsset>> = all.iter().map(|p| Arc::new(generate_cover(&p.1))).collect();
+    let triangles = word("triangles").and_then(|t| t.parse().ok()).unwrap_or(SingleParams::default().triangles);
+    let s = singles(&SingleParams { triangles, ..default() }, &covers);
+    let bytes: usize = s.kinds.iter().flatten().flat_map(|v| &v.levels).map(|l| l.1.bytes()).sum();
+    let real: usize = covers.iter().map(|c| c.variants.iter().flatten().map(|m| m.pos.len() * 56 + m.idx.len() * 4).sum::<usize>() + [&c.tex.albedo, &c.tex.normal, &c.tex.orm].iter().map(|t| t.bytes()).sum::<usize>()).sum();
+    println!("{:.0} ms for {} plants; blades {:.2} MB, their picture {:.1} MB; the real plants {:.0} MB", s.ms, s.kinds.iter().flatten().count(), bytes as f32 / 1e6, (s.tex.albedo.bytes() + s.tex.orm.bytes()) as f32 / 1e6, real as f32 / 1e6);
+    for (k, p) in s.kinds.iter().zip(&all) {
+        let tris = |d: f32| k.iter().map(|v| v.levels.iter().rev().find(|l| l.0 <= d).unwrap().1.tris() as f32).sum::<f32>() / k.len() as f32;
+        let off = |v: &PlantBlades| ((v.seam.blades * v.tint - v.seam.plant).abs() / v.seam.plant).max_element();
+        let raw = |v: &PlantBlades| ((v.seam.blades - v.seam.plant).abs() / v.seam.plant).y;
+        let most = |f: &dyn Fn(&PlantBlades) -> f32| k.iter().map(f).fold(f32::MIN, f32::max);
+        let mean = |f: &dyn Fn(&PlantBlades) -> f32| k.iter().map(f).sum::<f32>() / k.len() as f32;
+        println!("{:9} triangles at 2, 5, 10, 20, 40 m: {:3.0} {:3.0} {:3.0} {:3.0} {:3.0} | covers {:.2} (worst side {:.2}) | fills {:.2} (worst {:.2}) | green off {:.2} (worst {:.2}), after tint {:.2}", p.0, tris(2.0), tris(5.0), tris(10.0), tris(20.0), tris(40.0), mean(&|v| v.seam.area), k.iter().map(|v| v.seam.worst_area).max_by(|a, b| a.max(1.0 / a).total_cmp(&b.max(1.0 / b))).unwrap(), mean(&|v| v.seam.filled), -most(&|v| -v.seam.filled), mean(&raw), most(&raw), most(&off));
+    }
+    if asked("table") { return }
+    App::new()
+        .add_plugins((DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>(), ScheduleRunnerPlugin::run_loop(std::time::Duration::from_millis(1)), CoverPlugin, MeadowPlugin))
+        .insert_resource(Wind { strength: 0.0, ..default() })
+        .add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut blades: ResMut<Assets<BladeMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
+            let soil = generate_ground(&GroundParams { texture_size: 1024, ..default() });
+            if !asked("seam") { cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0).build().with_generated_tangents().unwrap())), MeshMaterial3d(plain.add(StandardMaterial { uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(80.0)), ..to_material(&soil.tex, &mut images, true) })))); }
+            cmd.insert_resource(Made { covers: covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect(), singles: upload_singles(&s, &mut meshes, &mut blades, &mut images), pieces: s.kinds.iter().map(|k| k.iter().map(|v| v.pieces).collect()).collect() });
+            let (w, h) = if asked("seam") { (480, 480) } else { (1920, 1080) };
+            let mut picture = Image::new_target_texture(w, h, TextureFormat::Rgba8UnormSrgb, None);
+            picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+            let target = images.add(picture);
+            cmd.spawn((Camera3d::default(), Camera { clear_color: if asked("seam") { Color::linear_rgb(60.0, 0.0, 60.0).into() } else { default() }, ..default() }, (Hdr, Msaa::Off, DepthPrepass, Tonemapping::AcesFitted, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: if asked("seam") { 0.9 * 480.0 / 1080.0 } else { 0.9 }, near: 0.05, ..default() })));
+            cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: 60.0, first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
+            let mut shots = vec![];
+            let seam = asked("seam");
+            for light in ["day", "grey"].into_iter().filter(|l| seam && word("light").is_none_or(|w| w == *l)) {
+                for (kind, p) in plants().iter().enumerate().filter(|p| word("kind").is_none_or(|k| k.split(',').any(|k| k == p.1.0))) { for variant in 0..p.1.variants as usize { for far in [2.0, 3.0, 4.0] { for side in 0..4 { for blades in [false, true] {
+                    shots.push(Shot { name: p.0.into(), light: light.into(), kind, far, blades, variant, side });
+                } } } } }
+            }
+            for light in word("light").unwrap_or("day".into()).split(',').filter(|_| !seam) {
+                if let Some(p) = word("patch") {
+                    for blades in [false, true] { shots.push(Shot { name: format!("{p}_{light}_{}", if blades { "blades" } else { "plants" }), light: light.into(), kind: (p == "forest") as usize, far: 0.0, blades, variant: 0, side: 0 }) }
+                    continue;
+                }
+                for (kind, p) in plants().iter().enumerate().filter(|p| word("kind").is_none_or(|k| k.split(',').any(|k| k == p.1.0))) {
+                    for f in word("far").unwrap_or("3,5,10,20,40".into()).split(',') { shots.push(Shot { name: format!("{}_{light}_{f}", p.0), light: light.into(), kind, far: f.parse().unwrap(), blades: false, variant: word("variant").and_then(|v| v.parse().ok()).unwrap_or(0), side: 0 }) }
+                }
+            }
+            let out = std::env::args().nth(1).unwrap_or("out".into());
+            std::fs::create_dir_all(&out).unwrap();
+            cmd.insert_resource(Plan { out, shots, at: 0, frame: 0, target });
+        })
+        .init_resource::<Counted>()
+        .add_systems(Update, shoot)
+        .run();
+}
+/// For each kind and distance: how much the blades cover against the plant, how much of its outline they fill (within a pixel), and how
+/// bright they are against it. Mean, and the worst of all variants and sides.
+fn report(p: &Plan, all: &Counted) {
+    let mut rows = std::collections::BTreeMap::<(String, usize, u32), Vec<[f32; 4]>>::new();
+    for i in (0..p.shots.len()).step_by(2) {
+        let (Some(a), Some(b)) = (all.0.get(&i), all.0.get(&(i + 1))) else { println!("shot {i} is missing"); continue };
+        if a.0.iter().all(|x| !x) || a.0.iter().all(|x| *x) { println!("shot {i} shows no plant"); continue }
+        let count = |m: &[bool]| m.iter().filter(|x| **x).count() as f32;
+        let near = |m: &[bool], k: usize| [0i32, -1, 1, -480, 480, -481, -479, 479, 481].iter().any(|o| m.get((k as i32 + o) as usize).copied().unwrap_or(false));
+        let (na, nb) = (count(&a.0), count(&b.0));
+        let filled = (0..a.0.len()).filter(|k| a.0[*k] && near(&b.0, *k)).count() as f32 / na;
+        let (ca, cb) = (a.1 / na, b.1 / nb.max(1.0));
+        let light = |c: Vec3| c.dot(Vec3::new(0.21, 0.72, 0.07));
+        let (ha, hb) = (ca / ca.element_sum(), cb / cb.element_sum());
+        rows.entry((p.shots[i].light.clone(), p.shots[i].kind, p.shots[i].far as u32)).or_default().push([nb / na, filled, light(cb) / light(ca), (ha - hb).abs().max_element()]);
+    }
+    println!("light kind       m | covers mean worst | fills mean worst | brightness mean worst | hue off mean worst");
+    for ((light, kind, far), v) in rows {
+        let mean = |k: usize| v.iter().map(|r| r[k]).sum::<f32>() / v.len() as f32;
+        let ratio = |k: usize| v.iter().map(|r| r[k]).max_by(|a, b| a.max(1.0 / a).total_cmp(&b.max(1.0 / b))).unwrap();
+        println!("{light:5} {:9} {far} | {:.2} {:.2} | {:.2} {:.2} | {:.2} {:.2} | {:.3} {:.3}", plants()[kind].0, mean(0), ratio(0), mean(1), v.iter().map(|r| r[1]).fold(1.0, f32::min), mean(2), ratio(2), mean(3), v.iter().map(|r| r[3]).fold(0.0, f32::max));
+    }
+}
+/// One plant: real, with the level a game would show there, or as blades.
+fn stand(cmd: &mut Commands, made: &Made, kind: usize, variant: usize, at: Transform, eye: Vec3, blades: bool, u: f32) {
+    let d = at.translation.distance(eye);
+    if blades {
+        let v = variant % made.pieces[kind].len();
+        let (levels, mat) = &made.singles.kinds[kind][v];
+        let mesh = levels.iter().rev().find(|l| l.0 <= d / at.scale.x).unwrap().1.clone();
+        cmd.spawn((Stood, Mesh3d(mesh), MeshMaterial3d(mat.clone()), at, MeshTag::new((u / made.pieces[kind][v].max(1) as f32).to_bits()), NotShadowCaster));
+    } else {
+        let c = &made.covers[kind];
+        let v = variant % c.variants.len();
+        cmd.spawn((Stood, Mesh3d(c.variants[v][if d < 3.1 { 0 } else if d < 7.6 { 1 } else { 3 }].clone()), MeshMaterial3d(c.material.clone()), at));
+    }
+}
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(Entity, &mut Transform), (With<Camera3d>, Without<Sun>)>, sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>, old: Query<Entity, With<Stood>>, counted: Res<Counted>, mut blades: ResMut<Assets<BladeMaterial>>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>, mut lit: Local<String>) {
+    let (e, mut t) = cam.into_inner();
+    p.frame += 1;
+    if p.at == p.shots.len() { if p.frame == 199 && asked("seam") { report(&p, &counted) } if p.frame > 200 { exit.write(AppExit::Success); } return }
+    let s = p.shots[p.at].clone();
+    if p.frame == 1 {
+        old.iter().for_each(|e| cmd.entity(e).despawn());
+        // Blades from the first metre on, so that the pictures show them and not the seam's fade.
+        for (_, m) in blades.iter_mut() { m.extension.laws.a.x = 0.5 }
+        let variant = s.variant;
+        if asked("seam") {
+            // Alone before one colour that no plant has.
+            let a = s.side as f32 * std::f32::consts::FRAC_PI_2 + 0.4;
+            let eye = Vec3::new(0.0, 1.5, (s.far * s.far - 1.69f32).max(0.5).sqrt());
+            *t = Transform::from_translation(eye).looking_at(Vec3::Y * 0.12, Vec3::Y);
+            stand(&mut cmd, &made, s.kind, variant, Transform::from_rotation(Quat::from_rotation_y(a)), eye, s.blades, 0.0);
+        } else if s.far > 0.0 {
+            let eye = Vec3::new(0.0, 1.5, (s.far * s.far - 1.69f32).max(0.5).sqrt());
+            *t = Transform::from_translation(eye).looking_at(Vec3::Y * 0.12, Vec3::Y);
+            for (x, b) in [(-0.4, false), (0.4, true)] { stand(&mut cmd, &made, s.kind, variant, Transform::from_xyz(x, 0.0, 0.0), eye, b, 0.5) }
+        } else {
+            let eye = Vec3::new(0.0, 1.5, 7.5);
+            *t = Transform::from_translation(eye).looking_at(Vec3::new(0.0, 0.0, 1.0), Vec3::Y);
+            for (kind, p) in plants().iter().enumerate() { for i in 0..p.2[s.kind].round() as i32 {
+                let r = |k: i32| unit(hash3(i, kind as i32, k, 77));
+                let at = Transform::from_xyz(r(0) * 10.0 - 5.0, 0.0, r(1) * 10.0 - 5.0).with_rotation(Quat::from_rotation_y(r(2) * 6.3)).with_scale(Vec3::splat(0.8 + 0.4 * r(3)));
+                stand(&mut cmd, &made, kind, i as usize, at, eye, s.blades, r(4));
+            } }
+        }
+        if *lit != s.light {
+            let sky = if s.light == "grey" { sky::Sky { sun_height: 45.0, sun_turn: 40.0, cloud: 1.0, ..default() } } else { sky::Sky { sun_height: 45.0, sun_turn: 50.0, cloud: 0.2, ..default() } };
+            let (c, lux) = sky.sun();
+            let (mut l, mut to) = sun.into_inner();
+            (l.color, l.illuminance) = (c, lux);
+            *to = Transform::default().looking_to(-sky.sun_dir(), Vec3::Y);
+            let map = images.add(sky.cubemap(256));
+            cmd.entity(e).remove::<EnvironmentMapLight>().insert((Exposure { ev100: if s.light == "grey" { 12.2 } else { 14.2 } }, GeneratedEnvironmentMapLight { environment_map: map, intensity: 1000.0, ..default() }));
+            if !asked("seam") { cmd.entity(e).insert(Skybox { image: Some(images.add(sky.cubemap(256))), brightness: 1000.0, ..default() }); }
+            *lit = s.light.clone();
+        }
+    }
+    // A new light waits for shaders and the sky.
+    let wait = if p.at == 0 || p.shots[p.at - 1].light != s.light { 40 } else { 6 };
+    if p.frame == wait {
+        if asked("seam") {
+            let n = p.at;
+            cmd.spawn(Screenshot::image(p.target.clone())).observe(move |shot: On<ScreenshotCaptured>, mut all: ResMut<Counted>| {
+                let rgb = shot.image.clone().try_into_dynamic().unwrap().to_rgb8();
+                let empty = rgb.get_pixel(0, 0).0;
+                let mut sum = Vec3::ZERO;
+                let mask: Vec<bool> = rgb.pixels().map(|p| { let c = p.0; let plant = (0..3).any(|k| c[k].abs_diff(empty[k]) > 6); if plant { sum += Color::srgb_u8(c[0], c[1], c[2]).to_linear().to_vec3() } plant }).collect();
+                all.0.insert(n, (mask, sum));
+            });
+        } else { cmd.spawn(Screenshot::image(p.target.clone())).observe(save_to_disk(format!("{}/{}.png", p.out, s.name))); }
+        p.at += 1;
+        p.frame = 0;
+    }
+}

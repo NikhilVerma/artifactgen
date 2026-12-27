@@ -6,6 +6,7 @@ pub mod ground;
 pub mod leaf;
 pub mod meadow;
 pub mod optics;
+pub mod single;
 mod parts;
 mod spectra;
 mod species;

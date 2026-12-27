@@ -7,7 +7,7 @@ struct Laws {
     a: vec4<f32>,
     // fade from, fade to, up to where all ranks stand
     b: vec4<f32>,
-    // sun lost in the canopy: factor and power
+    // sun lost in the canopy: factor and power; 1 for plants that stand alone
     c: vec4<f32>,
     // The rectangle of the density picture: corner, size.
     area: vec4<f32>,
@@ -31,6 +31,7 @@ struct Blade {
 fn density_at(p: vec2<f32>) -> f32 {
     return textureSampleLevel(density_map, density_way, (p - laws.area.xy) / laws.area.zw, 0.0).r;
 }
+// A single plant brings its own share of a rank in its tag, so that not all of a kind lose the same blade at once.
 fn width(d: f32, rank: f32) -> f32 {
     let near = abs(laws.a.x);
     let share = min(pow(laws.b.z / max(d, 1e-3), laws.a.y), 1.0);
@@ -51,6 +52,6 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
     let root = root_of(v, m);
     let up = grown(distance(root, view.world_position), density_at(root.xz), v.rank.y);
     let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up), v.position.z);
-    let p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, v.rank.x), v.rank.w) * up, 1.0)).xyz;
+    let p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d / length(m[1].xyz), v.rank.x + bitcast<f32>(mesh_functions::get_tag(v.instance_index))), v.rank.w) * up, 1.0)).xyz;
     return bend_at(p, v.aux.x, back, v.rank.z);
 }

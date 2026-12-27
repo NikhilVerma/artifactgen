@@ -1,0 +1,400 @@
+//! PlantBlades plants as a few triangles each, for games that place their plants one by one: tufts, flowers and ferns among other grass.
+//!
+//! Each variant is looked at alone, from all sides. Its pieces then come in order, the one first that fills most of what is still
+//! missing in the outline. Flower heads and other spots with a colour of their own count more. So any beginning of the list is the best
+//! plant for that many triangles, and levels are only cuts of it. `Laws` say how many pieces stand at a distance, as in `meadow`.
+use super::{CoverAsset, meadow::{Blades, Laws, Part, linear, parts, sheet, texel}};
+use crate::{mesh::*, util::*};
+use glam::{Vec2, Vec3, Vec4};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SingleParams {
+    /// Triangles of a plant close by. A frond of a fern counts as one piece, so ferns take up to `fronds` times as many.
+    pub triangles: f32,
+    pub fronds: f32,
+    /// Real plants up to about here, blades from here on.
+    pub near: f32,
+    /// All pieces stand up to this many metres. Beyond, fewer do, and those are wider, so that a plant covers as much as before.
+    pub full: f32,
+    /// Metres between which the plants shrink away.
+    pub fade: (f32, f32),
+    /// Width of the one texture that all plants share.
+    pub texture_size: u32,
+}
+impl Default for SingleParams {
+    fn default() -> Self {
+        SingleParams { triangles: 60.0, fronds: 2.5, near: 3.0, full: 3.0, fade: (60.0, 80.0), texture_size: 512 }
+    }
+}
+/// How well the blades stand in for the plant, seen from all sides at the seam.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Seam {
+    /// What the blades cover against what the plant covers. From the worst side: `worst_area`.
+    pub area: f32,
+    pub worst_area: f32,
+    /// Share of the plant's outline that the blades fill.
+    pub filled: f32,
+    /// Average colour with sky light, linear: the plant's and the blades'.
+    pub plant: Vec3,
+    pub blades: Vec3,
+}
+#[cfg_attr(feature = "job", derive(serde::Serialize, serde::Deserialize))]
+pub struct PlantBlades {
+    /// Metres from the eye to the plant, over its size, from which on each mesh will do. Each is the beginning of the one before.
+    /// `rank.x` is i / n. Add u / n, with a fixed u from 0 to 1 for each plant that stands.
+    pub levels: Vec<(f32, Blades)>,
+    /// n, the number of pieces.
+    pub pieces: u32,
+    /// Multiply the colour by this: few pieces cannot carry every shade of the plant.
+    pub tint: Vec3,
+    /// As `Laws::lost`, but for this plant when it stands alone, from its real shadows. Use it in place of that one.
+    pub lost: (f32, f32),
+    pub seam: Seam,
+}
+#[cfg_attr(feature = "job", derive(serde::Serialize, serde::Deserialize))]
+pub struct Singles {
+    pub params: SingleParams,
+    pub laws: Laws,
+    pub tex: PbrTextures,
+    /// `kinds[i][variant]`, in the order of the plants given.
+    pub kinds: Vec<Vec<PlantBlades>>,
+    pub ms: f32,
+}
+/// Room for u, and for an eye on the move.
+const SLACK: f32 = 0.25;
+/// Slender blades are at most this much wider than real ones.
+const WIDEST: f32 = 1.5;
+/// Metres on a side of what one pixel sees of a plant, about as at three metres.
+const PIXEL: f32 = 0.002;
+/// Light that gets past a thin leaf, as in `meadow`.
+const PAST: f32 = 0.18;
+/// Sides from which a plant is looked at, and how steeply, as sines.
+const SIDES: usize = 6;
+const STEEP: [f32; 2] = [0.15, 0.5];
+
+/// One way to draw a piece.
+#[derive(Clone)]
+struct Form { v: Vec<Corner>, idx: Vec<u32> }
+#[derive(Clone, Copy)]
+struct Corner { pos: Vec3, off: Vec3, nrm: Vec3, uv: Vec2, aux: Vec2, grows: f32 }
+/// Far off a leaf gets wider and hardly longer, or the plant would outgrow itself.
+const LONG: f32 = 0.1;
+const ACROSS: f32 = 0.9;
+/// A piece can be drawn in several ways, but only once.
+struct Choice { piece: usize, form: Form, color: Vec3 }
+
+fn forms(s: &Part) -> Vec<Form> {
+    let u = Vec2::new(s.half_u, 0.0);
+    let c = |pos: Vec3, off: Vec3, nrm: Vec3, uv: Vec2, aux: Vec2, grows: f32| Corner { pos, off, nrm: nrm.normalize_or(s.nrm), uv, aux, grows };
+    let [foot, mid, tip] = s.line;
+    if s.broad {
+        let x = mid.1.normalize_or(Vec3::X) * s.round;
+        let (a, b) = (c(mid.0, foot.0 - mid.0, s.nrm, s.uv[0], s.aux[0], LONG), c(mid.0, tip.0 - mid.0, s.nrm, s.uv[2], s.aux[2], LONG));
+        let mut out = vec![Form { v: vec![a, b, c(mid.0, -mid.1, s.nrm - x, s.uv[1] - u, s.aux[1], ACROSS), c(mid.0, mid.1, s.nrm + x, s.uv[1] + u, s.aux[1], ACROSS)], idx: vec![0, 3, 2, 2, 3, 1] }];
+        if let Some(rim) = &s.rim {
+            let side = |k: usize, sign: f32| rim[k].map(|(off, uv)| c(mid.0, off, s.nrm + x * sign, uv, s.aux[1], 0.5));
+            let v = [a, b].into_iter().chain(side(0, -1.0)).chain(side(1, 1.0)).collect();
+            out.push(Form { v, idx: vec![0, 5, 2, 2, 5, 6, 2, 6, 3, 3, 6, 7, 3, 7, 4, 4, 7, 1] });
+        }
+        return out;
+    }
+    [1.0, 1.0 / WIDEST].iter().flat_map(|thin| {
+        let x = foot.1.normalize_or(Vec3::X) * s.round;
+        let w = |k: usize, wide: f32| s.line[k].1 * wide * WIDEST * *thin;
+        let pair = |k: usize, wide: f32| [c(s.line[k].0, -w(k, wide), s.nrm - x, s.uv[k] - u, s.aux[k], 1.0), c(s.line[k].0, w(k, wide), s.nrm + x, s.uv[k] + u, s.aux[k], 1.0)];
+        let end = c(tip.0, Vec3::ZERO, s.nrm, s.uv[2], s.aux[2], 1.0);
+        let start = c(foot.0, Vec3::ZERO, s.nrm, s.uv[0], s.aux[0], 1.0);
+        let ([fl, fr], [ml, mr]) = (pair(0, 1.0), pair(1, 1.0));
+        [
+            // A spike; a kite that follows the bend; a band with a point.
+            Form { v: vec![fl, fr, end], idx: vec![0, 1, 2] },
+            Form { v: vec![start, mr, ml, end], idx: vec![0, 1, 2, 2, 1, 3] },
+            Form { v: vec![fl, fr, ml, mr, end], idx: vec![0, 1, 3, 0, 3, 2, 2, 3, 4] },
+        ]
+    }).collect()
+}
+/// A stem with many leaflets, the frond of a fern, in slices from foot to tip: each a triangle to the left and one to the right, with gaps
+/// between, as the leaflets have them.
+fn frond(m: &MeshData, corners: &[u32], slices: usize) -> Vec<Form> {
+    let at = |i: u32| m.pos[i as usize];
+    // From the point nearest the plant's middle to the one furthest from that.
+    let Some(foot) = corners.iter().map(|i| at(*i)).min_by(|a, b| a.length_squared().total_cmp(&b.length_squared())) else { return vec![] };
+    let tip = corners.iter().map(|i| at(*i)).max_by(|a, b| a.distance_squared(foot).total_cmp(&b.distance_squared(foot))).unwrap();
+    let along = (tip - foot).normalize_or_zero();
+    let len = foot.distance(tip);
+    if len < 0.03 { return vec![] }
+    let up = corners.iter().map(|i| { let n = m.nrm[*i as usize]; if n.y < 0.0 { -n } else { n } }).sum::<Vec3>().normalize_or(Vec3::Y);
+    let side = along.cross(up).normalize_or(basis(along).0);
+    let t = |i: u32| (at(i) - foot).dot(along) / len;
+    // The bend of the stem: the middle of what lies near.
+    let stem = |v: f32| {
+        let (mut p, mut w) = (Vec3::ZERO, 1e-6);
+        for i in corners { let k = (-((t(*i) - v) / 0.05).powi(2)).exp(); p += at(*i) * k; w += k }
+        p / w
+    };
+    (0..slices).flat_map(|k| {
+        let (a, b) = (k as f32 / slices as f32, (k + 1) as f32 / slices as f32);
+        let (p, q) = (stem(a), stem(a + (b - a) * 0.8));
+        let mid = (p + q) * 0.5;
+        [-1.0f32, 1.0].into_iter().filter_map(move |hand| {
+            // The leaflet that reaches out furthest here.
+            let out = corners.iter().copied().filter(|i| (a..b).contains(&t(*i))).max_by(|i, j| ((at(*i) - mid).dot(side) * hand).total_cmp(&((at(*j) - mid).dot(side) * hand)))?;
+            let near = corners.iter().copied().min_by(|i, j| at(*i).distance_squared(mid.lerp(at(out), 0.5)).total_cmp(&at(*j).distance_squared(mid.lerp(at(out), 0.5))))?;
+            let n = (up + side * hand * 0.25).normalize();
+            let c = |p: Vec3, i: u32| Corner { pos: mid, off: p - mid, nrm: n, uv: m.uv[near as usize], aux: m.aux[i as usize], grows: 0.6 };
+            Some(Form { v: vec![c(p, near), c(q, near), c(at(out), out)], idx: vec![0, 1, 2] })
+        }).collect::<Vec<_>>()
+    }).collect()
+}
+/// A few leaflets round one point, as clover has them: a triangle through their tips.
+fn fan(m: &MeshData, corners: &[u32], wide: f32) -> Option<Form> {
+    let at = |i: u32| m.pos[i as usize];
+    let c = corners.iter().map(|i| at(*i)).sum::<Vec3>() / corners.len() as f32;
+    let up = corners.iter().map(|i| { let n = m.nrm[*i as usize]; if n.y < 0.0 { -n } else { n } }).sum::<Vec3>().normalize_or(Vec3::Y);
+    let far = |f: &dyn Fn(Vec3) -> f32| corners.iter().copied().max_by(|a, b| f(at(*a)).total_cmp(&f(at(*b))));
+    let a = far(&|p| p.distance_squared(c))?;
+    let b = far(&|p| (p - at(a)).length_squared())?;
+    let d = far(&|p| (at(b) - at(a)).cross(p - at(a)).length_squared())?;
+    let mid = (at(a) + at(b) + at(d)) / 3.0;
+    let mean = corners.iter().map(|i| m.uv[*i as usize]).sum::<Vec2>() / corners.len() as f32;
+    let spot = corners.iter().map(|i| m.uv[*i as usize]).min_by(|a, b| a.distance_squared(mean).total_cmp(&b.distance_squared(mean)))?;
+    let v = [a, b, d].map(|i| Corner { pos: mid, off: (at(i) - mid) * wide, nrm: (up + (at(i) - mid).normalize_or_zero() * 0.25).normalize(), uv: spot, aux: m.aux[i as usize], grows: 0.5 }).to_vec();
+    Some(Form { v, idx: vec![0, 1, 2] })
+}
+
+/// A look at a plant from one side, on a grid of pixels.
+struct Side { right: Vec3, up: Vec3, back: Vec3, from: Vec2, n: (usize, usize) }
+impl Side {
+    fn all(m: &MeshData) -> Vec<Side> {
+        (0..SIDES * STEEP.len()).map(|i| {
+            let (a, y) = (((i % SIDES) as f32 + 0.5 * (i / SIDES) as f32) / SIDES as f32 * std::f32::consts::TAU, STEEP[i / SIDES]);
+            let flat = (1.0 - y * y).sqrt();
+            Side::new(m, Vec3::new(a.cos() * flat, y, a.sin() * flat))
+        }).collect()
+    }
+    fn new(m: &MeshData, back: Vec3) -> Side {
+        let right = Vec3::Y.cross(back).normalize();
+        let up = back.cross(right);
+        let (lo, hi) = m.pos.iter().map(|p| Vec2::new(p.dot(right), p.dot(up))).fold((Vec2::MAX, Vec2::MIN), |(a, b), p| (a.min(p), b.max(p)));
+        let n = ((hi - lo) / PIXEL).ceil() + 9.0;
+        Side { right, up, back, from: lo - PIXEL * 4.0, n: (n.x as usize, n.y as usize) }
+    }
+    fn pixel(&self, p: Vec3) -> Option<usize> {
+        let q = (Vec2::new(p.dot(self.right), p.dot(self.up)) - self.from) / PIXEL;
+        (q.min_element() >= 0.0 && (q.x as usize) < self.n.0 && (q.y as usize) < self.n.1).then(|| q.y as usize * self.n.0 + q.x as usize)
+    }
+    /// Calls `f(pixel, how near, weights of the corners)` for each pixel whose middle a triangle covers.
+    fn draw(&self, t: [Vec3; 3], mut f: impl FnMut(usize, f32, [f32; 3])) {
+        let q = t.map(|p| (Vec2::new(p.dot(self.right), p.dot(self.up)) - self.from) / PIXEL);
+        let area = (q[1] - q[0]).perp_dot(q[2] - q[0]);
+        if area.abs() < 1e-9 { return }
+        let (lo, hi) = (q[0].min(q[1]).min(q[2]).max(Vec2::ZERO), q[0].max(q[1]).max(q[2]).min(Vec2::new(self.n.0 as f32, self.n.1 as f32)));
+        for y in (lo.y - 0.5).ceil().max(0.0) as usize..(hi.y + 0.5).floor().max(0.0) as usize {
+            for x in (lo.x - 0.5).ceil().max(0.0) as usize..(hi.x + 0.5).floor().max(0.0) as usize {
+                let c = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                let w = [(q[1] - c).perp_dot(q[2] - c) / area, (q[2] - c).perp_dot(q[0] - c) / area];
+                let w = [w[0], w[1], 1.0 - w[0] - w[1]];
+                if w.iter().all(|w| *w >= 0.0) && x < self.n.0 && y < self.n.1 { f(y * self.n.0 + x, (t[0] * w[0] + t[1] * w[1] + t[2] * w[2]).dot(self.back), w) }
+            }
+        }
+    }
+}
+/// Overcast light on a leaf that looks this way: what falls on the side one sees, and part of what falls on the other.
+fn overcast(n: Vec3, back: Vec3) -> f32 {
+    let y = n.normalize_or_zero().y * if n.dot(back) < 0.0 { -1.0 } else { 1.0 };
+    0.75 + 0.25 * y
+}
+/// Colour with sky light of what each pixel sees of a mesh.
+fn seen(side: &Side, count: usize, corner: impl Fn(usize) -> [(Vec3, Vec2, f32, Vec3); 3], tex: &PbrTextures) -> Vec<Option<Vec3>> {
+    let mut top: Vec<(f32, Option<Vec3>)> = vec![(f32::MIN, None); side.n.0 * side.n.1];
+    for t in 0..count {
+        let c = corner(t);
+        side.draw(c.map(|c| c.0), |i, near, w| if near > top[i].0 {
+            let (uv, sky) = (c[0].1 * w[0] + c[1].1 * w[1] + c[2].1 * w[2], c[0].2 * w[0] + c[1].2 * w[1] + c[2].2 * w[2]);
+            top[i] = (near, Some(linear(texel(&tex.albedo, uv)) * sky * overcast(c[0].3 * w[0] + c[1].3 * w[1] + c[2].3 * w[2], side.back)));
+        });
+    }
+    top.into_iter().map(|t| t.1).collect()
+}
+/// Sky light and place of what each side sees of a mesh.
+fn spots(sides: &[Side], count: usize, corner: &(dyn Fn(usize) -> [(Vec3, f32); 3] + Sync)) -> Vec<(Vec3, f32)> {
+    sides.par_iter().flat_map_iter(|s| {
+        let mut top = vec![(f32::MIN, Vec3::ZERO, 0.0f32); s.n.0 * s.n.1];
+        for t in 0..count {
+            let c = corner(t);
+            s.draw(c.map(|c| c.0), |i, near, w| if near > top[i].0 { top[i] = (near, c[0].0 * w[0] + c[1].0 * w[1] + c[2].0 * w[2], c[0].1 * w[0] + c[1].1 * w[1] + c[2].1 * w[2]) });
+        }
+        top.into_iter().filter(|t| t.0 > f32::MIN).map(|t| (t.1, t.2)).collect::<Vec<_>>()
+    }).collect()
+}
+/// Heights of the sun, as sines, at which shadows are cast.
+const SUNS: [f32; 4] = [0.2, 0.4, 0.7, 0.95];
+/// `Laws::lost` for a plant alone: its blades get as much sun on average as the real plant does in its own shadow.
+fn sun_lost(m: &MeshData, real: &[(Vec3, f32)], ours: &[(Vec3, f32)]) -> (f32, f32) {
+    if real.is_empty() || ours.is_empty() { return (0.0, 0.0) }
+    let points: Vec<Vec2> = SUNS.par_iter().map(|y| {
+        let lit: f32 = (0..3).map(|k| {
+            let (a, flat) = (k as f32 / 3.0 * std::f32::consts::TAU + 0.3, (1.0 - y * y).sqrt());
+            let sun = Side::new(m, Vec3::new(a.cos() * flat, *y, a.sin() * flat));
+            let mut top = vec![f32::MIN; sun.n.0 * sun.n.1];
+            for t in m.idx.chunks_exact(3) { sun.draw([0, 1, 2].map(|k| m.pos[t[k] as usize]), |i, near, _| top[i] = top[i].max(near)) }
+            // A spot shades itself no more than a pixel's slope can explain.
+            real.iter().map(|(p, _)| if sun.pixel(*p).is_some_and(|i| top[i] > p.dot(sun.back) + PIXEL * 3.0) { PAST } else { 1.0 }).sum::<f32>() / real.len() as f32
+        }).sum::<f32>() / 3.0;
+        // The power of the sky light that gives the same average.
+        let (mut lo, mut hi) = (0.0f32, 8.0f32);
+        for _ in 0..24 {
+            let e = (lo + hi) * 0.5;
+            if ours.iter().map(|(_, sky)| sky.max(1e-3).powf(e)).sum::<f32>() / ours.len() as f32 > lit { lo = e } else { hi = e }
+        }
+        Vec2::new(-y.ln(), lo.max(1e-3).ln())
+    }).collect();
+    // A straight line through the logarithms.
+    let mean = points.iter().sum::<Vec2>() / points.len() as f32;
+    let slope = (points.iter().map(|p| (p.x - mean.x) * (p.y - mean.y)).sum::<f32>() / points.iter().map(|p| (p.x - mean.x).powi(2)).sum::<f32>()).clamp(0.0, 2.0);
+    ((mean.y - slope * mean.x).exp(), slope)
+}
+/// The first pieces are the largest, so a plant that loses its last ones loses little, and the rest must grow less. Gives how much faster
+/// or slower than the rule the pieces should grow, so that far off the plant covers what the real one does.
+fn evenly(shows: &[f32], laws: &Laws, area: f32) -> f32 {
+    const FAR: [f32; 5] = [6.0, 9.0, 14.0, 20.0, 30.0];
+    let (n, all) = (shows.len() as f32, shows.iter().sum::<f32>());
+    let error = |faster: f32| FAR.iter().map(|d| {
+        let sum: f32 = (0..8).map(|u| shows.iter().enumerate().map(|(i, a)| a * laws.width(*d, (i as f32 + (u as f32 + 0.5) / 8.0) / n).powf(faster)).sum::<f32>()).sum::<f32>() / 8.0;
+        (sum / all * area).max(1e-6).ln()
+    }).sum::<f32>();
+    let (mut lo, mut hi) = (0.5f32, 1.5f32);
+    if shows.is_empty() { return 1.0 }
+    for _ in 0..16 { let f = (lo + hi) * 0.5; if error(f) < 0.0 { lo = f } else { hi = f } }
+    lo
+}
+fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place: &(dyn Fn(Vec2) -> Vec2 + Sync), swings: f32) -> PlantBlades {
+    let sides = Side::all(m);
+    let real: Vec<Vec<Option<Vec3>>> = sides.par_iter().map(|s| seen(s, m.idx.len() / 3, |t| [0, 1, 2].map(|k| { let i = m.idx[t * 3 + k] as usize; (m.pos[i], place(m.uv[i]), m.aux[i].y, m.nrm[i]) }), tex)).collect();
+    let met: Vec<Vec3> = real.iter().flatten().flatten().copied().collect();
+    let mean = met.iter().sum::<Vec3>() / met.len().max(1) as f32;
+    // How much a pixel matters: more where the colour is not the plant's usual one.
+    let odd = |c: Vec3| 1.0 + 4.0 * ((c - mean).length() / (mean.length() * 1.5).max(1e-3) - 0.4).clamp(0.0, 1.0);
+
+    let (all, owner) = parts(m);
+    let paint = |f: &Form| { let uv = f.v.iter().map(|c| c.uv).sum::<Vec2>() / f.v.len() as f32; linear(texel(&tex.albedo, place(uv))) * f.v.iter().map(|c| c.aux.y).sum::<f32>() / f.v.len() as f32 * 0.8 };
+    let mut choices: Vec<Choice> = all.iter().enumerate().flat_map(|(piece, s)| forms(s).into_iter().map(move |form| (piece, form))).map(|(piece, form)| Choice { piece, color: paint(&form), form }).collect();
+    // Stems with many leaflets.
+    let mut strands = std::collections::BTreeMap::<i32, (Vec<u32>, std::collections::BTreeSet<u32>, Vec<u32>)>::new();
+    for (t, piece) in m.idx.chunks_exact(3).zip(&owner).filter(|t| *t.1 != u32::MAX) {
+        let s = strands.entry(m.aux[t[0] as usize].x.floor() as i32).or_default();
+        s.0.extend(t);
+        if all[*piece as usize].broad { s.1.insert(*piece); s.2.extend(t); }
+    }
+    let leafy: usize = strands.values().filter(|s| s.1.len() >= 14).map(|s| s.2.len()).sum();
+    // Seed spikes have many small parts too, but a tuft is mostly blades.
+    let fronds = leafy * 2 > m.idx.len();
+    for (k, (mut corners, leaflets, mut leaves)) in strands.into_values().enumerate() {
+        for c in [&mut corners, &mut leaves] { c.sort_unstable(); c.dedup() }
+        let mut add = |piece: usize, form: Form| choices.push(Choice { piece, color: paint(&form), form });
+        // No piece has a number above those of the parts, a hundred to a strand.
+        let first = all.len() + k * 100;
+        match leaflets.len() {
+            14.. => frond(m, &corners, 9).into_iter().enumerate().for_each(|(i, f)| add(first + i, f)),
+            3..=5 => [1.0, 1.25].iter().filter_map(|wide| fan(m, &leaves, *wide)).for_each(|f| add(first, f)),
+            _ => {}
+        }
+    }
+    // Which pixels each would cover, and how much each is worth: the plant's own, if about the right colour. Beyond the outline it costs.
+    let covers: Vec<Vec<(u32, f32)>> = choices.par_iter().map(|c| {
+        let mut out = vec![];
+        let mut first = 0u32;
+        for (s, real) in sides.iter().zip(&real) {
+            for t in c.form.idx.chunks_exact(3) {
+                s.draw([0, 1, 2].map(|k| { let v = &c.form.v[t[k] as usize]; v.pos + v.off }), |i, _, _| out.push((first + i as u32, match real[i] {
+                    Some(r) => odd(r) * (1.0 - ((r - c.color).length() / (mean.length() * 2.0).max(1e-3)).min(0.9)),
+                    None => -0.5,
+                })));
+            }
+            first += real.len() as u32;
+        }
+        out
+    }).collect();
+    let mut open = vec![true; real.iter().map(|r| r.len()).sum()];
+    let mut free = vec![true; choices.len()];
+    let most = p.triangles * if fronds { p.fronds } else { 1.0 };
+    let (mut order, mut used) = (vec![], 0usize);
+    loop {
+        // Ties go to the first, so the same plant always gives the same blades.
+        let best = (0..choices.len()).into_par_iter().filter(|c| free[*c] && used + choices[*c].form.idx.len() / 3 <= most as usize).map(|c| {
+            let gain: f32 = covers[c].iter().map(|(i, w)| if open[*i as usize] { *w } else { 0.0 }).sum();
+            (gain / (choices[c].form.idx.len() / 3) as f32, c)
+        }).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+        let Some((gain, c)) = best else { break };
+        if gain <= 0.0 { break }
+        for (i, _) in &covers[c] { open[*i as usize] = false }
+        for (k, f) in free.iter_mut().enumerate() { if choices[k].piece == choices[c].piece { *f = false } }
+        used += choices[c].form.idx.len() / 3;
+        order.push(c);
+    }
+    let n = order.len();
+    // How much each piece shows, and how fast it grows in area.
+    let shows: Vec<f32> = order.iter().map(|c| covers[*c].len() as f32).collect();
+    let build = |count: usize, faster: f32| {
+        let mut b = Blades::default();
+        for (i, c) in order[..count].iter().enumerate() {
+            let f = &choices[*c].form;
+            let first = b.pos.len() as u32;
+            for v in &f.v {
+                b.pos.push(v.pos);
+                b.spread.push(v.off);
+                b.nrm.push(v.nrm);
+                b.uv.push(place(v.uv));
+                b.aux.push(v.aux);
+                b.root.push(Vec2::ZERO);
+                b.rank.push(Vec4::new(i as f32 / n as f32, 0.0, swings, v.grows * faster));
+            }
+            b.idx.extend(f.idx.iter().map(|i| first + i));
+        }
+        b.face_normals();
+        b
+    };
+    let first = build(n, 1.0);
+    let b = &first;
+    let ours: Vec<Vec<Option<Vec3>>> = sides.par_iter().map(|s| seen(s, b.tris(), |t| [0, 1, 2].map(|k| { let i = b.idx[t * 3 + k] as usize; (b.pos[i] + b.spread[i], b.uv[i], b.aux[i].y, b.nrm[i]) }), tex)).collect();
+    let count = |v: &[Option<Vec3>]| v.iter().flatten().count().max(1) as f32;
+    let average = |v: &[Vec<Option<Vec3>>]| v.iter().flatten().flatten().sum::<Vec3>() / v.iter().flatten().flatten().count().max(1) as f32;
+    let ratio: Vec<f32> = ours.iter().zip(&real).map(|(a, b)| count(a) / count(b)).collect();
+    let both = ours.iter().flatten().zip(real.iter().flatten()).filter(|(a, b)| a.is_some() && b.is_some()).count() as f32;
+    let seam = Seam {
+        area: ratio.iter().sum::<f32>() / ratio.len() as f32,
+        worst_area: ratio.iter().copied().max_by(|a, b| a.max(1.0 / a).total_cmp(&b.max(1.0 / b))).unwrap_or(1.0),
+        filled: both / met.len().max(1) as f32,
+        plant: average(&real),
+        blades: average(&ours),
+    };
+    let faster = evenly(&shows, laws, seam.area);
+    let mut levels = vec![(0.0, build(n, faster))];
+    let mut from = laws.crowd + SLACK;
+    while from < p.fade.1 {
+        // With any u, a piece may still stand while i / n is below the share.
+        let count = ((n as f32 * laws.share(from - SLACK)).ceil() as usize).min(n);
+        if count < n && levels.last().is_none_or(|l: &(f32, Blades)| l.1.rank.last().is_some_and(|r| (r.x * n as f32).round() as usize + 1 > count)) { levels.push((from, build(count, faster))) }
+        from *= 1.25;
+    }
+    let place_of = |side: &MeshData, t: usize| [0, 1, 2].map(|k| { let i = side.idx[t * 3 + k] as usize; (side.pos[i], side.aux[i].y) });
+    let lost = sun_lost(m, &spots(&sides, m.idx.len() / 3, &|t| place_of(m, t)), &spots(&sides, b.tris(), &|t| [0, 1, 2].map(|k| { let i = b.idx[t * 3 + k] as usize; (b.pos[i] + b.spread[i], b.aux[i].y) })));
+    let tint = (seam.plant / seam.blades.max(Vec3::splat(1e-3))).clamp(Vec3::splat(0.6), Vec3::splat(1.6));
+    PlantBlades { levels, pieces: n as u32, tint: if n == 0 { Vec3::ONE } else { tint }, lost, seam }
+}
+/// Bakes blades for every variant of these plants. Give the plants you have baked already.
+pub fn singles(p: &SingleParams, covers: &[Arc<CoverAsset>]) -> Singles {
+    let t0 = Clock::start();
+    // Fewer pieces and wider ones in step: a plant that stands alone covers the same at every distance.
+    let laws = Laws { near: p.near, crowd: p.full, fall: 0.9, full: p.full, thin: 0.9, fade: p.fade, lost: (0.6, 0.8) };
+    let (tex, side) = sheet(covers, p.texture_size);
+    let kinds = covers.iter().enumerate().map(|(l, c)| {
+        let place = |uv: Vec2| (Vec2::new((l % side) as f32, (l / side) as f32) + uv) / side as f32;
+        c.variants.par_iter().map(|v| single(&v[1], p, &laws, &tex, &place, c.params.species.give().1)).collect()
+    }).collect();
+    Singles { params: p.clone(), laws, tex, kinds, ms: t0.ms() }
+}

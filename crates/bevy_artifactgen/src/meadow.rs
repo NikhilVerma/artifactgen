@@ -1,6 +1,7 @@
 //! Draws `artifactgen::cover::meadow`: blades from arm's length to where they are too small to see, plants close to the eye, and
 //! the meadow's average colour on the ground beyond.
 use crate::{cover::*, to_image, to_material, CoverHandles, cover_parts};
+use artifactgen::{cover::single::Singles, mesh::PbrTextures};
 use artifactgen::cover::meadow::{apart, Blades, Density, Meadow, SUNS, TILE, TURNS, VIEWS};
 use bevy::asset::{RenderAssetUsages, embedded_asset, embedded_path};
 use bevy::camera::visibility::VisibilityRange;
@@ -124,7 +125,7 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
     let density_map = images.add(map);
     let l = m.laws;
     let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, 0.0), c: Vec4::new(l.lost.0, l.lost.1, 0.0, 0.0), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y) };
-    let base = StandardMaterial { normal_map_texture: None, occlusion_texture: None, diffuse_transmission: 1.0, double_sided: true, cull_mode: None, reflectance: 0.45, opaque_render_method: bevy::material::OpaqueRendererMethod::Forward, ..to_material(&m.tex, images, false) };
+    let base = blade_base(&m.tex, images);
     // The picture's own average, so that it evens out from afar.
     let last = m.above.mips.last().unwrap();
     let mean = Color::srgba_u8(last[0], last[1], last[2], last[3]).to_linear().to_vec4();
@@ -135,6 +136,24 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
         above: images.add(to_image(&m.above, true)),
         turf: TurfUniform { b: Vec4::new(l.fade.0, l.fade.1, TILE, GAPS), area: laws.area, color: m.ground.extend(1.0), mean, answer: std::array::from_fn(|i| Vec4::from_array(m.answer.cells[i])) },
     }
+}
+/// Single plants on the graphics card: `kinds[i][variant]`, with the material of that variant.
+#[derive(Clone)]
+pub struct SingleHandles {
+    pub kinds: Vec<Vec<(Vec<(f32, Handle<Mesh>)>, Handle<BladeMaterial>)>>,
+}
+pub fn upload_singles(s: &Singles, meshes: &mut Assets<Mesh>, mats: &mut Assets<BladeMaterial>, images: &mut Assets<Image>) -> SingleHandles {
+    let l = s.laws;
+    let full = images.add(Image::new(Extent3d::default(), TextureDimension::D2, vec![255], TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD));
+    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, 0.0), c: Vec4::new(l.lost.0, l.lost.1, 0.0, 0.0), area: Vec4::new(0.0, 0.0, 1.0, 1.0) };
+    let base = blade_base(&s.tex, images);
+    SingleHandles { kinds: s.kinds.iter().map(|k| k.iter().map(|v| {
+        let base = StandardMaterial { base_color: Color::linear_rgb(v.tint.x, v.tint.y, v.tint.z), ..base.clone() };
+        (v.levels.iter().map(|(from, b)| (*from, meshes.add(blades_mesh(b)))).collect(), mats.add(BladeMaterial { base, extension: Bladed { wind: default(), laws: LawsUniform { c: Vec4::new(v.lost.0, v.lost.1, 1.0, 0.0), ..laws.clone() }, density: Some(full.clone()) } }))
+    }).collect()).collect() }
+}
+fn blade_base(tex: &PbrTextures, images: &mut Assets<Image>) -> StandardMaterial {
+    StandardMaterial { normal_map_texture: None, occlusion_texture: None, diffuse_transmission: 1.0, double_sided: true, cull_mode: None, reflectance: 0.45, opaque_render_method: bevy::material::OpaqueRendererMethod::Forward, ..to_material(tex, images, false) }
 }
 impl MeadowHandles {
     /// Your ground with the meadow's distance on it.

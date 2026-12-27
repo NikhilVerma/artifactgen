@@ -54,7 +54,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.base_color.a = 1.0;
     pbr.material.diffuse_transmission *= textureSampleBias(metallic_roughness_texture, base_color_sampler, in.uv, view.mip_bias).a;
     // The further off, the flatter the look, and there a full meadow hides the dark feet that these few blades show.
-    let sky = 1.0 - (1.0 - in.uv_b.y) * min(laws.a.w / distance(in.world_position.xyz, view.world_position), 1.0);
+    // A plant that stands alone hides nothing: there `c.z` is 1.
+    let sky = 1.0 - (1.0 - in.uv_b.y) * max(min(laws.a.w / distance(in.world_position.xyz, view.world_position), 1.0), laws.c.z);
     pbr.diffuse_occlusion *= sky;
     pbr.specular_occlusion *= sky;
     pbr.directional_shadow_factor = pow(sky, laws.c.x * pow(max(sun_height(), 0.08), -laws.c.y));
