@@ -247,28 +247,43 @@ fn grown(d: f32, density: f32, plant: f32) -> f32 {
 ```rust
 let s = singles(&SingleParams::default(), &covers);        // the `CoverAsset`s you have; about 1 s for 46 plants
 let blades = &s.kinds[kind][variant];                      // levels, pieces, tint, laws
-// Bevy: `upload_singles`, then give each plant `MeshTag::new((u / pieces as f32).to_bits())`, with its own fixed u from 0 to 1.
+// Bevy: `upload_singles`, then for each plant, with its own fixed u from 0 up to but not including 1:
+spawn_single(&mut cmd, &real[kind], variant, &handles.kinds[kind][variant], at, u, SingleView::default());
 ```
 
 - `triangles` is for each plant (120), and ferns get `fronds` times as many. `fade` says where the plants shrink away.
 - **Each plant has its own `laws`.** `laws.near` is where its blades may begin: 3 m, or what you set as `near`. The finest blades hold from 2 m, so move it by eye. A fern begins further off, about 15 m, because its leaflets are finer than any blade: draw its lightest real mesh until there. That distance is for a screen 1080 high. On a sharper screen, or with a narrow view, take it further.
 - Everything comes from the plants themselves: any settings, any number of variants, any size of texture. All kinds share one small picture.
-- Draw the real plant up to `laws.near * 1.15` and the blades from `laws.near * 0.85`. The blades narrow to nothing in between.
-- The blades cast no shadow. Near the eye a plant without one seems to float, so go on casting the plant's light mesh from `CoverAsset::shadows` for as far as you see its shadow.
+- **The change-over.** With `near` for `laws.near * scale`, and all distances from the eye to the plant's root:
+
+| Metres | Real plant | Blades |
+|---|---|---|
+| below 0.85 `near` | full | not drawn |
+| 0.85 to 1.0 `near` | full | grow in behind it |
+| 1.0 to 1.15 `near` | dissolves | complete at the end of it |
+| 1.15 to 1.2 `near` | last dots go | full |
+| beyond | gone | full |
+
+  `blades.seam(scale)` gives the two distances between which the real plant dissolves. Dissolve it by dots: `keep = 1 - (d - from) / (to - from)`, and throw a pixel away if `keep` is not above the pattern's value there, in the depth pass and the main pass alike. Don't draw it in full to the end and then drop it: that is the jump you want to avoid. And don't switch from one to the other at `near`: the blades have only half their width there, and the plant loses half of what it covers in one step. If your real plants have levels of their own, the one that stands in full at `near` is the one that dissolves.
+- **The shadow never changes.** Blades cast none. Cast one mesh for each plant, from `CoverAsset::shadows` or its lightest level, from the eye to as far as you see its shadow, and let nothing in the change-over touch it. The visible meshes then cast none.
+- **Sizes.** Scale a plant the same in all directions, by more than 0. The seam grows with it, but `fade` is in plain metres. So `blades.seam(scale)` gives nothing where the change-over would end after `fade.0`: at the defaults from a scale of 16 on, for a fern from about 3.4 on. It also gives nothing if there are no blades. Draw the real plant all the way then, and take it away between `fade.0` and `fade.1` as the blades would go.
+- **More than one camera.** Width, change-over and fade belong to each view, so work them out for each. The mesh may be shared: pick it for the nearest eye, since the finer mesh is right for all others too. A mesh picked for a far camera lacks blades for a near one. `spawn_single` does so for all cameras.
 - `seam` says how well the blades stand in for each plant, seen from all sides: what they cover, and their mean colour.
 
 *In your own renderer*, take the same shader lines as for a meadow, with these changes:
 
-1. **Rank.** The mesh holds `i / n`, the order of a piece among the `n` of its plant. Add `u / n`, with a fixed `u` from 0 to 1 in the plant's record. Never wrap it round. Without `u` all plants of a kind lose the same blade at the same step.
-2. **Scale.** Use `d / scale` in place of `d`, both to pick the level and in `width()`. A plant at half its size looks from 5 m as a full one does from 10 m, so it may have as few blades. The seam moves with it: real plants hand over at `laws.near * scale`. The fade at the far end uses plain `d`.
+1. **Rank.** The mesh holds `i / n`, the order of a piece among the `n` of its plant. Add `u / n`, with a fixed `u` in the plant's record, from 0 up to but **not including 1**: at 1 the last piece is gone even close by. Never wrap it round. Without `u` all plants of a kind lose the same blade at the same step.
+2. **Distance.** Measure `d` from the eye to the plant's **root**, the same for all its corners, not to each blade as in a meadow. Otherwise the tips of a tall plant ask for blades that its mesh has left out. Then use `d / scale`, both to pick the level (`blades.level(d, scale)`) and in `width()`. A plant at half its size looks from 5 m as a full one does from 10 m, so it may have as few blades. The fade at the far end uses plain `d`.
 3. **Laws.** Take all numbers from the plant's own `laws`. Large leaves stay longer than thin blades, and `lost` is measured on this plant: alone it takes less sun from itself than a full stand does. `aux.y` is its sky light as it is. Don't flatten it with distance.
 4. **Colour.** Multiply by `tint`. Few blades cannot carry every shade of the plant, and this brings the mean back.
 5. **Textures.** Some blades sit on one single spot of the picture, for the plant's mean colour. That is meant so.
 
 ```wgsl
-let k = d / scale;
-let w = width(k, rank.x + u / n);                          // the function above, with the numbers in this plant's `laws`
-let corner = model * vec4(pos + spread * pow(w, rank.w), 1.0);
+let d = distance(root, eye);                               // metres. root = model * vec4(0, 0, 0, 1)
+let w = width(d / scale, rank.x + u / n);                  // both functions above, with the numbers in this plant's `laws`
+let up = grown(d, 1.0, 0.0);                               // 1, and down to 0 between fade_from and fade_to: the plant sinks and goes
+let foot = vec3(pos.x, pos.y * mix(0.4, 1.0, up), pos.z);
+let corner = model * vec4(foot + spread * pow(w, rank.w) * up, 1.0);
 let sun = pow(sky, laws.lost.x * pow(max(sun_height, 0.08), -laws.lost.y));
 ```
 

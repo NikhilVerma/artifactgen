@@ -31,7 +31,6 @@ struct Blade {
 fn density_at(p: vec2<f32>) -> f32 {
     return textureSampleLevel(density_map, density_way, (p - laws.area.xy) / laws.area.zw, 0.0).r;
 }
-// A single plant brings its own share of a rank in its tag, so that not all of a kind lose the same blade at once.
 fn width(d: f32, rank: f32) -> f32 {
     let near = abs(laws.a.x);
     let share = min(pow(laws.b.z / max(d, 1e-3), laws.a.y), 1.0);
@@ -48,10 +47,19 @@ fn root_of(v: Blade, m: mat4x4<f32>) -> vec3<f32> {
 // `back` = 1 gives last frame.
 fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
     let foot = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.position, 1.0)).xyz;
-    let d = distance(foot, view.world_position);
     let root = root_of(v, m);
-    let up = grown(distance(root, view.world_position), density_at(root.xz), v.rank.y);
+    let away = distance(root, view.world_position);
+    let up = grown(away, density_at(root.xz), v.rank.y);
+    // In a meadow each blade counts for itself.
+    var d = distance(foot, view.world_position);
+    var rank = v.rank.x;
+    // A plant that stands alone counts as one, from its root and over its size: so whoever picks its mesh knows which blades stand. Its
+    // tag brings its own share of a rank, so that not all of a kind lose the same blade at once.
+    if laws.c.z > 0.5 {
+        d = away / length(m[1].xyz);
+        rank += bitcast<f32>(mesh_functions::get_tag(v.instance_index));
+    }
     let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up), v.position.z);
-    let p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d / length(m[1].xyz), v.rank.x + bitcast<f32>(mesh_functions::get_tag(v.instance_index))), v.rank.w) * up, 1.0)).xyz;
+    let p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), v.rank.w) * up, 1.0)).xyz;
     return bend_at(p, v.aux.x, back, v.rank.z);
 }

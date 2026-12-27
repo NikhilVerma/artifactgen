@@ -4,14 +4,14 @@
 //! - `far=3,5,10,20,40`  metres to the plants
 //! - `kind=meadow,rough,dry,clover,plantain,dandelion,fern,litter`, `variant=0`
 //! - `light=day,grey`
-//! - `patch=meadow|forest`  10 x 10 m with a mix of them; draws the plants first, then the blades
-//! - `seam`  no pictures: draws each variant alone at `far` metres (2, 3, 4) from four sides, by day and overcast, a millimetre a pixel, and counts
+//! - `patch=meadow|forest`  10 x 10 m with a mix of them, first all real, then as a game draws them: real near by, blades beyond
+//! - `seam`  no pictures. Real plants against blades alone, not the way from one to the other: draws each variant alone at `far` metres (2, 3, 4) from four sides, by day and overcast, a millimetre a pixel, and counts
 //! - `fine`  each kind alone, 4 times as large as on a screen, for averaging down: plant and blades side by side
 //! - `plain`  light ground without soil, to see dark leaves
 //! - `triangles=120`  for each plant
-//! - `time`  no pictures: the meadow's mix on every 100 square metres to 27 m, as nothing, as plants and as blades in turn, in ms a frame
+//! - `time`  no pictures: the meadow's mix on every 100 square metres to 27 m, as nothing, as real plants, and as a game draws them, in turn, in ms a frame. With shadows, and with both where one takes over
 //! - `table`  only numbers: triangles for each level, and how well the outline and the colour match
-use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, mesh::MeshTag, prelude::*, render::{Render, RenderApp, RenderSystems, renderer::RenderDevice, render_resource::{PollType, TextureFormat, TextureUsages}, view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk}}};
+use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, prelude::*, render::{Render, RenderApp, RenderSystems, renderer::RenderDevice, render_resource::{PollType, TextureFormat, TextureUsages}, view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk}}};
 use bevy_artifactgen::artifactgen::{cover::{CoverAsset, CoverParams, GroundParams, Species, generate_cover, generate_ground, single::*}, util::{hash3, unit}};
 use bevy_artifactgen::*;
 use std::sync::Arc;
@@ -50,7 +50,7 @@ struct Sun;
 #[derive(Component)]
 struct Stood;
 #[derive(Resource)]
-struct Made { covers: Vec<CoverHandles<CoverMaterial>>, singles: SingleHandles, pieces: Vec<Vec<u32>>, near: Vec<Vec<f32>> }
+struct Made { covers: Vec<CoverHandles<CoverMaterial>>, singles: SingleHandles }
 
 fn main() {
     let all = plants();
@@ -76,7 +76,7 @@ fn main() {
         .add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut blades: ResMut<Assets<BladeMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
             let soil = generate_ground(&GroundParams { texture_size: 1024, ..default() });
             if !asked("seam") { cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0).build().with_generated_tangents().unwrap())), MeshMaterial3d(plain.add(if asked("plain") { StandardMaterial { base_color: Color::srgb(0.75, 0.75, 0.72), perceptual_roughness: 1.0, ..default() } } else { StandardMaterial { uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(80.0)), ..to_material(&soil.tex, &mut images, true) } })))); }
-            cmd.insert_resource(Made { covers: covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect(), singles: upload_singles(&s, &mut meshes, &mut blades, &mut images), pieces: s.kinds.iter().map(|k| k.iter().map(|v| v.pieces).collect()).collect(), near: s.kinds.iter().map(|k| k.iter().map(|v| v.laws.near).collect()).collect() });
+            cmd.insert_resource(Made { covers: covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect(), singles: upload_singles(&s, &mut meshes, &mut blades, &mut images) });
             let (w, h) = if asked("seam") { (LOOK as u32, LOOK as u32) } else if asked("fine") { (2560, 1440) } else { (1920, 1080) };
             let mut picture = Image::new_target_texture(w, h, TextureFormat::Rgba8UnormSrgb, None);
             picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
@@ -150,27 +150,30 @@ fn clock(mut cmd: Commands, made: Res<Made>, cam: Single<&mut Transform, With<Ca
             let r = |k: i32| unit(hash3(i, kind as i32, k, 78));
             let at = Vec3::new((r(0) * 2.0 - 1.0) * HALF, 0.0, (r(1) * 2.0 - 1.0) * HALF);
             if at.length() > HALF { continue }
-            stand(&mut cmd, &made, kind, i as usize, Transform::from_translation(at).with_rotation(Quat::from_rotation_y(r(2) * 6.3)).with_scale(Vec3::splat(0.8 + 0.4 * r(3))), eye, way == 2, r(4));
+            grow(&mut cmd, &made, kind, i as usize, Transform::from_translation(at).with_rotation(Quat::from_rotation_y(r(2) * 6.3)).with_scale(Vec3::splat(0.8 + 0.4 * r(3))), way == 2, r(4));
         } } }
     }
     *frame += 1;
     if *frame == TURN * 3 * 5 {
         let middle = |v: &Vec<f32>| { let mut v = v.clone(); v.sort_by(f32::total_cmp); (v[v.len() / 4], v[v.len() / 2]) };
         let (none, real, ours) = (middle(&took[0]), middle(&took[1]), middle(&took[2]));
-        println!("ms a frame, quick quarter and middle: nothing {none:.2?}, plants {real:.2?}, blades {ours:.2?}");
+        println!("ms a frame, quick quarter and middle: nothing {none:.2?}, real plants {real:.2?}, real and blades {ours:.2?}");
         exit.write(AppExit::Success);
     }
 }
-/// One plant: real, with the level a game would show there, or as blades.
+/// One plant among others: real at any distance, or real near by and blades beyond.
+fn grow(cmd: &mut Commands, made: &Made, kind: usize, variant: usize, at: Transform, blades: bool, u: f32) {
+    let c = &made.covers[kind];
+    let e = if blades { let k = &made.singles.kinds[kind]; spawn_single(cmd, c, variant, &k[variant % k.len()], at, u, SingleView::default()) } else { spawn_cover(cmd, c, variant, at, 1.0) };
+    cmd.entity(e).insert(Stood);
+}
+/// One plant alone, all real or all blades whatever the distance, to compare the two.
 fn stand(cmd: &mut Commands, made: &Made, kind: usize, variant: usize, at: Transform, eye: Vec3, blades: bool, u: f32) {
     let d = at.translation.distance(eye);
-    // Where many stand, each kind begins where its data says. Alone, one wants to see its blades at any distance.
-    let far_enough = (word("patch").is_none() && !asked("time")) || d / at.scale.x >= made.near[kind][variant % made.near[kind].len()];
-    if blades && far_enough {
-        let v = variant % made.pieces[kind].len();
-        let (levels, mat) = &made.singles.kinds[kind][v];
-        let mesh = levels.iter().rev().find(|l| l.0 <= d / at.scale.x).unwrap().1.clone();
-        cmd.spawn((Stood, Mesh3d(mesh), MeshMaterial3d(mat.clone()), at, MeshTag::new((u / made.pieces[kind][v].max(1) as f32).to_bits()), NotShadowCaster));
+    if blades {
+        let k = &made.singles.kinds[kind];
+        let b = &k[variant % k.len()];
+        cmd.spawn((Stood, Mesh3d(b.levels[level_at(b.levels.iter().map(|l| l.0), d, at.scale.x)].1.clone()), MeshMaterial3d(b.material.clone()), at, b.tag(u), NotShadowCaster));
     } else {
         let c = &made.covers[kind];
         let v = variant % c.variants.len();
@@ -185,8 +188,8 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(E
     let s = p.shots[p.at].clone();
     if p.frame == 1 {
         old.iter().for_each(|e| cmd.entity(e).despawn());
-        // Blades from the first metre on, so that the pictures show them and not the seam's fade.
-        for (_, m) in blades.iter_mut() { m.extension.laws.a.x = 0.5 }
+        // To compare: blades up to the eye, so that the pictures show them and not how they grow. A patch is drawn as in a game.
+        if s.far > 0.0 { for (_, m) in blades.iter_mut() { m.extension.laws.a.x = -m.extension.laws.a.x.abs() } }
         let variant = s.variant;
         if let Projection::Perspective(l) = &mut *lens {
             if asked("seam") { l.fov = 2.0 * (LOOK as f32 * 0.0005 / s.far).atan() }
@@ -210,7 +213,7 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(E
             for (kind, p) in plants().iter().enumerate() { for i in 0..p.2[s.kind].round() as i32 {
                 let r = |k: i32| unit(hash3(i, kind as i32, k, 77));
                 let at = Transform::from_xyz(r(0) * 10.0 - 5.0, 0.0, r(1) * 10.0 - 5.0).with_rotation(Quat::from_rotation_y(r(2) * 6.3)).with_scale(Vec3::splat(0.8 + 0.4 * r(3)));
-                stand(&mut cmd, &made, kind, i as usize, at, eye, s.blades, r(4));
+                grow(&mut cmd, &made, kind, i as usize, at, s.blades, r(4));
             } }
         }
         if *lit != s.light {

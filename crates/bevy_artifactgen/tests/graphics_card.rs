@@ -285,3 +285,70 @@ fn fading_plants_leave_no_holes() {
     assert!(plant > 2000, "no plants in the picture");
     assert_eq!(holes, 0, "one sees through the wall behind the plants");
 }
+
+/// One plant from the side before a pink wall of light, `d` times its size away. `None`: drawn as `spawn_single` does it. `Some(level)`:
+/// this mesh of its blades and nothing else.
+#[derive(Clone)]
+struct Alone { plant: CoverParams, scale: f32, d: f32, level: Option<usize>, step: Option<f32> }
+fn alone(p: Alone) -> Vec<bool> {
+    use bevy_artifactgen::artifactgen::cover::single::*;
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() });
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut blades: ResMut<Assets<BladeMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let plant = std::sync::Arc::new(generate_cover(&p.plant));
+        let s = singles(&SingleParams::default(), &[plant.clone()]);
+        let real = upload_cover(&plant, &mut meshes, &mut leaves, &mut images);
+        let h = upload_singles(&s, &mut meshes, &mut blades, &mut images).kinds[0][0].clone();
+        let mut picture = Image::new_target_texture(500, 500, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        // From half up, as one looks at a plant. The eye is `d` from the root.
+        let eye = Vec3::new(0.0, 0.5, 0.75f32.sqrt()) * p.d * p.scale;
+        let tall = plant.variants[0][0].pos.iter().map(|p| p.length()).fold(0.0, f32::max);
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::linear_rgb(60.0, 0.0, 60.0).into(), ..default() }, bevy::core_pipeline::tonemapping::Tonemapping::None, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, Projection::from(PerspectiveProjection { fov: 2.0 * (tall * 1.2 / p.d).atan(), near: 0.02, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_translation(eye).looking_at(Vec3::ZERO, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+        let at = Transform::from_scale(Vec3::splat(p.scale));
+        match (p.level, p.step) {
+            (Some(l), _) => { cmd.spawn((Mesh3d(h.levels[l].1.clone()), MeshMaterial3d(h.material.clone()), h.tag(0.0), at)); }
+            // The old way: one or the other.
+            (_, Some(step)) if p.d >= step => { cmd.spawn((Mesh3d(h.levels[0].1.clone()), MeshMaterial3d(h.material.clone()), h.tag(0.0), at)); }
+            (_, Some(_)) => { cmd.spawn((Mesh3d(real.variants[0][1].clone()), MeshMaterial3d(real.material.clone()), at)); }
+            _ => { spawn_single(&mut cmd, &real, 0, &h, at, 0.0, SingleView::default()); }
+        }
+    });
+    photo(app).expect("the device refused").0.iter().map(|c| !(c[0] > 200 && c[1] < 60 && c[2] > 200)).collect()
+}
+/// At the distance where a lighter mesh takes over, it draws just what the finest one draws: large plants, small and large scales.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_lighter_mesh_lacks_nothing_that_shows() {
+    use bevy_artifactgen::artifactgen::cover::single::*;
+    for (plant, scale) in [(CoverParams { species: Species::Meadow, height: 4.0, texture_size: 256, variants: 1, ..default() }, 1.0), (CoverParams { species: Species::Plantain, height: 4.0, texture_size: 256, variants: 1, ..default() }, 2.0), (CoverParams { species: Species::Fern, height: 2.0, texture_size: 256, variants: 1, ..default() }, 0.5)] {
+        let s = singles(&SingleParams::default(), &[std::sync::Arc::new(generate_cover(&plant))]);
+        let mut sum = 0;
+        for l in [1, 2, 4] {
+            let d = s.kinds[0][0].levels[l].0;
+            let look = |level| alone(Alone { plant: plant.clone(), scale, d: d + 0.001, level: Some(level), step: None });
+            let (all, cut) = (look(0), look(l));
+            let (n, off) = (all.iter().filter(|x| **x).count(), all.iter().zip(&cut).filter(|(a, b)| a != b).count());
+            println!("{:?} times {scale}, level {l} at {d:.1} m: {n} pixels, {off} differ", plant.species);
+            assert!(n > 300, "no plant in the picture");
+            sum += off;
+        }
+        assert_eq!(sum, 0, "{:?}: pixels change where a lighter mesh takes over", plant.species);
+    }
+}
+/// Through the change-over the plant never thins out: it covers at least what the thinner of real plant and blades does.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_plant_never_thins_out_while_blades_take_over() {
+    let plant = CoverParams { species: Species::Meadow, texture_size: 256, variants: 1, ..default() };
+    // A plant covers fewer pixels from further off, so each picture shows it at the same size.
+    let count = |d, step| alone(Alone { plant: plant.clone(), scale: 1.0, d, level: None, step }).iter().filter(|x| **x).count() as f32;
+    let way = |step: Option<f32>| [2.5, 2.7, 2.85, 3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.65].map(|d| (d, count(d, step)));
+    let steps = |w: &[(f32, f32)]| w.windows(2).map(|w| (w[1].1 / w[0].1 - 1.0).abs()).fold(0.0, f32::max);
+    let (now, before) = (way(None), way(Some(3.0)));
+    println!("now {now:?}\nbefore {before:?}\nlargest step now {:.2}, before {:.2}", steps(&now), steps(&before));
+    let least = now[0].1.min(now[now.len() - 1].1);
+    assert!(now.iter().all(|w| w.1 > least * 0.95), "the plant thins out: {now:?}");
+}

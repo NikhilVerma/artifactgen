@@ -23,19 +23,21 @@ fn a_thousand_plants_keep_the_rule() {
         assert!((share - laws.share(d)).abs() < 0.05, "n {n}, {d} m: {share} stand, the rule says {}", laws.share(d));
     } }
 }
-/// Whatever u a plant has, the mesh for its distance holds every piece that still stands there.
+/// Whatever u a plant has, the mesh for its distance holds every piece that still stands there: just before each switch, at it, and
+/// between.
 #[test]
 fn no_level_lacks_a_piece_that_stands() {
     let (_, s) = bake(&SingleParams::default(), &kinds());
     for v in s.kinds.iter().flatten() {
-        let mut d = 0.5;
-        while d < s.params.fade.1 {
-            let mesh = &v.levels.iter().rev().find(|l| l.0 <= d).unwrap().1;
-            let held = mesh.rank.iter().map(|r| (r.x * v.pieces as f32).round() as u32 + 1).max().unwrap_or(0);
-            // With u = 0 the most pieces stand.
-            let stand = (0..v.pieces).filter(|i| *i as f32 / (v.pieces as f32) < v.laws.share(d)).count() as u32;
-            assert!(held >= stand, "at {d} m {stand} pieces stand, the mesh has {held}");
-            d *= 1.03;
+        let n = v.pieces as f32;
+        for (i, (from, _)) in v.levels.iter().enumerate() {
+            let to = v.levels.get(i + 1).map_or(s.params.fade.1, |l| l.0);
+            for d in [*from, from + 1e-4, (from + to) * 0.5, to - 1e-4] {
+                let mesh = &v.levels.iter().rev().find(|l| l.0 <= d).unwrap().1;
+                let held: std::collections::BTreeSet<u32> = mesh.rank.iter().map(|r| (r.x * n).round() as u32).collect();
+                // With u = 0 the most pieces stand.
+                for k in (0..v.pieces).filter(|k| *k as f32 / n < v.laws.share(d)) { assert!(held.contains(&k), "at {d} m piece {k} of {n} stands, and the mesh lacks it") }
+            }
         }
     }
 }
@@ -48,9 +50,9 @@ fn each_level_is_the_beginning_of_the_one_before() {
         for w in v.levels.windows(2) {
             let (a, b) = (&w[0].1, &w[1].1);
             assert!(w[0].0 < w[1].0 && b.tris() < a.tris());
-            // Far off the simplest shapes take over, in the same order.
-            if w[0].0 < v.laws.full * 2.0 && w[1].0 >= v.laws.full * 2.0 { continue }
-            assert!(a.pos.starts_with(&b.pos) && a.spread.starts_with(&b.spread) && a.rank.starts_with(&b.rank) && a.idx.starts_with(&b.idx));
+            // No piece ever changes its shape or its colour.
+            assert!(a.pos.starts_with(&b.pos) && a.spread.starts_with(&b.spread) && a.rank.starts_with(&b.rank) && a.idx.starts_with(&b.idx), "kind {k}: other shapes from {} m on", w[1].0);
+            assert!(a.nrm.starts_with(&b.nrm) && a.uv.starts_with(&b.uv) && a.aux.starts_with(&b.aux) && a.root.starts_with(&b.root), "kind {k}: another look from {} m on", w[1].0);
         }
     }
 }

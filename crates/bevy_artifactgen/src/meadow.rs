@@ -1,13 +1,13 @@
 //! Draws `artifactgen::cover::meadow`: blades from arm's length to where they are too small to see, plants close to the eye, and
 //! the meadow's average colour on the ground beyond.
 use crate::{cover::*, to_image, to_material, CoverHandles, cover_parts};
-use artifactgen::{cover::single::Singles, mesh::PbrTextures};
+use artifactgen::{cover::LEVELS, cover::single::{PlantBlades, Singles, level_at}, mesh::PbrTextures};
 use artifactgen::cover::meadow::{apart, Blades, Density, Meadow, SUNS, TILE, TURNS, VIEWS};
 use bevy::asset::{RenderAssetUsages, embedded_asset, embedded_path};
-use bevy::camera::visibility::VisibilityRange;
+use bevy::camera::visibility::{RenderLayers, VisibilityRange, VisibilitySystems};
 use bevy::image::ImageSampler;
 use bevy::light::NotShadowCaster;
-use bevy::mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexFormat};
+use bevy::mesh::{Indices, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexFormat};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
@@ -137,10 +137,75 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
         turf: TurfUniform { b: Vec4::new(l.fade.0, l.fade.1, TILE, GAPS), area: laws.area, color: m.ground.extend(1.0), mean, answer: std::array::from_fn(|i| Vec4::from_array(m.answer.cells[i])) },
     }
 }
-/// Single plants on the graphics card: `kinds[i][variant]`, with the material of that variant.
+/// Single plants on the graphics card: `kinds[i][variant]`.
 #[derive(Clone)]
 pub struct SingleHandles {
-    pub kinds: Vec<Vec<(Vec<(f32, Handle<Mesh>)>, Handle<BladeMaterial>)>>,
+    pub kinds: Vec<Vec<SingleHandle>>,
+}
+/// The blades of one variant.
+#[derive(Clone)]
+pub struct SingleHandle {
+    pub levels: Arc<[(f32, Handle<Mesh>)]>,
+    pub material: Handle<BladeMaterial>,
+    /// The numbers, without the meshes.
+    pub data: Arc<PlantBlades>,
+}
+impl SingleHandle {
+    /// What `MeshTag` a plant needs, with its own fixed u, from 0 up to but not including 1.
+    pub fn tag(&self, u: f32) -> MeshTag {
+        MeshTag::new((u.clamp(0.0, 0.999) / self.data.pieces.max(1) as f32).to_bits())
+    }
+}
+/// Picks the mesh for the eye that is nearest. `spawn_single` puts it on the blades.
+#[derive(Component, Clone)]
+pub struct SingleLevels(pub Arc<[(f32, Handle<Mesh>)]>);
+fn pick_levels(eyes: Query<&GlobalTransform, With<Camera>>, mut plants: Query<(&GlobalTransform, &SingleLevels, &mut Mesh3d)>) {
+    let eyes: Vec<Vec3> = eyes.iter().map(|e| e.translation()).collect();
+    if eyes.is_empty() { return }
+    plants.par_iter_mut().for_each(|(at, levels, mut mesh)| {
+        let (scale, _, root) = at.to_scale_rotation_translation();
+        let d = eyes.iter().map(|e| e.distance_squared(root)).fold(f32::MAX, f32::min).sqrt();
+        let want = &levels.0[level_at(levels.0.iter().map(|l| l.0), d, scale.y)].1;
+        if mesh.0 != *want { mesh.0 = want.clone() }
+    });
+}
+/// How `spawn_single` draws a plant.
+#[derive(Clone, Copy, Debug)]
+pub struct SingleView {
+    /// Stretches the distances at which the real plant's own levels change, as in `spawn_cover`.
+    pub quality: f32,
+    /// Metres up to which the plant casts a shadow. It is the same light mesh all the way, so the change to blades does not touch it.
+    pub shadow: f32,
+}
+impl Default for SingleView {
+    fn default() -> Self {
+        SingleView { quality: 1.0, shadow: 40.0 }
+    }
+}
+/// One plant among others: real near by, blades beyond, and both for a short way between, as `PlantBlades::seam` says. Scale it the same
+/// in all directions. `u` is its own fixed number from 0 up to but not including 1. Needs `CoverPlugin` and `MeadowPlugin`.
+pub fn spawn_single(cmd: &mut Commands, real: &CoverHandles<CoverMaterial>, variant: usize, blades: &SingleHandle, at: Transform, u: f32, view: SingleView) -> Entity {
+    let scale = at.scale.y;
+    let end = blades.data.laws.fade;
+    let seam = blades.data.seam(scale);
+    let (from, to) = seam.unwrap_or(end);
+    cmd.spawn((at, Visibility::default())).with_children(|k| {
+        cover_parts(real, variant, scale * view.quality, |(mesh, mat, range, layer), _| {
+            // Its shadow comes from one mesh of its own, below.
+            if layer != RenderLayers::default() || range.start_margin.end > from { return }
+            // The level that stands in full where the seam begins is the one that dissolves. The lightest goes on as far as it must.
+            let last = mesh.0 == real.variants[variant % real.variants.len()][LEVELS - 1];
+            let end_margin = if last || range.end_margin.end > from { from..to } else { range.end_margin.clone() };
+            k.spawn((mesh, mat, VisibilityRange { end_margin, ..range }, layer, NotShadowCaster));
+        });
+        let i = variant % real.variants.len();
+        let shade = real.shadows.get(i).unwrap_or(&real.variants[i][real.variants[i].len() - 1]);
+        k.spawn((Mesh3d(shade.clone()), MeshMaterial3d(real.material.clone()), VisibilityRange { start_margin: 0.0..0.0, end_margin: view.shadow * 0.85..view.shadow, use_aabb: false }, RenderLayers::layer(crate::SHADOW_ONLY)));
+        if seam.is_some() {
+            // Where they have no width, they need not be drawn.
+            k.spawn((Mesh3d(blades.levels[0].1.clone()), SingleLevels(blades.levels.clone()), MeshMaterial3d(blades.material.clone()), blades.tag(u), VisibilityRange::abrupt(from * 0.85, end.1), NotShadowCaster));
+        }
+    }).id()
 }
 pub fn upload_singles(s: &Singles, meshes: &mut Assets<Mesh>, mats: &mut Assets<BladeMaterial>, images: &mut Assets<Image>) -> SingleHandles {
     let full = images.add(Image::new(Extent3d::default(), TextureDimension::D2, vec![255], TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD));
@@ -149,7 +214,11 @@ pub fn upload_singles(s: &Singles, meshes: &mut Assets<Mesh>, mats: &mut Assets<
         let l = v.laws;
         let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, 0.0), c: Vec4::new(l.lost.0, l.lost.1, 1.0, 0.0), area: Vec4::new(0.0, 0.0, 1.0, 1.0) };
         let base = StandardMaterial { base_color: Color::linear_rgb(v.tint.x, v.tint.y, v.tint.z), ..base.clone() };
-        (v.levels.iter().map(|(from, b)| (*from, meshes.add(blades_mesh(b)))).collect(), mats.add(BladeMaterial { base, extension: Bladed { wind: default(), laws, density: Some(full.clone()) } }))
+        SingleHandle {
+            levels: v.levels.iter().map(|(from, b)| (*from, meshes.add(blades_mesh(b)))).collect(),
+            material: mats.add(BladeMaterial { base, extension: Bladed { wind: default(), laws, density: Some(full.clone()) } }),
+            data: Arc::new(PlantBlades { levels: vec![], ..*v }),
+        }
     }).collect()).collect() }
 }
 fn blade_base(tex: &PbrTextures, images: &mut Assets<Image>) -> StandardMaterial {
@@ -307,7 +376,7 @@ impl Plugin for MeadowPlugin {
         embedded_asset!(app, "meadow.wesl");
         embedded_asset!(app, "meadow_prepass.wesl");
         embedded_asset!(app, "turf.wesl");
-        app.add_plugins((MaterialPlugin::<BladeMaterial>::default(), MaterialPlugin::<TurfMaterial>::default())).add_systems(PostUpdate, stand_up.before(bevy::transform::TransformSystems::Propagate)).add_systems(PostUpdate, blow);
+        app.add_plugins((MaterialPlugin::<BladeMaterial>::default(), MaterialPlugin::<TurfMaterial>::default())).add_systems(PostUpdate, (stand_up.before(bevy::transform::TransformSystems::Propagate), pick_levels.after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::CalculateBounds))).add_systems(PostUpdate, blow);
     }
 }
 fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<BladeMaterial>>) {
@@ -369,6 +438,40 @@ mod tests {
         app.update();
         let roots = app.world_mut().query_filtered::<Entity, With<Transform>>().iter(app.world()).filter(|e| *e != eye).count();
         assert_eq!(roots, 0, "entities stay when the meadow goes");
+    }
+    /// Through the seam a plant is drawn twice, in the seam one real level only, and one mesh casts its shadow all the way.
+    #[test]
+    fn a_single_plant_is_never_missing_and_keeps_its_shadow() {
+        use artifactgen::cover::{Species, single::{SingleParams, singles}};
+        for (species, near) in [(Species::Meadow, 1.0), (Species::Meadow, 3.0), (Species::Meadow, 3.3), (Species::Meadow, 9.0), (Species::Fern, 3.0)] { for scale in [0.5, 1.0, 1.3, 40.0] {
+            let cover = Arc::new(generate_cover(&CoverParams { species, texture_size: 256, variants: 1, ..Default::default() }));
+            let s = singles(&SingleParams { near, ..Default::default() }, &[cover.clone()]);
+            let (mut meshes, mut images, mut mats) = (Assets::<Mesh>::default(), Assets::<Image>::default(), Assets::<BladeMaterial>::default());
+            let real = upload_cover(&cover, &mut meshes, &mut Assets::default(), &mut images);
+            let blades = upload_singles(&s, &mut meshes, &mut mats, &mut images).kinds[0][0].clone();
+            let mut world = World::new();
+            spawn_single(&mut world.commands(), &real, 0, &blades, Transform::from_scale(Vec3::splat(scale)), 0.5, SingleView::default());
+            world.flush();
+            let parts: Vec<(VisibilityRange, bool, bool)> = world.query::<(&VisibilityRange, Has<NotShadowCaster>, Has<SingleLevels>)>().iter(&world).map(|p| (p.0.clone(), p.1, p.2)).collect();
+            let shades: Vec<_> = parts.iter().filter(|p| !p.1).collect();
+            assert!(shades.len() == 1 && shades[0].0.start_margin.start == 0.0 && shades[0].0.end_margin.end == 40.0, "{species:?} {near} {scale}: the shadow changes");
+            let seam = s.kinds[0][0].seam(scale);
+            assert_eq!(seam.is_none(), s.kinds[0][0].laws.near * scale * 1.2 > s.params.fade.0, "{species:?} {near} {scale}: {seam:?}");
+            let (from, to) = seam.unwrap_or(s.params.fade);
+            // How much of the real plant's dots a level draws, as Bevy does it.
+            let part = |x: f32, r: &std::ops::Range<f32>| ((x - r.start) / (r.end - r.start).max(1e-6)).clamp(0.0, 1.0);
+            let solid = |d: f32| parts.iter().filter(|p| p.1 && !p.2).map(|p| (if p.0.start_margin.end == 0.0 { 1.0 } else { part(d, &p.0.start_margin) }) * (1.0 - part(d, &p.0.end_margin))).fold((0.0f32, 0), |a, x| (a.0 + x, a.1 + (x > 0.0) as i32));
+            for k in 1..200 {
+                let d = k as f32 / 200.0 * from;
+                assert!(solid(d).0 > 0.99, "{species:?} {near} {scale}: at {d} m {:?} of the real plant", solid(d));
+            }
+            assert_eq!(solid(from + (to - from) * 0.5).1, 1, "{species:?} {near} {scale}: levels change within the seam");
+            assert_eq!(solid(to).0, 0.0);
+            let grown: Vec<_> = parts.iter().filter(|p| p.2).collect();
+            assert_eq!(grown.len(), seam.is_some() as usize);
+            // They are complete before the real plant is gone.
+            if let Some(b) = grown.first() { assert!(b.0.start_margin.start <= from * 0.85 && s.kinds[0][0].laws.near * scale * 1.15 < to) }
+        } }
     }
     #[test]
     fn a_narrow_strip_has_blades() {

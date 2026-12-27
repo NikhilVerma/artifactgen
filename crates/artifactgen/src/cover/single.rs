@@ -56,6 +56,29 @@ pub struct PlantBlades {
     pub laws: Laws,
     pub seam: Seam,
 }
+impl PlantBlades {
+    /// Metres between which the real plant dissolves, for a plant of this size (its scale, the same in all directions). It stands in full
+    /// up to the first, and is gone at the second. Its blades have grown in behind it by then: they start at 0.85 times the first and are
+    /// complete at 1.15 times.
+    ///
+    /// Nothing: draw the real plant as far as you see it. Then there are no blades, or the plant is so large that the change would come
+    /// after `Laws::fade` has begun.
+    pub fn seam(&self, scale: f32) -> Option<(f32, f32)> {
+        let from = self.laws.near * scale;
+        (self.pieces > 0 && from > 0.0 && from * DISSOLVED <= self.laws.fade.0).then_some((from, from * DISSOLVED))
+    }
+    /// Which of `levels` to draw `d` metres from the eye to the root of a plant of this size. With several eyes take the nearest: a finer
+    /// mesh is right for all of them.
+    pub fn level(&self, d: f32, scale: f32) -> usize {
+        level_at(self.levels.iter().map(|l| l.0), d, scale)
+    }
+}
+/// As `PlantBlades::level`, for those who keep only the distances.
+pub fn level_at(from: impl DoubleEndedIterator<Item = f32> + ExactSizeIterator, d: f32, scale: f32) -> usize {
+    from.enumerate().rev().find(|(_, f)| *f <= d / scale).map_or(0, |l| l.0)
+}
+/// The real plant is gone at this many times `near`.
+const DISSOLVED: f32 = 1.2;
 #[cfg_attr(feature = "job", derive(serde::Serialize, serde::Deserialize))]
 pub struct Singles {
     pub params: SingleParams,
@@ -72,8 +95,9 @@ const WIDEST: f32 = 1.15;
 const PIXEL: f32 = 0.002;
 /// Metres from the eye at which a gap of one metre is as wide as a pixel, on a screen 1080 high with a view of 52 degrees.
 const SHARP: f32 = 1118.0;
-/// From here on, in units of `full`, a leaf is so small that its simplest shape will do.
-const SIMPLE: f32 = 2.0;
+/// Pieces that still stand here, in units of `full`, keep the simplest shape they have. A piece never changes its shape, so what makes a
+/// plant cheap far off must be cheap from the start.
+const LAST: f32 = 5.0;
 /// Light that gets past a thin leaf, as in `meadow`.
 const PAST: f32 = 0.18;
 /// Share of the triangles that is gone before a seed stalk may come.
@@ -599,10 +623,10 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
     }
     // The cheapest way to draw a piece came first. What is left over makes shapes finer, where that helps most for each triangle.
     let worth: Vec<f32> = covers.iter().map(|c| c.iter().map(|c| c.1).sum()).collect();
-    let coarse = order.clone();
+    let last = (order.len() as f32 * LAST.powf(-laws.fall)).ceil() as usize;
     loop {
         let size = |c: usize| choices[c].form.idx.len() / 3;
-        let best = order.iter().enumerate().flat_map(|(i, now)| (0..choices.len()).filter(|c| choices[*c].piece == choices[*now].piece && size(*c) > size(*now) && used + size(*c) - size(*now) <= most as usize).map(move |c| (i, *now, c)))
+        let best = order.iter().enumerate().skip(last).flat_map(|(i, now)| (0..choices.len()).filter(|c| choices[*c].piece == choices[*now].piece && size(*c) > size(*now) && used + size(*c) - size(*now) <= most as usize).map(move |c| (i, *now, c)))
             .map(|(i, now, c)| ((worth[c] - worth[now]) / (size(c) - size(now)) as f32, i, c)).max_by(|a, b| a.0.total_cmp(&b.0).then((b.1, b.2).cmp(&(a.1, a.2))));
         let Some((gain, i, c)) = best else { break };
         if gain <= 0.0 { break }
@@ -693,8 +717,7 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
     while from < p.fade.1 {
         // With any u, a piece may still stand while i / n is below the share.
         let count = ((n as f32 * laws.share(from - SLACK)).ceil() as usize).min(n);
-        let simple = from >= laws.full * SIMPLE;
-        let level = build(if simple { &coarse } else { &order }, count, faster, ways);
+        let level = build(&order, count, faster, ways);
         if levels.last().is_some_and(|l: &(f32, Blades)| level.tris() < l.1.tris()) { levels.push((from, level)) }
         from *= 1.12;
     }
