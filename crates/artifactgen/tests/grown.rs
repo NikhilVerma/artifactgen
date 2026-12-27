@@ -318,3 +318,68 @@ fn thatch_has_no_dents() {
     }
     assert!(seen > 200, "only {seen} places looked at");
 }
+
+#[test]
+fn limb_length_includes_the_break() {
+    for (w, l) in [(0.42, 0.75), (0.55, 0.60), (0.2, 0.8)] {
+        for seed in 0..20 {
+            let (mut m, wood) = broken_limb_parts(w, l, seed);
+            clean(&m, "limb");
+            let (lo, hi) = m.bounds();
+            assert!(lo.z.abs() < 1e-6 && (hi.z - l).abs() < 1e-6);
+            assert!(wood.start > 0 && wood.start % 3 == 0 && wood.end == m.idx.len());
+            assert!(m.idx[wood].iter().any(|&i| (m.pos[i as usize].z - l).abs() < 1e-6));
+            assert_eq!(m.face_normals(), 0, "seed {seed}");
+        }
+    }
+}
+
+// Open at both ends. A lean shifts the centre of each successive cut.
+fn trunk(n: u32, lean: f32, oval: f32) -> MeshData {
+    let mut m = MeshData::default();
+    for y in [-1.0, 2.0] {
+        for i in 0..n {
+            let p = Vec2::from_angle(std::f32::consts::TAU * i as f32 / n as f32) * (2.5 - 0.4 * y);
+            m.pos.push(Vec3::new(7.0 + p.x * oval + y * lean, y, p.y - 4.0));
+        }
+    }
+    for i in 0..n {
+        let j = (i + 1) % n;
+        m.idx.extend([i, i + n, j, j, i + n, j + n]);
+    }
+    m
+}
+
+#[test]
+fn roots_fit_the_cut_and_stay_buried() {
+    let slope = 20f32.to_radians().tan();
+    for (n, lean, oval, grade) in [(48, 0.0, 1.0, 0.0), (8, 0.32, 1.0, 0.0), (32, 0.0, 1.15, slope), (6, 0.22, 1.0, slope)] {
+        let pole = trunk(n, lean, oval);
+        let ground = |x: f32, _| grade * (x - 7.0);
+        for seed in 0..20 {
+            let mut roots = root_flare_on(&pole, ground, 4.2, seed).unwrap();
+            clean(&roots, "fitted roots");
+            assert_eq!(roots.open_edges(), 0);
+            assert_eq!(roots.face_normals(), 0, "{n} seed {seed}");
+            assert!(roots.pos.iter().all(|p| (p.x - 7.0).hypot(p.z + 4.0) <= 4.2001));
+            // 17 sections with a UV seam, then two caps with separate normals.
+            let parts = roots.pos.chunks_exact(17 * 13 + 24);
+            assert!(parts.len() >= 5);
+            for part in parts {
+                for ring in part[..17 * 13].chunks_exact(13) {
+                    assert!(ring.iter().any(|p| p.y < ground(p.x, p.z)));
+                }
+                assert!(part[16 * 13..17 * 13].iter().all(|p| p.y < ground(p.x, p.z)));
+                for p in &part[..13] {
+                    let q = Vec2::new((p.x - 7.0 - lean * p.y) / oval, p.z + 4.0);
+                    assert!(q.length() < (2.5 - 0.4 * p.y) * (std::f32::consts::PI / n as f32).cos(), "seed {seed} n {n} {p}");
+                }
+            }
+            let mut simple = root_flare(0.8, 1.4, seed);
+            assert_eq!(simple.open_edges(), 0);
+            assert_eq!(simple.face_normals(), 0);
+        }
+    }
+    assert!(root_flare_on(&MeshData::default(), |_, _| 0.0, 4.2, 1).is_none());
+    assert!(root_flare_on(&trunk(4, 0.0, 1.0), |_, _| -5.0, 4.2, 1).is_none());
+}

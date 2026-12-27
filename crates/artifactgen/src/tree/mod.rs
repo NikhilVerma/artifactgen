@@ -10,7 +10,7 @@ pub use climb::{Climber, Ivy, hanging_moss};
 pub use far::FarTree;
 pub use foliage::Leafage;
 pub use grow::{TreeAsset, TreeLod, TreeParams, generate_tree};
-pub use limbs::{broken_limb, root_flare};
+pub use limbs::{broken_limb, broken_limb_parts, root_flare, root_flare_on};
 pub use low::{Hedge, Reeds};
 use crate::mesh::*;
 use crate::util::*;
@@ -57,8 +57,9 @@ struct Tube<'a> {
     /// A torn end instead of a tip.
     torn: Option<u32>,
 }
-fn tube(m: &mut MeshData, t: &Tube) {
-    if t.pts.len() < 2 { return }
+/// Returns the first index after the bark sides.
+fn tube(m: &mut MeshData, t: &Tube) -> usize {
+    if t.pts.len() < 2 { return m.idx.len() }
     let first = m.pos.len() as u32;
     let mut x = basis((t.pts[1].0 - t.pts[0].0).normalize_or(Vec3::Y)).0;
     let mut v = 0.0;
@@ -92,6 +93,7 @@ fn tube(m: &mut MeshData, t: &Tube) {
     }
     let mut join = |a: u32, b: u32| for k in 0..t.sides { m.idx.extend([a + k, a + k + 1, b + k + 1, a + k, b + k + 1, b + k]) };
     for i in 0..n as u32 - 1 { join(first + i * row, first + (i + 1) * row) }
+    let bark_end = m.idx.len();
     // Close the end: a torn limb ends in splinters, a living one in a bud.
     let (p, r) = t.pts[n - 1];
     let d = (p - t.pts[n - 2].0).normalize_or(Vec3::Y);
@@ -117,4 +119,5 @@ fn tube(m: &mut MeshData, t: &Tube) {
     let rim = if t.torn.is_some() { base + row } else { last };
     let tip = m.push(if t.torn.is_some() { p - d * r * 0.1 } else { p + d * r }, d, Vec2::new(t.round * 0.5, -v - r / t.tile.y), x.extend(1.0), Vec2::new((t.give)(p), 0.7));
     for k in 0..t.sides { m.idx.extend([rim + k, rim + k + 1, tip]) }
+    bark_end
 }

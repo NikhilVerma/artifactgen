@@ -278,6 +278,19 @@ spawn_thing(&mut commands, &handles, transform, 1.0);                           
 
 300 oaks add about 10 ms a frame at 1920 x 1080 on an M3 Pro, and 300 pines about 11 ms, in one run with shadows on. One oak adds about 2 ms. To pay less, pass a lower `quality` to `spawn_thing`: every switch to a lighter level then comes sooner.
 
+### Fitting roots and snapped limbs
+
+For a round, upright pole on flat ground, use `root_flare`. For an existing trunk, pass its mesh alone, with positions in metres and Y up. Use the same coordinates for terrain heights.
+
+```rust
+let roots = root_flare_on(&trunk, |x, z| terrain.height(x, z), 4.2, seed);
+let (limb, wood) = broken_limb_parts(0.42, 0.75, seed);
+```
+
+The 4.2 m limit includes the width of every root, measured horizontally from the centre of the cut at ground level. Three horizontal cuts find the bark in each direction. The trunk can be open at the ends. Missing directions are skipped. You get `None` if there is no usable cut or no room for roots. Use a single stem that surrounds its base centre through all three cuts. The closed roots overlap it and dip under the terrain. They add no collider.
+
+Draw `limb.idx[..wood.start]` with bark and `limb.idx[wood]` with pale wood. Both use the same vertex buffers. The limb extends along +Z from zero to 0.75 m including splinters. Embed the base a little way into the trunk. For one material, use `broken_limb`.
+
 ## 5. What it costs
 
 Measured on an Apple M3 Pro with 18 GB, release build. Seconds are bake time. MB is texture memory, all levels together.
