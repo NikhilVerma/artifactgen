@@ -4,7 +4,7 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin, MeshPipelineKey};
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, CompareFunction, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, WgpuFeatures};
+use bevy::render::render_resource::{AsBindGroup, CompareFunction, FragmentState, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, WgpuFeatures};
 use bevy::render::renderer::RenderDevice;
 use bevy::shader::ShaderRef;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,6 +72,11 @@ impl MaterialExtension for Sway {
     /// pixel once. Without this it also lights every hole of every card in front, only to throw the result away.
     fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         light_once(d, key.mesh_key, key.bind_group_data);
+        // Bevy gives solid plants no fragment stage in the depth prepass. There they would leave the depth of all of them while they
+        // fade between two levels, and the holes of the fade would show black.
+        if d.fragment.is_none() && d.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into()) && d.vertex.shader_defs.contains(&"VISIBILITY_RANGE_DITHER".into()) {
+            d.fragment = Some(FragmentState { shader: d.vertex.shader.clone(), shader_defs: d.vertex.shader_defs.clone(), entry_point: Some("fade".into()), ..default() });
+        }
         Ok(())
     }
 }
