@@ -285,7 +285,7 @@ impl Bed {
     fn shoulder<const SOFT: bool>(&self, name: u32, (pair, one): (u32, bool), d: f32, up: f32, air: Air, most: f32) -> Option<(f32, f32)> {
         if !SOFT { return None }
         let dice = r(name, 8);
-        let worn = if up > 0.5 { dice < 0.88 } else if up < -0.5 { dice < 0.12 } else { (r(pair, 8) < 0.5) == one && dice < 0.85 || dice < 0.08 };
+        let worn = if up > 0.5 { dice < 0.35 } else if up < -0.5 { dice < 0.08 } else { (r(pair, 8) < 0.5) == one && dice < 0.20 || dice < 0.04 };
         if !worn { return None }
         let sway = air.sway.dot(Vec2::new(r(name, 12), r(name, 13)) * 2.4 - 1.2);
         let wide = lerp(0.35, 1.25, r(name, 9)) * lerp(0.55, 1.15, (air.gape * 0.5).min(1.0)) * (1.0 + 1.1 * sway).clamp(0.3, 1.8);

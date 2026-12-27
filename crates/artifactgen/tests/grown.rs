@@ -73,11 +73,11 @@ fn whole_walls_stay_byte_for_byte() {
     use rayon::prelude::*;
     // Plain, with battlements, with an arch, with both.
     let was: [(Style, [[u64; 3]; 4]); 5] = [
-        (Style::Rubble, [[0x300ee254fbec0339, 0x109993be125885ee, 0x7c961d452cd04795], [0x88d68d92911eb045, 0xa4f65b6c4a54fc60, 0x66e3760252d33395], [0x297c2cb941e24dfe, 0x103622bb6d1acc6d, 0x9f80d704090b321a], [0xe3a2c90fde59e5ad, 0x8d1e96cbdd207cb5, 0xf69a209592d683d1]]),
-        (Style::Slates, [[0x7912d95c3cee2a93, 0xef82d968a9d2411b, 0xd5f38c6934a53054], [0x7dca30ae0e6e1901, 0x37ab67508cea506c, 0x94989d8237bfe52d], [0xab7976640948828f, 0x3cff28a40c778a9d, 0xc87fa1d89bc1a9f4], [0xec3a1deffe592426, 0x6ff01261a5563edd, 0x7a8166d67dda9a50]]),
-        (Style::Cut, [[0x4554cff3be458d12, 0xaa2722bf1b203ed0, 0x5cd8af293ab81902], [0xce8bf1a3bfba8553, 0x14d8606bd0cf5a7f, 0x22a12c5a98f0d038], [0xe6e14176675a84a6, 0x83e4e1bd19bfcf16, 0x7a3e3157e4c03ac5], [0x72832786691435c9, 0x175ccbcb53188c96, 0xc968bb1480db5316]]),
-        (Style::Ashlar, [[0xd2f3e56e1c9407f3, 0x029b892e5035e4a0, 0x22f9db3b0ec0d413], [0x98a5f61375298824, 0xc869df0bc217de2f, 0xad0d10f350a0ca64], [0x5724ed6c3f1033d1, 0x100d2c41aa806bf7, 0xa0cb1f424d30c21b], [0x64a1deca0ace8ee4, 0x7653d232dbe8f9ad, 0xd488e15a8deb114f]]),
-        (Style::Brick, [[0x9d06d13c4296969f, 0xd6d4a718d238273a, 0x1f72850802dcc0ba], [0xa14df33682e64e20, 0x887d6c3d61431ac0, 0xb1524919df7de534], [0x09510e505d6295aa, 0xa5ca9a5713e1f0f8, 0x78c8eb9e0fc438a0], [0xadf9b1e8005b4171, 0xe010d364d0022688, 0x2847884b6591dd49]]),
+        (Style::Rubble, [[0x300ee254fbec0339, 0x109993be125885ee, 0x794ca6996eb9774f], [0x88d68d92911eb045, 0xa4f65b6c4a54fc60, 0x090be101c13dc2dd], [0x297c2cb941e24dfe, 0x103622bb6d1acc6d, 0xda3a3343f951d38e], [0xe3a2c90fde59e5ad, 0x8d1e96cbdd207cb5, 0xfaa65c0c49c4db4e]]),
+        (Style::Slates, [[0x7912d95c3cee2a93, 0xef82d968a9d2411b, 0xa27524e4c20ff36f], [0x7dca30ae0e6e1901, 0x37ab67508cea506c, 0x4396e8058cf0487c], [0xab7976640948828f, 0x3cff28a40c778a9d, 0x7dc0f4c502f7a128], [0xec3a1deffe592426, 0x6ff01261a5563edd, 0xddb525a008ba0884]]),
+        (Style::Cut, [[0x4554cff3be458d12, 0xaa2722bf1b203ed0, 0x13e0f1c94e3cc6ac], [0xce8bf1a3bfba8553, 0x14d8606bd0cf5a7f, 0xcefcd67b821da4dd], [0xe6e14176675a84a6, 0x83e4e1bd19bfcf16, 0x451488dea1d0e4ee], [0x72832786691435c9, 0x175ccbcb53188c96, 0x2040c025c01725cb]]),
+        (Style::Ashlar, [[0xd2f3e56e1c9407f3, 0x029b892e5035e4a0, 0xd7800cacd334559c], [0x98a5f61375298824, 0xc869df0bc217de2f, 0x7cc2a9eafc44a438], [0x5724ed6c3f1033d1, 0x100d2c41aa806bf7, 0xb2e047fe2fb46492], [0x64a1deca0ace8ee4, 0x7653d232dbe8f9ad, 0xb57029d421ef7adf]]),
+        (Style::Brick, [[0x9d06d13c4296969f, 0xd6d4a718d238273a, 0x63a065320840e016], [0xa14df33682e64e20, 0x887d6c3d61431ac0, 0xc69788b2e5214a0c], [0x09510e505d6295aa, 0xa5ca9a5713e1f0f8, 0x2d39563b67bd378e], [0xadf9b1e8005b4171, 0xe010d364d0022688, 0x6185596709075af4]]),
     ];
     was.into_par_iter().for_each(|(style, was)| {
         for (k, was) in was.into_iter().enumerate() {
