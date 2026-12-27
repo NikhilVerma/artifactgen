@@ -3,6 +3,8 @@ import bevy_pbr::{
     render::{mesh_functions, view_transformations::position_world_to_clip},
 };
 import bevy_artifactgen::wind::bend;
+@if(VISIBILITY_RANGE_DITHER)
+import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
 // Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes.
 struct Placed {
@@ -62,4 +64,10 @@ fn vertex(v: Vertex) -> Placed {
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(v.instance_index, world_from_local[3]);
     return out;
+}
+
+@if(VISIBILITY_RANGE_DITHER)
+@fragment
+fn fade(in: Placed) {
+    visibility_range_dither(in.position, in.visibility_range_dither);
 }
