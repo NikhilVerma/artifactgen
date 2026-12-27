@@ -318,3 +318,77 @@ fn relief_has_a_strength() {
         assert!(shut(&calm) < shut(&full) * 0.8 && shut(&flat) < 1.0, "{material:?}: shade {} of {}", shut(&calm), shut(&full));
     }
 }
+/// Moss is part of the relief: a flat sheet stays flat below it, and a calm one has calm cushions.
+#[test]
+fn moss_follows_the_relief() {
+    let deep = |relief| {
+        // Smooth steel, so what stands out is moss.
+        let material = Material::Metal(Metal { plate: Vec2::ZERO, dents: 0.0, rust: 0.0, ..Default::default() });
+        let s = generate_sheet(&SheetParams { material, relief, metres: Vec2::splat(2.0), texture_size: 256, growth: Growth { moss: 1.0, ..Growth::NONE }, ..Default::default() });
+        assert!(s.mask.mips[0].chunks_exact(4).any(|m| m[3] > 200), "no moss to look at");
+        s.height.high - s.height.low
+    };
+    let (full, calm, flat) = (deep(1.0), deep(0.6), deep(0.0));
+    assert!(full > 0.005 && flat < 1e-4 && (calm / full - 0.6).abs() < 0.02, "{full} m at 1, {calm} at 0.6, {flat} at 0");
+}
+/// A sheet used alone knows no foot, but it knows which rims look up, and moss sits there.
+#[test]
+fn moss_on_one_layer_sits_on_upper_rims() {
+    for style in [Style::Cut, Style::Rubble] {
+        let p = SheetParams { material: Material::Masonry(Masonry::of(style, RockKind::Limestone)), metres: Vec2::splat(4.0), texture_size: 512, relief: 0.6, growth: Growth { moss: 0.6, ..Growth::NONE }, ..Default::default() };
+        let (s, bare) = (generate_sheet(&p), generate_sheet(&SheetParams { growth: Growth::NONE, ..p.clone() }));
+        let (mut up, mut down) = ((0.0, 0.0), (0.0, 0.0));
+        for (m, n) in s.mask.mips[0].chunks_exact(4).zip(bare.tex.normal.mips[0].chunks_exact(4)) {
+            // Joints hold moss on either side, so only stone counts. Green points up.
+            if m[0] > 128 { continue }
+            let to = if n[1] > 190 { &mut up } else if n[1] < 65 { &mut down } else { continue };
+            *to = (to.0 + m[3] as f32 / 255.0, to.1 + 1.0);
+        }
+        let (up, down) = (up.0 / up.1, down.0 / down.1);
+        assert!(up > down * 1.3, "{style:?}: {up} on upper rims, {down} on lower ones");
+    }
+}
+/// Settings saved before `vary` came had stones as mixed as 1 gives, brick too. New ones start calm.
+#[test]
+fn old_settings_keep_their_colours() {
+    let old: Masonry = serde_json::from_str(r#"{"style":"Brick"}"#).unwrap();
+    assert_eq!((old.vary, old.style), (1.0, Style::Brick));
+    assert_eq!(serde_json::from_str::<Masonry>(r#"{"style":"Cut"}"#).unwrap().vary, 1.0);
+    assert_eq!((Masonry::default().vary, Masonry::of(Style::Brick, RockKind::Granite).vary), (0.3, 1.0));
+    let new = Masonry { vary: 0.4, ..Default::default() };
+    assert_eq!(serde_json::from_str::<Masonry>(&serde_json::to_string(&new).unwrap()).unwrap(), new);
+}
+/// Numbers without sense give a sheet all the same: no panic, and normals that still have a length.
+#[test]
+fn sheets_survive_nonsense() {
+    let sound = |s: &Sheet, what: &str| {
+        assert!(s.height.low.is_finite() && s.height.high.is_finite() && s.mean().is_finite(), "{what}");
+        let long = |c: &[u8]| (Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32) / 127.5 - 1.0).length();
+        assert!(s.tex.normal.mips[0].chunks_exact(4).all(|c| (long(c) - 1.0).abs() < 0.05), "{what}: broken normals");
+    };
+    let cliff = |c: Cliff| SheetParams { material: Material::Cliff(c), metres: Vec2::splat(8.0), texture_size: 64, ..Default::default() };
+    let granite = Cliff::of(RockKind::Granite);
+    for wide in [1e-7, 1e-5, 0.0, -1.0, f32::NAN, f32::INFINITY] {
+        sound(&cliff(granite.clone()).broad_over(Vec2::new(wide, 8.0), 64), &format!("{wide} m wide"));
+        sound(&SheetParams { metres: Vec2::new(wide, 8.0), ..cliff(granite.clone()) }.broad(64), &format!("{wide} m wide, repeating"));
+        sound(&generate_sheet(&SheetParams { metres: Vec2::new(8.0, wide), ..cliff(granite.clone()) }), &format!("{wide} m tall"));
+    }
+    for block in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        sound(&generate_sheet(&cliff(Cliff { block, ..granite.clone() })), &format!("blocks of {block} m"));
+        let wall = Material::Masonry(Masonry { block: Vec2::splat(block), ..Default::default() });
+        sound(&generate_sheet(&SheetParams { material: wall, ..cliff(granite.clone()) }), &format!("stones of {block} m"));
+    }
+    for relief in [1e30, f32::INFINITY, f32::NAN] {
+        sound(&generate_sheet(&SheetParams { relief, ..cliff(granite.clone()) }), &format!("relief {relief}"));
+    }
+    // A long strip, since the largest picture takes long.
+    let s = generate_sheet(&SheetParams { metres: Vec2::new(128.0, 1.0), texture_size: u32::MAX, ..cliff(granite) });
+    assert_eq!((s.height.width, s.height.height), (8192, 64));
+}
+/// Shaders divide by the average colour, so it is never zero.
+#[test]
+fn a_black_cliff_has_a_colour_to_divide_by() {
+    let p = SheetParams { material: Material::Cliff(Cliff { tint: Vec3::new(1.0, 0.0, 0.0), ..Default::default() }), growth: Growth::NONE, texture_size: 64, ..Default::default() };
+    assert!(p.spread(Vec2::splat(60.0), 64).unwrap().mean.min_element() > 0.0);
+    assert!(p.broad(64).mean().min_element() > 0.0);
+}

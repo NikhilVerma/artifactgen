@@ -16,7 +16,7 @@ pub struct SheetParams {
     /// Tiles with the same seed and another variant fit each other on every side, in any order.
     pub variant: u32,
     pub growth: Growth,
-    /// How strong the relief is: 1 natural, 0 flat. Height, normals and occlusion follow it together.
+    /// How strong the relief is: 1 natural, 0 flat, 10 the most. Height, normals and occlusion follow it together.
     pub relief: f32,
     /// Only broad shapes and patches, for beyond a hundred metres.
     pub far: bool,
@@ -94,7 +94,7 @@ pub struct Spread {
     /// Covers the whole surface once. The blue of its `orm` says how damp it is there: at the foot, below ledges, and where water runs.
     pub wide: Sheet,
     pub laying: Laying,
-    /// Average colour of the wide layer, linear.
+    /// Average colour of the wide layer, linear. Never quite 0, since shaders divide by it.
     pub mean: Vec3,
 }
 impl SheetParams {
@@ -110,7 +110,7 @@ impl SheetParams {
             sum += Vec3::from([0, 1, 2].map(|k| hex((c[k] as u32) << 16).x));
             all += 1.0;
         }
-        let mean = sum / all;
+        let mean = divisor(sum / all);
         Some(Spread { near, wide, laying, mean })
     }
 }
@@ -149,20 +149,24 @@ impl Sheet {
         }
         out
     }
-    /// Its average colour, linear.
+    /// Its average colour, linear. Never quite 0, since shaders divide by it.
     pub fn mean(&self) -> Vec3 {
         let m = self.tex.albedo.mips.last().unwrap();
-        Vec3::from([0, 1, 2].map(|k| hex((m[k] as u32) << 16).x))
+        divisor(Vec3::from([0, 1, 2].map(|k| hex((m[k] as u32) << 16).x)))
     }
+}
+fn divisor(c: Vec3) -> Vec3 {
+    c.max(Vec3::splat(1e-4))
 }
 pub fn generate_sheet(p: &SheetParams) -> Sheet {
     bake(p, Layer::Tile)
 }
 fn bake(p: &SheetParams, layer: Layer) -> Sheet {
     let once = matches!(layer, Layer::Whole | Layer::Wide);
-    let p = &SheetParams { material: p.material.tidy(), ..p.clone() };
+    // Sizes and strengths that make no sense go to the nearest that do. `max` first: it also catches what is not a number.
+    let p = &SheetParams { material: p.material.tidy(), metres: Vec2::from(p.metres.to_array().map(|m| m.max(0.01).min(1e5))), relief: p.relief.max(0.0).min(10.0), texture_size: p.texture_size.clamp(64, 8192), ..p.clone() };
     let t = Clock::start();
-    let w = p.texture_size.next_power_of_two().clamp(64, 8192) as usize;
+    let w = p.texture_size.next_power_of_two() as usize;
     let h = ((w as f32 * p.metres.y / p.metres.x).log2().round().exp2() as usize).clamp(64, 8192);
     let px = p.metres / Vec2::new(w as f32, h as f32);
     let least = if p.far { (p.metres.max_element() / 40.0).max(px.x) } else { px.min_element() * 1.6 };
@@ -191,8 +195,10 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
         }
     }
     // Before the light is measured, so occlusion and dirt follow.
-    let deep = p.relief.max(0.0);
+    let deep = p.relief;
     if deep != 1.0 { looks.iter_mut().zip(&mut high).for_each(|(l, h)| { *h *= deep; l.height = *h; }) }
+    // How much the relief looks up. Rows run down the picture.
+    let up = |o: usize| { let (x, y) = (o % w, (o / w) as i64); (high[around(y + 1, h, once) * w + x] - high[around(y - 1, h, once) * w + x]) / (2.0 * px.y) };
     // What grows on it is finer than the broad shapes.
     let fine = Space { least: if once { px.max_element() * 2.0 } else { s.least }, ..s.clone() };
     let open = openness(&high, w, h, px, once);
@@ -215,7 +221,7 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
                     l.metal = damp;
                     0.0
                 }
-                _ => p.growth.cushions(&place, &q, l, grip),
+                _ => p.growth.cushions(&place, &q, l, grip, up(o), deep),
             };
             ([a, b, c, moss], l.height)
         })
@@ -230,7 +236,7 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
         let n = Vec3::new((at(x - 1, y) - at(x + 1, y)) / (2.0 * px.x), (at(x, y + 1) - at(x, y - 1)) / (2.0 * px.y), 1.0).normalize() * 0.5 + 0.5;
         al.copy_from_slice(&[to_srgb8(l.color.x), to_srgb8(l.color.y), to_srgb8(l.color.z), 255]);
         no.copy_from_slice(&[to_u8(n.x), to_u8(n.y), to_u8(n.z), 255]);
-        let blue = if layer == Layer::Near && p.growth.moss > 0.0 { Growth::hold(&s, &spot(o % w, o / w), l.grip, (at(x, y + 1) - at(x, y - 1)) / (2.0 * px.y)) } else { l.metal };
+        let blue = if layer == Layer::Near && p.growth.moss > 0.0 { Growth::hold(&s, &spot(o % w, o / w), l.grip, up(o)) } else { l.metal };
         or.copy_from_slice(&[to_u8(open[o]), to_u8(l.rough), to_u8(blue), 255]);
         ma.copy_from_slice(&grown[o].0.map(to_u8));
     });

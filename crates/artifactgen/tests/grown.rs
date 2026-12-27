@@ -66,28 +66,30 @@ fn print(w: &Piece) -> u64 {
 }
 /// The same, for every byte of every level. Only where the numbers were taken, since another machine rounds sines its own way.
 /// First the shape of walls as they come. Then all of it, colours too, without moss and with stones as mixed as `vary: 1.0` has them.
+/// Last all of it as walls come today, with their moss and calm stones.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn whole_walls_stay_byte_for_byte() {
     use rayon::prelude::*;
     // Plain, with battlements, with an arch, with both.
-    let was: [(Style, [[u64; 2]; 4]); 5] = [
-        (Style::Rubble, [[0x300ee254fbec0339, 0x109993be125885ee], [0x88d68d92911eb045, 0xa4f65b6c4a54fc60], [0x297c2cb941e24dfe, 0x103622bb6d1acc6d], [0xe3a2c90fde59e5ad, 0x8d1e96cbdd207cb5]]),
-        (Style::Slates, [[0x7912d95c3cee2a93, 0xef82d968a9d2411b], [0x7dca30ae0e6e1901, 0x37ab67508cea506c], [0xab7976640948828f, 0x3cff28a40c778a9d], [0xec3a1deffe592426, 0x6ff01261a5563edd]]),
-        (Style::Cut, [[0x4554cff3be458d12, 0xaa2722bf1b203ed0], [0xce8bf1a3bfba8553, 0x14d8606bd0cf5a7f], [0xe6e14176675a84a6, 0x83e4e1bd19bfcf16], [0x72832786691435c9, 0x175ccbcb53188c96]]),
-        (Style::Ashlar, [[0xd2f3e56e1c9407f3, 0x029b892e5035e4a0], [0x98a5f61375298824, 0xc869df0bc217de2f], [0x5724ed6c3f1033d1, 0x100d2c41aa806bf7], [0x64a1deca0ace8ee4, 0x7653d232dbe8f9ad]]),
-        (Style::Brick, [[0x9d06d13c4296969f, 0xd6d4a718d238273a], [0xa14df33682e64e20, 0x887d6c3d61431ac0], [0x09510e505d6295aa, 0xa5ca9a5713e1f0f8], [0xadf9b1e8005b4171, 0xe010d364d0022688]]),
+    let was: [(Style, [[u64; 3]; 4]); 5] = [
+        (Style::Rubble, [[0x300ee254fbec0339, 0x109993be125885ee, 0x781b849089a4ac11], [0x88d68d92911eb045, 0xa4f65b6c4a54fc60, 0xe4c34cacea0676d3], [0x297c2cb941e24dfe, 0x103622bb6d1acc6d, 0xc55d531cad68a398], [0xe3a2c90fde59e5ad, 0x8d1e96cbdd207cb5, 0x391c699c062ff292]]),
+        (Style::Slates, [[0x7912d95c3cee2a93, 0xef82d968a9d2411b, 0xbbb7083cf01bc5ad], [0x7dca30ae0e6e1901, 0x37ab67508cea506c, 0x582d9ce2df2ce407], [0xab7976640948828f, 0x3cff28a40c778a9d, 0x2327a0fec559f102], [0xec3a1deffe592426, 0x6ff01261a5563edd, 0x51b9981d861142b6]]),
+        (Style::Cut, [[0x4554cff3be458d12, 0xaa2722bf1b203ed0, 0xbe5a0ee18994db99], [0xce8bf1a3bfba8553, 0x14d8606bd0cf5a7f, 0x1c47bda20ba6c438], [0xe6e14176675a84a6, 0x83e4e1bd19bfcf16, 0xb1c1f47b0ed95022], [0x72832786691435c9, 0x175ccbcb53188c96, 0xa5b903a757c6b141]]),
+        (Style::Ashlar, [[0xd2f3e56e1c9407f3, 0x029b892e5035e4a0, 0x1c12c8b1d05f0a4a], [0x98a5f61375298824, 0xc869df0bc217de2f, 0xa8c73a9a2564359b], [0x5724ed6c3f1033d1, 0x100d2c41aa806bf7, 0xa9cfd43fe02e3630], [0x64a1deca0ace8ee4, 0x7653d232dbe8f9ad, 0xd37f4c28f391bb0e]]),
+        (Style::Brick, [[0x9d06d13c4296969f, 0xd6d4a718d238273a, 0xf3fde547ad07de68], [0xa14df33682e64e20, 0x887d6c3d61431ac0, 0x43d69f9fda4e4e73], [0x09510e505d6295aa, 0xa5ca9a5713e1f0f8, 0x7e46c8e14ea0c6c7], [0xadf9b1e8005b4171, 0xe010d364d0022688, 0x93fbec510739ea47]]),
     ];
     was.into_par_iter().for_each(|(style, was)| {
         for (k, was) in was.into_iter().enumerate() {
             let p = WallParams { size: Vec3::new(1.6, 1.4, 0.4), masonry: Masonry::of(style, RockKind::Limestone), battlements: k & 1 > 0, arch: (k & 2 > 0).then_some(Vec2::new(0.6, 0.8)), seed: 1 + k as u32, texture_size: 128, triangles: 8_000, ..Default::default() };
-            let shape = generate_wall(&p).lods.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, l| {
+            let now = generate_wall(&p);
+            let shape = now.lods.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, l| {
                 let m = &l.mesh;
                 let v = m.pos.iter().chain(&m.nrm).flat_map(|v| v.to_array()).chain(m.uv.iter().flat_map(|v| v.to_array())).map(f32::to_bits);
                 v.chain(m.idx.iter().copied()).fold(h, |h, v| (h ^ v as u64).wrapping_mul(0x100_0000_01b3))
             });
             let old = generate_wall(&WallParams { masonry: Masonry { vary: 1.0, ..p.masonry.clone() }, growth: artifactgen::skin::Growth { moss: 0.0, ..p.growth.clone() }, ..p });
-            assert_eq!([shape, print(&old)], was, "{style:?} {k}");
+            assert_eq!([shape, print(&old), print(&now)], was, "{style:?} {k}");
         }
     });
 }

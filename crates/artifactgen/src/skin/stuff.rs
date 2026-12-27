@@ -62,10 +62,12 @@ pub enum Material {
     Powder(Powder),
 }
 impl Material {
-    /// Knobs below zero have no meaning, and no square root.
+    /// Knobs below zero have no meaning, and no square root. Blocks without a size, or without an end, cannot be counted.
     pub(super) fn tidy(&self) -> Material {
         match self {
-            Self::Cliff(c) => Self::Cliff(Cliff { ledges: c.ledges.max(0.0), cracks: c.cracks.max(0.0), age: c.age.max(0.0), relief: c.relief.max(0.0), ..c.clone() }),
+            Self::Cliff(c) => Self::Cliff(Cliff { block: c.block.max(0.01).min(100.0), ledges: c.ledges.max(0.0), cracks: c.cracks.max(0.0), age: c.age.max(0.0), relief: c.relief.max(0.0).min(10.0), ..c.clone() }),
+            Self::Masonry(m) => Self::Masonry(m.tidy()),
+            Self::Plaster(p) => Self::Plaster(Plaster { under: p.under.tidy(), ..p.clone() }),
             m => m.clone(),
         }
     }
@@ -310,7 +312,12 @@ pub struct Masonry {
     pub missing: f32,
     pub tint: Vec3,
     /// How much the colour differs from stone to stone: 0 all from one bed, 1 from many quarries. `tint` moves them all together.
+    /// Settings saved before this came load as 1, which is how they looked.
+    #[serde(default = "mixed")]
     pub vary: f32,
+}
+fn mixed() -> f32 {
+    1.0
 }
 impl Default for Masonry {
     fn default() -> Self {
@@ -343,6 +350,9 @@ impl Masonry {
             Style::Brick => (Vec2::new(0.225, 0.075), 0.85, 0.7, 0.5),
         };
         Masonry { kind, style, block, regular, mortar, mortar_color: hex(0x8d8270), age, missing: 0.0, tint: Vec3::ONE, vary: if style == Style::Brick { 1.0 } else { 0.3 } }
+    }
+    fn tidy(&self) -> Masonry {
+        Masonry { block: Vec2::from(self.block.to_array().map(|b| b.max(0.005).min(100.0))), ..self.clone() }
     }
     /// How many level bands a tile holds. Between two bands every joint runs straight, as
     /// where masons levelled up a day's work. A shader may shift each band along, and no stone is ever cut.

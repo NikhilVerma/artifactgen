@@ -89,9 +89,10 @@ impl Growth {
         }
         wet
     }
-    /// Lays moss over a look and returns how much there is.
-    fn cushions(&self, s: &Space, q: &Spot, l: &mut Look, grip: f32) -> f32 {
-        let moss = if self.moss > 0.0 { lay::amount(self.damp(s, q), Self::hold(s, q, grip, 0.0), 0.0) } else { 0.0 };
+    /// Lays moss over a look and returns how much there is. `up`: how much the relief looks up, 0 where nobody knows. `deep`: the
+    /// strength of the relief, which cushions are part of.
+    fn cushions(&self, s: &Space, q: &Spot, l: &mut Look, grip: f32, up: f32, deep: f32) -> f32 {
+        let moss = if self.moss > 0.0 { lay::amount(self.damp(s, q), Self::hold(s, q, grip, up), 0.0) } else { 0.0 };
         if moss > 0.0 {
             // Cushions of shoots. Tips catch light, gaps stay dark, and thin moss at the rim dries out.
             let (gap, id, at) = s.cells(q.p, Vec3::splat(0.05), 204);
@@ -101,7 +102,7 @@ impl Growth {
             let c = hex(0x252b12).lerp(hex(0x66702f), (0.05 + 0.60 * tone + 0.45 * shoot + 0.20 * unit(id)).clamp(0.0, 1.0)) * lerp(0.55, 1.05, dome);
             let c = c.lerp(hex(0x8a7436), 0.5 * (1.0 - moss) + 0.35 * smoothstep(0.62, 0.9, tone));
             l.color = l.color.lerp(c, smoothstep(0.15, 0.6, moss + 0.3 * shoot));
-            l.height += moss * (0.006 + 0.012 * dome + 0.004 * smoothstep(0.0, 0.2, gap) + 0.0025 * shoot);
+            l.height += deep * moss * (0.006 + 0.012 * dome + 0.004 * smoothstep(0.0, 0.2, gap) + 0.0025 * shoot);
             l.rough = lerp(l.rough, 0.97, moss);
         }
         moss
@@ -110,7 +111,7 @@ impl Growth {
     pub fn dress(&self, s: &Space, q: &Spot, l: &mut Look) -> [f32; 4] {
         let grip = l.grip;
         let [a, b, c] = self.stain(s, q, l);
-        [a, b, c, self.cushions(s, q, l, grip)]
+        [a, b, c, self.cushions(s, q, l, grip, 0.0, 1.0)]
     }
     /// The flat part of it: grip, dirt and drips.
     fn stain(&self, s: &Space, q: &Spot, l: &mut Look) -> [f32; 3] {
