@@ -7,6 +7,7 @@
 //! - `patch=meadow|forest`  10 x 10 m with a mix of them; draws the plants first, then the blades
 //! - `seam`  no pictures: draws each variant alone at `far` metres (2, 3, 4) from four sides, by day and overcast, a millimetre a pixel, and counts
 //! - `fine`  each kind alone, 4 times as large as on a screen, for averaging down: plant and blades side by side
+//! - `plain`  light ground without soil, to see dark leaves
 //! - `triangles=120`  for each plant
 //! - `time`  no pictures: the meadow's mix on every 100 square metres to 27 m, as nothing, as plants and as blades in turn, in ms a frame
 //! - `table`  only numbers: triangles for each level, and how well the outline and the colour match
@@ -74,7 +75,7 @@ fn main() {
         .insert_resource(Wind { strength: 0.0, ..default() })
         .add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut blades: ResMut<Assets<BladeMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
             let soil = generate_ground(&GroundParams { texture_size: 1024, ..default() });
-            if !asked("seam") { cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0).build().with_generated_tangents().unwrap())), MeshMaterial3d(plain.add(StandardMaterial { uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(80.0)), ..to_material(&soil.tex, &mut images, true) })))); }
+            if !asked("seam") { cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0).build().with_generated_tangents().unwrap())), MeshMaterial3d(plain.add(if asked("plain") { StandardMaterial { base_color: Color::srgb(0.75, 0.75, 0.72), perceptual_roughness: 1.0, ..default() } } else { StandardMaterial { uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(80.0)), ..to_material(&soil.tex, &mut images, true) } })))); }
             cmd.insert_resource(Made { covers: covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect(), singles: upload_singles(&s, &mut meshes, &mut blades, &mut images), pieces: s.kinds.iter().map(|k| k.iter().map(|v| v.pieces).collect()).collect() });
             let (w, h) = if asked("seam") { (LOOK as u32, LOOK as u32) } else if asked("fine") { (2560, 1440) } else { (1920, 1080) };
             let mut picture = Image::new_target_texture(w, h, TextureFormat::Rgba8UnormSrgb, None);
@@ -128,7 +129,9 @@ fn report(p: &Plan, all: &Counted) {
     for ((light, kind, far), v) in rows {
         let mean = |k: usize| v.iter().map(|r| r.0[k]).sum::<f32>() / v.len() as f32;
         let ratio = |k: usize| { let w = v.iter().max_by(|a, b| a.0[k].max(1.0 / a.0[k]).total_cmp(&b.0[k].max(1.0 / b.0[k]))).unwrap(); (w.0[k], w.1.clone(), v.iter().filter(|r| (r.0[k] - 1.0).abs() > 0.25).count() as f32 / v.len() as f32 * 100.0) };
-        println!("{light:5} {:9} {far} | {:.2} {:.2} | {:.2} {:.2} | {:.2} {:.2} ({}, {:.0} % of looks over 25 off) | {:.3} {:.3}", plants()[kind].0, mean(0), ratio(0).0, mean(1), v.iter().map(|r| r.0[1]).fold(1.0, f32::min), mean(2), ratio(2).0, ratio(2).1, ratio(2).2, mean(3), v.iter().map(|r| r.0[3]).fold(0.0, f32::max));
+        // What a whole variant covers, all its sides together.
+        let whole = (0..6).filter_map(|n| { let w: Vec<f32> = v.iter().filter(|r| r.1.starts_with(&format!("v{n} "))).map(|r| r.0[0]).collect(); (!w.is_empty()).then(|| w.iter().sum::<f32>() / w.len() as f32) }).max_by(|a, b| a.max(1.0 / a).total_cmp(&b.max(1.0 / b))).unwrap();
+        println!("{light:5} {:9} {far} | {:.2} {:.2} (variant {whole:.2}) | {:.2} {:.2} | {:.2} {:.2} ({}, {:.0} % of looks over 25 off) | {:.3} {:.3}", plants()[kind].0, mean(0), ratio(0).0, mean(1), v.iter().map(|r| r.0[1]).fold(1.0, f32::min), mean(2), ratio(2).0, ratio(2).1, ratio(2).2, mean(3), v.iter().map(|r| r.0[3]).fold(0.0, f32::max));
     }
 }
 /// Three ways in turn, each again and again, so that whatever else the machine does falls on all of them.
@@ -193,7 +196,7 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(E
             let a = s.side as f32 * std::f32::consts::FRAC_PI_2 + 0.4;
             let eye = Vec3::new(0.0, 1.5, (s.far * s.far - 1.69f32).max(0.5).sqrt());
             *t = Transform::from_translation(eye).looking_at(Vec3::Y * 0.2, Vec3::Y);
-            stand(&mut cmd, &made, s.kind, variant, Transform::from_rotation(Quat::from_rotation_y(a)), eye, s.blades, 0.0);
+            stand(&mut cmd, &made, s.kind, variant, Transform::from_rotation(Quat::from_rotation_y(a)), eye, s.blades, (s.side as f32 + 0.5) / 4.0);
         } else if s.far > 0.0 {
             let eye = Vec3::new(0.0, 1.5, (s.far * s.far - 1.69f32).max(0.5).sqrt());
             *t = Transform::from_translation(eye).looking_at(Vec3::Y * 0.12, Vec3::Y);
