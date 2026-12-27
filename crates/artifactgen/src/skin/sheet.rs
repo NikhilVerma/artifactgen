@@ -212,7 +212,7 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
     let open = openness(&high, w, h, px, once);
     // A surface that is there once knows its foot and its top. Only moss asks: stains stay as they are on the tile.
     let place = Space { wrap: if once { None } else { s.wrap }, ..fine.clone() };
-    let grown: Vec<([f32; 4], f32)> = looks
+    let mut grown: Vec<([f32; 4], f32)> = looks
         .par_iter_mut()
         .enumerate()
         .map(|(o, l)| {
@@ -229,11 +229,20 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
                     l.metal = damp;
                     0.0
                 }
-                _ => p.growth.cushions(&place, &q, l, grip, up(o), deep),
+                _ => p.growth.moss_at(&place, &q, grip, up(o)),
             };
             ([a, b, c, moss], l.height)
         })
         .collect();
+    if grown.iter().any(|g| g.0[3] > 0.0) {
+        // How much moss there is round each spot tells a small patch from a wide one.
+        let mut broad: Vec<f32> = grown.iter().map(|g| g.0[3]).collect();
+        soften(&mut broad, w, h, (0.012 / px.max_element()).round() as usize);
+        grown.par_iter_mut().zip(looks.par_iter_mut()).enumerate().for_each(|(o, (g, l))| {
+            g.0[3] = p.growth.cushions(&place, &spot(o % w, o / w), l, g.0[3], broad[o], deep);
+            g.1 = l.height;
+        });
+    }
     let high: Vec<f32> = grown.iter().map(|g| g.1).collect();
     // Growth sees bare stone. The exported sky mask sees the final cushions as well.
     let open = if deep > 0.0 && grown.iter().any(|g| g.0[3] > 0.0) { openness(&high, w, h, px, once) } else { open };

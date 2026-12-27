@@ -91,27 +91,42 @@ impl Growth {
         }
         wet
     }
-    /// Lays moss over a look and returns how much there is. `up`: how much the relief looks up, 0 where nobody knows. `deep`: the
-    /// strength of the relief, which cushions are part of.
-    fn cushions(&self, s: &Space, q: &Spot, l: &mut Look, grip: f32, up: f32, deep: f32) -> f32 {
-        let moss = if self.moss > 0.0 { lay::amount(self.damp(s, q), Self::hold(s, q, grip, up), 0.0) } else { 0.0 };
-        if moss > 0.0 {
-            // The same moss as on rocks. It is thin at its rim, for a hard step would draw an outline.
-            let n = if q.n == Vec3::ZERO { Vec3::Z } else { q.n };
-            let m = Patch::new(s, q.p, n, moss, s.least, 0.0);
-            let top = m.top(Vec2::ZERO);
-            let cover = m.cover(s, &top);
-            l.color = l.color.lerp(m.pigment(s, &top, s.least), cover);
-            l.height += deep * cover * moss * (0.002 + top.height + 0.45 * dome(s, q.p) + m.shoots(s, Vec2::ZERO, s.least));
-            l.rough = lerp(l.rough, 0.97, moss);
+    /// How much moss there is, 0..1. `up`: how much the relief looks up, 0 where nobody knows.
+    fn moss_at(&self, s: &Space, q: &Spot, grip: f32, up: f32) -> f32 {
+        if self.moss > 0.0 { lay::amount(self.damp(s, q), Self::hold(s, q, grip, up), 0.0) } else { 0.0 }
+    }
+    /// Lays that moss over a look. `broad`: how much there is within a few centimetres, so a small patch stays low and plain and only
+    /// a wide one swells. `deep`: the strength of the relief, which cushions are part of. Returns how much is left.
+    fn cushions(&self, s: &Space, q: &Spot, l: &mut Look, moss: f32, broad: f32, deep: f32) -> f32 {
+        if moss <= 0.0 {
+            return 0.0;
         }
+        // The same moss as on rocks. In a joint it sinks and thins out here and there.
+        let worn = smoothstep(-0.05, 0.45, s.fbm(q.p, 0.13, 3, 0.6, 212)) * smoothstep(0.2, 0.7, l.grip);
+        let moss = moss * (1.0 - 0.75 * worn);
+        let wide = smoothstep(0.45, 0.90, broad) * (1.0 - 0.7 * worn);
+        let n = if q.n == Vec3::ZERO { Vec3::Z } else { q.n };
+        let m = Patch::new(s, q.p, n, moss, 1.0 - wide, s.least, 0.0);
+        let top = m.top(Vec2::ZERO);
+        let cover = m.cover(s, &top, s.least);
+        let c = m.pigment(s, &top, s.least);
+        // Drier than on a rock: more olive, less green.
+        let c = c.lerp(hex(0x565330) * lerp(0.75, 1.25, smoothstep(0.03, 0.18, c.y)), 0.30);
+        l.color = l.color.lerp(c, cover);
+        let low = 0.0060 * broad * broad + 0.95 * (top.height + m.shoots(s, Vec2::ZERO, s.least));
+        let full = 0.002 + top.height + 0.45 * dome(s, q.p) + m.shoots(s, Vec2::ZERO, s.least);
+        l.height += deep * cover * moss * lerp(low, full, wide);
+        l.rough = lerp(l.rough, 0.97, cover);
         moss
     }
     /// Lays it all over a look. Returns the mask: grip, dirt, drips, moss.
     pub fn dress(&self, s: &Space, q: &Spot, l: &mut Look) -> [f32; 4] {
         let grip = l.grip;
         let [a, b, c] = self.stain(s, q, l);
-        [a, b, c, self.cushions(s, q, l, grip, 0.0, 1.0)]
+        let moss = self.moss_at(s, q, grip, 0.0);
+        // Nobody knows the neighbours here. Where it is damp enough without the ragged part, the patch is a wide one.
+        let broad = if moss > 0.0 { lay::amount(self.damp(s, q), 0.26 + 0.48 * grip, 0.0) } else { 0.0 };
+        [a, b, c, self.cushions(s, q, l, moss, broad, 1.0)]
     }
     /// The flat part of it: grip, dirt and drips.
     fn stain(&self, s: &Space, q: &Spot, l: &mut Look) -> [f32; 3] {
