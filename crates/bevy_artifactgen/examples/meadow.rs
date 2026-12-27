@@ -4,7 +4,9 @@
 //! - `mix=grass|clover|litter`  what grows
 //! - `light=day|low|against|grey`  one or more, with commas
 //! - `see=near,10,30,100,down`  how far away the camera looks from 1.5 m
-//! - `truth`  the plants themselves everywhere, no blades. Slow
+//! - `truth`  the plants themselves everywhere, no blades. Slow, and large: `half=` tiles to each side
+//! - `plan`  adds up the memory and stops. Every run does the sum first, and draws nothing above `most=` GB, 4 at most
+//! - `clumps=0.3`  clumps on bare ground, this dense on average
 //! - `walk=2.0:60`  metres and frames, saved one by one. `stand=60` stands still in the wind
 //! - `hills`, `mask`  uneven ground; paths and bare spots
 //! - `plain`, `average`  ground without the meadow on it; ground in one flat colour, as engines without the table have it
@@ -83,38 +85,68 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     for (i, t) in m.tiles.iter().enumerate() { println!("tile {i}: {} plants, levels {:?}", t.plants.len(), t.levels.iter().map(|(d, b)| (*d, b.tris())).collect::<Vec<_>>()) }
     println!("meshes {:.1} MB, texture {:.1} MB", m.tiles.iter().flat_map(|t| &t.levels).map(|l| l.1.bytes()).sum::<usize>() as f32 / 1e6, [&m.tex.albedo, &m.tex.orm].iter().map(|t| t.bytes()).sum::<usize>() as f32 / 1e6);
     let density = Density::new(Vec2::splat(-60.0), Vec2::splat(120.0), (480, 480), thick);
+    let truth = asked("truth");
+    // The truth: whole tiles of real plants, each tile of the meadow a mesh that all its places share. Only where the camera looks.
+    // Where the meadow is thin, each plant that stands is an entity with the plant's own mesh, so nothing is copied.
+    let mut places: Vec<(IVec2, f32, bool)> = vec![];
+    if truth {
+        let half = num("half", 13.0) as i32;
+        let walked = word("walk").and_then(|w| w.split_once(':').and_then(|w| w.0.parse::<f32>().ok())).unwrap_or(0.0);
+        for x in -half..half { for z in -2 * half + 2..2 {
+            let c = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * TILE;
+            if c.x.abs() > (-c.y).max(0.0) * 0.87 + 4.0 { continue }
+            let far = Vec2::new(c.x, c.y - c.y.clamp(-walked, 0.0)).length();
+            let thin = (asked("mask") || word("clumps").is_some()) && (0..81).any(|k| thick(c + Vec2::new((k % 9) as f32 / 4.0 - 1.0, (k / 9) as f32 / 4.0 - 1.0)) < 1.0);
+            places.push((IVec2::new(x, z), far, thin));
+        } }
+    }
+    let stands = |at: IVec2, n: usize| {
+        let (tile, turns) = m.at(at.x, at.y);
+        let spin = Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
+        m.laws.grown(0.0, thick((at.as_vec2() + 0.5) * TILE + (spin * m.tiles[tile].plants[n].pos).xz()), m.tiles[tile].rank(n)) >= 0.5
+    };
+    let lighter = |far: f32| if far < 4.0 { 1 } else if far < 7.0 { 2 } else { 3 };
+    // Add it all up before the first copy is made. A corner takes 56 bytes, and a triangle 12.
+    let bytes = |g: &MeshData| (g.pos.len() * 56 + g.idx.len() * 4) as f64;
+    let plant = |p: &artifactgen::cover::ecology::Plant, l: usize| { let v = &covers[p.layer].variants; bytes(&v[p.variant % v.len()][l]) };
+    let shared: f64 = if places.iter().any(|p| !p.2) { m.tiles.iter().flat_map(|t| &t.plants).map(|p| (1..4).map(|l| plant(p, l)).sum::<f64>()).sum() } else { 0.0 };
+    // An entity takes about 4 KB in all of Bevy's lists.
+    let alone: usize = places.iter().filter(|p| p.2).map(|(at, ..)| (0..m.tiles[m.at(at.x, at.y).0].plants.len()).filter(|n| stands(*at, *n)).count()).sum();
+    let own = alone as f64 * 4096.0;
+    let kinds: f64 = covers.iter().map(|c| c.variants.iter().flatten().chain(&c.shadows).map(bytes).sum::<f64>() + [&c.tex.albedo, &c.tex.normal, &c.tex.orm].iter().map(|t| t.bytes() as f64).sum::<f64>()).sum();
+    let blade: f64 = m.tiles.iter().flat_map(|t| &t.levels).map(|l| l.1.bytes() as f64).sum::<f64>() + [&m.tex.albedo, &m.tex.orm, &m.above].iter().map(|t| t.bytes() as f64).sum::<f64>();
+    // As it starts, a mesh lives three times: as it is made, on its way, and on the card.
+    let gb = |b: f64| b / 1e9;
+    let (card, worst) = (shared + own + kinds + blade, 3.0 * (shared + own + kinds + blade));
+    println!("memory: {:.2} GB on the card (plants {:.2}, blades {:.2}, {} places share {:.2}, {} plants alone {:.2}), {:.2} GB at the worst moment", gb(card), gb(kinds), gb(blade), places.iter().filter(|p| !p.2).count(), gb(shared), alone, gb(own), gb(worst));
+    let most = num("most", 4.0).min(4.0) as f64;
+    if gb(worst) > most { eprintln!("that is above {most} GB: nothing drawn. Try a smaller half="); std::process::exit(3) }
+    if asked("plan") { std::process::exit(0) }
     let h = upload_meadow(&m, &density, &mut meshes, &mut blades, &mut images);
     let up: Vec<_> = covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect();
-    let truth = asked("truth");
-    // The truth: whole tiles of real plants.
     if truth {
-        let real: Vec<Vec<(f32, f32, usize, Handle<Mesh>)>> = m.tiles.iter().map(|t| [(0.0, 4.0, 1), (4.0, 7.0, 2), (7.0, 400.0, 3)].into_iter().flat_map(|(a, b, l)| {
+        let real: Vec<Vec<(f32, f32, usize, Handle<Mesh>)>> = if places.iter().all(|p| p.2) { vec![] } else { m.tiles.iter().map(|t| [(0.0, 4.0, 1), (4.0, 7.0, 2), (7.0, 400.0, 3)].into_iter().flat_map(|(a, b, l)| {
             let mut all = vec![MeshData::default(); covers.len()];
             for p in &t.plants { let v = &covers[p.layer].variants; all[p.layer].append(&v[p.variant % v.len()][l], |v| p.rot * (v * p.scale) + p.pos, |v| p.rot * v) }
             all.into_iter().enumerate().filter(|a| a.1.tris() > 0).map(|(k, g)| (a, b, k, meshes.add(to_mesh(&g, true)))).collect::<Vec<_>>()
-        }).collect()).collect();
-        let half = num("half", 13.0) as i32;
-        for x in -half..half { for z in -2 * half + 2..2 {
-            let c = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * TILE;
-            let (tile, turns) = m.at(x, z);
-            let (o, i) = on_slope(Vec3::new(c.x, hill(c), c.y), slope(c), turns);
-            // Where the meadow is thin, a tile of its own with only the plants that stand.
-            let spin = Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
-
-            let thin = (asked("mask") || word("clumps").is_some()) && (0..81).any(|k| thick(c + Vec2::new((k % 9) as f32 / 4.0 - 1.0, (k / 9) as f32 / 4.0 - 1.0)) < 1.0);
-            let own: Vec<(f32, f32, usize, Handle<Mesh>)> = if thin {
-                let mut all = vec![MeshData::default(); covers.len()];
-                for (n, p) in m.tiles[tile].plants.iter().enumerate() {
-                    if m.laws.grown(0.0, thick(c + (spin * p.pos).xz()), m.tiles[tile].rank(n)) < 0.5 { continue }
-                    let v = &covers[p.layer].variants;
-                    all[p.layer].append(&v[p.variant % v.len()][2], |v| p.rot * (v * p.scale) + p.pos, |v| p.rot * v)
+        }).collect()).collect() };
+        for (at, far, thin) in &places {
+            let c = (at.as_vec2() + 0.5) * TILE;
+            let (tile, turns) = m.at(at.x, at.y);
+            if *thin {
+                let spin = Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
+                for (_, p) in m.tiles[tile].plants.iter().enumerate().filter(|p| stands(*at, p.0)) {
+                    let q = spin * p.pos + Vec3::new(c.x, 0.0, c.y);
+                    let v = &up[p.layer].variants;
+                    cmd.spawn((Mesh3d(v[p.variant % v.len()][lighter(*far)].clone()), MeshMaterial3d(up[p.layer].material.clone()), Transform { translation: q + Vec3::Y * hill(q.xz()), rotation: spin * p.rot, scale: Vec3::splat(1.0) * p.scale }));
                 }
-                all.into_iter().enumerate().filter(|a| a.1.tris() > 0).map(|(k, g)| (0.0, 400.0, k, meshes.add(to_mesh(&g, true)))).collect()
-            } else { vec![] };
-            cmd.spawn((o, Visibility::default())).with_children(|k| for (a, b, l, g) in if thin { &own } else { &real[tile] } {
+                continue;
+            }
+            let (o, i) = on_slope(Vec3::new(c.x, hill(c), c.y), slope(c), turns);
+            cmd.spawn((o, Visibility::default())).with_children(|k| for (a, b, l, g) in &real[tile] {
                 k.spawn((Mesh3d(g.clone()), MeshMaterial3d(up[*l].material.clone()), i, bevy::camera::visibility::VisibilityRange::abrupt(*a, *b)));
             });
-        } }
+        }
     }
     let mut in_view = [0f32; 2];
     for x in -40..40i32 { for z in -40..40i32 {
