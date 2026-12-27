@@ -6,7 +6,7 @@
 //! - `light=day,grey`
 //! - `patch=meadow|forest`  10 x 10 m with a mix of them; draws the plants first, then the blades
 //! - `seam`  no pictures: draws each variant alone at 2, 3 and 4 m from four sides, by day and overcast, and counts pixels
-//! - `triangles=30`  for each plant
+//! - `triangles=120`  for each plant
 //! - `table`  only numbers: triangles for each level, and how well the outline and the colour match
 use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, mesh::MeshTag, prelude::*, render::{render_resource::{TextureFormat, TextureUsages}, view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk}}};
 use bevy_artifactgen::artifactgen::{cover::{CoverAsset, CoverParams, GroundParams, Species, generate_cover, generate_ground, single::*}, util::{hash3, unit}};
@@ -104,7 +104,7 @@ fn main() {
 /// For each kind and distance: how much the blades cover against the plant, how much of its outline they fill (within a pixel), and how
 /// bright they are against it. Mean, and the worst of all variants and sides.
 fn report(p: &Plan, all: &Counted) {
-    let mut rows = std::collections::BTreeMap::<(String, usize, u32), Vec<[f32; 4]>>::new();
+    let mut rows = std::collections::BTreeMap::<(String, usize, u32), Vec<([f32; 4], String)>>::new();
     for i in (0..p.shots.len()).step_by(2) {
         let (Some(a), Some(b)) = (all.0.get(&i), all.0.get(&(i + 1))) else { println!("shot {i} is missing"); continue };
         if a.0.iter().all(|x| !x) || a.0.iter().all(|x| *x) { println!("shot {i} shows no plant"); continue }
@@ -115,13 +115,13 @@ fn report(p: &Plan, all: &Counted) {
         let (ca, cb) = (a.1 / na, b.1 / nb.max(1.0));
         let light = |c: Vec3| c.dot(Vec3::new(0.21, 0.72, 0.07));
         let (ha, hb) = (ca / ca.element_sum(), cb / cb.element_sum());
-        rows.entry((p.shots[i].light.clone(), p.shots[i].kind, p.shots[i].far as u32)).or_default().push([nb / na, filled, light(cb) / light(ca), (ha - hb).abs().max_element()]);
+        rows.entry((p.shots[i].light.clone(), p.shots[i].kind, p.shots[i].far as u32)).or_default().push(([nb / na, filled, light(cb) / light(ca), (ha - hb).abs().max_element()], format!("v{} side {}", p.shots[i].variant, p.shots[i].side)));
     }
     println!("light kind       m | covers mean worst | fills mean worst | brightness mean worst | hue off mean worst");
     for ((light, kind, far), v) in rows {
-        let mean = |k: usize| v.iter().map(|r| r[k]).sum::<f32>() / v.len() as f32;
-        let ratio = |k: usize| v.iter().map(|r| r[k]).max_by(|a, b| a.max(1.0 / a).total_cmp(&b.max(1.0 / b))).unwrap();
-        println!("{light:5} {:9} {far} | {:.2} {:.2} | {:.2} {:.2} | {:.2} {:.2} | {:.3} {:.3}", plants()[kind].0, mean(0), ratio(0), mean(1), v.iter().map(|r| r[1]).fold(1.0, f32::min), mean(2), ratio(2), mean(3), v.iter().map(|r| r[3]).fold(0.0, f32::max));
+        let mean = |k: usize| v.iter().map(|r| r.0[k]).sum::<f32>() / v.len() as f32;
+        let ratio = |k: usize| { let w = v.iter().max_by(|a, b| a.0[k].max(1.0 / a.0[k]).total_cmp(&b.0[k].max(1.0 / b.0[k]))).unwrap(); (w.0[k], w.1.clone(), v.iter().filter(|r| (r.0[k] - 1.0).abs() > 0.25).count() as f32 / v.len() as f32 * 100.0) };
+        println!("{light:5} {:9} {far} | {:.2} {:.2} | {:.2} {:.2} | {:.2} {:.2} ({}, {:.0} % of looks over 25 off) | {:.3} {:.3}", plants()[kind].0, mean(0), ratio(0).0, mean(1), v.iter().map(|r| r.0[1]).fold(1.0, f32::min), mean(2), ratio(2).0, ratio(2).1, ratio(2).2, mean(3), v.iter().map(|r| r.0[3]).fold(0.0, f32::max));
     }
 }
 /// One plant: real, with the level a game would show there, or as blades.
