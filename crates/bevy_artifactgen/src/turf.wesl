@@ -17,6 +17,7 @@ const SUNS = 5u;
 const TURNS = 5u;
 const VIEWS = 4u;
 const STRETCH = 1.6;
+const STRETCH_NEAR = 1.35;
 const GLINT = 0.3;
 struct Turf {
     // How uneven the meadow is, nothing, metres that the picture spans, light left between the blades.
@@ -86,29 +87,39 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Far off one looks flat along the ground, and the picture would blur into one colour. A meadow keeps its grain there, since its
     // plants stand up. So it blurs less than the look asks for.
     let crisp = mix(1.0, 0.4, smoothstep(15.0, 60.0, d));
-    let one = doubling(at, dpdx(at) * crisp, dpdy(at) * crisp, floor(step));
-    let two = doubling(at, dpdx(at) * crisp, dpdy(at) * crisp, floor(step) + 1.0);
+    let dx = dpdx(at) * crisp;
+    let dy = dpdy(at) * crisp;
+    let one = doubling(at, dx, dy, floor(step));
+    var two = one;
+    if step > 0.0 { two = doubling(at, dx, dy, floor(step) + 1.0); }
     let above = mix(one.fine, two.fine, fract(step));
     let wide = mix(one.wide, two.wide, fract(step));
     // Alpha is the rank of the plant that one sees here: the ground thins out as the plants do. Far off, single plants blur into a share.
     // The first plants stand on bare soil. Low growth joins them where they stand closer, or it lies on the path like spilt paint.
-    let grows = clamp((textureSampleLevel(density_map, density_way, (p.xz - turf.area.xy) / turf.area.zw, 0.0).r - 0.4) / 0.6, 0.0, 1.0);
-    let dense = mix(clamp((grows * 1.15 - above.a) / 0.15, 0.0, 1.0), grows, smoothstep(6.0, 25.0, d));
+    let grows = clamp((textureSampleLevel(density_map, density_way, (p.xz - turf.area.xy) / turf.area.zw, 0.0).r - 0.45) / 0.55, 0.0, 1.0);
+    // The rim of a tuft is made of blades: bright ones reach out over the soil, and gaps open early.
+    let blade = dot((above.rgb - wide) / max(turf.mean.rgb, vec3<f32>(1e-3)), vec3<f32>(0.2126, 0.7152, 0.0722));
+    let rank = clamp(above.a - 0.3 * clamp(blade, -1.0, 1.0) * (1.0 - grows), 0.0, 1.0);
+    let dense = mix(clamp((grows * 1.15 - rank) / 0.15, 0.0, 1.0), grows, smoothstep(6.0, 25.0, d));
     // How this spot differs from the average. Between the blades one looks deeper down.
     // Patches as wide as a hand stand out less than they do in the picture: one looks across them, not down on them.
     let mean = max(turf.mean.rgb, vec3<f32>(1e-3));
     let calm = mix(vec3<f32>(1.0), wide / mean, 0.6);
     let far = 1.0 - 0.6 * smoothstep(100.0, 300.0, d);
-    let gaps = mix(turf.b.w, 1.0, smoothstep(2.0, 12.0, d));
+    // Thin tufts let one see down to their dark feet.
+    let gaps = mix(turf.b.w, 1.0, smoothstep(2.0, 12.0, d)) * mix(0.6, 1.0, grows);
     let fine = (above.rgb - wide) / mean * far;
     let patch_tint = broad_tint(broad(p.xz, d, u32(turf.mean.w)).x, turf.b.x * smoothstep(1.0, 4.0, d));
     // The picture has the small shadows of a sun in it. The sky lights gaps as well, so there half of the drawing is enough.
     let soft = max(calm + 0.6 * fine, vec3<f32>(0.0)) * gaps;
     // In the sun real leaves go from black to a white glint within a finger's width. The picture shows them from above and a little
     // blurred, so its drawing is stretched. A flat ground would also look darker than the plants with just as much light.
-    let sharp = max(calm + STRETCH * fine, vec3<f32>(0.0)) * gaps;
-    let glint = GLINT * max(dot(calm + fine, vec3<f32>(0.2126, 0.7152, 0.0722)) - 1.3, 0.0);
+    // At one's feet the picture is sharp enough by itself.
+    let more = smoothstep(2.0, 10.0, d);
+    let sharp = max(calm + mix(STRETCH_NEAR, STRETCH, more) * fine, vec3<f32>(0.0)) * gaps;
+    let glint = GLINT * mix(0.4, 1.0, more) * max(dot(calm + fine, vec3<f32>(0.2126, 0.7152, 0.0722)) - 1.3, 0.0);
     // This colour answers the sky and lamps only. Blades pass sky light on to each other, and their wax mirrors some of it.
+    let soil = pbr.material.base_color.rgb;
     pbr.material.base_color = vec4<f32>(mix(pbr.material.base_color.rgb, turf.color.rgb * soft * patch_tint * 1.35 + 0.06, dense), pbr.material.base_color.a);
     pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 1.0, dense);
     let up = normalize(pbr.world_normal);
@@ -117,7 +128,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.diffuse_occlusion *= sky;
     pbr.specular_occlusion *= mix(1.0, 0.0, dense);
     // The table brings the meadow's sun, so Bevy's own share of it goes.
-    pbr.directional_shadow_factor = 1.0 - dense;
+    // At a rim soil and meadow share a spot, and only the soil's part takes the sun this way. Else the rim would shine.
+    pbr.directional_shadow_factor = (1.0 - dense) * min((soil.g + 1e-3) / (pbr.material.base_color.g + 1e-3), 1.0);
     var color = apply_pbr_lighting(pbr);
     if dense > 0.0 {
         let z = position_world_to_view(p).z;

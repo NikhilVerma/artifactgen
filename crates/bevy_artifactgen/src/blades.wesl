@@ -57,7 +57,7 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
         let b = broad(root.xz, away, u32(laws.c.w)) * laws.b.w;
         up = grown(away * (1.0 + 0.5 * max(0.4 * laws.b.w - b.y, 0.0)), density_at(root.xz), v.rank.y);
         // The last ones sink into the ground's grain.
-        tall = (1.0 + 0.6 * b.y) * mix(1.0, 0.3, smoothstep(laws.b.x, laws.b.y, away));
+        tall = (1.0 + 0.6 * b.y) * mix(1.0, 0.25, smoothstep(laws.b.y * 0.25, laws.b.y, away));
     } else {
         up = grown(away, density_at(root.xz), v.rank.y);
     }

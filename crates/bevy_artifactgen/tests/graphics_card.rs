@@ -453,3 +453,57 @@ fn a_plant_never_thins_out_while_blades_take_over() {
     assert!(calm(&now), "the plant thins out or jumps: {now:?}");
     assert!(!calm(&before) && steps(&before) > 0.3, "the hard switch passes too: {before:?}");
 }
+/// One tile from right above, in linear light: its ground alone, or the real plants that the ground stands for. The sun is 35 degrees high.
+fn one_tile(real: bool, sun_turn: f32) -> Vec<f32> {
+    use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() });
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut real_mats: ResMut<Assets<CoverMaterial>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut turf: ResMut<Assets<TurfMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let layers = [Layer { amount: 1.0, plant: CoverParams { texture_size: 256, variants: 2, ..default() } }];
+        let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
+        let m = meadow(&MeadowParams { variants: 1, uneven: 0.0, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() }));
+        let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut leaves, &mut images);
+        cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(40.0, 40.0))), MeshMaterial3d(turf.add(h.turf(StandardMaterial::default())))));
+        if real {
+            let up = upload_cover(&covers[0], &mut meshes, &mut real_mats, &mut images);
+            // Its neighbours throw shadows onto it.
+            for x in -1..2 { for z in -1..2 {
+                let (tile, turns) = m.at(x, z);
+                let spin = Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
+                let middle = Vec3::new(x as f32 + 0.5, 0.0, z as f32 + 0.5) * TILE;
+                for p in &m.tiles[tile].plants { spawn_cover(&mut cmd, &up, p.variant, Transform { translation: spin * p.pos + middle, rotation: spin * p.rot, scale: Vec3::splat(p.scale) }, 100.0); }
+            } }
+        }
+        let mut picture = Image::new_target_texture(512, 512, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        let at = Vec3::new(0.5 * TILE, 3.0, 0.5 * TILE);
+        cmd.spawn((Camera3d::default(), Msaa::Off, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(OrthographicProjection { scaling_mode: bevy::camera::ScalingMode::Fixed { width: TILE, height: TILE }, ..OrthographicProjection::default_3d() }), RenderTarget::Image(picture.clone().into()), Transform::from_translation(at).looking_at(at - Vec3::Y, Vec3::NEG_Z)));
+        let (h, a) = (35f32.to_radians(), sun_turn.to_radians());
+        let to = Vec3::new(a.sin() * h.cos(), h.sin(), a.cos() * h.cos());
+        cmd.spawn((DirectionalLight { illuminance: 9000.0, shadow_maps_enabled: true, ..default() }, bevy::light::CascadeShadowConfigBuilder { num_cascades: 1, maximum_distance: 6.0, ..default() }.build(), Transform::default().looking_to(-to, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+    });
+    photo(app).expect("the device refused").0.iter().map(|p| { let c = Color::srgb_u8(p[0], p[1], p[2]).to_linear(); 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue }).collect()
+}
+/// How the light on each spot of 16 mm changes as the sun goes to the other side, without the change of the whole.
+fn change(real: bool) -> (Vec<f32>, f32) {
+    let small = |p: Vec<f32>| -> Vec<f32> { (0..128 * 128).map(|i| (0..16).map(|k| p[(i / 128 * 4 + k / 4) * 512 + i % 128 * 4 + k % 4]).sum::<f32>() / 16.0).collect() };
+    let (a, b) = (small(one_tile(real, 40.0)), small(one_tile(real, 220.0)));
+    let light = a.iter().chain(&b).sum::<f32>() / (2 * a.len()) as f32;
+    let d: Vec<f32> = a.iter().zip(&b).map(|(a, b)| (a - b) / light).collect();
+    let mean = d.iter().sum::<f32>() / d.len() as f32;
+    let d: Vec<f32> = d.iter().map(|d| d - mean).collect();
+    let size = (d.iter().map(|d| d * d).sum::<f32>() / d.len() as f32).sqrt();
+    (d, size)
+}
+/// Light comes from the scene and never from the ground's picture. So with the sun on the other side the ground's light and dark spots
+/// change places as those of the real plants do.
+#[test]
+#[ignore = "needs a graphics card"]
+fn the_ground_answers_a_sun_that_turns() {
+    let ((real, much), (ground, some)) = (change(true), change(false));
+    let alike = real.iter().zip(&ground).map(|(a, b)| a * b).sum::<f32>() / real.len() as f32 / (much * some).max(1e-9);
+    println!("the sun turns by 180 degrees: real plants change by {much:.3} of their light, the ground by {some:.3}, alike {alike:.2}");
+    assert!(some > much * 0.3 && alike > 0.3, "the ground's drawing does not turn with the sun");
+}

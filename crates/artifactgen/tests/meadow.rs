@@ -168,3 +168,39 @@ fn blades_keep_their_shape_from_mesh_to_mesh() {
         assert!(rough.idx == fine.idx[..rough.idx.len()]);
     } }
 }
+/// Where a meadow is thin, the few plants that stand are tufts and not single blades. The full meadow has as many blades as before.
+#[test]
+fn plants_that_stand_in_a_thin_meadow_are_tufts() {
+    let m = &made().meadow;
+    let (mut first, mut last) = ((0, 0), (0, 0));
+    for t in &m.tiles {
+        let b = &t.levels[0].1;
+        let mut blades = std::collections::HashMap::<u32, std::collections::HashSet<u32>>::new();
+        for r in &b.rank { blades.entry(r.y.to_bits()).or_default().insert(r.x.to_bits()); }
+        for (i, p) in t.plants.iter().enumerate().filter(|p| p.1.layer == 0) {
+            let n = blades.get(&t.rank(i).to_bits()).map_or(0, |b| b.len());
+            assert!(p.scale > 0.0);
+            let sum = if t.rank(i) < 0.2 { &mut first } else if t.rank(i) > 0.7 { &mut last } else { continue };
+            *sum = (sum.0 + n, sum.1 + 1);
+        }
+    }
+    let (first, last) = (first.0 as f32 / first.1 as f32, last.0 as f32 / last.1 as f32);
+    println!("blades of a grass plant: {first:.1} where it is thin, {last:.1} among the last that join");
+    assert!(first > 8.0 && first > last * 1.8);
+}
+/// Fallen leaves under tall grass are hidden, so they don't show as brown spots. Among few plants they stay.
+#[test]
+fn covered_leaves_do_not_show() {
+    let m = made();
+    let leaves = |layers: &[Layer], covers: &[Arc<CoverAsset>], of: usize| {
+        let w = meadow(&MeadowParams { variants: 1, ..params() }, layers, covers, &m.soil);
+        let t = &w.tiles[0];
+        let leaf: std::collections::HashSet<u32> = t.plants.iter().enumerate().filter(|p| p.1.layer == of).map(|p| t.rank(p.0).to_bits()).collect();
+        let large: std::collections::HashSet<u32> = t.levels[0].1.rank.iter().filter(|r| r.w == 0.2 && leaf.contains(&r.y.to_bits())).map(|r| r.x.to_bits()).collect();
+        (large.len(), leaf.len())
+    };
+    let tall = leaves(&m.layers, &m.covers, 2);
+    let alone = leaves(&m.layers[2..], &m.covers[2..], 0);
+    println!("fallen leaves that show, and plants: {tall:?} under grass, {alone:?} alone");
+    assert!(alone.0 as f32 / alone.1 as f32 > 4.0 * tall.0 as f32 / tall.1.max(1) as f32);
+}

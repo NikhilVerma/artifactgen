@@ -186,10 +186,10 @@ struct Facet { p: [Vec3; 3], n: [Vec3; 3], uv: [Vec2; 3], sky: [f32; 3], rank: f
 type Hit = (f32, u32, [f32; 3]);
 struct Seen { n: Vec3, c: Vec3, rough: f32, through: f32, sky: f32, rank: f32 }
 impl Seen {
-    /// Low growth in the gaps between the plants, in their own colour `c`. It lies as deep as the soil and gets as little light. A full
+    /// Low growth in the gaps between the plants, in their own colour `c`. It lies as deep as the soil and gets as little sun, but most of the sky reaches it. A full
     /// meadow is laid over the ground as one, so what the gaps look like counts too.
     fn low(c: Vec3) -> Seen {
-        Seen { n: Vec3::Y, c, rough: 1.0, through: 0.0, sky: 0.4, rank: 1.0 }
+        Seen { n: Vec3::Y, c, rough: 1.0, through: 0.0, sky: 0.9, rank: 1.0 }
     }
 }
 /// Share of the sun that reaches a spot `high` over the soil, from what stands in its way (`hits` from the sun, `n` cells wide). `at` is
@@ -501,6 +501,8 @@ const WIDER: f32 = 1.1;
 const WIDEST: f32 = 1.5;
 /// Large leaves keep this share of their slope.
 const LAID: f32 = 0.3;
+/// A fallen leaf that shows less than this share of itself to low looks counts as covered.
+const HIDDEN: f32 = 0.05;
 /// Triangles that a piece takes.
 fn triangles(s: &Part, rank: f32) -> usize {
     match (s.rim.is_some(), s.broad) {
@@ -675,16 +677,31 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
             }
         }
         let mut seen: Vec<Vec<f32>> = plants.iter().map(|q| vec![0.0; shapes[q.layer][q.variant % shapes[q.layer].len()].0.len()]).collect();
+        // What large leaves would show to low looks if nothing stood before them, and what they do show.
+        let mut bare: Vec<Vec<(f32, f32)>> = seen.iter().map(|s| vec![(0.0, 0.0); s.len()]).collect();
         for (k, y) in [0.15f32, 0.4, 0.8].into_iter().enumerate() {
             let a = k as f32 * 2.1;
             let eye = Vec3::new(a.cos() * (1.0 - y * y).sqrt(), y, a.sin() * (1.0 - y * y).sqrt());
-            for h in hits(corners.iter().copied(), eye, 512) { if let Some((i, p)) = whose.get(h.1 as usize) { seen[*i as usize][*p as usize] += 1.0 } }
+            for h in hits(corners.iter().copied(), eye, 512) { if let Some((i, p)) = whose.get(h.1 as usize) {
+                seen[*i as usize][*p as usize] += 1.0;
+                if k < 2 { bare[*i as usize][*p as usize].1 += 1.0 }
+            } }
+            if k < 2 { for (t, (i, p)) in corners.iter().zip(&whose) {
+                let q = t.map(|p| (Vec2::new(p.x, p.z) - Vec2::new(eye.x, eye.z) * (p.y / eye.y)) / TILE * 512.0);
+                bare[*i as usize][*p as usize].0 += (q[1] - q[0]).perp_dot(q[2] - q[0]).abs() * 0.5;
+            } }
         }
         let mut all = vec![];
         for (i, q) in plants.iter().enumerate() {
+            let shapes = &shapes[q.layer][q.variant % shapes[q.layer].len()].0;
+            // Plants that stand in a thin meadow too have more blades, or it would be single blades there and no tufts.
+            let dense = lerp(2.4, 0.55, rank_of(i).sqrt());
             for (k, n) in seen[i].iter().enumerate().filter(|s| *s.1 > 0.0) {
+                // Few blades hide little. So a fallen leaf that the real plants mostly hide stays away.
+                if shapes[k].rim.is_some() && bare[i][k].1 < bare[i][k].0 * HIDDEN { continue }
                 let u = unit(hash3(i as i32, k as i32, q.layer as i32, 0x51)).max(1e-6);
-                all.push(Kept { plant: i, layer: q.layer, part: k, key: -u.ln() / n, seen: *n, stands_for: 1.0 });
+                let n = n * dense;
+                all.push(Kept { plant: i, layer: q.layer, part: k, key: -u.ln() / n, seen: n, stands_for: 1.0 });
             }
         }
         all.sort_by(|a, b| a.key.total_cmp(&b.key));
