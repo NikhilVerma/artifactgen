@@ -61,7 +61,7 @@ pub fn lighten(s: &Spec) -> Spec {
     for c in &mut s.cover {
         (c.plant.varied, c.plant.variants) = (false, c.plant.variants.min(4));
     }
-    if let Some(t) = &mut s.thing {
+    for t in s.thing.iter_mut().chain(&mut s.among) {
         *t.texture_size() = (*t.texture_size()).min(1024);
     }
     s.light.renderer = crate::spec::Renderer::Raster;

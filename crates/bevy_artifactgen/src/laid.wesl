@@ -2,7 +2,7 @@
 // normal: Bevy lights the result.
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    pbr_bindings::{material, base_color_texture, base_color_sampler, normal_map_texture, metallic_roughness_texture},
+    pbr_bindings::{material, base_color_texture, base_color_sampler, normal_map_texture, metallic_roughness_texture, emissive_texture, occlusion_texture, depth_map_texture},
     pbr_fragment::pbr_input_from_vertex_output,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
     mesh_functions::get_world_from_local,
@@ -20,11 +20,9 @@ struct Laid {
     corner: vec4<f32>,
     mean: vec4<f32>,
 }
-// The near tile sits in the base's own slots and its sampler serves all six textures, since both are scarce.
+// Both layers sit in the base's own slots and one sampler serves all six textures, since both are scarce: the wide colour where Bevy
+// keeps glow, its occlusion in place of the near one, its normal where Bevy keeps depth.
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> laid: Laid;
-@group(constants::MATERIAL_BIND_GROUP) @binding(101) var wide_color: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(102) var wide_normal: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(103) var wide_orm: texture_2d<f32>;
 
 // Some packed formats keep only two channels.
 fn unpack(c: vec2<f32>) -> vec3<f32> {
@@ -85,11 +83,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // The sampler repeats, for the near tile's sake. The wide layer must not see its own far rim, so past a rim it turns back like a
     // mirror. That has no jumps, so plain reads find the right mip level. They are much cheaper than reads with given slopes.
     let part = at / laid.whole.xy;
-    let rim = min(max(0.5 / vec2<f32>(textureDimensions(wide_color)), 0.5 * (abs(at_x) + abs(at_y)) / laid.whole.xy), vec2(0.5));
+    let rim = min(max(0.5 / vec2<f32>(textureDimensions(emissive_texture)), 0.5 * (abs(at_x) + abs(at_y)) / laid.whole.xy), vec2(0.5));
     let uv = clamp(abs(part - 2.0 * round(part * 0.5)), rim, 1.0 - rim);
-    let wide = textureSample(wide_color, base_color_sampler, uv).rgb;
-    let wide_n = unpack(textureSample(wide_normal, base_color_sampler, uv).xy);
-    let wide_o = textureSample(wide_orm, base_color_sampler, uv).xyz;
+    let wide = textureSample(emissive_texture, base_color_sampler, uv).rgb;
+    let wide_n = unpack(textureSample(depth_map_texture, base_color_sampler, uv).xy);
+    let wide_o = textureSample(occlusion_texture, base_color_sampler, uv).xyz;
 
     let taps = lay_taps(at, laid.size, laid.rule);
     var color: array<vec3<f32>, 4>;

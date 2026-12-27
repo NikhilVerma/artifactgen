@@ -4,7 +4,8 @@ import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_functions,
     view_transformations::position_world_to_clip,
-    pbr_bindings::base_color_sampler,
+    mesh_view_bindings::view,
+    pbr_bindings::{base_color_sampler, depth_map_texture, metallic_roughness_texture},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
@@ -17,9 +18,9 @@ import bevy_artifactgen::leaf::sky_through_leaf;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
-// Only trees have these: their size as in `turn.wesl`, and the depth pictures. A width of 0 means there are none.
+// Only trees have this: their size as in `turn.wesl`. A width of 0 means it is none. Their depth pictures sit in Bevy's own slot for
+// a depth map, because some devices allow only 16 textures and Bevy already uses most.
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> shape: vec4<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(102) var depths: texture_2d<f32>;
 
 // Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes.
 struct Placed {
@@ -72,11 +73,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.base_color = alpha_discard(pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
 @if(ALREADY_CUT)
     pbr.material.base_color.a = 1.0;
+@if(VERTEX_UVS_A) {
+    // The packed texture's alpha says how much light each texel lets through. Bevy's own way of reading it costs three more textures.
+    if pbr.material.diffuse_transmission > 0.0 {
+        pbr.material.diffuse_transmission *= textureSampleBias(metallic_roughness_texture, base_color_sampler, in.uv, view.mip_bias).a;
+    }
+}
 @if(VERTEX_UVS_B) {
     pbr.diffuse_occlusion *= in.uv_b.y;
     pbr.specular_occlusion *= in.uv_b.y;
 }
-    pbr.directional_shadow_factor = own_shade(depths, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index), in.world_position.xyz);
+    pbr.directional_shadow_factor = own_shade(depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index), in.world_position.xyz);
     var out: FragmentOutput;
     var color = apply_pbr_lighting(pbr);
 @if(ENVIRONMENT_MAP)

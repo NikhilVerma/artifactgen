@@ -33,14 +33,23 @@ fn half_depth(shape: vec4<f32>, eye: vec3<f32>) -> f32 {
 
 // 1 in the sun, 0 behind other leaves. Inside the range of the shadow maps it is 1, since those do the work there.
 fn own_shade(depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<f32>, world: vec3<f32>) -> f32 {
-    if shape.y <= 0.0 || lights.n_directional_lights == 0u { return 1.0; }
-    let cascades = lights.directional_lights[0].num_cascades;
-    if cascades == 0u || -position_world_to_view(world).z < lights.directional_lights[0].cascades[cascades - 1u].far_bound { return 1.0; }
-    let to = lights.directional_lights[0].direction_to_light;
+    if shape.y <= 0.0 { return 1.0; }
+    // Bevy takes one number for all suns that cast shadows. So with two of them this stays out of it.
+    var sun_at = 0u;
+    var suns = 0u;
+    for (var i = 0u; i < lights.n_directional_lights; i++) {
+        if lights.directional_lights[i].num_cascades > 0u { sun_at = i; suns += 1u; }
+    }
+    if suns != 1u { return 1.0; }
+    let cascades = lights.directional_lights[sun_at].num_cascades;
+    if -position_world_to_view(world).z < lights.directional_lights[sun_at].cascades[cascades - 1u].far_bound { return 1.0; }
+    let to = lights.directional_lights[sun_at].direction_to_light;
     let d = world - m[3].xyz;
     let p = vec3<f32>(dot(m[0].xyz, d) / dot(m[0].xyz, m[0].xyz), dot(m[1].xyz, d) / dot(m[1].xyz, m[1].xyz), dot(m[2].xyz, d) / dot(m[2].xyz, m[2].xyz)) - vec3<f32>(0.0, shape.x, 0.0);
     var sun = normalize(vec3<f32>(dot(m[0].xyz, to), dot(m[1].xyz, to), dot(m[2].xyz, to)));
-    sun = normalize(vec3<f32>(sun.x, max(sun.y, 0.0) + 1e-4, sun.z));
+    // Nobody drew the tree from below, so the shade fades out as the sun sinks to the tree's own horizon.
+    let up = smoothstep(0.0, 0.1, sun.y);
+    if up <= 0.0 { return 1.0; }
     let g = grid_of(sun);
     let cell = clamp(floor(g), vec2<f32>(0.0), vec2<f32>(VIEWS - 2.0));
     let f = clamp(g - cell, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -55,5 +64,5 @@ fn own_shade(depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<
         let w = mix(1.0 - f, f, o);
         lit += w.x * w.y * (1.0 - smoothstep(0.02, 0.08, (h - dot(p, e)) / shape.y));
     }
-    return lit;
+    return mix(1.0, lit, up);
 }

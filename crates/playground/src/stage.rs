@@ -105,6 +105,7 @@ pub struct Made {
     plants: Arc<Vec<Plant>>,
     carpet: Arc<Vec<[artifactgen::MeshData; 3]>>,
     pub thing: Option<(Thing, Arc<Baked>)>,
+    among: Vec<(Thing, Arc<Baked>)>,
 }
 #[derive(Resource)]
 pub struct Forge {
@@ -209,7 +210,7 @@ fn median(v: &mut [f32]) -> f32 {
     v.get(v.len() / 2).copied().unwrap_or(0.0)
 }
 /// Leaves out what `Spec::off` names: ssao, contact, soft (sun shadows), dof, taa, bloom, sky_once (filters the sky's light every frame, as Bevy does), sun_shadow, prepass (needs ssao, contact, taa and dof off too).
-/// `receive` handles the parts of a thing: its part names, a name with a level such as leaves:2, turning (the old far tree), tree_shadow, through (light through leaves), cut (holes in leaves).
+/// `receive` handles the parts of a thing: its part names, a name with a level such as leaves:2, turning (the old far tree), tree_shadow, through (light through leaves), cut (holes in leaves), cut_twice (see `ThingHandles::cut_once`).
 #[allow(clippy::type_complexity)]
 fn without(mut cmd: Commands, cur: Option<Res<Current>>, cam: Single<Entity, With<MainCam>>, sun: Single<(Entity, &mut DirectionalLight), With<Sun>>, mut last: Local<Vec<String>>) {
     let Some(cur) = cur else { return };
@@ -456,7 +457,7 @@ fn start(f: &Forge, make_this: Spec, wanted: Spec, draft: bool) {
         let j = Job::Cover(l.plant.clone());
         if !jobs.contains(&j) { jobs.push(j); }
     }
-    if let Some(t) = &s.thing { jobs.push(Job::Thing(t.clone())); }
+    for t in s.thing.iter().chain(&s.among) { jobs.push(Job::Thing(t.clone())); }
     jobs.retain(|j| !old.iter().any(|m| m.has(j)));
     let stop = if draft { Arc::default() } else { f.stop.clone() };
     NEW.lock().unwrap().push((crate::web::Waiting::new(make_this, wanted, draft, jobs), stop));
@@ -488,7 +489,7 @@ impl Made {
             Job::Ground(p) => self.ground.as_ref().is_some_and(|r| r.0 == *p),
             Job::Grain(k) => self.grain.as_ref().is_some_and(|r| r.0 == *k),
             Job::Cover(p) => self.cover.iter().chain(&self.moss).any(|c| c.0 == *p),
-            Job::Thing(t) => self.thing.as_ref().is_some_and(|x| x.0 == *t),
+            Job::Thing(t) => self.thing.iter().chain(&self.among).any(|x| x.0 == *t),
         }
     }
     pub fn keep(&mut self, j: &artifactgen::job::Job, d: artifactgen::job::Done) {
@@ -502,7 +503,7 @@ impl Made {
                 self.moss = Some((p.clone(), c.clone()));
                 self.cover.push((p.clone(), c));
             }
-            (Job::Thing(t), Done::Thing(b)) => self.thing = Some((t.clone(), Arc::new(b))),
+            (Job::Thing(t), Done::Thing(b)) => self.among.push((t.clone(), Arc::new(b))),
             (_, Done::Rock(Err(e))) => error!("{e}"),
             _ => error!("a worker sent the wrong thing back"),
         }
@@ -578,7 +579,9 @@ fn make(s: &Spec, old: &[Made], draft: bool, stop: &AtomicBool) -> Made {
             m.moss = old.iter().flat_map(|o| o.moss.iter().chain(&o.cover)).find(|r| r.0 == p).cloned().or_else(|| Some((p.clone(), Arc::new(generate_cover(&p)))));
         }
     }
-    m.thing = s.thing.as_ref().map(|t| old.iter().filter_map(|o| o.thing.clone()).find(|x| x.0 == *t).unwrap_or_else(|| (t.clone(), Arc::new(t.bake()))));
+    let bake = |t: &Thing| old.iter().flat_map(|o| o.thing.iter().chain(&o.among)).find(|x| x.0 == *t).cloned().unwrap_or_else(|| (t.clone(), Arc::new(t.bake())));
+    m.thing = s.thing.as_ref().map(bake);
+    m.among = s.among.iter().map(bake).collect();
     for l in &s.cover {
         let kept = old.iter().flat_map(|o| &o.cover).find(|c| c.0 == l.plant).cloned();
         m.cover.push(kept.unwrap_or_else(|| (l.plant.clone(), Arc::new(generate_cover(&l.plant)))));
@@ -749,9 +752,10 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         }
         if has("far") || has("turning") { b.turning = None }
         let b = &b;
-        let h = upload_thing(b, &mut meshes, &mut leaf, &mut far, &mut images);
+        let hs: Vec<_> = std::iter::once(b).chain(made.among.iter().map(|m| &*m.1)).map(|b| upload_thing(b, &mut meshes, &mut leaf, &mut far, &mut images)).collect();
+        if has("cut_twice") { hs.iter().for_each(|h| h.cut_once(&mut leaf, &mut far)) }
         for (_, m) in leaf.iter_mut().filter(|_| has("through") || has("cut")) {
-            if has("through") { (m.base.diffuse_transmission, m.base.diffuse_transmission_texture) = (0.0, None) }
+            if has("through") { m.base.diffuse_transmission = 0.0 }
             if has("cut") { m.base.alpha_mode = AlphaMode::Opaque }
         }
         // The rows keep their places whatever is left out.
@@ -762,7 +766,7 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
             let (x, z) = if i == 0 { (0.0, 0.0) } else { let c = (i % row) as f32; ((if i % 2 == 0 { c } else { -c }) * 0.5 * wide, -((i / row) as f32 + 0.5) * wide) };
             let r = |k: u32| artifactgen::util::unit(artifactgen::util::hash3(i as i32, k as i32, 0, 7));
             let t = if i == 0 { Transform::default() } else { Transform::from_xyz(x + (r(1) - 0.5) * wide * 0.5, 0.0, z + (r(2) - 0.5) * wide * 0.5).with_rotation(Quat::from_rotation_y(r(3) * 6.28)).with_scale(Vec3::splat(0.8 + 0.4 * r(4))) };
-            let e = spawn_thing(&mut cmd, &h, t, 1.0);
+            let e = spawn_thing(&mut cmd, &hs[if i == 0 { 0 } else { (r(5) * hs.len() as f32) as usize }], t, 1.0);
             cmd.entity(e).insert(Content);
             if has("tree_shadow") { cmd.entity(e).insert_recursive::<Children>(bevy::light::NotShadowCaster); }
         }
@@ -923,7 +927,6 @@ fn light(mut cmd: Commands, #[cfg(target_arch = "wasm32")] mut asked: Local<Opti
     let mut e = cmd.entity(*cam);
     if !same {
         let map = images.add(photo.map_or_else(|| sky.cubemap(512), |h| h.cubemap(1024, l.hdri_turn)));
-        crate::sky_once::again();
         e.remove::<EnvironmentMapLight>().insert((Skybox { image: Some(map.clone()), brightness: 1000.0, ..default() }, GeneratedEnvironmentMapLight { environment_map: map, intensity: 1000.0, ..default() }));
     }
     e.insert((

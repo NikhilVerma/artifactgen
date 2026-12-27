@@ -24,15 +24,9 @@ pub struct LaidUniform {
 pub struct Laid {
     #[uniform(100)]
     pub values: LaidUniform,
-    #[texture(101)]
-    pub color: Option<Handle<Image>>,
-    #[texture(102)]
-    pub normal: Option<Handle<Image>>,
-    /// Occlusion, roughness and how damp it is.
-    #[texture(103)]
-    pub orm: Option<Handle<Image>>,
 }
-/// The base's own texture slots hold the near tile. `base_color` tints everything. Draw it forward: Bevy's deferred pass and its
+/// The base's own texture slots hold the near tile. Its slots for light, occlusion and depth hold the wide layer's colour, its
+/// occlusion with roughness and damp, and its normal, because WebGPU promises only 16 textures and Bevy already uses most. `base_color` tints everything. Draw it forward: Bevy's deferred pass and its
 /// normal prepass know nothing of the bands, so with SSAO the fine relief is missing there.
 pub type LaidMaterial = ExtendedMaterial<StandardMaterial, Laid>;
 impl MaterialExtension for Laid {
@@ -60,9 +54,9 @@ pub fn upload_laid(s: &Spread, across: Across, mats: &mut Assets<LaidMaterial>, 
     let [size, rule] = s.laying.uniform();
     let values = LaidUniform { size, rule, whole: Vec4::new(whole.x, whole.y, (s.wide.params.growth.moss > 0.0) as u32 as f32, 0.0), corner, mean: s.mean.extend(world) };
     let mut put = |t| Some(images.add(to_image(t, true)));
-    let extension = Laid { values, color: put(&s.wide.tex.albedo), normal: put(&s.wide.tex.normal), orm: put(&s.wide.tex.orm) };
-    let base = StandardMaterial { opaque_render_method: OpaqueRendererMethod::Forward, ..to_material(&s.near.tex, images, true) };
-    mats.add(LaidMaterial { base, extension })
+    let (color, normal, orm) = (put(&s.wide.tex.albedo), put(&s.wide.tex.normal), put(&s.wide.tex.orm));
+    let base = StandardMaterial { opaque_render_method: OpaqueRendererMethod::Forward, emissive_texture: color, occlusion_texture: orm, depth_map: normal, max_parallax_layer_count: 0.0, ..to_material(&s.near.tex, images, true) };
+    mats.add(LaidMaterial { base, extension: Laid { values } })
 }
 /// Keeps the shared sums loaded for as long as the app runs.
 #[derive(Resource)]

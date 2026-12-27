@@ -280,15 +280,19 @@ spawn_thing(&mut commands, &handles, transform, 1.0);                           
 | Beam | 0.2 to 0.3 | 7,400 at the finest |
 | Ivy, hedge, reeds, snow | under 0.2 | what you allow |
 
-300 oaks add 3.7 ms a frame at 1920 x 1080 on an M3 Pro, and 300 pines 6.2 ms, with shadows on. One oak close by adds about 1.2 ms. **Give your camera `DepthPrepass` and `Msaa::Off`**: Bevy does neither by itself, and leaves are lit once only after a prepass. A kind of tree takes 12.6 MB for its far picture, on top of its bark and leaves. `examples/forest300.rs` measures it on your machine. To pay less, pass a lower `quality` to `spawn_thing`: every switch to a lighter level then comes sooner.
+300 oaks add 4.5 ms a frame at 1920 x 1080 on an M3 Pro, and 300 pines 7.2 ms, with shadows on. If no two trees stand at the very same place, call `handles.cut_once(..)` after `upload_thing`: then it is 3.8 and 6.3. One oak close by adds about 1.2 ms. **Give your camera `DepthPrepass` and `Msaa::Off`**: Bevy does neither by itself, and leaves are lit once only after a prepass. A kind of tree takes 12.6 MB for its far picture, on top of its bark and leaves. `examples/forest300.rs` measures it on your machine. To pay less, pass a lower `quality` to `spawn_thing`: every switch to a lighter level then comes sooner.
 
 **Trees in your own engine.** Two things save most of the time:
 
-- **Draw a depth prepass, then light only where the depth is equal.** Write no depth in that second pass, and leave out the alpha test. Keep the test only for a flat (orthographic) camera, where two cards can lie in one plane. Mark the position `@invariant` in both passes. Otherwise you light every hole in every leaf card.
+- **Draw a depth prepass, then light only where the depth is equal.** Write no depth in that second pass. Keep the alpha test in it. You may leave it out, for a sixth less time, if no two cards ever lie in one plane: no two trees at the very same place, and no flat (orthographic) camera. Mark the position `@invariant` in both passes. Otherwise you light every hole in every leaf card.
 - **Use `Baked::turning` from `turning.from` metres on**, in place of the part named `far`. It is one card that turns to the camera, with 64 pictures of the tree from the upper half of the sky. It holds colour, normals and depth, and no light. From the end of the first level on, let the same card face the sun and cast the shadow, and write its depth. The notes on `Turning` say where each picture lies, and `turn.wesl` in `bevy_artifactgen` shows the sums. It comes packed as BC7, with all three numbers of the normal. For a device without BC7, `Tex::unpack` gives plain colours at four times the size; `bevy_artifactgen` does that by itself.
 - **Give far trees their own shade.** Past the range of your shadow maps every crown lights up at once. `crown.wesl` reads the depth pictures from the sun's direction instead.
 
-**Limits of far trees.** Scale trees evenly. A fence inside a far crown cuts it along a flat plane. Lamps also see that plane, only the sun sees the real depth. In Bevy, leaves and wood always draw forward, also on a deferred camera.
+**Limits of far trees.** Scale trees evenly. A fence inside a far crown cuts it along a flat plane. Lamps also see that plane, only the sun sees the real depth. In Bevy, leaves and wood always draw forward, also on a deferred camera. The shade past the shadow maps works for one sun with shadows; with two, or with a sun below the ground, it stays off. It is a little too dark behind gaps in the leaves, because the depth pictures have no gaps.
+
+**Few textures.** WebGPU promises 16 textures in one shader, and some devices give no more. With SSAO, temporal antialiasing, contact shadows, a sky and blue noise on, Bevy's camera takes 9. Leaves, grass, trees and laid surfaces then make 15, a settled rock 16. So our textures sit in Bevy's own slots: leave `depth_map`, and on rocks `emissive_texture`, as they are. Bevy's features `dfg_lut` (its ray tracer turns it on), `area_light_luts` and `pbr_transmission_textures` take 1, 1 and 3 more. `tests/graphics_card.rs` checks this on a device with 16.
+
+**One graphics card per program.** Whether packed textures work is asked once, when `CoverPlugin` has finished. Call `upload_thing` after that, as in a `Startup` system. Earlier calls get plain textures, four times the size.
 
 ### Fitting roots and snapped limbs
 

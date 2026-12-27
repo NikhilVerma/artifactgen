@@ -24,6 +24,13 @@ fn main() {
     let shot = args.iter().position(|a| a == "--shot" || a == "--time" || a == "--film");
     let mut app = App::new();
     let log = bevy::log::LogPlugin { filter: "error,playground=info".into(), ..default() };
+    // `TEXTURES=16` asks for a device that promises no more than WebGPU does: 16 textures in a shader, and no lists of textures.
+    let gpu = if let Some(most) = std::env::var("TEXTURES").ok().and_then(|n| n.parse().ok()) {
+        let few = bevy::render::render_resource::WgpuLimits { max_sampled_textures_per_shader_stage: most, max_samplers_per_shader_stage: 16, ..bevy::render::render_resource::WgpuLimits::unlimited() };
+        use bevy::render::render_resource::WgpuFeatures as F;
+        bevy::render::settings::WgpuSettings { constrained_limits: Some(few), disabled_features: Some(F::TEXTURE_BINDING_ARRAY | F::BUFFER_BINDING_ARRAY | F::PARTIALLY_BOUND_BINDING_ARRAY | F::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING), ..default() }
+    } else { default() };
+    let gpu = bevy::render::RenderPlugin { render_creation: gpu.into(), ..default() };
     if let Some(i) = shot {
         let text = std::fs::read_to_string(&args[i + 1]).expect("shot file");
         let v: serde_json::Value = serde_json::from_str(&text).expect("shot json");
@@ -33,6 +40,7 @@ fn main() {
         app.add_plugins(
             DefaultPlugins
                 .set(log)
+                .set(gpu)
                 .set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() })
                 .disable::<WinitPlugin>(),
         )
@@ -43,7 +51,7 @@ fn main() {
             s
         });
     } else {
-        app.add_plugins(DefaultPlugins.set(log).set(WindowPlugin {
+        app.add_plugins(DefaultPlugins.set(log).set(gpu).set(WindowPlugin {
             primary_window: Some(Window { title: "artifactgen playground".into(), resolution: (1600, 950).into(), present_mode: if args.iter().any(|a| a == "--smoke") { bevy::window::PresentMode::AutoNoVsync } else { bevy::window::PresentMode::AutoVsync }, canvas: Some("#view".into()), fit_canvas_to_parent: true, ..default() }),
             ..default()
         }));

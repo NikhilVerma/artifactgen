@@ -348,8 +348,8 @@ M3 Pro, 1920 x 1080, windowless, median of 60 frames, two runs each. `playground
 | ms added | before | after |
 |---|---|---|
 | one oak | 1.8 | 1.2 |
-| 300 oaks | 10.0 | 3.7 |
-| 300 pines | 11.1 | 6.2 |
+| 300 oaks | 10.0 | 4.5, or 3.8 with `cut_once` |
+| 300 pines | 11.1 | 7.2, or 6.3 with `cut_once` |
 
 The passes below were traced before the last changes, at 3.5 and 5.8 ms.
 
@@ -368,6 +368,6 @@ The passes below were traced before the last changes, at 3.5 and 5.8 ms.
 - **A broken shader makes fast frames.** Look at the picture before you believe the time.
 - **The empty scene took 31 ms, and 15 of them were Bevy filtering the sky's light again every frame**, though it never changes. The playground now filters it once and keeps it: 16.5 ms.
 - **Crowns lit up at once where the shadow maps end.** Trees now read their own depth pictures from the sun's direction there.
-- **Cutting leaves a second time in the lighting pass** costs 0.7 to 1.1 ms for 300 trees. Only a flat camera needs it.
+- **Cutting leaves a second time in the lighting pass** costs 0.7 to 0.9 ms for 300 trees. Trees at the very same place and flat cameras need it, so it is the default.
 - **Without a window, frames pile up.** The processor runs ahead of the card, and the next thing you measure pays. Wait for the card in each frame.
 - **Compare the files before you believe that two builds take the same time.** Once they were the same build.

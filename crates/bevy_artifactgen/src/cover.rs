@@ -15,15 +15,32 @@ pub struct WindUniform {
     /// `y` holds how many times a second this kind of plant swings.
     pub before: Vec4,
 }
+/// The wind and shade of leaves and wood. A tree's depth pictures sit in `StandardMaterial::depth_map`, with 0 parallax layers: that
+/// slot is free, and WebGPU promises only 16 textures.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
+#[bind_group_data(CutOnce)]
 pub struct Sway {
     #[uniform(100)]
     pub wind: WindUniform,
     /// For trees, as in `Turn`: what they need to shade themselves past the range of the sun's shadow maps.
     #[uniform(101)]
     pub shape: Vec4,
-    #[texture(102)]
-    pub depths: Option<Handle<Image>>,
+    /// See `ThingHandles::cut_once`.
+    pub cut_once: bool,
+}
+/// Whether a material leaves out the second cut. See `ThingHandles::cut_once`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(C)]
+pub struct CutOnce(u32);
+impl From<&Sway> for CutOnce {
+    fn from(s: &Sway) -> Self {
+        CutOnce(s.cut_once as u32)
+    }
+}
+impl From<&Turn> for CutOnce {
+    fn from(s: &Turn) -> Self {
+        CutOnce(s.cut_once as u32)
+    }
 }
 pub type CoverMaterial = ExtendedMaterial<StandardMaterial, Sway>;
 
@@ -54,18 +71,18 @@ impl MaterialExtension for Sway {
     /// The depth prepass already cut the leaves out. So the main pass draws only where the depth is equal, and lights each
     /// pixel once. Without this it also lights every hole of every card in front, only to throw the result away.
     fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        cut_once(d, key.mesh_key);
+        light_once(d, key.mesh_key, key.bind_group_data);
         Ok(())
     }
 }
-fn cut_once(d: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
+fn light_once(d: &mut RenderPipelineDescriptor, key: MeshPipelineKey, cut: CutOnce) {
     let main = !d.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into());
     if main && key.contains(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::MAY_DISCARD)
         && let Some(depth) = &mut d.depth_stencil
     {
-        // A flat view can put two cards in one plane, and then a hole must not light the leaf behind it. So the cut stays there.
-        // Any other view sees two cards meet along a line at most, and cutting twice makes a forest a sixth dearer.
-        if key.intersection(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS) != MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC
+        // Where two cards lie in one plane, a hole in one must not light the leaf of the other. So the cut stays, unless the game says
+        // that this does not happen. A flat view can always do it.
+        if cut.0 == 1 && key.intersection(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS) != MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC
             && let Some(f) = &mut d.fragment
         {
             f.shader_defs.retain(|s| *s != "MAY_DISCARD".into());
@@ -79,12 +96,15 @@ fn cut_once(d: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
 /// Its limits: scale trees evenly, since a stretched one gets the wrong view. Something that stands inside a far crown cuts it
 /// along a flat plane, and lamps see that plane too; only the sun sees the real depth. From far below it has no trunk.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
+#[bind_group_data(CutOnce)]
 pub struct Turn {
     #[uniform(100)]
     pub wind: WindUniform,
     /// Height of the middle, half the width, half the height, and how far the top moves in full wind.
     #[uniform(101)]
     pub shape: Vec4,
+    /// See `ThingHandles::cut_once`.
+    pub cut_once: bool,
 }
 pub type FarMaterial = ExtendedMaterial<StandardMaterial, Turn>;
 impl MaterialExtension for Turn {
@@ -101,7 +121,7 @@ impl MaterialExtension for Turn {
         path(embedded_path!("far_prepass.wesl"))
     }
     fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        cut_once(d, key.mesh_key);
+        light_once(d, key.mesh_key, key.bind_group_data);
         if key.mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) && let Some(f) = &mut d.fragment {
             f.shader_defs.push("SUN_SHADOW".into());
         }
@@ -126,8 +146,9 @@ impl Plugin for CoverPlugin {
         READS_BC.store(bc, Ordering::Relaxed);
     }
 }
-/// Whether this GPU reads packed textures. Some phones and tablets do not.
-pub(crate) static READS_BC: AtomicBool = AtomicBool::new(true);
+/// Whether this GPU reads packed textures. Some phones and tablets do not. One answer for the whole program: the last app that starts
+/// decides. Before that, nothing is packed.
+pub(crate) static READS_BC: AtomicBool = AtomicBool::new(false);
 fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>) {
     if wind.strength <= 0.0 && !wind.is_changed() {
         return;

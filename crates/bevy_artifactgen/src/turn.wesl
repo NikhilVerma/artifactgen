@@ -43,10 +43,16 @@ fn give_at(y: f32) -> f32 {
     return shape.w * clamp((y + shape.z) / (2.0 * shape.z), 0.0, 1.0);
 }
 
+// A number for each pixel. Temporal antialiasing and its kin set a mip bias. They mix the last few frames, so there the pattern moves
+// and melts into a soft blend. The prepass and the main pass see the same view, so both get the same number.
+fn grain(pixel: vec2<f32>) -> f32 {
+    let p = floor(pixel) + select(0.0, 5.588238 * f32(view.frame_count % 64u), view.mip_bias < 0.0);
+    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
 // The nearest picture. Near a border the pixels change over one by one, so nothing jumps as the tree turns.
 fn pick(eye: vec3<f32>, pixel: vec2<f32>) -> vec2<f32> {
     let g = grid_of(eye);
-    let t = fract(52.9829189 * fract(dot(floor(pixel), vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+    let t = grain(pixel) - 0.5;
     let u = fract(t * 7.31 + 0.5) - 0.5;
     return clamp(floor(g + 0.5 + vec2<f32>(t, u) * BLEND), vec2<f32>(0.0), vec2<f32>(VIEWS - 1.0));
 }
@@ -75,7 +81,7 @@ fn find(at: vec2<f32>, eye: vec3<f32>, pixel: vec2<f32>) -> Spot {
     s.level = clamp(log2(step * texels) + view.mip_bias, 0.0, log2(texels / 8.0));
     // Nobody drew the tree from below. A little below, as from the ground to a crown, its side will do. From far below, the outline
     // is the one from the opposite side above, mirrored, so that picture serves, turned inside out. It shows no trunk.
-    let below = eye.y < -0.35 - 0.1 * fract(dot(floor(pixel), vec2<f32>(0.754877, 0.569840)));
+    let below = eye.y < -0.35 - 0.1 * grain(pixel + 17.0);
     let side = normalize(vec3<f32>(eye.x, max(eye.y, 0.0) + 1e-4, eye.z));
     let cell = pick(select(side, -eye, below), pixel);
     s.e = eye_of(cell);
@@ -98,7 +104,8 @@ fn find(at: vec2<f32>, eye: vec3<f32>, pixel: vec2<f32>) -> Spot {
     let p = q + eye * ((h * 2.0 - 1.0) * s.deep - s.off) / s.slant;
     let uv = vec2<f32>(dot(p, s.r), dot(p, s.u)) / size + 0.5;
     s.inside = all(uv > vec2<f32>(0.004)) && all(uv < vec2<f32>(0.996));
-    let edge = max(0.5 * exp2(ceil(s.level)) / texels, 0.004);
+    // The packed texture has half the size, so half of its texel counts even at the finest level.
+    let edge = max(0.5 * exp2(max(ceil(s.level), 1.0)) / texels, 0.004);
     s.uv = (cell + clamp(uv, vec2<f32>(edge), vec2<f32>(1.0 - edge))) / VIEWS;
     return s;
 }

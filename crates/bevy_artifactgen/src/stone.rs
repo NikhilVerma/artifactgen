@@ -6,7 +6,7 @@ use artifactgen::rock::{Detail, RockAsset, RockFamily};
 use bevy::asset::{embedded_asset, embedded_path};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::render_resource::{AsBindGroup, ShaderType, TextureViewDescriptor, TextureViewDimension};
 use bevy::shader::ShaderRef;
 
 #[derive(Clone, Copy, ShaderType, Debug, Default)]
@@ -22,15 +22,12 @@ pub struct StoneUniform {
 pub struct Stone {
     #[uniform(100)]
     pub values: StoneUniform,
-    #[texture(101)]
-    pub mask: Option<Handle<Image>>,
-    #[texture(103)]
-    pub detail_color: Option<Handle<Image>>,
-    #[texture(105)]
-    pub detail_normal: Option<Handle<Image>>,
-    #[texture(106)]
-    pub ground: Option<Handle<Image>>,
+    /// Two layers: colour, then normal.
+    #[texture(101, dimension = "2d_array")]
+    pub detail: Option<Handle<Image>>,
 }
+/// WebGPU promises only 16 textures and Bevy uses most. So the mask sits in `StandardMaterial::depth_map`, with 0 parallax layers, and
+/// the ground in `emissive_texture`, below a black `emissive`.
 pub type StoneMaterial = ExtendedMaterial<StandardMaterial, Stone>;
 impl MaterialExtension for Stone {
     fn fragment_shader() -> ShaderRef {
@@ -60,27 +57,32 @@ impl Default for Place {
 /// A detail texture on the GPU. One per kind of stone serves every rock of that kind.
 #[derive(Clone)]
 pub struct DetailHandles {
-    color: Handle<Image>,
-    normal: Handle<Image>,
+    both: Handle<Image>,
     metres: f32,
 }
 pub fn upload_detail(d: &Detail, images: &mut Assets<Image>) -> DetailHandles {
-    DetailHandles { color: images.add(to_image(&d.tex.albedo, true)), normal: images.add(to_image(&d.tex.normal, true)), metres: d.metres }
+    // One texture with two layers takes one slot. Its colour is decoded in the shader, because the normal must stay as it is.
+    let flat = |t: &artifactgen::Tex| { let mut t = t.clone(); t.unpack(); t.srgb = false; to_image(&t, true) };
+    let (mut both, normal) = (flat(&d.tex.albedo), flat(&d.tex.normal));
+    assert_eq!(both.texture_descriptor.format, normal.texture_descriptor.format, "upload the detail as it was made, not compressed");
+    if let (Some(a), Some(b)) = (&mut both.data, normal.data) { a.extend(b) }
+    both.texture_descriptor.size.depth_or_array_layers = 2;
+    both.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
+    DetailHandles { both: images.add(both), metres: d.metres }
 }
-fn stone(place: &Place, mask: Handle<Image>, detail: Option<&DetailHandles>, uv_metres: f32, texel_mm: f32) -> Stone {
+fn stone(base: StandardMaterial, place: &Place, mask: Handle<Image>, detail: Option<&DetailHandles>, uv_metres: f32, texel_mm: f32) -> StoneMaterial {
     let (g, t) = (place.ground.to_linear(), place.tint.to_linear());
-    Stone {
+    let extension = Stone {
         values: StoneUniform {
             ground: Vec4::new(g.red, g.green, g.blue, place.roughness),
             tint: t.to_vec4(),
             amount: Vec4::new(place.foot, place.top, place.texture.as_ref().map_or(0.0, |t| t.1), 0.0),
             detail: detail.map_or(Vec4::ZERO, |d| Vec4::new(uv_metres / d.metres, Detail::strength(texel_mm), 0.0, 0.0)),
         },
-        mask: Some(mask),
-        detail_color: detail.map(|d| d.color.clone()),
-        detail_normal: detail.map(|d| d.normal.clone()),
-        ground: place.texture.as_ref().map(|t| t.0.clone()),
-    }
+        detail: detail.map(|d| d.both.clone()),
+    };
+    let base = StandardMaterial { depth_map: Some(mask), max_parallax_layer_count: 0.0, emissive: LinearRgba::BLACK, emissive_texture: place.texture.as_ref().map(|t| t.0.clone()), ..base };
+    StoneMaterial { base, extension }
 }
 /// Like `upload_rock`, and settles the rock into its place.
 pub fn upload_stone(r: &RockAsset, place: &Place, detail: Option<&DetailHandles>, meshes: &mut Assets<Mesh>, mats: &mut Assets<StoneMaterial>, images: &mut Assets<Image>) -> RockHandles<StoneMaterial> {
@@ -91,7 +93,7 @@ pub fn upload_stone(r: &RockAsset, place: &Place, detail: Option<&DetailHandles>
             let mask = images.add(to_image(&l.mask, false));
             // Repeating, because the ground and the grain borrow this sampler.
             let base = to_material(&l.tex, images, true);
-            (meshes.add(to_mesh(&l.mesh, false)), mats.add(StoneMaterial { base, extension: stone(place, mask, detail, l.uv_metres, r.lods[0].texel_mm) }))
+            (meshes.add(to_mesh(&l.mesh, false)), mats.add(stone(base, place, mask, detail, l.uv_metres, r.lods[0].texel_mm)))
         })
         .collect();
     RockHandles { lods, size: r.params.size }
@@ -103,7 +105,7 @@ pub fn upload_family(f: &RockFamily, place: &Place, detail: Option<&DetailHandle
     f.stones
         .iter()
         .map(|s| {
-            let lods = s.lods.iter().zip(&s.uv_metres).map(|(m, uv)| (meshes.add(to_mesh(m, false)), mats.add(StoneMaterial { base: base.clone(), extension: stone(place, mask.clone(), detail, *uv, s.texel_mm) }))).collect();
+            let lods = s.lods.iter().zip(&s.uv_metres).map(|(m, uv)| (meshes.add(to_mesh(m, false)), mats.add(stone(base.clone(), place, mask.clone(), detail, *uv, s.texel_mm)))).collect();
             RockHandles { lods, size: s.params.size }
         })
         .collect()
