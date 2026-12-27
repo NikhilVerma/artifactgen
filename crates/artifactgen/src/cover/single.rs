@@ -117,6 +117,10 @@ const SHARP: f32 = 1118.0;
 /// Pieces that still stand here, in units of `full`, keep the simplest shape they have. A piece never changes its shape, so what makes a
 /// plant cheap far off must be cheap from the start.
 const LAST: f32 = 5.0;
+/// `Laws::fall` and `Laws::thin` for plants of thin blades, and for those of large leaves. A tuft that loses its blades soon and widens the
+/// rest shows a few dark bars at 20 m, so it keeps more of them, and narrower.
+const THIN: (f32, f32) = (1.25, 0.65);
+const LEAFY: (f32, f32) = (2.0, 0.9);
 /// Light that gets past a thin leaf, as in `meadow`.
 const PAST: f32 = 0.18;
 /// Share of the triangles that is gone before a seed stalk may come.
@@ -672,8 +676,12 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
     };
     let mut laws = *laws;
     if fronds { laws.near = laws.near.max(gap * SHARP) }
-    laws.full = (laws.full * (wide / 0.005).sqrt().clamp(1.0, 2.5)).max(laws.near);
+    let longer = (wide / 0.005).sqrt().clamp(1.0, 2.5);
+    laws.full = (laws.full * longer).max(laws.near);
     laws.crowd = laws.full;
+    // Large leaves stand longer already, and few of them still look like leaves.
+    let leafy = smoothstep(1.0, 1.25, longer);
+    (laws.fall, laws.thin) = (lerp(THIN.0, LEAFY.0, leafy), lerp(THIN.1, LEAFY.1, leafy));
     // The thin blades that stay longest carry the mean of the plant: far off, chance would choose its colour otherwise.
     let plain = {
         // One spot has no size on the screen, so a card reads it from the sharpest picture, while the bake looks at a softer one. Both must
@@ -753,7 +761,7 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
 pub fn singles(p: &SingleParams, covers: &[Arc<CoverAsset>]) -> Singles {
     let t0 = Clock::start();
     let p = &p.checked();
-    let laws = Laws { near: p.near, crowd: p.full, fall: 2.0, full: p.full, thin: 0.9, fade: p.fade, lost: (0.6, 0.8) };
+    let laws = Laws { near: p.near, crowd: p.full, fall: THIN.0, full: p.full, thin: THIN.1, fade: p.fade, lost: (0.6, 0.8) };
     let (tex, side) = sheet(covers, p.texture_size);
     let kinds = covers.iter().enumerate().map(|(l, c)| {
         let place = |uv: Vec2| (Vec2::new((l % side) as f32, (l / side) as f32) + uv) / side as f32;

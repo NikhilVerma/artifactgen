@@ -5,7 +5,9 @@
 //! - `kind=meadow,rough,dry,clover,plantain,dandelion,fern,litter`, `variant=0`
 //! - `light=day,grey`
 //! - `patch=meadow|forest`  10 x 10 m with a mix of them, first all real, then as a game draws them: real near by, blades beyond
-//! - `seam`  no pictures. Real plants against blades alone, not the way from one to the other: draws each variant alone at `far` metres (2, 3, 4) from four sides, by day and overcast, a millimetre a pixel, and counts
+//! - `seam`  no pictures. Real plants against blades alone, not the way from one to the other: draws each variant alone at `far` metres (2, 3, 4) from four sides, by day and overcast, a millimetre a pixel, and counts.
+//!   The real plant has the level a game shows there: the finest to 3.1 m, the second to 7.6, then the lightest. `u=0.5` is the same for all, or a list
+//!   `each` adds the worst of each variant. `level=1` takes this level of the real plant at every distance. Fails if a picture is missing
 //! - `fine`  each kind alone, 4 times as large as on a screen, for averaging down: plant and blades side by side
 //! - `plain`  light ground without soil, to see dark leaves
 //! - `triangles=120`  for each plant
@@ -39,7 +41,7 @@ fn plants() -> Vec<(&'static str, CoverParams, [f32; 2])> {
 #[derive(Resource)]
 struct Plan { out: String, shots: Vec<Shot>, at: usize, frame: usize, target: Handle<Image> }
 #[derive(Clone)]
-struct Shot { name: String, light: String, kind: usize, far: f32, blades: bool, variant: usize, side: usize }
+struct Shot { name: String, light: String, kind: usize, far: f32, blades: bool, variant: usize, side: usize, u: f32 }
 /// Pixels on a side for the seam, a millimetre each.
 const LOOK: i32 = 960;
 /// Of each shot of the seam: pixels of the plant, their colour, and which.
@@ -81,22 +83,22 @@ fn main() {
             let mut picture = Image::new_target_texture(w, h, TextureFormat::Rgba8UnormSrgb, None);
             picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
             let target = images.add(picture);
-            cmd.spawn((Camera3d::default(), Camera { clear_color: if asked("seam") { Color::linear_rgb(60.0, 0.0, 60.0).into() } else { default() }, ..default() }, (Hdr, Msaa::Off, DepthPrepass, Tonemapping::AcesFitted, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.9, near: 0.05, ..default() })));
+            cmd.spawn((Camera3d::default(), Camera { clear_color: if asked("seam") { Color::linear_rgb(60.0, 0.0, 60.0).into() } else { default() }, ..default() }, (Hdr, Msaa::Off, DepthPrepass, if asked("seam") { Tonemapping::None } else { Tonemapping::AcesFitted }, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.9, near: 0.05, ..default() })));
             cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: 60.0, first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
             let mut shots = vec![];
             let seam = asked("seam");
-            for light in ["day", "grey"].into_iter().filter(|l| seam && word("light").is_none_or(|w| w == *l)) {
-                for (kind, p) in plants().iter().enumerate().filter(|p| word("kind").is_none_or(|k| k.split(',').any(|k| k == p.1.0))) { for variant in 0..p.1.variants as usize { for far in word("far").unwrap_or("2,3,4".into()).split(',').map(|f| f.parse::<f32>().unwrap()) { for side in 0..4 { for blades in [false, true] {
-                    shots.push(Shot { name: p.0.into(), light: light.into(), kind, far, blades, variant, side });
-                } } } } }
+            for light in ["day", "grey"].into_iter().filter(|l| seam && word("light").is_none_or(|w| w.split(',').any(|w| w == *l))) {
+                for (kind, p) in plants().iter().enumerate().filter(|p| word("kind").is_none_or(|k| k.split(',').any(|k| k == p.1.0))) { for variant in 0..covers[kind].variants.len() { for far in word("far").unwrap_or("2,3,4".into()).split(',').map(|f| f.parse::<f32>().unwrap()) { for side in 0..4 { for u in word("u").unwrap_or("0.5".into()).split(',').map(|u| u.parse::<f32>().unwrap()) { for blades in [false, true] {
+                    shots.push(Shot { name: p.0.into(), light: light.into(), kind, far, blades, variant, side, u });
+                } } } } } }
             }
             for light in word("light").unwrap_or("day".into()).split(',').filter(|_| !seam) {
                 if let Some(p) = word("patch") {
-                    for blades in [false, true] { shots.push(Shot { name: format!("{p}_{light}_{}", if blades { "blades" } else { "plants" }), light: light.into(), kind: (p == "forest") as usize, far: 0.0, blades, variant: 0, side: 0 }) }
+                    for blades in [false, true] { shots.push(Shot { name: format!("{p}_{light}_{}", if blades { "blades" } else { "plants" }), light: light.into(), kind: (p == "forest") as usize, far: 0.0, blades, variant: 0, side: 0, u: 0.5 }) }
                     continue;
                 }
                 for (kind, p) in plants().iter().enumerate().filter(|p| word("kind").is_none_or(|k| k.split(',').any(|k| k == p.1.0))) {
-                    for f in word("far").unwrap_or("3,5,10,20,40".into()).split(',') { shots.push(Shot { name: format!("{}_{light}_{f}", p.0), light: light.into(), kind, far: f.parse().unwrap(), blades: false, variant: word("variant").and_then(|v| v.parse().ok()).unwrap_or(0), side: 0 }) }
+                    for f in word("far").unwrap_or("3,5,10,20,40".into()).split(',') { shots.push(Shot { name: format!("{}_{light}_{f}", p.0), light: light.into(), kind, far: f.parse().unwrap(), blades: false, variant: word("variant").and_then(|v| v.parse().ok()).unwrap_or(0), side: 0, u: 0.5 }) }
                 }
             }
             let out = std::env::args().nth(1).unwrap_or("out".into());
@@ -111,11 +113,12 @@ fn main() {
 }
 /// For each kind and distance: how much the blades cover against the plant, how much of its outline they fill (within a pixel), and how
 /// bright they are against it. Mean, and the worst of all variants and sides.
-fn report(p: &Plan, all: &Counted) {
+fn report(p: &Plan, all: &Counted) -> bool {
+    let mut whole = true;
     let mut rows = std::collections::BTreeMap::<(String, usize, u32), Vec<([f32; 4], String)>>::new();
     for i in (0..p.shots.len()).step_by(2) {
-        let (Some(a), Some(b)) = (all.0.get(&i), all.0.get(&(i + 1))) else { println!("shot {i} is missing"); continue };
-        if a.0.iter().all(|x| !x) || a.0.iter().all(|x| *x) { println!("shot {i} shows no plant"); continue }
+        let (Some(a), Some(b)) = (all.0.get(&i), all.0.get(&(i + 1))) else { println!("shot {i} is missing"); whole = false; continue };
+        if a.0.iter().all(|x| !x) || a.0.iter().all(|x| *x) { println!("shot {i} shows no plant"); whole = false; continue }
         let count = |m: &[bool]| m.iter().filter(|x| **x).count() as f32;
         let near = |m: &[bool], k: usize| [0i32, -1, 1, -2, 2, -LOOK, LOOK, -2 * LOOK, 2 * LOOK, -LOOK - 1, -LOOK + 1, LOOK - 1, LOOK + 1].iter().any(|o| m.get((k as i32 + o) as usize).copied().unwrap_or(false));
         let (na, nb) = (count(&a.0), count(&b.0));
@@ -123,16 +126,26 @@ fn report(p: &Plan, all: &Counted) {
         let (ca, cb) = (a.1 / na, b.1 / nb.max(1.0));
         let light = |c: Vec3| c.dot(Vec3::new(0.21, 0.72, 0.07));
         let (ha, hb) = (ca / ca.element_sum(), cb / cb.element_sum());
-        rows.entry((p.shots[i].light.clone(), p.shots[i].kind, p.shots[i].far as u32)).or_default().push(([nb / na, filled, light(cb) / light(ca), (ha - hb).abs().max_element()], format!("v{} side {}", p.shots[i].variant, p.shots[i].side)));
+        rows.entry((p.shots[i].light.clone(), p.shots[i].kind, p.shots[i].far as u32)).or_default().push(([nb / na, filled, light(cb) / light(ca), (ha - hb).abs().max_element()], format!("v{} side {} u {}", p.shots[i].variant, p.shots[i].side, p.shots[i].u)));
     }
     println!("light kind       m | covers mean worst | fills mean worst | brightness mean worst | hue off mean worst");
     for ((light, kind, far), v) in rows {
+        let metres = far;
         let mean = |k: usize| v.iter().map(|r| r.0[k]).sum::<f32>() / v.len() as f32;
         let ratio = |k: usize| { let w = v.iter().max_by(|a, b| a.0[k].max(1.0 / a.0[k]).total_cmp(&b.0[k].max(1.0 / b.0[k]))).unwrap(); (w.0[k], w.1.clone(), v.iter().filter(|r| (r.0[k] - 1.0).abs() > 0.25).count() as f32 / v.len() as f32 * 100.0) };
         // What a whole variant covers, all its sides together.
         let whole = (0..6).filter_map(|n| { let w: Vec<f32> = v.iter().filter(|r| r.1.starts_with(&format!("v{n} "))).map(|r| r.0[0]).collect(); (!w.is_empty()).then(|| w.iter().sum::<f32>() / w.len() as f32) }).max_by(|a, b| a.max(1.0 / a).total_cmp(&b.max(1.0 / b))).unwrap();
         println!("{light:5} {:9} {far} | {:.2} {:.2} (variant {whole:.2}) | {:.2} {:.2} | {:.2} {:.2} ({}, {:.0} % of looks over 25 off) | {:.3} {:.3}", plants()[kind].0, mean(0), ratio(0).0, mean(1), v.iter().map(|r| r.0[1]).fold(1.0, f32::min), mean(2), ratio(2).0, ratio(2).1, ratio(2).2, mean(3), v.iter().map(|r| r.0[3]).fold(0.0, f32::max));
+        if asked("each") { for n in 0..covers_of(&v) {
+            let own: Vec<_> = v.iter().filter(|r| r.1.starts_with(&format!("v{n} "))).collect();
+            let far = |k: usize| own.iter().max_by(|a, b| a.0[k].max(1.0 / a.0[k]).total_cmp(&b.0[k].max(1.0 / b.0[k]))).unwrap();
+            println!("each {light} {} {metres} v{n} | covers {:.2} | fills {:.2} | bright {:.2} ({}) | hue {:.3}", plants()[kind].0, far(0).0[0], own.iter().map(|r| r.0[1]).fold(1.0, f32::min), far(2).0[2], far(2).1, own.iter().map(|r| r.0[3]).fold(0.0, f32::max));
+        } }
     }
+    whole
+}
+fn covers_of(v: &[([f32; 4], String)]) -> usize {
+    v.iter().map(|r| r.1[1..].split(' ').next().unwrap().parse::<usize>().unwrap() + 1).max().unwrap_or(0)
 }
 /// Three ways in turn, each again and again, so that whatever else the machine does falls on all of them.
 fn clock(mut cmd: Commands, made: Res<Made>, cam: Single<&mut Transform, With<Camera3d>>, old: Query<Entity, With<Stood>>, mut exit: MessageWriter<AppExit>, mut frame: Local<usize>, mut last: Local<Option<std::time::Instant>>, mut took: Local<[Vec<f32>; 3]>) {
@@ -177,14 +190,15 @@ fn stand(cmd: &mut Commands, made: &Made, kind: usize, variant: usize, at: Trans
     } else {
         let c = &made.covers[kind];
         let v = variant % c.variants.len();
-        cmd.spawn((Stood, Mesh3d(c.variants[v][if d < 3.1 { 0 } else if d < 7.6 || asked("seam") || asked("fine") { 1 } else { 3 }].clone()), MeshMaterial3d(c.material.clone()), at));
+        let level = word("level").and_then(|l| l.parse().ok());
+        cmd.spawn((Stood, Mesh3d(c.variants[v][if let Some(l) = level { l } else if d < 3.1 { 0 } else if d < 7.6 { 1 } else { 3 }].clone()), MeshMaterial3d(c.material.clone()), at));
     }
 }
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(Entity, &mut Transform, &mut Projection), (With<Camera3d>, Without<Sun>)>, sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>, old: Query<Entity, With<Stood>>, counted: Res<Counted>, mut blades: ResMut<Assets<BladeMaterial>>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>, mut lit: Local<String>) {
     let (e, mut t, mut lens) = cam.into_inner();
     p.frame += 1;
-    if p.at == p.shots.len() { if p.frame == 199 && asked("seam") { report(&p, &counted) } if p.frame > 200 { exit.write(AppExit::Success); } return }
+    if p.at == p.shots.len() { if p.frame == 200 { exit.write(if !asked("seam") || report(&p, &counted) { AppExit::Success } else { AppExit::error() }); } return }
     let s = p.shots[p.at].clone();
     if p.frame == 1 {
         old.iter().for_each(|e| cmd.entity(e).despawn());
@@ -201,7 +215,7 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(E
             let a = s.side as f32 * std::f32::consts::FRAC_PI_2 + 0.4;
             let eye = Vec3::new(0.0, 1.5, (s.far * s.far - 1.69f32).max(0.5).sqrt());
             *t = Transform::from_translation(eye).looking_at(Vec3::Y * 0.2, Vec3::Y);
-            stand(&mut cmd, &made, s.kind, variant, Transform::from_rotation(Quat::from_rotation_y(a)), eye, s.blades, (s.side as f32 + 0.5) / 4.0);
+            stand(&mut cmd, &made, s.kind, variant, Transform::from_rotation(Quat::from_rotation_y(a)), eye, s.blades, s.u);
         } else if s.far > 0.0 {
             let eye = Vec3::new(0.0, 1.5, (s.far * s.far - 1.69f32).max(0.5).sqrt());
             *t = Transform::from_translation(eye).looking_at(Vec3::Y * 0.12, Vec3::Y);
