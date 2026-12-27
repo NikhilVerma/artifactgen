@@ -38,6 +38,8 @@ struct Line {
 /// The joints of one family round a spot, counted from `first`.
 struct Lines {
     lines: [Line; 6],
+    /// Across the joints, one metre long.
+    across: Vec2,
     count: i32,
     of: Joints,
 }
@@ -79,7 +81,7 @@ impl Joints {
             let live = smoothstep(-0.12, 0.12, along + 0.75 * (r(id, 2) - 0.5) + self.live - 0.5 + open);
             Line { name, d, live: live * near }
         });
-        Lines { lines, count, of: *self }
+        Lines { lines, across: way.normalize(), count, of: *self }
     }
 }
 /// A spot on the wall as the joints count it. On a real shape they have to cross faces of every direction.
@@ -112,6 +114,16 @@ pub(super) struct Bed {
     /// How often a block is split, and how often its parts are split again, 0..1.
     pub split: f32,
     pub again: f32,
+    /// How far a block may press into its neighbours, against its cell. More gives more uneven sizes.
+    pub press: f32,
+    /// How much more a block is split and lost where the wall is broken, and how much less elsewhere, 0..1.
+    pub zone: f32,
+    /// How much more a block breaks in such a zone than it would without zones. Large blocks: 0.
+    pub crush: f32,
+    /// Slivers thinner than this many metres sink away.
+    pub thin: f32,
+    /// How gently one shoulder in three rolls over, in metres. 0 for none.
+    pub roll: f32,
     /// A cut runs up and down when the block is wider than this many heights.
     pub wide: f32,
     /// Metres that blocks stand apart.
@@ -140,6 +152,27 @@ impl Hit {
         Hit { high: self.high - by, ..self }
     }
 }
+/// The sides that come close to a spot. Where two of them face each other, what is left between them is a sliver.
+#[derive(Clone, Copy, Default)]
+struct Near {
+    sides: [(f32, Vec2); 16],
+    n: usize,
+}
+impl Near {
+    fn add(&mut self, d: f32, way: Vec2, thin: f32) {
+        if d < thin && self.n < self.sides.len() { self.sides[self.n] = (d, way); self.n += 1 }
+    }
+    fn sliver(&self, thin: f32) -> f32 {
+        let mut much = 0f32;
+        for (i, (a, u)) in self.sides[..self.n].iter().enumerate() {
+            for (b, v) in &self.sides[..i] {
+                let wide = a.max(0.0) + b.max(0.0);
+                if wide < thin { much = much.max(smoothstep(-0.3, -0.75, u.dot(*v)) * smoothstep(thin, 0.3 * thin, wide)) }
+            }
+        }
+        much
+    }
+}
 /// How far a dead joint gives way, in common blocks.
 const FREE: f32 = 1.05;
 /// How far below the top a hull still counts, in common blocks. Lips are worn where another hull comes close.
@@ -150,13 +183,15 @@ struct Patch {
     size: Vec3,
     seeds: Vec<Seed>,
     homes: Vec<[i32; 3]>,
+    /// How broken the wall is where each seed lies, 0..1.
+    broken: Vec<f32>,
 }
 thread_local! {
     /// Neighbouring spots ask for the same cells. Each thread keeps the last few.
     static PATCHES: std::cell::RefCell<Vec<Option<Patch>>> = std::cell::RefCell::new((0..512).map(|_| None).collect());
 }
 /// Hands over the seeds round a place. `name` stands for everything they depend on, apart from the cell.
-fn patch<T>(s: &Space, p: Vec3, cell: Vec3, salt: u32, name: u64, home: impl Fn(&Seed) -> [i32; 3], then: impl FnOnce(&Patch) -> T) -> T {
+fn patch<T>(s: &Space, p: Vec3, cell: Vec3, salt: u32, name: u64, home: impl Fn(&Seed) -> ([i32; 3], f32), then: impl FnOnce(&Patch) -> T) -> T {
     let q = p / s.fitted(cell);
     let f = q.floor();
     let key = (name, [f.x as i32, f.y as i32, if s.wrap.is_some() { 0 } else { f.z as i32 }]);
@@ -164,8 +199,8 @@ fn patch<T>(s: &Space, p: Vec3, cell: Vec3, salt: u32, name: u64, home: impl Fn(
     PATCHES.with_borrow_mut(|all| {
         if all[slot].as_ref().is_none_or(|o| o.key != key) {
             let (size, seeds) = s.seeds(p, cell, salt);
-            let homes = seeds.iter().map(home).collect();
-            all[slot] = Some(Patch { key, size, seeds, homes });
+            let (homes, broken) = seeds.iter().map(home).unzip();
+            all[slot] = Some(Patch { key, size, seeds, homes, broken });
         }
         let patch = all[slot].as_mut().unwrap();
         for o in &mut patch.seeds { o.off = q - f - o.at }
@@ -176,7 +211,7 @@ fn patch<T>(s: &Space, p: Vec3, cell: Vec3, salt: u32, name: u64, home: impl Fn(
 pub(super) fn plates(s: &Space, p: Vec3, cell: Vec3, soft: f32, salt: u32) -> f32 {
     let wrap = s.wrap.unwrap_or(Vec2::ZERO);
     let name = tag(&[s.seed, s.variant, wrap.x.to_bits(), wrap.y.to_bits(), cell.x.to_bits(), cell.y.to_bits(), cell.z.to_bits(), salt, 0xface]);
-    patch(s, p, cell, salt, name, |_| [0; 3], |patch| {
+    patch(s, p, cell, salt, name, |_| ([0; 3], 0.0), |patch| {
         let best = patch.seeds.iter().map(|q| q.off.length_squared()).fold(9.0, f32::min);
         let (sum, all) = patch.seeds.iter().fold((0.0, 0.0), |(sum, all), q| {
             let g = (-(q.off.length_squared() - best) / soft).exp();
@@ -191,27 +226,31 @@ fn tag(parts: &[u32]) -> u64 {
     parts.iter().fold(0xcbf2_9ce4_8422_2325, |h, p| (h ^ *p as u64).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23))
 }
 impl Bed {
-    fn wall(&self, s: &Space, p: Vec3, joints: &[Lines; 3], name: u64, beat: f32) -> Hit {
-        patch(s, p, self.cell, self.salt, name, |q| std::array::from_fn(|k| joints[k].of.home(s, q)), |patch| {
+    fn wall(&self, s: &Space, p: Vec3, joints: &[Lines; 3], gape: f32, name: u64, beat: f32) -> Hit {
+        patch(s, p, self.cell, self.salt, name, |q| (std::array::from_fn(|k| joints[k].of.home(s, q)), smoothstep(0.02, 0.30, s.noise(q.seat, self.size * 1.5, 0x77))), |patch| {
             let mut top = Hit { high: beat, ..NOTHING };
             let mut real = NOTHING;
             // The nearest first: it mostly wins, and then the others drop out early.
             let first = (0..patch.seeds.len()).min_by(|a, b| patch.seeds[*a].off.length_squared().total_cmp(&patch.seeds[*b].off.length_squared())).unwrap();
             for i in std::iter::once(first).chain((0..patch.seeds.len()).filter(|i| *i != first)) {
                 if patch.seeds[i].off.length_squared() > if s.wrap.is_some() { 3.1 } else { 1.39 } { continue }
-                let hit = self.block(s, i, first, &patch.seeds, &patch.homes, joints, patch.size, top.high - CLOSE * self.size);
+                let hit = self.block(s, i, first, patch, joints, gape, top.high - CLOSE * self.size);
                 top.high = top.high.max(hit.high);
                 real = real.top(hit);
             }
             real
         })
     }
-    fn block(&self, s: &Space, i: usize, first: usize, seeds: &[Seed], homes: &[[i32; 3]], joints: &[Lines; 3], size: Vec3, beat: f32) -> Hit {
+    fn block(&self, s: &Space, i: usize, first: usize, patch: &Patch, joints: &[Lines; 3], gape: f32, beat: f32) -> Hit {
+        let Patch { seeds, homes, size, broken, .. } = patch;
+        let (size, broken) = (*size, broken[i]);
+        let apart = self.apart * gape;
+        let mut near = Near::default();
         let q = &seeds[i];
         let id = q.id;
         let far = q.off.length_squared();
         let proud = r(id, 6) < self.proud;
-        let mut depth = self.depth + self.stray * (2.0 * r(id, 1) - 1.0) - if r(id, 2) < self.gone { self.stray * 2.5 } else if proud { -1.2 * self.stray } else { 0.0 };
+        let mut depth = self.depth + self.stray * (2.0 * r(id, 1) - 1.0) - if r(id, 2) < self.gone * lerp(1.0, 2.2 * broken, self.zone) { self.stray * 2.5 } else if proud { -1.2 * self.stray } else { 0.0 };
         // It ends well before the search loses it.
         let mut side = (if s.wrap.is_some() { 1.58 } else { 1.0 } - far.sqrt()) * 4.5 * self.size;
         let lost = beat.max(self.floor);
@@ -222,8 +261,9 @@ impl Bed {
             for l in &j.lines {
                 let gap = l.name - home;
                 let sign = if gap <= 0 { 1.0 } else { -1.0 };
-                let d = l.d * sign - self.apart * 0.5;
+                let d = l.d * sign - apart * 0.5;
                 let free = (1.0 - l.live) * FREE * self.size;
+                near.add(d + free, j.across * sign, self.thin);
                 // Too far away to touch it, or already lost.
                 if d > 0.0 && d * 2.0 + free > side + 2.0 * self.lip { continue }
                 if d < 0.0 && depth + d * 2.0 + free < lost { return NOTHING }
@@ -233,49 +273,57 @@ impl Bed {
         }
         if depth + side < lost { return NOTHING }
         // Sides: halfway to each neighbour, a little more where this block presses in and a little less where it stands apart.
-        let out = self.cell.min_element() * 0.055 * r(id, 3) - self.apart * r(id, 7);
+        let out = self.cell.min_element() * self.press * r(id, 3) - apart * r(id, 7);
         // The nearest is asked first, but only whether this block is lost. Rounded edges depend on their order, so that stays the same.
         for (turn, n) in std::iter::once(first).chain(0..seeds.len()).enumerate() {
             if n == i { continue }
             let o = &seeds[n];
             let to = o.off - q.off;
             let d = (o.off.length_squared() - far) / (2.0 * (to / size).length());
+            // Most neighbours are too far off to touch it.
+            if d + out > self.thin && (d + out) * 1.2 > side + 2.0 * self.lip.max(self.roll) { continue }
             // A neighbour behind a live joint is no concern: the joint keeps the two apart.
             let mut behind = 0f32;
             for (k, j) in joints.iter().enumerate() {
                 let (a, b) = (homes[i][k], homes[n][k]);
+                if a == b { continue }
                 for l in &j.lines { if l.name > a.min(b) && l.name <= a.max(b) { behind = behind.max(l.live) } }
             }
             let free = FREE * self.size * behind / (1.02 - behind);
             let d = d + out;
-            if d > 0.0 && d * 1.2 + free > side + 2.0 * self.lip { continue }
+            if turn > 0 { near.add(d + free, -(to / size).truncate().normalize_or_zero(), self.thin) }
             if depth + d * if d > 0.0 { 6.9 } else { 1.2 } + free < lost { return NOTHING }
             if turn == 0 { continue }
             let name = hash_u32(id ^ o.id.rotate_left(9));
             // Seen from the block, the neighbour lies against `to`. Undersides are steep, upper sides lie back.
             let steep = lerp(1.5, 5.5, r(name, 5)) * if to.y > 0.0 { 1.25 } else { 0.8 };
             side = low(side, d * steep + free, self.lip * lerp(0.12, 2.0, r(name, 4).powi(2)));
+            // One shoulder in three is worn right round.
+            if self.roll > 0.0 && r(name, 8) < 0.34 { side = low(side, d * 0.9 + free - 0.02 * self.size, self.roll) }
         }
+        side -= near.sliver(self.thin) * 4.0 * self.thin;
         if depth + side < lost { return NOTHING }
         let v = (q.off * size).truncate() + if s.wrap.is_none() { Vec2::new(q.off.z * size.z * 0.8, 0.0) } else { Vec2::ZERO };
-        self.piece(id, v, Vec2::ZERO, size.truncate() * 0.5, depth, side, 0, if proud { 1.6 } else { 1.0 })
+        self.piece(id, v, Vec2::ZERO, size.truncate() * 0.5, depth, side, 0, if proud { 1.6 } else { 1.0 }, if proud { None } else { Some(broken) }, apart, near)
     }
-    fn piece(&self, id: u32, v: Vec2, mid: Vec2, half: Vec2, depth: f32, side: f32, k: u32, lean: f32) -> Hit {
+    fn piece(&self, id: u32, v: Vec2, mid: Vec2, half: Vec2, depth: f32, side: f32, k: u32, lean: f32, broken: Option<f32>, apart: f32, near: Near) -> Hit {
         // Once a block breaks, it breaks again: so whole ones lie beside heaps of small ones.
-        if k < 4 && half.min_element() > 0.12 * self.cell.min_element() && r(id, 11 + k) < if k == 0 { self.split } else { self.again } {
+        if k < 4 && half.min_element() > 0.12 * self.cell.min_element() && r(id, 11 + k) < if k == 0 { self.split } else { self.again } * broken.map_or(1.0, |v| lerp(1.0, lerp(0.45, 1.0 + self.crush, v), self.zone)) {
             let level = half.x < half.y * self.wide;
-            let n = Vec2::from_angle((r(id, 21) - 0.5) * 0.55 + if level { std::f32::consts::FRAC_PI_2 } else { 0.0 });
+            let n = Vec2::from_angle((r(id, 21) - 0.5) * lerp(0.55, 1.1, (self.crush * 2.5).min(1.0) * broken.unwrap_or(0.0)) + if level { std::f32::consts::FRAC_PI_2 } else { 0.0 });
             let long = if level { half.y } else { half.x };
             let cut = (r(id, 22) - 0.5) * 1.1 * long;
             let x = (v - mid).dot(n) - cut;
-            let (gap, steep) = (self.cell.min_element() * 0.010 * r(id, 26) - self.apart * 0.35 * r(id, 23), lerp(1.8, 5.5, r(id, 24)));
+            let (gap, steep) = (self.cell.min_element() * 0.010 * r(id, 26) - apart * 0.35 * r(id, 23), lerp(1.8, 5.5, r(id, 24)));
             let mut top = NOTHING;
             for w in [1.0f32, -1.0] {
                 let name = hash_u32(id ^ if w > 0.0 { 0x51 } else { 0xa3 });
-                let wall = low(side, (x * w + gap) * steep, self.lip * lerp(0.1, 1.5, r(name, 25).powi(2)));
+                let mut near = near;
+                near.add(x * w + gap, n * w, self.thin);
+                let wall = low(side, (x * w + gap) * steep, self.lip * lerp(0.1, 1.5, r(name, 25).powi(2))) - near.sliver(self.thin) * 2.0 * self.thin;
                 let rest = 0.5 * (long - cut * w);
                 let z = depth + self.stray * 0.6 * (2.0 * r(name, 1) - 1.0) * 0.75f32.powi(k as i32);
-                top = top.top(self.piece(name, v, mid + n * w * (cut * w + rest), if level { half.with_y(rest) } else { half.with_x(rest) }, z, wall, k + 1, lean));
+                top = top.top(self.piece(name, v, mid + n * w * (cut * w + rest), if level { half.with_y(rest) } else { half.with_x(rest) }, z, wall, k + 1, lean, broken, apart, near));
             }
             return top;
         }
@@ -296,21 +344,29 @@ impl Bed {
         Hit { high: depth + low(front, side, self.lip * lerp(0.3, 1.4, r(id, 34))), id, over: 1e3, fresh: fresh * smoothstep(0.0, 0.04, side - front) }
     }
 }
+/// The long joints round a spot. They are the same in all variants, or they would end where two tiles meet.
+pub(super) struct Net {
+    lines: [Lines; 3],
+    joints: [Joints; 3],
+    /// How far gaps stand open here: they pinch shut and open again.
+    gape: f32,
+}
+pub(super) fn net(same: &Space, p: Vec3, joints: [Joints; 3], open: f32, size: f32) -> Net {
+    let gape = 0.25 + 1.75 * smoothstep(-0.35, 0.45, same.fbm(p, size * 1.1, 2, 0.8, 0x78));
+    Net { lines: std::array::from_fn(|k| joints[k].round(same, p, open, size)), joints, gape }
+}
 /// Several sizes in one wall: the highest of all. What stays well below `beat` is left out.
-pub(super) fn heap(s: &Space, p: Vec3, beds: &[Bed], joints: &[Joints; 3], open: f32, beat: f32) -> Hit {
-    // Joints are the same in all variants, or they would end where two tiles meet.
-    let same = Space { variant: 0, ..s.clone() };
+pub(super) fn heap(s: &Space, p: Vec3, beds: &[Bed], net: &Net, beat: f32) -> Hit {
     let size = beds[0].size;
-    let lines: [Lines; 3] = std::array::from_fn(|k| joints[k].round(&same, p, open, size));
     let wrap = s.wrap.unwrap_or(Vec2::ZERO);
-    let mut parts = vec_of(joints);
+    let mut parts = vec_of(&net.joints);
     parts[..4].copy_from_slice(&[s.seed, s.variant, wrap.x.to_bits(), wrap.y.to_bits()]);
     let hit = beds.iter().fold(NOTHING, |top, b| {
-        // A small block never stands this far over its bed.
         let high = top.high.max(beat);
+        // A small block never stands this far over its bed.
         if high > b.depth + 6.0 * b.stray + CLOSE * size { return top }
         [parts[16], parts[17], parts[18], parts[19]] = [b.cell.x.to_bits(), b.cell.y.to_bits(), b.cell.z.to_bits(), b.salt];
-        top.top(b.wall(s, p, &lines, tag(&parts), high))
+        top.top(b.wall(s, p, &net.lines, net.gape, tag(&parts), high))
     });
     // Dirt fills the deepest gaps, so there is a ground everywhere.
     Hit { high: -low(-hit.high, 0.38 * size, 0.12 * size), ..hit }

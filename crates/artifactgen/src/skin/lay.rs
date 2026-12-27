@@ -25,6 +25,9 @@ pub struct Laying {
     pub blend: f32,
     /// How steeply the bands run, in metres down for each metre along. 0 for level beds. Slate is laid along its splits.
     pub tilt: f32,
+    /// How far each piece of a band may move up or down on its own, in metres. Only where `patch` is above 0.
+    #[serde(default)]
+    pub slip: f32,
     /// How far the bands bend up and down. For rubble: how far the joint between two bands strays.
     pub fold: f32,
 }
@@ -47,7 +50,7 @@ impl SheetParams {
             Material::Cliff(c) => {
                 let (band, patch) = ((c.block * 2.2).min(m.y * 0.5), if c.slant(Some(m)) > 0.0 { m.x * 0.5 } else { (c.block * 4.0).min(m.x * 0.5) });
                 // Two borders may lie 0.4 of a band apart, so half of that is all the room a blend has.
-                Laying { metres: m, band, patch, step: 0.0, stone: 0.0, tilt: c.slant(Some(m)), blend: (c.block * if c.slant(Some(m)) > 0.0 { 0.07 } else { 0.16 }).min(band.min(patch) * 0.2), fold: c.block * 0.22 }
+                Laying { metres: m, band, patch, step: 0.0, stone: 0.0, slip: if c.blocky() { m.y } else { 0.0 }, tilt: c.slant(Some(m)), blend: (c.block * if c.slant(Some(m)) > 0.0 { 0.07 } else { 0.16 }).min(band.min(patch) * 0.2), fold: c.block * 0.22 }
             }
             Material::Masonry(k) => {
                 let bands = k.bands(m);
@@ -56,7 +59,7 @@ impl SheetParams {
                     // The line repeats after so many metres, so shifts keep it in place.
                     _ => k.wander(m).unwrap_or((0.0, 0.0)),
                 };
-                Laying { metres: m, stone, band: m.y / bands as f32, patch: 0.0, step: m.y / bands as f32, tilt: 0.0, blend: 0.0, fold }
+                Laying { metres: m, stone, band: m.y / bands as f32, patch: 0.0, step: m.y / bands as f32, slip: 0.0, tilt: 0.0, blend: 0.0, fold }
             }
             _ => return None,
         };
@@ -75,7 +78,7 @@ fn split(x: f32, len: f32, blend: f32, salt: i32) -> (i32, i32, f32) {
 }
 impl Laying {
     pub fn uniform(&self) -> [Vec4; 2] {
-        [Vec4::new(self.metres.x, self.metres.y, self.band, self.patch), Vec4::new(self.step, if self.patch > 0.0 { self.tilt } else { self.stone }, self.blend, self.fold)]
+        [Vec4::new(self.metres.x, self.metres.y, self.band, self.patch), Vec4::new(if self.patch > 0.0 { self.slip } else { self.step }, if self.patch > 0.0 { self.tilt } else { self.stone }, self.blend, self.fold)]
     }
     fn along(&self, row: i32, piece: i32) -> f32 {
         let x = unit(hash3(row, piece, 3, 0)) * self.metres.x;
@@ -116,6 +119,7 @@ impl Laying {
                 let mut shift = Vec2::new(self.along(r, if free { c } else { 0 }), unit(hash3(r, 0, 4, 0)) * self.metres.y);
                 // Whoever moves along a steep bed moves down as well.
                 shift.y += tilt * shift.x;
+                if free && self.slip > 0.0 { shift.y += self.slip * unit(hash3(r, c, 6, 0)) }
                 if !free {
                     // Step by step through the bands, so a piece never follows itself.
                     let all = (self.metres.y / self.step).round() as i32;
