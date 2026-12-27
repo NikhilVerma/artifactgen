@@ -336,7 +336,7 @@ impl Cliff {
         let (soil, most) = if granite { (hex(0x3a3024), 0.55) } else { (Vec3::new(0.120, 0.093, 0.064), 0.70) };
         c = c.lerp(soil, (gap * most * age.sqrt()).min(0.9));
         let c = c.max(Vec3::splat(0.004));
-        Look { color: c * self.tint, height: (hit.high + skin) * self.relief, rough: lerp(rough, 0.95, deep), metal: 0.0, grip: deep.max(worn * 0.4).max(crack).max(parting * 0.5), slit: 0.60 * crack.max(parting * 0.5) }
+        Look { color: c * self.tint, height: (hit.high + skin) * self.relief, rough: lerp(rough, 0.95, deep), metal: 0.0, grip: deep.max(worn * 0.4).max(crack).max(parting * 0.5), slit: 0.30 * crack.powi(3) }
     }
     /// Made of blocks, see `blocks.rs`.
     pub(super) fn blocky(&self) -> bool {
