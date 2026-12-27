@@ -5,6 +5,7 @@ The same settings and seed give the same asset on the same version. A new versio
 ## Unreleased
 
 - **Existing seeds change** on far and broad cliffs of all six stones, rocks and surfaces with baked moss, pitted basalt rocks and split wooden shingles. Ledges, moss gaps, bubbles and splits lose their painted shadows. Long cracks on distant granite now have depth. Moss on sheets and rocks and lava bubbles affect the optional sky occlusion map. Moss species blend on rocks, and fine shoot relief fades on coarser maps.
+- Mossy walls and dressed meshes get a new moss colour, because light between the shoots is no longer painted in. Their shape, normals, occlusion and mask stay the same, and without moss nothing changes
 
 - `root_flare_on` fits a continuous ring of buttresses to the trunk and terrain within a set distance and a set number of triangles, with lighter levels. `root_flare` uses the same closed shape and `broken_limb` includes splinters in its length. Both change shape for existing seeds. `broken_limb_parts` separates exposed wood for shading.
 - Wind: every blade and stem now moves as one from a fixed root, and springs back at its own speed. Each kind of plant has its own stiffness: moss hardly moves, and mushrooms, cones, litter and stones stay put
