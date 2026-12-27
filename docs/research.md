@@ -347,9 +347,11 @@ M3 Pro, 1920 x 1080, windowless, median of 60 frames, two runs each. `playground
 
 | ms added | before | after |
 |---|---|---|
-| one oak | 1.8 | 1.1 |
-| 300 oaks | 9.9 | 3.5 |
-| 300 pines | 10.9 | 5.8 |
+| one oak | 1.8 | 1.2 |
+| 300 oaks | 10.0 | 3.7 |
+| 300 pines | 11.1 | 6.2 |
+
+The passes below were traced before the last changes, at 3.5 and 5.8 ms.
 
 | ms added by pass, traced | oaks before | oaks after | pines before | pines after |
 |---|---|---|---|---|
@@ -364,4 +366,8 @@ M3 Pro, 1920 x 1080, windowless, median of 60 frames, two runs each. `playground
 - **No gain:** drawing outer leaves first, and cutting cards closer to their leaves.
 - **Do not skip the leaf normal map in the prepass.** Bevy lights with those normals, and the crowns turned pale.
 - **A broken shader makes fast frames.** Look at the picture before you believe the time.
-- **The empty scene takes 31 ms, and 15 of them are Bevy filtering the sky's light again every frame**, though it never changes. Ambient occlusion takes 4, sun shadows 3, the rest is small. With the sky filter off, 300 oaks add 2.4 ms and 300 pines 4.3. So the filter makes trees look about 1 ms dearer.
+- **The empty scene took 31 ms, and 15 of them were Bevy filtering the sky's light again every frame**, though it never changes. The playground now filters it once and keeps it: 16.5 ms.
+- **Crowns lit up at once where the shadow maps end.** Trees now read their own depth pictures from the sun's direction there.
+- **Cutting leaves a second time in the lighting pass** costs 0.7 to 1.1 ms for 300 trees. Only a flat camera needs it.
+- **Without a window, frames pile up.** The processor runs ahead of the card, and the next thing you measure pays. Wait for the card in each frame.
+- **Compare the files before you believe that two builds take the same time.** Once they were the same build.

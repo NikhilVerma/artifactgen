@@ -46,7 +46,7 @@ fn vertex(v: Vertex) -> Out {
 
 @fragment
 fn fragment(in: Out) -> FragmentOutput {
-@if(VISIBILITY_RANGE_DITHER)
+@if(VISIBILITY_RANGE_DITHER && !ALREADY_CUT)
     visibility_range_dither(in.position, in.visibility_range_dither);
     let spot = find(in.card, in.eye.xyz, in.position.xy);
 @if(MAY_DISCARD)

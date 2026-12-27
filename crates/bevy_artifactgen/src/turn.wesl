@@ -10,7 +10,7 @@ import bevy_artifactgen::crown::{VIEWS, RIM, right_of, grid_of, eye_of, half_hei
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> shape: vec4<f32>;
 
 // How much of the way from one picture to the next they share.
-const BLEND = 0.6;
+const BLEND = 0.25;
 
 struct Card {
     // In the tree's own space, without its middle.

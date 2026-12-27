@@ -53,7 +53,6 @@ impl MaterialExtension for Sway {
     }
     /// The depth prepass already cut the leaves out. So the main pass draws only where the depth is equal, and lights each
     /// pixel once. Without this it also lights every hole of every card in front, only to throw the result away.
-    /// The cut stays, for two cards at the very same depth. It costs nothing here, since no depth is written.
     fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         cut_once(d, key.mesh_key);
         Ok(())
@@ -64,6 +63,14 @@ fn cut_once(d: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
     if main && key.contains(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::MAY_DISCARD)
         && let Some(depth) = &mut d.depth_stencil
     {
+        // A flat view can put two cards in one plane, and then a hole must not light the leaf behind it. So the cut stays there.
+        // Any other view sees two cards meet along a line at most, and cutting twice makes a forest a sixth dearer.
+        if key.intersection(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS) != MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC
+            && let Some(f) = &mut d.fragment
+        {
+            f.shader_defs.retain(|s| *s != "MAY_DISCARD".into());
+            f.shader_defs.push("ALREADY_CUT".into());
+        }
         (depth.depth_compare, depth.depth_write_enabled) = (Some(CompareFunction::Equal), Some(false));
     }
 }

@@ -280,11 +280,11 @@ spawn_thing(&mut commands, &handles, transform, 1.0);                           
 | Beam | 0.2 to 0.3 | 7,400 at the finest |
 | Ivy, hedge, reeds, snow | under 0.2 | what you allow |
 
-300 oaks add 3.5 ms a frame at 1920 x 1080 on an M3 Pro, and 300 pines 5.8 ms, with shadows on. One oak close by adds about 1 ms. To pay less, pass a lower `quality` to `spawn_thing`: every switch to a lighter level then comes sooner.
+300 oaks add 3.7 ms a frame at 1920 x 1080 on an M3 Pro, and 300 pines 6.2 ms, with shadows on. One oak close by adds about 1.2 ms. **Give your camera `DepthPrepass` and `Msaa::Off`**: Bevy does neither by itself, and leaves are lit once only after a prepass. A kind of tree takes 12.6 MB for its far picture, on top of its bark and leaves. `examples/forest300.rs` measures it on your machine. To pay less, pass a lower `quality` to `spawn_thing`: every switch to a lighter level then comes sooner.
 
 **Trees in your own engine.** Two things save most of the time:
 
-- **Draw a depth prepass, then light only where the depth is equal.** Write no depth in that second pass, and keep the alpha test, for two cards at the very same depth. Mark the position `@invariant` in both passes. Otherwise you light every hole in every leaf card.
+- **Draw a depth prepass, then light only where the depth is equal.** Write no depth in that second pass, and leave out the alpha test. Keep the test only for a flat (orthographic) camera, where two cards can lie in one plane. Mark the position `@invariant` in both passes. Otherwise you light every hole in every leaf card.
 - **Use `Baked::turning` from `turning.from` metres on**, in place of the part named `far`. It is one card that turns to the camera, with 64 pictures of the tree from the upper half of the sky. It holds colour, normals and depth, and no light. From the end of the first level on, let the same card face the sun and cast the shadow, and write its depth. The notes on `Turning` say where each picture lies, and `turn.wesl` in `bevy_artifactgen` shows the sums. It comes packed as BC7, with all three numbers of the normal. For a device without BC7, `Tex::unpack` gives plain colours at four times the size; `bevy_artifactgen` does that by itself.
 - **Give far trees their own shade.** Past the range of your shadow maps every crown lights up at once. `crown.wesl` reads the depth pictures from the sun's direction instead.
 
