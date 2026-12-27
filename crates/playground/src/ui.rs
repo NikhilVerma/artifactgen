@@ -153,10 +153,11 @@ fn panel(mut ctx: EguiContexts, mut p: ResMut<Panel>, cur: Option<ResMut<Current
             knob!(ui, l.saturation, "saturation", 0.0..=1.6, "Film colour");
         });
         ui.collapsing("Camera", |ui| {
+            let far = if s.thing.is_some() { 120.0 } else { 30.0 };
             let c = &mut s.cam;
             knob!(ui, c.lens, "lens mm", 18.0..=135.0, "Full-frame lens length");
             knob!(ui, c.fstop, "f-stop", 1.4..=22.0, "Lower blurs more");
-            knob!(ui, c.dist, "distance", 0.08..=30.0, "Metres from the target");
+            knob!(ui, c.dist, "distance", 0.08..=far, "Metres from the target");
         });
         ui.collapsing("Wind", |ui| {
             knob!(ui, wind.strength, "strength", 0.0..=2.0, "0 is still. The ray tracers show plants at rest");
@@ -676,6 +677,8 @@ fn orbit(mut p: ResMut<Panel>, cur: Option<ResMut<Current>>, keys: Res<ButtonInp
         return;
     }
     let mut c = cur.0.cam.clone();
+    // Trees and walls need more room than a rock.
+    let (far, high) = if cur.0.thing.is_some() { (120.0, 12.0) } else { (30.0, 4.0) };
     let d = drag.delta;
     if mouse.pressed(MouseButton::Left) {
         c.yaw = (c.yaw - d.x * 0.25).rem_euclid(360.0);
@@ -686,10 +689,10 @@ fn orbit(mut p: ResMut<Panel>, cur: Option<ResMut<Current>>, keys: Res<ButtonInp
         let k = c.dist * 0.0012;
         c.target[0] -= y.cos() * d.x * k;
         c.target[2] += y.sin() * d.x * k;
-        c.target[1] = (c.target[1] + d.y * k).clamp(0.0, 4.0);
+        c.target[1] = (c.target[1] + d.y * k).clamp(0.0, high);
     }
     let step = wheel.delta.y * match wheel.unit { bevy::input::mouse::MouseScrollUnit::Line => 0.1, bevy::input::mouse::MouseScrollUnit::Pixel => 0.004 };
-    c.dist = (c.dist * (-step).exp()).clamp(0.08, 30.0);
+    c.dist = (c.dist * (-step).exp()).clamp(0.08, far);
     if c != cur.0.cam {
         cur.0.cam = c;
     }

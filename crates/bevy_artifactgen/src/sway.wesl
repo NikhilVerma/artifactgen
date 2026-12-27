@@ -75,9 +75,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.base_color.a = 1.0;
 @if(VERTEX_UVS_A) {
     // The packed texture's alpha says how much light each texel lets through. Bevy's own way of reading it costs three more textures.
-    if pbr.material.diffuse_transmission > 0.0 {
-        pbr.material.diffuse_transmission *= textureSampleBias(metallic_roughness_texture, base_color_sampler, in.uv, view.mip_bias).a;
-    }
+    // No `if` around it: browsers refuse a texture read that only some pixels do.
+    pbr.material.diffuse_transmission *= textureSampleBias(metallic_roughness_texture, base_color_sampler, in.uv, view.mip_bias).a;
 }
 @if(VERTEX_UVS_B) {
     pbr.diffuse_occlusion *= in.uv_b.y;
