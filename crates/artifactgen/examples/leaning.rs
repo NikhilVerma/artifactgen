@@ -1,7 +1,8 @@
 //! Shows one plain cliff tile the way a game draws it close by: on a wall that leans back and turns away from the world's axes,
 //! laid from those axes, 3 to 8 m from the eye. So blocks come out slanted and long. Three pictures for each light: normals only,
 //! then with relief that is 0.58 m and 1.17 m from its lowest to its highest point, whatever the real range of the tile is. So all
-//! tiles can be compared. The real range is printed. The walk through the relief takes few steps, as games do.
+//! tiles can be compared. The real range is printed. The walk through the relief takes many small steps, so what shows is the stone
+//! and not a short cut of this viewer.
 //! cargo run --release --example leaning -- FOLDER [SEED,SEED,...] [TEXTURE] [limestone|granite|...] [sun_half|cloud|...]
 use artifactgen::Tex;
 use artifactgen::glam::{Vec2, Vec3};
@@ -51,7 +52,7 @@ fn wall() -> Vec3 {
     let (lean, turn) = (18f32.to_radians(), 34f32.to_radians());
     Vec3::new(turn.sin() * lean.cos(), lean.sin(), turn.cos() * lean.cos())
 }
-const EYE_STEPS: i32 = 18;
+const EYE_STEPS: i32 = 150;
 const SUN_STEPS: i32 = 10;
 /// Where the line of sight meets the relief, and how much sun gets there. `deep`: metres from the lowest to the highest, against the real ones.
 fn walk(m: &Maps, pos: Vec3, n: Vec3, eye: Vec3, sun: Vec3, deep: f32, half: f32, noise: f32) -> (Vec3, f32) {
@@ -69,10 +70,6 @@ fn walk(m: &Maps, pos: Vec3, n: Vec3, eye: Vec3, sun: Vec3, deep: f32, half: f32
         line -= step;
     }
     line = line.max(-half);
-    // A drop like a wall would show one narrow strip many times.
-    let reach = 0.08 * half;
-    let drop = (high(pos + along * (line - reach)) - high(pos + along * (line + reach))) / (2.0 * reach);
-    line /= 1.0 + (drop - 0.7).max(0.0);
     let shift = along * line;
     let ground = high(pos + shift);
     let rise = sun.dot(n);
