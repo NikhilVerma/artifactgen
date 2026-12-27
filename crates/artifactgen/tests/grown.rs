@@ -362,19 +362,17 @@ fn roots_fit_the_cut_and_stay_buried() {
             assert_eq!(roots.open_edges(), 0);
             assert_eq!(roots.face_normals(), 0, "{n} seed {seed}");
             assert!(roots.pos.iter().all(|p| (p.x - 7.0).hypot(p.z + 4.0) <= 4.2001));
-            // 17 sections with a UV seam, then two caps with separate normals.
-            let parts = roots.pos.chunks_exact(17 * 13 + 24);
-            assert!(parts.len() >= 5);
-            for part in parts {
-                for ring in part[..17 * 13].chunks_exact(13) {
-                    assert!(ring.iter().any(|p| p.y < ground(p.x, p.z)));
-                }
-                assert!(part[16 * 13..17 * 13].iter().all(|p| p.y < ground(p.x, p.z)));
-                for p in &part[..13] {
-                    let q = Vec2::new((p.x - 7.0 - lean * p.y) / oval, p.z + 4.0);
-                    assert!(q.length() < (2.5 - 0.4 * p.y) * (std::f32::consts::PI / n as f32).cos(), "seed {seed} n {n} {p}");
+            // Check the whole top and bottom rings, including the texture seam.
+            let rings = roots.pos.chunks_exact(145);
+            for p in &roots.pos[..145] {
+                let q = Vec2::new((p.x - 7.0 - lean * p.y) / oval, p.z + 4.0);
+                for k in 0..n {
+                    let normal = Vec2::from_angle(std::f32::consts::TAU * (k as f32 + 0.5) / n as f32);
+                    assert!(q.dot(normal) < (2.5 - 0.4 * p.y) * (std::f32::consts::PI / n as f32).cos());
                 }
             }
+            assert!(rings.take(29).last().unwrap().iter().all(|p| p.y < ground(p.x, p.z)));
+            assert!(roots.pos.iter().any(|p| (p.x - 7.0).hypot(p.z + 4.0) > 3.0));
             let mut simple = root_flare(0.8, 1.4, seed);
             assert_eq!(simple.open_edges(), 0);
             assert_eq!(simple.face_normals(), 0);
@@ -382,4 +380,38 @@ fn roots_fit_the_cut_and_stay_buried() {
     }
     assert!(root_flare_on(&MeshData::default(), |_, _| 0.0, 4.2, 1).is_none());
     assert!(root_flare_on(&trunk(4, 0.0, 1.0), |_, _| -5.0, 4.2, 1).is_none());
+}
+
+#[test]
+fn roots_leave_bark_smoothly() {
+    let pole = trunk(48, 0.0, 1.0);
+    let mut worst = 0.0f32;
+    for seed in 0..20 {
+        let roots = root_flare_on(&pole, |_, _| 0.0, 4.2, seed).unwrap();
+        for i in 0..144 {
+            let a = std::f32::consts::TAU * i as f32 / 144.0;
+            let dir = Vec3::new(a.cos(), 0.0, a.sin());
+            // Along this ray the flat panel lies slightly inside the circular cone.
+            let half = std::f32::consts::PI / 48.0;
+            let scale = half.cos() / ((a % (2.0 * half)) - half).cos();
+            let bark = (dir * (0.4 * scale) - Vec3::Y).normalize();
+            let outside = |p: Vec3| (p - Vec3::new(7.0, 0.0, -4.0)).dot(dir) > (2.5 - 0.4 * p.y) * scale;
+            let (p, q) = (0..28).map(|j| (roots.pos[j * 145 + i], roots.pos[(j + 1) * 145 + i])).find(|(_, q)| outside(*q)).unwrap();
+            assert!(!outside(p));
+            worst = worst.max((q - p).angle_between(bark).to_degrees());
+        }
+    }
+    println!("largest angle at the join {worst} degrees");
+    assert!(worst < 15.0);
+}
+
+#[test]
+fn roots_bridge_a_missing_panel() {
+    let mut pole = trunk(8, 0.0, 1.0);
+    pole.idx.drain(..6);
+    for seed in 0..20 {
+        let mut roots = root_flare_on(&pole, |_, _| 0.0, 4.2, seed).unwrap();
+        assert_eq!(roots.open_edges(), 0);
+        assert_eq!(roots.face_normals(), 0);
+    }
 }

@@ -41,9 +41,10 @@ impl Cut {
             .iter()
             .filter_map(|&(a, b)| {
                 let det = dir.perp_dot(b - a);
+                // A ray through a shared corner can round just past both segments.
                 let u = (a - center).perp_dot(dir) / det;
                 let r = (a - center).perp_dot(b - a) / det;
-                (r > 0.0 && (0.0..=1.0).contains(&u)).then_some(r)
+                (r > 0.0 && (-0.0001..=1.0001).contains(&u)).then_some(r)
             })
             .min_by(f32::total_cmp)
     }
@@ -51,7 +52,7 @@ impl Cut {
 
 /// Fits roots to a single trunk in mesh coordinates. Supply terrain height in those coordinates.
 /// Reach is the maximum horizontal distance from the centre of the ground cut, including root width.
-/// Missing directions are skipped. Returns None without a usable section or room for roots.
+/// Missing directions are recessed. Returns None without a usable section or room for roots.
 pub fn root_flare_on(trunk: &MeshData, ground: impl Fn(f32, f32) -> f32, reach: f32, seed: u32) -> Option<MeshData> {
     let (lo, hi) = trunk.bounds();
     if hi.y <= lo.y || !reach.is_finite() || reach <= 0.0 {
@@ -86,8 +87,36 @@ pub fn root_flare(trunk_width: f32, reach: f32, seed: u32) -> MeshData {
     flare(Vec2::ZERO, &|_, _| 0.0, reach.max(1.5 * r), seed, 1.45 * r, |_| Some([r; 3]))
 }
 
-const SIDES: usize = 12;
-const ROWS: usize = 16;
+// A horizontal ring for each step down the bark. The last column repeats the UV seam.
+const SIDES: usize = 144;
+const ROWS: usize = 28;
+
+struct Buttress {
+    angle: f32,
+    strength: f32,
+    width: f32,
+    bend: f32,
+}
+impl Buttress {
+    fn profile(&self, angle: f32, t: f32) -> f32 {
+        let bend = self.bend * t * t;
+        let delta = angle - self.angle - bend;
+        let d = delta.sin().atan2(delta.cos());
+        // The broad base stops early. Only the two narrow ridges continue out over
+        // the ground, so the fork leaves a hollow between the two toes.
+        let w = self.width * (0.46 + 0.46 * t);
+        let broad = 0.68 * (-0.5 * (d / w).powi(2)).exp();
+        let tip = 0.41 * (-0.5 * (d / 0.087).powi(2)).exp();
+        let branch = if self.strength > 0.75 {
+            let b = d + self.bend.signum() * 0.32 * smoothstep(0.43, 0.95, t);
+            0.59 * (-0.5 * (b / 0.076).powi(2)).exp()
+        } else {
+            0.0
+        };
+        self.strength * (broad + (tip + branch) * t.powi(3))
+    }
+}
+
 fn flare(
     center: Vec2,
     ground: &impl Fn(f32, f32) -> f32,
@@ -97,78 +126,119 @@ fn flare(
     edges: impl Fn(Vec2) -> Option<[f32; 3]>,
 ) -> MeshData {
     let mut rng = Rng::new(seed as u64 ^ 0x2007);
+    let count = 6 + rng.int(3);
+    let phase = rng.range(0.0, TAU);
+    let roots: Vec<_> = (0..count)
+        .map(|i| Buttress {
+            angle: phase + (i as f32 + rng.range(-0.28, 0.28)) * TAU / count as f32,
+            strength: if i == 0 {
+                1.0
+            } else if i == count / 2 {
+                0.85
+            } else {
+                rng.range(0.26, 0.7)
+            },
+            width: rng.range(0.16, 0.26),
+            bend: rng.range(-0.30, 0.30),
+        })
+        .collect();
     let mut m = MeshData::default();
-    let count = 5 + rng.int(3);
-    for i in 0..count {
-        let dir = Vec2::from_angle((i as f32 + rng.range(-0.24, 0.24)) * TAU / count as f32);
-        let side = -dir.perp();
-        let Some([foot, mid, top]) = edges(dir) else { continue };
-        if foot >= reach {
-            continue;
+    let height = ground(center.x, center.y);
+    let mut sections: Vec<_> = (0..SIDES).map(|i| edges(Vec2::from_angle(TAU * i as f32 / SIDES as f32))).collect();
+    let Some(nearest) = sections.iter().flatten().map(|r| r[0]).min_by(f32::total_cmp) else { return m };
+    if nearest >= reach {
+        return m;
+    }
+    // Bridge holes in a partial scan gradually. A jump to the axis at a single
+    // missing ray gives a vertical slit even after the two caps are added.
+    let known: Vec<_> = sections.iter().enumerate().filter_map(|(i, s)| s.map(|r| (i, r))).collect();
+    for (&(a, left), &(b, right)) in known.iter().zip(known.iter().cycle().skip(1)) {
+        let span = if b > a { b - a } else { SIDES + b - a };
+        for step in 1..span {
+            let t = step as f32 / span as f32;
+            let inset = 1.0 - 0.25 * (std::f32::consts::PI * t).sin();
+            sections[(a + step) % SIDES] = Some([0, 1, 2].map(|k| lerp(left[k], right[k], t) * inset));
         }
-        let neck = foot.min(mid).min(top);
-        let start = neck * 0.68;
-        let width = neck * rng.range(0.27, 0.41);
-        let bend = rng.range(-0.7, 0.7) * width;
-        let end = foot + (reach - foot) * rng.range(0.68, 1.0);
-        let ceiling = ground(center.x, center.y) + rise * rng.range(0.85, 1.0);
-        let origin = center + dir * start;
-        let high = (ceiling - ground(origin.x, origin.y) - width * 0.84).max(0.0);
-        let first = m.pos.len();
-        let mut v = 0.0;
-        // Vertical sections keep the underside buried even where the ridge drops steeply.
-        let mut prev = Vec3::ZERO;
-        for j in 0..=ROWS {
-            let t = j as f32 / ROWS as f32;
-            let w = width * (1.0 - 0.87 * t);
-            let offset = bend * (t * 4.0).sin() * t;
-            let limit = (reach.powi(2) - (offset.abs() + w).powi(2)).sqrt();
-            let dist = lerp(start, end, t).min(limit);
-            let p = center + dir * dist + side * offset;
-            let crest = high * (1.0 - t).powi(2) + w * (0.84 - 1.15 * smoothstep(0.68, 1.0, t));
-            let ridge = at(p, ground(p.x, p.y) + crest);
-            if j > 0 {
-                v += ridge.distance(prev)
-            }
-            prev = ridge;
-            for k in 0..=SIDES {
-                let u = k as f32 / SIDES as f32;
-                let (s, c) = (TAU * ((k % SIDES) as f32 / SIDES as f32)).sin_cos();
-                let q = p + side * (w * c);
-                let h = lerp(-w * 0.8, crest, (1.0 + s) * 0.5);
-                m.push(
-                    at(q, ground(q.x, q.y) + h),
-                    Vec3::ZERO,
-                    Vec2::new(u * (width * TAU).round().max(1.0), v),
-                    Default::default(),
-                    Vec2::Y,
-                );
-            }
-        }
-        let index = |j, k| first + j * (SIDES + 1) + k;
-        for j in 0..=ROWS {
-            for k in 0..=SIDES {
-                let a = index(j, k);
-                let tangent = (m.pos[index(j, (k + 1) % SIDES)] - m.pos[index(j, (k + SIDES - 1) % SIDES)]).normalize();
-                let along = m.pos[index((j + 1).min(ROWS), k)] - m.pos[index(j.saturating_sub(1), k)];
-                m.nrm[a] = tangent.cross(along).normalize();
-                m.tan[a] = tangent.extend(1.0);
-                if j < ROWS && k < SIDES {
-                    let (a, b) = (a as u32, index(j + 1, k) as u32);
-                    m.idx.extend([a, a + 1, b + 1, a, b + 1, b]);
+    }
+    let repeats = (nearest * TAU).round().max(1.0);
+    let index = |j: usize, i: usize| j * (SIDES + 1) + i;
+    let mut toes = [(0.0, 0.0); SIDES];
+    for j in 0..=ROWS {
+        let t = j as f32 / ROWS as f32;
+        for i in 0..=SIDES {
+            let angle = TAU * (i % SIDES) as f32 / SIDES as f32;
+            let dir = Vec2::from_angle(angle);
+            let [foot, mid, top] = sections[i % SIDES].unwrap();
+            let terrain = |r: f32| {
+                let q = center + dir * r;
+                ground(q.x, q.y) - height
+            };
+            let bark = |y: f32| {
+                let u = y / rise * 2.0;
+                if u < 1.0 { lerp(foot, mid, u) } else { lerp(mid, top, u - 1.0) }
+            };
+            // Locate the toe on this ray, including the extra width downhill on a cone.
+            if j == 0 && i < SIDES {
+                let mut toe = foot;
+                for _ in 0..4 {
+                    toe = bark(terrain(toe)).clamp(foot * 0.45, foot * 1.6)
                 }
+                toes[i] = (toe, terrain(toe));
+            }
+            let (toe, floor) = toes[i % SIDES];
+            let y = lerp(rise, floor - rise * 0.032, t);
+            let body = bark(y);
+            let mut ridges = 0.0;
+            let mut drift = 0.0;
+            for root in &roots {
+                let weight = root.profile(angle, t);
+                ridges += weight;
+                drift += weight * root.bend;
+            }
+            let room = (reach - toe).max(0.0).min(foot * 1.25);
+            let bulge = room * (0.07 + 0.92 * ridges) * t * t * (2.35 - 1.35 * t);
+            let radius = (body + bulge - top * 0.0007).clamp(0.001 * reach.min(1.0), reach);
+            let y = y + (terrain(radius) - floor) * smoothstep(0.25, 1.0, t);
+            let p = at(center + dir * radius, height + y);
+            let v = if j == 0 {
+                -rise
+            } else {
+                let prev = index(j - 1, i);
+                m.uv[prev].y + p.distance(m.pos[prev])
+            };
+            m.push(
+                p,
+                Vec3::ZERO,
+                Vec2::new(repeats * (i as f32 / SIDES as f32 - 0.5 * drift * t * t / TAU), v),
+                Default::default(),
+                Vec2::Y,
+            );
+        }
+    }
+    for j in 0..=ROWS {
+        for i in 0..=SIDES {
+            let a = index(j, i);
+            let tangent = (m.pos[index(j, (i + 1) % SIDES)] - m.pos[index(j, (i + SIDES - 1) % SIDES)]).normalize();
+            let down = m.pos[index((j + 1).min(ROWS), i)] - m.pos[index(j.saturating_sub(1), i)];
+            m.nrm[a] = tangent.cross(down).normalize();
+            m.tan[a] = tangent.extend(1.0);
+            if j < ROWS && i < SIDES {
+                let (a, b) = (a as u32, index(j + 1, i) as u32);
+                m.idx.extend([a, a + 1, b + 1, a, b + 1, b]);
             }
         }
-        for j in [0, ROWS] {
-            let normal = at(dir, 0.0) * if j == 0 { -1.0 } else { 1.0 };
-            let base = m.pos.len() as u32;
-            for k in 0..SIDES {
-                let a = index(j, k);
-                m.push(m.pos[a], normal, m.uv[a], at(side, 0.0).extend(1.0), Vec2::Y);
-            }
-            for k in 1..SIDES as u32 - 1 {
-                if j == 0 { m.idx.extend([base, base + k + 1, base + k]) } else { m.idx.extend([base, base + k, base + k + 1]) }
-            }
+    }
+    // Close both rings inside the bark and beneath the soil, with separate cap normals.
+    for j in [0, ROWS] {
+        let normal = if j == 0 { Vec3::Y } else { -Vec3::Y };
+        let hub =
+            m.push(at(center, height + if j == 0 { rise * 0.98 } else { -rise * 0.1 }), normal, Vec2::ZERO, Vec3::X.extend(1.0), Vec2::Y);
+        for i in 0..SIDES {
+            let p = m.pos[index(j, i)];
+            m.push(p, normal, horizontal(p), Vec3::X.extend(1.0), Vec2::Y);
+            let a = hub + 1 + i as u32;
+            let b = hub + 1 + ((i + 1) % SIDES) as u32;
+            if j == 0 { m.idx.extend([hub, b, a]) } else { m.idx.extend([hub, a, b]) }
         }
     }
     m

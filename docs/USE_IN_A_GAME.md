@@ -287,7 +287,7 @@ let roots = root_flare_on(&trunk, |x, z| terrain.height(x, z), 4.2, seed);
 let (limb, wood) = broken_limb_parts(0.42, 0.75, seed);
 ```
 
-The 4.2 m limit includes the width of every root, measured horizontally from the centre of the cut at ground level. Three horizontal cuts find the bark in each direction. The trunk can be open at the ends. Missing directions are skipped. You get `None` if there is no usable cut or no room for roots. Use a single stem that surrounds its base centre through all three cuts. The closed roots overlap it and dip under the terrain. They add no collider.
+The 4.2 m limit includes the width of every root, measured horizontally from the centre of the cut at ground level. Three horizontal cuts find the bark in each direction. The trunk can be open at the ends. Where a cut misses the bark, the surface retreats inward. You get `None` if there is no usable cut or no room for roots. Use a single stem that surrounds its base centre through all three cuts. The roots form one closed skirt that overlaps the trunk and dips under the terrain. It adds no collider.
 
 Draw `limb.idx[..wood.start]` with bark and `limb.idx[wood]` with pale wood. Both use the same vertex buffers. The limb extends along +Z from zero to 0.75 m including splinters. Embed the base a little way into the trunk. For one material, use `broken_limb`.
 

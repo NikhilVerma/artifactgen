@@ -63,74 +63,80 @@ fn main() {
 // The same tapered trunk on level ground and on a hillside. Draw with the tree atlas renderer.
 fn roots(dir: &str) {
     use artifactgen::skin::*;
-    let bark = generate_sheet(&SheetParams { material: Material::Bark(Bark::default()), metres: Vec2::ONE, texture_size: 512, ..Default::default() });
+    let bark = generate_sheet(&SheetParams {
+        material: Material::Bark(Bark { age: 0.18, ..Default::default() }),
+        metres: Vec2::ONE,
+        texture_size: 512,
+        ..Default::default()
+    });
     let earth = generate_sheet(&SheetParams {
         material: Material::Road(Road { ruts: 0.0, hooves: 0.0, ..Default::default() }),
-        metres: Vec2::splat(3.0), texture_size: 512, ..Default::default()
+        metres: Vec2::splat(3.0),
+        texture_size: 512,
+        ..Default::default()
     });
-    let mut pale = bark.tex.clone();
-    for level in &mut pale.albedo.mips {
-        for pixel in level.chunks_exact_mut(4) {
-            for (v, extra) in pixel.iter_mut().zip([94, 73, 44]) {
-                *v = v.saturating_add(extra)
-            }
-        }
-    }
-    for (name, grade) in [("cone", 0.0), ("slope", 20f32.to_radians().tan())] {
+    for (name, grade, lean) in [("cone", 0.0, 0.0), ("lean", 0.0, 0.32), ("slope", 20f32.to_radians().tan(), 0.0)] {
         let mut trunk = MeshData::default();
-        for y in [-1.1, 4.0] {
-            for i in 0..=64 {
-                let u = i as f32 / 64.0;
+        for j in 0..=32 {
+            let y = -1.5 + j as f32 * 0.2;
+            for i in 0..=144 {
+                let u = i as f32 / 144.0;
                 let (s, c) = (u * std::f32::consts::TAU).sin_cos();
-                let p = Vec3::new(c, 0.0, s) * (2.5 - 0.4 * y) + Vec3::Y * y;
-                trunk.push(p, Vec3::new(c, 0.4, s).normalize(), Vec2::new(14.0 * u, -y), Vec3::new(-s, 0.0, c).extend(1.0), Vec2::Y);
+                let p = Vec3::new(c, 0.0, s) * (2.5 - 0.4 * y) + Vec3::new(lean * y, y, 0.0);
+                trunk.push(p, Vec3::new(c, 0.4 - lean * c, s).normalize(), Vec2::new(16.0 * u, -y), Vec3::new(-s, 0.0, c).extend(1.0), Vec2::Y);
+                if j < 32 && i < 144 {
+                    let a = j * 145 + i;
+                    trunk.idx.extend([a, a + 145, a + 1, a + 1, a + 145, a + 146])
+                }
             }
         }
-        for i in 0..64 {
-            trunk.idx.extend([i, i + 65, i + 1, i + 1, i + 65, i + 66])
-        }
-        let mut flare = root_flare_on(&trunk, |x, _| x * grade, 4.2, 3).unwrap();
-        let (mut limb, wood) = broken_limb_parts(0.42, 0.75, 2);
-        let q = artifactgen::glam::Quat::from_rotation_x(-0.45);
-        limb.pos.iter_mut().for_each(|p| *p = q * *p + Vec3::new(0.6, 2.3, 1.24));
-        limb.nrm.iter_mut().for_each(|n| *n = q * *n);
-        limb.tan.iter_mut().for_each(|t| *t = (q * t.truncate()).extend(t.w));
-        let mut split = limb.clone();
-        split.idx = limb.idx.split_off(wood.start);
         let mut floor = MeshData::default();
-        for (x, z) in [(-4.5, -4.5), (-4.5, 4.5), (4.5, 4.5), (4.5, -4.5)] {
-            floor.push(Vec3::new(x, x * grade, z), Vec3::new(-grade, 1.0, 0.0).normalize(), Vec2::new(z, x) / 3.0, Vec3::Z.extend(1.0), Vec2::Y);
-        }
-        floor.idx.extend([0, 1, 2, 0, 2, 3]);
-        // Show the soil below the front edge so the buried trunk stays hidden.
-        for x in [-4.5, 4.5] {
-            for y in [x * grade, -4.0] {
-                floor.push(Vec3::new(x, y, 4.5), Vec3::Z, Vec2::new(x, -y) / 3.0, Vec3::X.extend(-1.0), Vec2::Y);
+        for j in 0..=48 {
+            for i in 0..=48 {
+                let (x, z) = (i as f32 * 0.6 - 14.4, j as f32 * 0.22 - 4.8);
+                floor.push(Vec3::new(x, x * grade, z), Vec3::new(-grade, 1.0, 0.0).normalize(), Vec2::new(z, x) / 3.0, Vec3::Z.extend(1.0), Vec2::Y);
+                if i < 48 && j < 48 {
+                    let a = j * 49 + i;
+                    floor.idx.extend([a, a + 49, a + 1, a + 1, a + 49, a + 50]);
+                }
             }
         }
-        floor.idx.extend([4, 5, 7, 4, 7, 6]);
-        for mesh in [&mut trunk, &mut flare, &mut limb, &mut split, &mut floor] {
-            let view = artifactgen::glam::Quat::from_rotation_x(0.43);
-            mesh.pos.iter_mut().for_each(|p| *p = view * *p + Vec3::Y * (1.9 + grade * 4.5));
-            mesh.nrm.iter_mut().for_each(|n| *n = view * *n);
-            mesh.tan.iter_mut().for_each(|t| *t = (view * t.truncate()).extend(t.w));
-        }
-        let parts = [(&trunk, &bark.tex), (&flare, &bark.tex), (&limb, &bark.tex), (&split, &pale), (&floor, &earth.tex)];
-        let mut atlas = FarTree::draw(&parts, 1024, &|_| 0.0).tex;
-        let sun = Vec3::new(-0.6, 0.7, 0.4).normalize();
-        for (pixel, n) in atlas.albedo.mips[0].chunks_exact_mut(4).zip(atlas.normal.mips[0].chunks_exact(4)) {
-            let normal = Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) / 127.5 - Vec3::ONE;
-            let light = (0.3 + 1.5 * normal.dot(sun).max(0.0)).sqrt();
-            for v in &mut pixel[..3] {
-                *v = (*v as f32 * light) as u8
+        for seed in [3, 8, 17] {
+            let mut flare = root_flare_on(&trunk, |x, _| x * grade, 4.2, seed).unwrap();
+            let (mut stem, mut soil) = (trunk.clone(), floor.clone());
+            // Project from eye height before drawing the front tile. Reciprocal depth
+            // keeps the nearest face in front. Crop the padded border after drawing.
+            let view = artifactgen::glam::Quat::from_rotation_x(0.29);
+            for mesh in [&mut stem, &mut flare, &mut soil] {
+                for p in &mut mesh.pos {
+                    let q = view * (*p - Vec3::new(0.0, 1.7, 6.0));
+                    let z = 1.0 / (-q.z).max(0.5);
+                    *p = Vec3::new((q.x * z).clamp(-1.2, 1.2), 1.2 + (q.y * z).clamp(-1.2, 1.2), z.min(1.15));
+                }
+                mesh.nrm.iter_mut().for_each(|n| *n = view * *n);
+                mesh.tan.iter_mut().for_each(|t| *t = (view * t.truncate()).extend(t.w));
             }
+            let parts = [(&stem, &bark.tex), (&flare, &bark.tex), (&soil, &earth.tex)];
+            let atlas = FarTree::draw(&parts, 1024, &|_| 0.0).tex;
+            let sun = Vec3::new(-0.92, 0.35, 0.18).normalize();
+            let mut pixels = Vec::new();
+            for y in 92..392 {
+                for x in 16..496 {
+                    let i = (y * 1024 + x) * 4;
+                    let n = &atlas.normal.mips[0][i..i + 3];
+                    let normal = Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) / 127.5 - Vec3::ONE;
+                    let light = (0.19 + 1.95 * normal.dot(sun).max(0.0)).sqrt();
+                    let rgba = &atlas.albedo.mips[0][i..i + 4];
+                    if rgba[3] == 0 {
+                        pixels.extend([202, 215, 222, 255]);
+                    } else {
+                        pixels.extend(rgba[..3].iter().map(|v| (*v as f32 * light) as u8));
+                        pixels.push(255);
+                    }
+                }
+            }
+            let picture = artifactgen::mesh::Tex::new(480, 300, artifactgen::mesh::TexKind::Color, pixels);
+            std::fs::write(format!("{dir}/{name}-{seed}.png"), png(&picture)).unwrap();
         }
-        // The first quarter looks along the ground. The other views rotate the ground plane too.
-        let pixels = atlas.albedo.mips[0].chunks_exact(1024 * 4).take(512)
-            .flat_map(|row| row[..512 * 4].chunks_exact(4))
-            .flat_map(|p| if p[3] == 0 { [202, 215, 222, 255] } else { [p[0], p[1], p[2], 255] })
-            .collect();
-        let picture = artifactgen::mesh::Tex::new(512, 512, artifactgen::mesh::TexKind::Color, pixels);
-        std::fs::write(format!("{dir}/{name}.png"), png(&picture)).unwrap();
     }
 }
