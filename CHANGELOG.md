@@ -23,6 +23,8 @@ The same settings and seed give the same asset on the same version. A new versio
 - Rocks: small stones are no longer cubes, boulders touch their box in points, `within` keeps a carved stone close to its outline, open outlines are closed, `ground_shade` makes the dark foot. **The same seed gives another rock than in 0.1.0**
 - `compress_small`: 39 MB a surface at 4096 instead of 67
 - **Meadows to the horizon** (`cover::meadow`, `MeadowPlugin` in Bevy): real plants close to the eye, their blades as few triangles to 60 m, and ground that answers the sun as the plants on it do. About 200,000 triangles for the 100 m² round the eye. A density map makes paths, bare spots and borders. All of it is plain data for other engines. Plants of old seeds do not change
+- **Single plants as blades** (`cover::single`, `upload_singles` in Bevy): every variant of a plant you baked, as about 120 triangles near by and 5 far off, for games that place plants one by one. Judged alone, from all sides, with the shade and the mean colour of the real plant
+- **Leaf litter looks different far off for the same seed**: its lightest level now keeps the lobes of each leaf, and has more triangles for it (72 to 136 a plant). All other plants, and the nearer levels, stay as they were
 - `CoverParams::texture_size`: smaller textures for a plant. The default stays 2048. Code that lists every field of `CoverParams` needs the new one
 - Bevy: plants that fade between two levels no longer leave black holes when the camera draws depth first
 - Plants: `afford` keeps a patch within a triangle budget

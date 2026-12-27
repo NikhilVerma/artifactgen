@@ -224,7 +224,7 @@ cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: near, density, 
 
 *In your own renderer*, all of it is data in `Meadow`:
 
-1. `at(x, z)` names the tile on each 2 m square and its quarter turns. `tiles[i].levels` are its meshes, each with the metres from which it will do. Pick by the distance to the tile's middle, and switch without a fade.
+1. `at(x, z)` names the tile on each 2 m square and its quarter turns. `tiles[i].levels` are its meshes, each with the metres from which it will do. Pick by the distance from the eye to the nearest point of the tile, and switch without a fade: each mesh is the beginning of the finer one, so no blade changes its shape.
 2. A corner stands at `pos + spread * width(d, rank.x) ^ rank.w * up`, with its height times `mix(0.4, 1, up)`, and `d` from the eye to `pos`. The height is scaled before `spread` is added:
 
 ```wgsl
@@ -238,9 +238,39 @@ fn grown(d: f32, density: f32, plant: f32) -> f32 {
 }
 ```
 
-3. Wind is as for the plants (`aux.x`, and `rank.z` swings a second). Light too: `orm` alpha is light let through, `aux.y` is sky light. The sun's share is `sky ^ (SUN_LOST / sun height)`, with the height never below 0.08. Where few plants stand they shade each other less: `sky = 1 - (1 - sky) * density`.
+3. Wind is as for the plants (`aux.x`, and `rank.z` swings a second). Light too: `orm` alpha is light let through, `aux.y` is sky light. The sun's share is `sky ^ (lost.0 * h ^ -lost.1)`, with `h` the sine of the sun's height, never below 0.08, and `lost` from `Laws`: each mix is measured with real shadows. `Laws::sunlit` is the same line. Where few plants stand they shade each other less: `sky = pow(sky, density at root)`.
 4. The ground: `answer.cells` says how much colour comes back for each unit of sun, by the height of the sun, the height of the eye and the angle between them. Blend it over your ground by density. `above` is a repeating picture of the plants for detail, with their shade in it: divide by its average and it only varies your colour. Its alpha says how dense the meadow must be before that spot turns green. Begin at a density of about 0.4, so that the first plants stand on bare soil. `crates/bevy_artifactgen/src/turf.wesl` is the whole of it.
 5. Without the table, take `far.color * 0.3` as a flat colour with roughness 1, no gloss, and the ground's own normal. On our grass mix it comes out a quarter too bright by day and half as bright as it should be under clouds. **Low sun breaks it**: a third of the light with the sun at the side, and less than a tenth against the sun, where a real meadow glows.
+
+**Single plants among other grass.** `cover::single` turns each plant you baked into a few narrow blades, about 120 triangles at 3 m and 5 at 40 m. Your game places them one by one:
+
+```rust
+let s = singles(&SingleParams::default(), &covers);        // the `CoverAsset`s you have; about 1 s for 46 plants
+let blades = &s.kinds[kind][variant];                      // levels, pieces, tint, lost
+// Bevy: `upload_singles`, then give each plant `MeshTag::new((u / pieces as f32).to_bits())`, with its own fixed u from 0 to 1.
+```
+
+- `triangles` is for each plant (120), and ferns get `fronds` times as many. `near` is where the real plant hands over (3 m), but the finest blades look right from 2 m, so move it as you like. `fade` says where the plants shrink away.
+- Everything comes from the plants themselves: any settings, any number of variants, any size of texture. All kinds share one small picture.
+- Draw the real plant up to `near * 1.15` and the blades from `near * 0.85`. The blades narrow to nothing in between.
+- The blades cast no shadow. Near the eye a plant without one seems to float, so go on casting the plant's light mesh from `CoverAsset::shadows` for as far as you see its shadow.
+- `seam` says how well the blades stand in for each plant, seen from all sides: what they cover, and their mean colour.
+
+*In your own renderer*, take the same shader lines as for a meadow, with four changes:
+
+1. **Rank.** The mesh holds `i / n`, the order of a piece among the `n` of its plant. Add `u / n`, with a fixed `u` from 0 to 1 in the plant's record. Never wrap it round. Without `u` all plants of a kind lose the same blade at the same step.
+2. **Scale.** Use `d / scale` in place of `d`, both to pick the level and in `width()`. A plant at half its size looks from 5 m as a full one does from 10 m, so it may have as few blades. The seam moves with it: real plants hand over at `near * scale`. The fade at the far end uses plain `d`.
+3. **Shade.** Take `lost` from the plant, not from `Laws`: a plant alone takes less sun from itself than a full stand does. `aux.y` is its sky light as it is. Don't flatten it with distance.
+4. **Colour.** Multiply by `tint`. Few blades cannot carry every shade of the plant, and this brings the mean back.
+
+```wgsl
+let k = d / scale;
+let w = width(k, rank.x + u / n);                          // the function above, with the numbers in `Singles::laws`
+let corner = model * vec4(pos + spread * pow(w, rank.w), 1.0);
+let sun = pow(sky, lost.x * pow(max(sun_height, 0.08), -lost.y));
+```
+
+Gravel and twigs have no blades worth making: their lightest mesh has 60 and 84 to 114 triangles already.
 
 **Soil**: `GroundParams`, from `generate_ground`. The tile repeats. `Ground::height(x, z)` gives the height anywhere.
 

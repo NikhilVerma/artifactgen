@@ -364,7 +364,7 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
     let met: Vec<Vec3> = real.iter().flatten().flatten().copied().collect();
     let mean = met.iter().sum::<Vec3>() / met.len().max(1) as f32;
     // How much a pixel matters: more where the colour is not the plant's usual one.
-    let odd = |c: Vec3| 1.0 + 4.0 * ((c - mean).length() / (mean.length() * 1.5).max(1e-3) - 0.4).clamp(0.0, 1.0);
+    let odd = |c: Vec3| 1.0 + 2.5 * ((c - mean).length() / (mean.length() * 1.5).max(1e-3) - 0.4).clamp(0.0, 1.0);
 
     let (all, owner) = parts(m);
     // Corners and area of each piece.
@@ -432,7 +432,7 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
                     // A few millimetres beside the real blade is as good to the eye, and lets few triangles follow a bend.
                     None => match beside(real, s.n, i) {
                         Some(r) => 0.4 * odd(r) * (1.0 - ((r - c.color).length() / (mean.length() * 2.0).max(1e-3)).min(0.9)),
-                        None => -0.8,
+                        None => -1.6,
                     },
                 })));
             }
