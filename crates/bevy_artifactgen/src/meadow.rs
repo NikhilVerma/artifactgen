@@ -1,7 +1,7 @@
 //! Draws `artifactgen::cover::meadow`: blades from arm's length to where they are too small to see, plants close to the eye, and
 //! the meadow's average colour on the ground beyond.
 use crate::{cover::*, to_image, to_material, CoverHandles, cover_parts};
-use artifactgen::{cover::LEVELS, cover::single::{DISSOLVED, PlantBlades, Singles, level_at}, mesh::PbrTextures};
+use artifactgen::{cover::LEVELS, cover::single::{DISSOLVED, PlantBlades, Singles, level_at}, mesh::{PbrTextures, Tex}};
 use artifactgen::cover::meadow::{apart, Blades, Density, Meadow, SUNS, TILE, TURNS, VIEWS};
 use bevy::asset::{RenderAssetUsages, embedded_asset, embedded_path};
 use bevy::camera::visibility::{RenderLayers, VisibilityRange, VisibilitySystems};
@@ -82,6 +82,8 @@ pub struct Turf {
     #[texture(104, dimension = "2d_array")]
     #[sampler(105)]
     pub above: Option<Handle<Image>>,
+    #[texture(106, dimension = "2d_array")]
+    pub shape: Option<Handle<Image>>,
 }
 pub type TurfMaterial = ExtendedMaterial<StandardMaterial, Turf>;
 impl MaterialExtension for Turf {
@@ -104,8 +106,6 @@ pub fn blades_mesh(b: &Blades) -> Mesh {
         .with_inserted_attribute(ROOT, list::<2, _>(&b.root))
         .with_inserted_indices(Indices::U32(b.idx.clone()))
 }
-/// Light left on what one sees between the blades close by, against the meadow as a whole.
-const GAPS: f32 = 0.95;
 /// A meadow on the graphics card.
 #[derive(Clone)]
 pub struct MeadowHandles {
@@ -113,7 +113,10 @@ pub struct MeadowHandles {
     pub tiles: Vec<Vec<(f32, Handle<Mesh>)>>,
     pub material: Handle<BladeMaterial>,
     pub density: Handle<Image>,
+    /// Leaf colour of each tile from above, and rank.
     pub above: Handle<Image>,
+    /// Normal (two numbers), occlusion and roughness of each tile from above.
+    pub shape: Handle<Image>,
     turf: TurfUniform,
 }
 pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, mats: &mut Assets<BladeMaterial>, images: &mut Assets<Image>) -> MeadowHandles {
@@ -128,12 +131,18 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
     let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, uneven), c: Vec4::new(l.lost.0, l.lost.1, 0.0, (m.params.site.seed & 0xffff) as f32), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y) };
     let base = blade_base(&m.tex, images);
     // The picture's own average, so that it evens out from afar.
-    let mean = m.above.iter().map(|t| { let last = t.mips.last().unwrap(); Color::srgba_u8(last[0], last[1], last[2], last[3]).to_linear().to_vec3() }).sum::<Vec3>() / m.above.len().max(1) as f32;
+    let mean = m.above.iter().map(|t| { let last = t.albedo.mips.last().unwrap(); Color::srgba_u8(last[0], last[1], last[2], last[3]).to_linear().to_vec3() }).sum::<Vec3>() / m.above.len().max(1) as f32;
     // One layer for each tile.
-    let mut above = to_image(&m.above[0], true);
-    above.data = Some(m.above.iter().flat_map(|t| t.mips.iter().flatten().copied()).collect());
-    above.texture_descriptor.size.depth_or_array_layers = m.above.len() as u32;
-    above.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
+    let stack = |first: &Tex, data: Vec<u8>| {
+        let mut i = to_image(first, true);
+        i.data = Some(data);
+        i.texture_descriptor.size.depth_or_array_layers = m.above.len() as u32;
+        i.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
+        i
+    };
+    let above = stack(&m.above[0].albedo, m.above.iter().flat_map(|t| t.albedo.mips.iter().flatten().copied()).collect());
+    // Normal, occlusion and roughness share one picture, so the ground needs two reads and not three.
+    let shape = stack(&m.above[0].normal, m.above.iter().flat_map(|t| t.normal.mips.iter().flatten().zip(t.orm.mips.iter().flatten()).collect::<Vec<_>>().chunks_exact(4).flat_map(|c| [*c[0].0, *c[1].0, *c[0].1, *c[1].1]).collect::<Vec<_>>()).collect());
     // The shader picks the tiles as `Meadow::at` does. A float holds half of a seed's bits for sure.
     let seed = m.params.site.seed;
     MeadowHandles {
@@ -141,7 +150,8 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
         material: mats.add(BladeMaterial { base, extension: Bladed { wind: default(), laws, density: Some(density_map.clone()) } }),
         density: density_map,
         above: images.add(above),
-        turf: TurfUniform { b: Vec4::new(uneven, 0.0, TILE, GAPS), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((m.params.site.seed & 0xffff) as f32), answer: std::array::from_fn(|i| Vec4::from_array(m.answer.cells[i])) },
+        shape: images.add(shape),
+        turf: TurfUniform { b: Vec4::new(uneven, 0.0, TILE, m.far.through), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((m.params.site.seed & 0xffff) as f32), answer: std::array::from_fn(|i| Vec4::from_array(m.answer.cells[i])) },
     }
 }
 /// Single plants on the graphics card: `kinds[i][variant]`.
@@ -296,10 +306,25 @@ fn blade_base(tex: &PbrTextures, images: &mut Assets<Image>) -> StandardMaterial
     StandardMaterial { normal_map_texture: None, occlusion_texture: None, diffuse_transmission: 1.0, double_sided: true, cull_mode: None, reflectance: 0.45, opaque_render_method: bevy::material::OpaqueRendererMethod::Forward, ..to_material(tex, images, false) }
 }
 impl MeadowHandles {
-    /// Your ground with the meadow's distance on it.
+    /// Your ground with the meadow's distance on it. It only mixes materials: Bevy lights and shadows them as any other.
     pub fn turf(&self, ground: StandardMaterial) -> TurfMaterial {
-        TurfMaterial { base: ground, extension: Turf { values: self.turf, density: Some(self.density.clone()), above: Some(self.above.clone()) } }
+        // Light that comes through the leaves needs its part of Bevy's shader switched on.
+        let ground = StandardMaterial { diffuse_transmission: ground.diffuse_transmission.max(1e-3), ..ground };
+        TurfMaterial { base: ground, extension: Turf { values: self.turf, density: Some(self.density.clone()), above: Some(self.above.clone()), shape: Some(self.shape.clone()) } }
     }
+    /// The same, but the sun's light on the meadow comes from the table that was measured on the real plants, `Meadow::answer`.
+    pub fn turf_by_table(&self, ground: StandardMaterial) -> TurfMaterial {
+        let mut t = self.turf(ground);
+        t.extension.values.b.y = 1.0;
+        t
+    }
+}
+/// How much the meadow as a whole mirrors, as Bevy's `reflectance`. One leaf has 0.45. But a flat ground seen along its length would shine
+/// like water with that, and the leaves of a meadow face all ways.
+pub const SHEEN: f32 = 0.1;
+/// One tile's ground as a `StandardMaterial`, without any shader of ours. One picture for `TILE` metres, so repeat it and expect to see that.
+pub fn plain_ground(m: &Meadow, tile: usize, images: &mut Assets<Image>) -> StandardMaterial {
+    StandardMaterial { diffuse_transmission: m.far.through, reflectance: SHEEN, ..to_material(&m.above[tile], images, true) }
 }
 /// Where a tile stands on a slope: `height` and the ground's `normal` at the tile's middle, after `turns` quarter turns.
 ///

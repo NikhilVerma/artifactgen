@@ -129,7 +129,7 @@ fn a_meadow_may_be_empty() {
         assert_eq!(e.is_empty(), e.tiles.iter().all(|t| t.plants.is_empty()), "{what}");
         if what != "hardly any" { assert!(e.is_empty(), "{what}") }
         assert!(e.answer.cells.iter().flatten().chain(&e.far.color.to_array()).all(|x| x.is_finite() && *x >= 0.0), "{what}");
-        assert!(e.above.iter().all(|t| !t.mips.is_empty()) && e.above.len() == e.tiles.len() && !e.tex.albedo.mips.is_empty(), "{what}");
+        assert!(e.above.iter().all(|t| !t.albedo.mips.is_empty() && !t.normal.mips.is_empty() && !t.orm.mips.is_empty()) && e.above.len() == e.tiles.len() && !e.tex.albedo.mips.is_empty(), "{what}");
         if !e.is_empty() { assert!(e.ground.min_element() > 0.0, "{what}: the ground takes its colour from a bare tile") }
     }
 }

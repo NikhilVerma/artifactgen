@@ -2,7 +2,7 @@
 //! `cargo run --release -p bevy_artifactgen --example meadow -- <folder> [words]`
 //!
 //! - `mix=grass|clover|litter`  what grows
-//! - `light=day|low|against|grey`  one or more, with commas
+//! - `light=day|turned|low|against|grey`  one or more, with commas. `turned`: as `day`, the sun on the other side
 //! - `see=near,10,30,100,down`  how far away the camera looks from 1.5 m
 //! - `truth`  the plants themselves everywhere, no blades. Slow, and large: `half=` tiles to each side
 //! - `plan`  adds up the memory and stops. Every run does the sum first, and draws nothing above `most=` GB, 4 at most
@@ -11,6 +11,7 @@
 //! - `walk=2.0:60`  metres and frames, saved one by one. `stand=60` stands still in the wind
 //! - `hills`, `mask`  uneven ground; paths and bare spots
 //! - `plain`, `average`  ground without the meadow on it; ground in one flat colour, as engines without the table have it
+//! - `ground=table|standard`  the sun's light from the meadow's table; one tile as a `StandardMaterial`, without our shader
 //! - `time`  frame times: with nothing, ground, blades, and all
 use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget, ShadowLodOrigin}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat, TextureUsages}, renderer::RenderDevice, view::screenshot::{Screenshot, save_to_disk}}};
 use bevy_artifactgen::artifactgen::{MeshData, cover::{CoverAsset, CoverParams, Ground, GroundParams, Species, ecology::Layer, generate_cover, generate_ground, meadow::*}};
@@ -115,7 +116,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let alone: usize = places.iter().filter(|p| p.2).map(|(at, ..)| (0..m.tiles[m.at(at.x, at.y).0].plants.len()).filter(|n| stands(*at, *n)).count()).sum();
     let own = alone as f64 * 4096.0;
     let kinds: f64 = covers.iter().map(|c| c.variants.iter().flatten().chain(&c.shadows).map(bytes).sum::<f64>() + [&c.tex.albedo, &c.tex.normal, &c.tex.orm].iter().map(|t| t.bytes() as f64).sum::<f64>()).sum();
-    let blade: f64 = m.tiles.iter().flat_map(|t| &t.levels).map(|l| l.1.bytes() as f64).sum::<f64>() + [&m.tex.albedo, &m.tex.orm].into_iter().chain(&m.above).map(|t| t.bytes() as f64).sum::<f64>();
+    let blade: f64 = m.tiles.iter().flat_map(|t| &t.levels).map(|l| l.1.bytes() as f64).sum::<f64>() + [&m.tex.albedo, &m.tex.orm].into_iter().chain(m.above.iter().flat_map(|t| [&t.albedo, &t.normal])).map(|t| t.bytes() as f64).sum::<f64>();
     // As it starts, a mesh lives three times: as it is made, on its way, and on the card.
     let gb = |b: f64| b / 1e9;
     let (card, worst) = (shared + own + kinds + blade, 3.0 * (shared + own + kinds + blade));
@@ -176,6 +177,8 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     match (asked("plain"), asked("average")) {
         (true, _) => field.insert(MeshMaterial3d(plain.add(soil))),
         (_, true) => field.insert(MeshMaterial3d(plain.add(average))),
+        _ if word("ground").as_deref() == Some("standard") => field.insert(MeshMaterial3d(plain.add(plain_ground(&m, 0, &mut images)))),
+        _ if word("ground").as_deref() == Some("table") => field.insert(MeshMaterial3d(turfs.add(h.turf_by_table(soil)))),
         _ => field.insert(MeshMaterial3d(turfs.add(h.turf(soil)))),
     };
     if !truth { cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: if asked("bare") { vec![] } else { up }, density, ground: Box::new(hill) }) }
@@ -204,7 +207,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
 }
 fn light(l: &str, cmd: &mut Commands, cam: Entity, sun: &mut (Mut<DirectionalLight>, Mut<Transform>), images: &mut Assets<Image>) {
     // The camera looks along -z. Turn 0 has the sun behind it.
-    let (height, turn, cloud, ev) = match l { "low" => (12.0, 60.0, 0.2, 13.0), "against" => (18.0, 172.0, 0.2, 13.2), "grey" => (45.0, 40.0, 1.0, 12.2), _ => (45.0, 50.0, 0.2, 14.2) };
+    let (height, turn, cloud, ev) = match l { "low" => (12.0, 60.0, 0.2, 13.0), "against" => (18.0, 172.0, 0.2, 13.2), "turned" => (45.0, 230.0, 0.2, 14.2), "grey" => (45.0, 40.0, 1.0, 12.2), _ => (45.0, 50.0, 0.2, 14.2) };
     let s = sky::Sky { sun_height: height, sun_turn: turn, cloud, ..default() };
     let (c, lux) = s.sun();
     (sun.0.color, sun.0.illuminance) = (c, lux);

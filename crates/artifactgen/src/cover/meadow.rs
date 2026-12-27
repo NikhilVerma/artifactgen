@@ -325,65 +325,61 @@ impl Answer {
         (Answer { cells: sum }, ((mid.y + p * mid.x).exp(), p))
     }
 }
-/// Each tile from above, as a texture `TILE` metres wide, and the average colour of all before shade.
+/// Each tile from above, as an ordinary material `TILE` metres wide, and the average colour of all. No light is in it.
 ///
 /// The fine drawing is what one sees from right above. But one who stands looks along the ground, and there tall plants hide the low ones
 /// between them: a pale lawn among clover would show as bright patches that nobody sees. So over a hand's width the picture has the
-/// colour that low looks from all sides meet at that spot.
-fn from_above(tiles: &[Vec<Facet>], tex: &PbrTextures, low: Vec3) -> (Vec<Tex>, Vec3) {
+/// leaf colour that low looks from all sides meet at that spot.
+fn from_above(tiles: &[Vec<Facet>], tex: &PbrTextures, low: Vec3, tall: f32) -> (Vec<PbrTextures>, Vec3) {
     // Many tiles share the room of four.
     let n = if tiles.len() <= 4 { 1024 } else { 512 };
     let all: Vec<_> = tiles.par_iter().map(|t| seen_from_above(t, tex, low, n)).collect();
+    let map = |kind, a: &[Above], texel: &dyn Fn(&Above) -> [u8; 4]| Tex::new(n as u32, n as u32, kind, a.iter().flat_map(texel).collect());
     let count = all.len().max(1) as f32;
-    // Only the pattern counts, so the pictures may use the whole range. All by one factor: a thin tile is darker than a full one.
-    let k = 0.2 * count / all.iter().map(|a| a.0.iter().map(|c| c.0.element_sum()).sum::<f32>() / (3 * n * n) as f32).sum::<f32>().max(1e-6);
-    (all.iter().map(|a| Tex::new(n as u32, n as u32, TexKind::Color, a.0.iter().flat_map(|(c, rank)| [to_srgb8(c.x * k), to_srgb8(c.y * k), to_srgb8(c.z * k), to_u8(*rank)]).collect())).collect(), all.iter().map(|a| a.1).sum::<Vec3>() / count)
+    (all.iter().map(|(a, _)| PbrTextures {
+        albedo: map(TexKind::Color, a, &|s| [to_srgb8(s.c.x), to_srgb8(s.c.y), to_srgb8(s.c.z), to_u8(s.rank)]),
+        // The picture's right is x and its foot is z, so the green of a normal map points to -z.
+        normal: map(TexKind::Normal, a, &|s| [to_u8(s.n.x * 0.5 + 0.5), to_u8(-s.n.z * 0.5 + 0.5), to_u8(s.n.y * 0.5 + 0.5), 255]),
+        orm: map(TexKind::Linear, a, &|s| [to_u8(s.sky), to_u8(s.rough), 0, to_u8(s.high / tall.max(1e-3))]),
+    }).collect(), all.iter().map(|a| a.1).sum::<Vec3>() / count)
 }
-fn seen_from_above(tile: &[Facet], tex: &PbrTextures, color: Vec3, n: usize) -> (Vec<(Vec3, f32)>, Vec3) {
+/// What one spot of the ground is: leaf colour, the way the leaf faces, metres over the soil, share of the sky that reaches it.
+struct Above { c: Vec3, n: Vec3, rough: f32, sky: f32, high: f32, rank: f32 }
+fn seen_from_above(tile: &[Facet], tex: &PbrTextures, color: Vec3, n: usize) -> (Vec<Above>, Vec3) {
     const SIDES: usize = 8;
     /// Sine of the angle at which one who stands sees the ground five metres off.
     const LOW: f32 = 0.3;
-    /// Light in a gap between plants, against what stands round it.
+    /// Share of the sky, and of the height, that a leaf down in a gap has of a leaf in the open.
     const DEEP: f32 = 0.65;
     let m = n / 2;
     let round = |k: usize, y: f32| { let a = (k as f32 + 0.3) / SIDES as f32 * std::f32::consts::TAU; Vec3::new(a.cos() * (1.0 - y * y).sqrt(), y, a.sin() * (1.0 - y * y).sqrt()) };
-    // How much of a middling sun reaches a spot, from four sides.
-    let suns: Vec<(Vec3, Vec<Hit>)> = (0..4).into_par_iter().map(|k| { let s = round(k * 2, 0.6); (s, hits(tile.iter().map(|t| t.p), s, m)) }).collect();
-    // Light that leaves a spot, for white: from the sky, and from the suns that reach it. A flat leaf gets more of both than an upright blade.
-    // The fine drawing takes one sun, or all small shadows would melt into one grey. Tiles lie turned, so no side is favoured.
-    let light = |cell: usize, w: usize, eye: Vec3, high: f32, s: &Seen, from: usize| {
-        let at = Vec2::new((cell % w) as f32 + 0.5, (cell / w) as f32 + 0.5) / w as f32 * TILE + Vec2::new(eye.x, eye.z) * (high / eye.y);
-        let (n, t) = (s.n, s.through);
-        let sky = s.sky * ((1.0 - t) * (0.5 + 0.5 * n.y) + t * (0.5 - 0.5 * n.y));
-        let suns = &suns[..from];
-        0.3 * sky + suns.iter().map(|(s, top)| {
-            reaches(top, m, at - Vec2::new(s.x, s.z) * (high / s.y), high) * if n.dot(*s) > 0.0 { n.dot(*s) * (1.0 - t) } else { -n.dot(*s) * t }
-        }).sum::<f32>() / suns.len() as f32
-    };
-    // Colour, light and rank of each spot. Between the plants the low growth goes first.
-    let spots = |eye: Vec3, w: usize, from: usize| -> Vec<(Vec3, f32, f32)> {
-        look(tile, eye, w, tex).into_par_iter().enumerate().map(|(i, (high, s))| { let s = s.unwrap_or_else(|| Seen::low(color)); (s.c, light(i, w, eye, high, &s, from), s.rank) }).collect()
-    };
-    let top = spots(Vec3::Y, n, 1);
-    // In a gap one sees leaves too, further down and in the shade: those of another place on the tile. Only where that is a gap as well
-    // the bare low growth shows.
-    let gaps: Vec<_> = (0..n * n).into_par_iter().map(|i| {
-        if top[i].2 < 1.0 { return None }
+    let spots = |eye: Vec3, w: usize| -> Vec<(f32, Seen)> { look(tile, eye, w, tex).into_iter().map(|(high, s)| (high, s.unwrap_or_else(|| Seen::low(color)))).collect() };
+    let top = spots(Vec3::Y, n);
+    // In a gap one sees leaves too, further down: those of another place on the tile. Only where that is a gap as well the bare low
+    // growth shows.
+    let mut fine: Vec<Above> = (0..n * n).into_par_iter().map(|i| {
+        let (high, s) = &top[i];
+        if s.rank < 1.0 { return Above { c: s.c, n: s.n, rough: s.rough, sky: s.sky, high: *high, rank: s.rank } }
         let (x, z) = (i % n, i / n);
-        [(0.37, 0.61), (0.71, 0.23), (0.19, 0.83), (0.53, 0.47)].iter().map(|(a, b)| top[(n - 1 - z + (a * n as f32) as usize) % n * n + (x + (b * n as f32) as usize) % n]).find(|t| t.2 < 1.0).map(|t| t.0 * t.1)
+        let other = [(0.37, 0.61), (0.71, 0.23), (0.19, 0.83), (0.53, 0.47)].iter().map(|(a, b)| &top[(n - 1 - z + (a * n as f32) as usize) % n * n + (x + (b * n as f32) as usize) % n]).find(|t| t.1.rank < 1.0);
+        // That place lies mirrored, so its leaves face the other way too.
+        let (high, s, flip) = other.map_or((0.0, s, 1.0), |(h, o)| (*h, o, -1.0));
+        Above { c: s.c, n: s.n * Vec3::new(1.0, 1.0, flip), rough: s.rough, sky: s.sky * DEEP, high: high * DEEP, rank: 1.0 }
     }).collect();
-    let low: Vec<_> = (0..SIDES).map(|k| spots(round(k, LOW), m, suns.len())).collect();
-    let mean = low.iter().flatten().map(|s| s.0).sum::<Vec3>() / (SIDES * m * m) as f32;
+    let low: Vec<_> = (0..SIDES).map(|k| spots(round(k, LOW), m)).collect();
+    let mean = low.iter().flatten().map(|s| s.1.c).sum::<Vec3>() / (SIDES * m * m) as f32;
     // The same for each colour: what low looks meet, against what one sees from above, both over a hand's width.
-    let light: Vec<Vec<f32>> = (0..3).map(|c| {
-        let met = blur((0..n * n).map(|i| { let k = i / n / 2 * m + i % n / 2; low.iter().map(|l| (l[k].0 * l[k].1)[c]).sum::<f32>() / SIDES as f32 }).collect(), n, n / 40);
-        // Low looks pass over a gap and meet what stands behind it, down in the shade.
-        let fine: Vec<f32> = top.iter().zip(&met).map(|(s, m)| if s.2 == 1.0 { m * DEEP } else { (s.0 * s.1)[c] }).zip(&gaps).map(|(f, g)| g.map_or(f, |g| g[c] * DEEP)).collect();
-        let broad = blur(fine.clone(), n, n / 40);
-        fine.iter().zip(broad).zip(met).zip(&top).map(|(((f, b), m), s)| f * (m / b.max(1e-4)).clamp(0.2, if s.2 == 1.0 { 1.0 } else { 2.0 })).collect()
+    let more: Vec<Vec<f32>> = (0..3).map(|c| {
+        let met = blur((0..n * n).map(|i| { let k = i / n / 2 * m + i % n / 2; low.iter().map(|l| l[k].1.c[c]).sum::<f32>() / SIDES as f32 }).collect(), n, n / 40);
+        let broad = blur(fine.iter().map(|s| s.c[c]).collect(), n, n / 40);
+        met.iter().zip(broad).map(|(m, b)| (m / b.max(1e-4)).clamp(0.2, 2.0)).collect()
     }).collect();
-    let ranks = even(top.iter().map(|s| s.2).collect(), n);
-    ((0..n * n).map(|i| (Vec3::new(light[0][i], light[1][i], light[2][i]), ranks[i])).collect(), mean)
+    let ranks = even(fine.iter().map(|s| s.rank).collect(), n);
+    for (i, s) in fine.iter_mut().enumerate() {
+        s.c = (s.c * Vec3::new(more[0][i], more[1][i], more[2][i])).min(Vec3::ONE);
+        s.rank = ranks[i];
+    }
+    (fine, mean)
 }
 /// The average over a square that reaches `r` cells to each side, twice, on a picture that repeats.
 fn blur(mut v: Vec<f32>, n: usize, r: usize) -> Vec<f32> {
@@ -433,11 +429,12 @@ pub struct Meadow {
     pub tex: PbrTextures,
     pub far: Far,
     pub answer: Answer,
-    /// Each tile from above, `TILE` metres wide, for the ground between the blades: colour with the shade in it, so only its difference
-    /// from the average of all counts. Alpha is the rank of the plant one sees there, so the ground thins out as the plants do. Lay the
+    /// Each tile from above, `TILE` metres wide, as an ordinary material for the ground between the blades: leaf colour, normals, and
+    /// occlusion, roughness, no metal and height. No light is in it: your engine lights it like any other ground. The colour's alpha is
+    /// the rank of the plant one sees there, so the ground thins out as the plants do. The height is 1 at `far.tall` metres. Lay the
     /// picture of the tile that `at` names, turned like it: one picture over and over would show as rows of bands.
-    pub above: Vec<Tex>,
-    /// Average colour of the plants from above, linear, before any shade.
+    pub above: Vec<PbrTextures>,
+    /// Average leaf colour that low looks meet, linear, without light.
     pub ground: Vec3,
     pub ms: f32,
 }
@@ -824,7 +821,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
     let real = |tile: &Tile, level: usize| facets(tile, covers, level, &place);
     // Moss, old leaves and seedlings together are much darker than the plants above them.
     let low = far.color * 0.4;
-    let ((answer, lost), (above, ground)) = rayon::join(|| Answer::measure(&tiles.iter().take(4).map(|t| real(t, LEVELS - 1)).collect::<Vec<_>>(), &tex, low), || from_above(&tiles.iter().map(|t| real(t, 2)).collect::<Vec<_>>(), &tex, low));
+    let ((answer, lost), (above, ground)) = rayon::join(|| Answer::measure(&tiles.iter().take(4).map(|t| real(t, LEVELS - 1)).collect::<Vec<_>>(), &tex, low), || from_above(&tiles.iter().map(|t| real(t, 2)).collect::<Vec<_>>(), &tex, low, far.tall));
     laws.lost = lost;
     Meadow { params: p.clone(), tiles, laws, tex, far, answer, above, ground, ms: t0.ms() }
 }
@@ -886,7 +883,7 @@ mod tests {
         let shine = |tall: f32| {
             let f: Vec<Facet> = (0..5).flat_map(|k| { let x = k as f32 * 0.4 - 1.0; [plate(x, 0.2, tall, 0.2), wall(x, tall), wall(x + 0.2, tall), plate(x + 0.2, 0.2, 0.01, 0.8)] }).flatten().collect();
             let (c, _) = seen_from_above(&f, &tex, Vec3::splat(0.05), 256);
-            let mean = |pale: bool| { let v: Vec<f32> = c.iter().enumerate().filter(|(i, _)| ((i % 256) as f32 / 256.0 * 10.0) as usize % 2 == pale as usize).map(|(_, c)| c.0.y).collect(); v.iter().sum::<f32>() / v.len() as f32 };
+            let mean = |pale: bool| { let v: Vec<f32> = c.iter().enumerate().filter(|(i, _)| ((i % 256) as f32 / 256.0 * 10.0) as usize % 2 == pale as usize).map(|(_, s)| s.c.y).collect(); v.iter().sum::<f32>() / v.len() as f32 };
             mean(true) / mean(false)
         };
         let (flat, hidden) = (shine(0.011), shine(0.25));
