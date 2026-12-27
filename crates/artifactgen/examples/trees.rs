@@ -75,7 +75,8 @@ fn roots(dir: &str) {
         texture_size: 512,
         ..Default::default()
     });
-    for (name, grade, lean) in [("cone", 0.0, 0.0), ("lean", 0.0, 0.32), ("slope", 20f32.to_radians().tan(), 0.0)] {
+    let triangles = std::env::var("ROOTS").map_or(2000, |v| v.parse().unwrap());
+    let scene = |name: &str, grade: f32, lean: f32| {
         let mut trunk = MeshData::default();
         for j in 0..=32 {
             let y = -1.5 + j as f32 * 0.2;
@@ -102,7 +103,7 @@ fn roots(dir: &str) {
             }
         }
         for seed in [3, 8, 17] {
-            let mut flare = root_flare_on(&trunk, |x, _| x * grade, 4.2, seed).unwrap();
+            let mut flare = root_flare_on(&trunk, |x, _| x * grade, &RootParams { reach: 4.2, seed, triangles, lods: 1 }).unwrap().remove(0);
             let (mut stem, mut soil) = (trunk.clone(), floor.clone());
             // Project from eye height before drawing the front tile. Reciprocal depth
             // keeps the nearest face in front. Crop the padded border after drawing.
@@ -138,5 +139,11 @@ fn roots(dir: &str) {
             let picture = artifactgen::mesh::Tex::new(480, 300, artifactgen::mesh::TexKind::Color, pixels);
             std::fs::write(format!("{dir}/{name}-{seed}.png"), png(&picture)).unwrap();
         }
-    }
+    };
+    std::thread::scope(|s| {
+        for (name, grade, lean) in [("cone", 0.0, 0.0), ("lean", 0.0, 0.32), ("slope", 20f32.to_radians().tan(), 0.0)] {
+            let scene = &scene;
+            s.spawn(move || scene(name, grade, lean));
+        }
+    });
 }

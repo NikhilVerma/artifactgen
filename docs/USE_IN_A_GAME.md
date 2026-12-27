@@ -262,7 +262,7 @@ spawn_thing(&mut commands, &handles, transform, 1.0);                           
 | Beams, planks, posts, palisades, splintered ends | `generate_timber(&Timber { broken: [0.0, 1.5], ..Timber::fit(Cut::Sawn, box, seed) })` |
 | The lower edge of a roof | `Roof::of(Cover::Slate).eave(length, seed, texture_size, triangles)` |
 | A tree, bare, dead or in leaf | `generate_tree(&TreeParams::fit(kind, height, seed))`, `.dead()` |
-| Roots and a snapped limb for a trunk of yours | `root_flare(trunk_width, reach, seed)`, `broken_limb(width, length, seed)` |
+| Roots and a snapped limb for a trunk of yours | `root_flare_on(&trunk, ground, &RootParams { .. })`, `root_flare(trunk_width, reach, seed)`, `broken_limb(width, length, seed)` |
 | Ivy on your wall | `Ivy { metres, triangles, .. }.climb(&mesh, from, texture_size)` |
 | Moss hanging from an edge | `hanging_moss(&edge, longest, amount, seed, texture_size)` |
 | A hedge or shrub in a box, reeds | `Hedge::fit(box, seed).grow()`, `Reeds { size, .. }.grow()` |
@@ -283,11 +283,14 @@ spawn_thing(&mut commands, &handles, transform, 1.0);                           
 For a round, upright pole on flat ground, use `root_flare`. For an existing trunk, pass its mesh alone, with positions in metres and Y up. Use the same coordinates for terrain heights.
 
 ```rust
-let roots = root_flare_on(&trunk, |x, z| terrain.height(x, z), 4.2, seed);
+let p = RootParams { reach: 4.2, seed, triangles: 2000, lods: 3 };
+let levels = root_flare_on(&trunk, |x, z| terrain.height(x, z), &p); // finest first, or None
 let (limb, wood) = broken_limb_parts(0.42, 0.75, seed);
 ```
 
-The 4.2 m limit includes the width of every root, measured horizontally from the centre of the cut at ground level. Three horizontal cuts find the bark in each direction. The trunk can be open at the ends. Where a cut misses the bark, the surface retreats inward. You get `None` if there is no usable cut or no room for roots. Use a single stem that surrounds its base centre through all three cuts. The roots form one closed skirt that overlaps the trunk and dips under the terrain. It adds no collider.
+The 4.2 m limit includes the width of every root, measured horizontally from the centre of the cut at ground level. Three horizontal cuts find the bark in each direction. The trunk can be hollow, lean, be open at the ends, or end a little above the ground. Where a cut misses the bark, the surface retreats inward. You get `None` if there is no usable cut or no room for roots. Two stems that stand apart also give `None`: pass them one at a time. Roots stop at a ledge, a wall or a hole. For a hole, return a height that is not finite.
+
+The first level has at most `triangles`, and each next one a quarter. On a trunk 5 m wide, 2000 triangles look like 8000 from 6 m away, and 500 come close. The 125 level loses the smaller roots, so keep it for far away. The roots form one closed skirt that overlaps the trunk and dips under the terrain. It adds no collider.
 
 Draw `limb.idx[..wood.start]` with bark and `limb.idx[wood]` with pale wood. Both use the same vertex buffers. The limb extends along +Z from zero to 0.75 m including splinters. Embed the base a little way into the trunk. For one material, use `broken_limb`.
 

@@ -349,6 +349,45 @@ fn trunk(n: u32, lean: f32, oval: f32) -> MeshData {
     }
     m
 }
+/// An upright pole at the origin, smooth shaded, or several in one mesh.
+fn pole(n: u32, x: f32, r: f32, lean: f32, span: [f32; 2], m: &mut MeshData) {
+    let first = m.pos.len() as u32;
+    for y in span {
+        for i in 0..n {
+            let d = Vec2::from_angle(std::f32::consts::TAU * i as f32 / n as f32);
+            m.pos.push(Vec3::new(x + d.x * r + lean * y, y, d.y * r));
+            m.nrm.push(Vec3::new(d.x, -lean * d.x, d.y).normalize());
+        }
+    }
+    for i in 0..n {
+        let j = (i + 1) % n;
+        m.idx.extend([i, i + n, j, j, i + n, j + n].map(|k| k + first));
+    }
+}
+fn upright(n: u32, r: f32, lean: f32, span: [f32; 2]) -> MeshData {
+    let mut m = MeshData::default();
+    pole(n, 0.0, r, lean, span, &mut m);
+    m
+}
+fn roots(trunk: &MeshData, ground: impl Fn(f32, f32) -> f32, reach: f32, seed: u32) -> Option<Vec<MeshData>> {
+    root_flare_on(trunk, ground, &RootParams { reach, seed, ..Default::default() })
+}
+/// Corners in one ring, with the texture seam twice. The first ring lies on one height of the bark.
+fn ring(m: &MeshData) -> usize {
+    m.uv.iter().take_while(|u| u.y == m.uv[0].y).count()
+}
+/// The skirt without its two caps.
+fn side(m: &MeshData) -> usize {
+    m.pos.len() - 2 * ring(m)
+}
+fn sound(levels: &[MeshData], center: Vec2, reach: f32, what: &str) {
+    for m in levels {
+        clean(m, what);
+        assert_eq!(m.open_edges(), 0, "{what}");
+        assert_eq!(m.clone().face_normals(), 0, "{what}");
+        assert!(m.pos.iter().all(|p| Vec2::new(p.x, p.z).distance(center) <= reach * 1.0001), "{what}");
+    }
+}
 
 #[test]
 fn roots_fit_the_cut_and_stay_buried() {
@@ -357,29 +396,25 @@ fn roots_fit_the_cut_and_stay_buried() {
         let pole = trunk(n, lean, oval);
         let ground = |x: f32, _| grade * (x - 7.0);
         for seed in 0..20 {
-            let mut roots = root_flare_on(&pole, ground, 4.2, seed).unwrap();
-            clean(&roots, "fitted roots");
-            assert_eq!(roots.open_edges(), 0);
-            assert_eq!(roots.face_normals(), 0, "{n} seed {seed}");
-            assert!(roots.pos.iter().all(|p| (p.x - 7.0).hypot(p.z + 4.0) <= 4.2001));
-            // Check the whole top and bottom rings, including the texture seam.
-            let rings = roots.pos.chunks_exact(145);
-            for p in &roots.pos[..145] {
-                let q = Vec2::new((p.x - 7.0 - lean * p.y) / oval, p.z + 4.0);
-                for k in 0..n {
-                    let normal = Vec2::from_angle(std::f32::consts::TAU * (k as f32 + 0.5) / n as f32);
-                    assert!(q.dot(normal) < (2.5 - 0.4 * p.y) * (std::f32::consts::PI / n as f32).cos());
+            let levels = roots(&pole, ground, 4.2, seed).unwrap();
+            sound(&levels, Vec2::new(7.0, -4.0), 4.2, &format!("{n} sides seed {seed}"));
+            for m in &levels {
+                // Check the whole top and bottom rings, including the texture seam.
+                for p in &m.pos[..ring(m)] {
+                    let q = Vec2::new((p.x - 7.0 - lean * p.y) / oval, p.z + 4.0);
+                    for k in 0..n {
+                        let normal = Vec2::from_angle(std::f32::consts::TAU * (k as f32 + 0.5) / n as f32);
+                        assert!(q.dot(normal) < (2.5 - 0.4 * p.y) * (std::f32::consts::PI / n as f32).cos());
+                    }
                 }
+                assert!(m.pos[side(m) - ring(m)..side(m)].iter().all(|p| p.y < ground(p.x, p.z)));
+                assert!(m.pos.iter().any(|p| (p.x - 7.0).hypot(p.z + 4.0) > 3.0));
             }
-            assert!(rings.take(29).last().unwrap().iter().all(|p| p.y < ground(p.x, p.z)));
-            assert!(roots.pos.iter().any(|p| (p.x - 7.0).hypot(p.z + 4.0) > 3.0));
-            let mut simple = root_flare(0.8, 1.4, seed);
-            assert_eq!(simple.open_edges(), 0);
-            assert_eq!(simple.face_normals(), 0);
+            sound(&[root_flare(0.8, 1.4, seed)], Vec2::ZERO, 1.4, "simple roots");
         }
     }
-    assert!(root_flare_on(&MeshData::default(), |_, _| 0.0, 4.2, 1).is_none());
-    assert!(root_flare_on(&trunk(4, 0.0, 1.0), |_, _| -5.0, 4.2, 1).is_none());
+    assert!(roots(&MeshData::default(), |_, _| 0.0, 4.2, 1).is_none());
+    assert!(roots(&trunk(4, 0.0, 1.0), |_, _| -5.0, 4.2, 1).is_none());
 }
 
 #[test]
@@ -387,16 +422,18 @@ fn roots_leave_bark_smoothly() {
     let pole = trunk(48, 0.0, 1.0);
     let mut worst = 0.0f32;
     for seed in 0..20 {
-        let roots = root_flare_on(&pole, |_, _| 0.0, 4.2, seed).unwrap();
-        for i in 0..144 {
-            let a = std::f32::consts::TAU * i as f32 / 144.0;
+        let roots = roots(&pole, |_, _| 0.0, 4.2, seed).unwrap().remove(0);
+        let ring = ring(&roots);
+        for i in 0..ring {
+            let out = roots.pos[i] - Vec3::new(7.0, 0.0, -4.0);
+            let a = out.z.atan2(out.x).rem_euclid(std::f32::consts::TAU);
             let dir = Vec3::new(a.cos(), 0.0, a.sin());
             // Along this ray the flat panel lies slightly inside the circular cone.
             let half = std::f32::consts::PI / 48.0;
             let scale = half.cos() / ((a % (2.0 * half)) - half).cos();
             let bark = (dir * (0.4 * scale) - Vec3::Y).normalize();
             let outside = |p: Vec3| (p - Vec3::new(7.0, 0.0, -4.0)).dot(dir) > (2.5 - 0.4 * p.y) * scale;
-            let (p, q) = (0..28).map(|j| (roots.pos[j * 145 + i], roots.pos[(j + 1) * 145 + i])).find(|(_, q)| outside(*q)).unwrap();
+            let (p, q) = (0..side(&roots) / ring - 1).map(|j| (roots.pos[j * ring + i], roots.pos[(j + 1) * ring + i])).find(|(_, q)| outside(*q)).unwrap();
             assert!(!outside(p));
             worst = worst.max((q - p).angle_between(bark).to_degrees());
         }
@@ -409,9 +446,124 @@ fn roots_leave_bark_smoothly() {
 fn roots_bridge_a_missing_panel() {
     let mut pole = trunk(8, 0.0, 1.0);
     pole.idx.drain(..6);
-    for seed in 0..20 {
-        let mut roots = root_flare_on(&pole, |_, _| 0.0, 4.2, seed).unwrap();
-        assert_eq!(roots.open_edges(), 0);
-        assert_eq!(roots.face_normals(), 0);
+    for seed in 0..20 { sound(&roots(&pole, |_, _| 0.0, 4.2, seed).unwrap(), Vec2::new(7.0, -4.0), 5.0, "missing panel") }
+}
+
+#[test]
+fn roots_stand_odd_ground() {
+    let t = upright(16, 0.5, 0.0, [-1.0, 4.0]);
+    let hole = |x: f32, z: f32| if Vec2::new(x - 0.8, z).length() < 0.2 { f32::NAN } else { 0.0 };
+    let step = |edge: f32, y: f32| move |x: f32, _: f32| if x > edge { y } else { 0.0 };
+    let hill = |degrees: f32| move |x: f32, _: f32| x * degrees.to_radians().tan();
+    let grounds: [(&str, Box<dyn Fn(f32, f32) -> f32>, f32); 10] = [
+        ("hole", Box::new(hole), 0.1),
+        ("nothing beside the trunk", Box::new(step(0.45, f32::NAN)), 0.1),
+        ("ledge", Box::new(step(0.7, -2.0)), 0.1),
+        ("low ledge", Box::new(step(0.7, -0.3)), 0.1),
+        ("wall", Box::new(step(0.7, 2.0)), 0.1),
+        ("ledge under the trunk", Box::new(step(0.2, -2.0)), 1.0),
+        ("wall in the trunk", Box::new(step(0.2, 2.0)), 0.1),
+        ("hill 30", Box::new(hill(30.0)), 0.7),
+        ("hill 45", Box::new(hill(45.0)), 1.1),
+        ("hill 55", Box::new(hill(55.0)), 1.5),
+    ];
+    for (what, ground, deep) in &grounds {
+        for seed in 0..20 {
+            let levels = roots(&t, ground, 1.0, seed).unwrap();
+            sound(&levels, Vec2::ZERO, 1.0, what);
+            // No curtain of bark hangs down a ledge, and none climbs a wall.
+            let (lo, hi) = levels[0].bounds();
+            assert!(lo.y > -deep && hi.y < 0.6, "{what}: {} to {}", lo.y, hi.y);
+        }
     }
+}
+
+#[test]
+fn roots_find_the_stem_of_odd_trunks() {
+    let flat = |_: f32, _: f32| 0.0;
+    let all = [-1.0, 4.0];
+    let mut hollow = upright(16, 0.5, 0.0, all);
+    pole(16, 0.0, 0.3, 0.0, all, &mut hollow);
+    let mut beside = upright(16, 0.5, 0.0, all);
+    pole(16, 0.9, 0.2, 0.0, all, &mut beside);
+    let mut inside_out = upright(16, 0.5, 0.0, all);
+    inside_out.idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+    for (what, trunk, r, lean) in [
+        ("three sides", upright(3, 0.5, 0.0, all), 0.5, 0.0),
+        ("very thin", upright(8, 0.004, 0.0, all), 0.004, 0.0),
+        ("huge", upright(24, 40.0, 0.0, [-5.0, 300.0]), 40.0, 0.0),
+        ("leans 45 degrees", upright(16, 0.5, 1.0, all), 0.5, 1.0),
+        ("hollow", hollow, 0.5, 0.0),
+        ("a small stem beside it", beside, 0.5, 0.0),
+        ("inside out", inside_out, 0.5, 0.0),
+        ("starts 5 cm up", upright(16, 0.5, 0.0, [0.05, 4.0]), 0.5, 0.0),
+        ("cut off low", upright(16, 0.5, 0.0, [-1.0, 0.1]), 0.5, 0.0),
+    ] {
+        for seed in 0..20 {
+            let levels = roots(&trunk, flat, 2.0 * r, seed).unwrap_or_else(|| panic!("{what}: none"));
+            sound(&levels, Vec2::ZERO, 2.0 * r, what);
+            // The top ring lies just inside the bark, all the way round.
+            let inner = if what == "three sides" { 0.49 } else { 0.9 };
+            for p in &levels[0].pos[..ring(&levels[0])] {
+                let d = Vec2::new(p.x - lean * p.y, p.z).length() / r;
+                assert!(d > inner && d < 1.0, "{what}: the top ring at {d}");
+            }
+            assert!(levels[0].bounds().0.y < 0.0, "{what}");
+        }
+    }
+    let mut twins = upright(16, 0.5, 0.0, all);
+    pole(16, 1.6, 0.5, 0.0, all, &mut twins);
+    assert!(roots(&twins, flat, 3.0, 1).is_none(), "roots between two stems");
+    assert!(roots(&upright(16, 0.5, 0.0, [1.0, 4.0]), flat, 1.0, 1).is_none(), "roots on a trunk in the air");
+    assert!(roots(&upright(16, 0.5, 0.0, all), flat, 0.4, 1).is_none(), "roots inside the trunk");
+}
+
+#[test]
+fn roots_take_the_light_of_the_bark() {
+    // Eight flat sides, shaded round. The first ring must match, or the join shows as a line.
+    let t = upright(8, 0.5, 0.0, [-1.0, 4.0]);
+    let m = roots(&t, |_, _| 0.0, 1.0, 3).unwrap().remove(0);
+    let worst = m.pos[..ring(&m)].iter().zip(&m.nrm).map(|(p, n)| n.angle_between(Vec3::new(p.x, 0.0, p.z)).to_degrees()).fold(0.0, f32::max);
+    println!("bark light differs by {worst} degrees");
+    assert!(worst < 5.0);
+}
+
+#[test]
+fn bark_does_not_smear_over_roots() {
+    let t = trunk(48, 0.0, 1.0);
+    let (mut all, mut smeared) = (0.0, 0.0);
+    for seed in 0..20 {
+        let m = roots(&t, |_, _| 0.0, 4.2, seed).unwrap().remove(0);
+        for t in m.idx.chunks_exact(3).filter(|t| t.iter().all(|i| (*i as usize) < side(&m))) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize);
+            let (e, f) = (m.pos[b] - m.pos[a], m.pos[c] - m.pos[a]);
+            let (u, v) = (m.uv[b] - m.uv[a], m.uv[c] - m.uv[a]);
+            let det = u.perp_dot(v);
+            // Metres of bark for one tile, along u and v, and the longest way between them.
+            let (x, y) = ((e * v.y - f * u.y) / det, (f * u.x - e * v.x) / det);
+            let (p, q, r) = (x.length_squared(), x.dot(y), y.length_squared());
+            let long = (0.5 * (p + r + ((p - r).powi(2) + 4.0 * q * q).sqrt())).sqrt();
+            let area = e.cross(f).length();
+            all += area;
+            if !(long < 2.5) { smeared += area }
+        }
+    }
+    println!("{:.1} % of the bark is stretched more than 2.5 times", 100.0 * smeared / all);
+    assert!(smeared < 0.01 * all);
+}
+
+#[test]
+fn roots_keep_to_the_asked_triangles() {
+    let t = trunk(48, 0.0, 1.0);
+    let make = |triangles, lods| root_flare_on(&t, |_, _| 0.0, &RootParams { reach: 4.2, seed: 8, triangles, lods }).unwrap();
+    for most in [500, 2000, 9000] {
+        let tris: Vec<_> = make(most, 3).iter().map(|m| m.tris() as u32).collect();
+        println!("{most}: {tris:?}");
+        assert_eq!(tris.len(), 3);
+        for (l, n) in tris.iter().enumerate() {
+            let goal = (most >> (2 * l)).max(96);
+            assert!(*n <= goal && *n * 10 >= goal * 9, "{n} for {goal}");
+        }
+    }
+    assert!(make(0, 9).len() == 1);
 }
