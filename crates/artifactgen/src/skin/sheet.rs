@@ -194,7 +194,11 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
             });
         }
     }
-    if let (Material::Cliff(c), false) = (&p.material, p.far) && c.blocky() { smooth_steps(&mut high, w, h, px, once) }
+    if let (Material::Cliff(c), false) = (&p.material, p.far) && c.blocky() {
+        smooth_steps(&mut high, w, h, px, once);
+        // Normals and the height that goes out are made from the looks.
+        looks.iter_mut().zip(&high).for_each(|(l, h)| l.height = *h);
+    }
     // Before the light is measured, so occlusion and dirt follow.
     let deep = p.relief;
     if deep != 1.0 { looks.iter_mut().zip(&mut high).for_each(|(l, h)| { *h *= deep; l.height = *h; }) }

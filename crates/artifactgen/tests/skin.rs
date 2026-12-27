@@ -463,3 +463,14 @@ fn cliff_settings_work_over_their_whole_range() {
         assert!(open.windows(2).all(|o| o[1] > o[0] * 1.05), "{kind:?}: cracks do nothing: {open:?}");
     }
 }
+/// Steps too steep for the grid are smoothed. Normals, export and occlusion must all see that, whatever the relief is.
+#[test]
+fn a_cliff_has_one_height_for_everything() {
+    for kind in [RockKind::Limestone, RockKind::Granite] {
+        let bake = |relief: f32| generate_sheet(&SheetParams { material: Material::Cliff(Cliff::of(kind)), metres: Vec2::splat(16.0), growth: Growth::NONE, texture_size: 512, relief, ..Default::default() });
+        let (a, b) = (bake(1.0), bake(0.99999));
+        let height = (0..512 * 512).map(|i| (a.height.metres(i % 512, i / 512) - b.height.metres(i % 512, i / 512)).abs()).fold(0.0, f32::max);
+        let normal = a.tex.normal.mips[0].iter().zip(&b.tex.normal.mips[0]).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(height < 1e-4 && normal <= 1, "{kind:?}: heights differ by {height} m and normals by {normal} of 255");
+    }
+}
