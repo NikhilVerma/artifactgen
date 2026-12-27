@@ -392,3 +392,61 @@ fn a_black_cliff_has_a_colour_to_divide_by() {
     assert!(p.spread(Vec2::splat(60.0), 64).unwrap().mean.min_element() > 0.0);
     assert!(p.broad(64).mean().min_element() > 0.0);
 }
+
+/// Height of a cliff at one place on a tile, without a picture in between.
+fn cliff_height(kind: RockKind, seed: u32, variant: u32, metres: Vec2, x: f32, y: f32) -> f32 {
+    let s = Space { wrap: Some(metres), seed, variant, least: 0.01 };
+    Material::Cliff(Cliff::of(kind)).at(&s, &Spot::flat(x, y)).height
+}
+/// A step of half a millimetre may climb a steep joint, but the height never jumps, least of all where a grid cell ends.
+#[test]
+fn a_cliff_has_no_torn_faces() {
+    use rayon::prelude::*;
+    for kind in [RockKind::Limestone, RockKind::Granite] {
+        for metres in [Vec2::splat(16.0), Vec2::new(4.0, 8.0)] {
+            let worst = (0..64u32).into_par_iter().map(|line| {
+                let seed = [50, 1, 2, 3][line as usize % 4];
+                let upright = line % 8 >= 4;
+                let (long, wide) = if upright { (metres.y, metres.x) } else { (metres.x, metres.y) };
+                let off = (line as f32 + 0.37) / 64.0 * wide;
+                let at = |i: u32| { let t = i as f32 * 0.0005; let (x, y) = if upright { (off, t) } else { (t, off) }; cliff_height(kind, seed, 7, metres, x, y) };
+                let mut last = at(0);
+                (1..(long / 0.0005) as u32).map(|i| { let h = at(i); let d = (h - last).abs(); last = h; (d, i as f32 * 0.0005, off, seed) }).fold((0.0, 0.0, 0.0, 0), |a, b| if b.0 > a.0 { b } else { a })
+            }).reduce(|| (0.0, 0.0, 0.0, 0), |a, b| if b.0 > a.0 { b } else { a });
+            assert!(worst.0 < 0.006, "{kind:?} {metres}: height jumps by {} m at {} on line {} of seed {}", worst.0, worst.1, worst.2, worst.3);
+        }
+    }
+}
+/// Any two variants may lie side by side, so they agree along the whole rim, at its worst spot too.
+#[test]
+fn cliff_variants_agree_at_the_worst_spot() {
+    use rayon::prelude::*;
+    for kind in [RockKind::Limestone, RockKind::Granite] {
+        let w = 16.0;
+        let worst = (0..80_000u32).into_par_iter().map(|i| {
+            let (seed, t) = ([50, 1, 2, 3][i as usize % 4], i as f32 / 80_000.0 * w);
+            [(0.002, t), (w - 0.002, t), (t, 0.002), (t, w - 0.002)].iter().map(|&(x, y)| (cliff_height(kind, seed, 0, Vec2::splat(w), x, y) - cliff_height(kind, seed, 7, Vec2::splat(w), x, y)).abs()).fold(0.0, f32::max)
+        }).reduce(|| 0.0, f32::max);
+        assert!(worst < 0.001, "{kind:?}: variants differ by {worst} m at the rim");
+        let inside = (0..2000).map(|i| (cliff_height(kind, 1, 0, Vec2::splat(w), 8.0 + (i % 40) as f32 * 0.1, 5.0 + (i / 40) as f32 * 0.1) - cliff_height(kind, 1, 7, Vec2::splat(w), 8.0 + (i % 40) as f32 * 0.1, 5.0 + (i / 40) as f32 * 0.1)).abs()).fold(0.0, f32::max);
+        assert!(inside > 0.01, "{kind:?}: variants are the same");
+    }
+}
+/// Every step of `ledges` and `cracks` shows, from nothing to twice the usual.
+#[test]
+fn cliff_settings_work_over_their_whole_range() {
+    for kind in [RockKind::Limestone, RockKind::Granite] {
+        let bake = |c: Cliff| generate_sheet(&SheetParams { material: Material::Cliff(c), metres: Vec2::splat(16.0), growth: Growth::NONE, texture_size: 512, ..Default::default() });
+        let apart = |a: &Sheet, b: &Sheet| { let n = a.height.width * a.height.height; (0..n).map(|i| (a.height.metres(i % a.height.width, i / a.height.width) - b.height.metres(i % a.height.width, i / a.height.width)).abs() as f64).sum::<f64>() / n as f64 };
+        let l = [0.0, 0.5, 1.0, 2.0].map(|ledges| bake(Cliff { ledges, ..Cliff::of(kind) }));
+        let c = [0.0, 0.7, 1.5, 2.0].map(|cracks| bake(Cliff { cracks, ..Cliff::of(kind) }));
+        for k in 0..3 {
+            let a = apart(&l[k], &l[k + 1]);
+            assert!(a > 5e-4, "{kind:?}: ledges do nothing at step {k}: {a}");
+        }
+        let red = |s: &Sheet| s.mask.mips[0].chunks_exact(4).map(|p| p[0] as f64).sum::<f64>();
+        // How much of the wall is dark with open joints.
+        let open = c.each_ref().map(red);
+        assert!(open.windows(2).all(|o| o[1] > o[0] * 1.05), "{kind:?}: cracks do nothing: {open:?}");
+    }
+}

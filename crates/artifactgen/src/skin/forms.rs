@@ -107,7 +107,11 @@ impl Cliff {
         let stand = smoothstep(-0.05, 0.40, s.fbm(q.p, b * 6.0, 2, 0.9, 333));
         let (_, a, z) = s.stretch(lean, b * 8.0, 0.95, 0.0, 0, 0x181, true, true);
         let out = |x: f32| (r(s.stretch(x, b * 8.0, 0.95, 0.0, 0, 0x181, true, true).0, 1) - 0.5) * 0.9;
-        let mut h = b * step([lean - a, z - lean], [out(a - b * 0.01), out(lean), out(z + b * 0.01)], b * lerp(1.8, 0.16, stand.sqrt()));
+        // A border may only be as blunt as the narrower of its two pillars, or the next pillar but one would show through.
+        let blunt = b * lerp(1.8, 0.16, stand.sqrt());
+        let wide = |x: f32| { let (_, a, z) = s.stretch(x, b * 8.0, 0.95, 0.0, 0, 0x181, true, true); z - a };
+        let room = |x: f32| blunt.min(wide(x)).min(z - a).max(1e-4);
+        let mut h = b * step([(lean - a) / room(a - b * 0.01), (z - lean) / room(z + b * 0.01)], [out(a - b * 0.01), out(lean), out(z + b * 0.01)], 1.0);
         let mut shade = 0.0;
         // Flakes with curved rims, here and there.
         let curl = q.p + Vec3::new(s.fbm(q.p, b * 7.0, 2, 1.2, 322), s.fbm(q.p, b * 8.0, 2, 1.2, 323), 0.0) * b * 2.4;
@@ -208,5 +212,24 @@ impl Cliff {
         let old = s.fbm(q.p, b * 6.0, 4, 0.8, 345);
         c = c.lerp(pale, 0.5 * smoothstep(0.0, 0.4, old)).lerp(dark, 0.5 * smoothstep(0.0, 0.4, -old));
         (h, c * (1.0 - 0.55 * neat * smoothstep(0.05 * b, 0.0, edge) - 0.45 * smoothstep(0.10 * b, 0.0, bent.y - lo)))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rayon::prelude::*;
+    /// Narrow pillars stand next to wide ones, and the wall must not jump between them.
+    #[test]
+    fn wide_granite_has_no_false_step() {
+        let c = Cliff::of(RockKind::Granite);
+        let far = (0..80u32).into_par_iter().map(|line| {
+            let seed = [2686, 1, 2, 3][line as usize % 4];
+            let s = Space { wrap: None, seed, variant: 0, least: 0.1 };
+            let y = if line == 0 { 3.0 } else { line as f32 * 1.21 };
+            let h = |i: u32| c.massive(&s, &Spot::flat(i as f32 * 0.001, y)).0;
+            let mut last = h(0);
+            (1..100_000).map(|i| { let v = h(i); let d = (v - last).abs(); last = v; (d, i as f32 * 0.001, y, seed) }).fold((0.0, 0.0, 0.0, 0), |a, b| if b.0 > a.0 { b } else { a })
+        }).reduce(|| (0.0, 0.0, 0.0, 0), |a, b| if b.0 > a.0 { b } else { a });
+        assert!(far.0 < 0.02, "wall jumps by {} m at x {} y {} of seed {}", far.0, far.1, far.2, far.3);
     }
 }
