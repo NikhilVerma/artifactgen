@@ -13,7 +13,7 @@ use bevy::shader::{Shader, ShaderRef};
 pub struct LaidUniform {
     size: Vec4,
     rule: Vec4,
-    /// The whole surface in metres.
+    /// The whole surface in metres, and whether moss grows on it.
     whole: Vec4,
     /// The lower left corner of a box's front, in metres from the mesh's origin.
     corner: Vec4,
@@ -58,7 +58,7 @@ pub fn upload_laid(s: &Spread, across: Across, mats: &mut Assets<LaidMaterial>, 
     let whole = s.wide.params.metres;
     let (corner, world) = match across { Across::Uv => (Vec4::ZERO, 0.0), Across::Box(corner) => (corner.extend(0.0), 1.0) };
     let [size, rule] = s.laying.uniform();
-    let values = LaidUniform { size, rule, whole: Vec4::new(whole.x, whole.y, 0.0, 0.0), corner, mean: s.mean.extend(world) };
+    let values = LaidUniform { size, rule, whole: Vec4::new(whole.x, whole.y, (s.wide.params.growth.moss > 0.0) as u32 as f32, 0.0), corner, mean: s.mean.extend(world) };
     let mut put = |t| Some(images.add(to_image(t, true)));
     let extension = Laid { values, color: put(&s.wide.tex.albedo), normal: put(&s.wide.tex.normal), orm: put(&s.wide.tex.orm) };
     let base = StandardMaterial { opaque_render_method: OpaqueRendererMethod::Forward, ..to_material(&s.near.tex, images, true) };

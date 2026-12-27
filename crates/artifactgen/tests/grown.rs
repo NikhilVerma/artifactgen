@@ -65,22 +65,29 @@ fn print(w: &Piece) -> u64 {
     h
 }
 /// The same, for every byte of every level. Only where the numbers were taken, since another machine rounds sines its own way.
+/// First the shape of walls as they come. Then all of it, colours too, without moss and with stones as mixed as `vary: 1.0` has them.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn whole_walls_stay_byte_for_byte() {
     use rayon::prelude::*;
     // Plain, with battlements, with an arch, with both.
-    let was = [
-        (Style::Rubble, [0xf91499a63b5da824, 0xb898a6941f9bfd5d, 0xf198bbaad8fc1d53, 0xb29aacaf6a6e160e]),
-        (Style::Slates, [0x2aafa19d41e09e43, 0xe469c7cfb3c697f6, 0x5ae6c8d1dc1bc74e, 0x93c68cf611ffac90]),
-        (Style::Cut, [0x072a5985768d27c2, 0x94cdd61ed005fc5b, 0x88246672ac85719e, 0xe5a553ebd8a4321f]),
-        (Style::Ashlar, [0x72d469cbc20e9320, 0x2a94e5f5f92e7a9d, 0x88d48b71193f26d7, 0xefc3b9c1bd2acc82]),
-        (Style::Brick, [0xdf4e792abb49b350, 0xa85c871e2bdec940, 0x458e76aad277c62c, 0xbba25f2d64e78656]),
+    let was: [(Style, [[u64; 2]; 4]); 5] = [
+        (Style::Rubble, [[0x300ee254fbec0339, 0x109993be125885ee], [0x88d68d92911eb045, 0xa4f65b6c4a54fc60], [0x297c2cb941e24dfe, 0x103622bb6d1acc6d], [0xe3a2c90fde59e5ad, 0x8d1e96cbdd207cb5]]),
+        (Style::Slates, [[0x7912d95c3cee2a93, 0xef82d968a9d2411b], [0x7dca30ae0e6e1901, 0x37ab67508cea506c], [0xab7976640948828f, 0x3cff28a40c778a9d], [0xec3a1deffe592426, 0x6ff01261a5563edd]]),
+        (Style::Cut, [[0x4554cff3be458d12, 0xaa2722bf1b203ed0], [0xce8bf1a3bfba8553, 0x14d8606bd0cf5a7f], [0xe6e14176675a84a6, 0x83e4e1bd19bfcf16], [0x72832786691435c9, 0x175ccbcb53188c96]]),
+        (Style::Ashlar, [[0xd2f3e56e1c9407f3, 0x029b892e5035e4a0], [0x98a5f61375298824, 0xc869df0bc217de2f], [0x5724ed6c3f1033d1, 0x100d2c41aa806bf7], [0x64a1deca0ace8ee4, 0x7653d232dbe8f9ad]]),
+        (Style::Brick, [[0x9d06d13c4296969f, 0xd6d4a718d238273a], [0xa14df33682e64e20, 0x887d6c3d61431ac0], [0x09510e505d6295aa, 0xa5ca9a5713e1f0f8], [0xadf9b1e8005b4171, 0xe010d364d0022688]]),
     ];
     was.into_par_iter().for_each(|(style, was)| {
         for (k, was) in was.into_iter().enumerate() {
-            let w = generate_wall(&WallParams { size: Vec3::new(1.6, 1.4, 0.4), masonry: Masonry::of(style, RockKind::Limestone), battlements: k & 1 > 0, arch: (k & 2 > 0).then_some(Vec2::new(0.6, 0.8)), seed: 1 + k as u32, texture_size: 128, triangles: 8_000, ..Default::default() });
-            assert_eq!(print(&w), was, "{style:?} {k}");
+            let p = WallParams { size: Vec3::new(1.6, 1.4, 0.4), masonry: Masonry::of(style, RockKind::Limestone), battlements: k & 1 > 0, arch: (k & 2 > 0).then_some(Vec2::new(0.6, 0.8)), seed: 1 + k as u32, texture_size: 128, triangles: 8_000, ..Default::default() };
+            let shape = generate_wall(&p).lods.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, l| {
+                let m = &l.mesh;
+                let v = m.pos.iter().chain(&m.nrm).flat_map(|v| v.to_array()).chain(m.uv.iter().flat_map(|v| v.to_array())).map(f32::to_bits);
+                v.chain(m.idx.iter().copied()).fold(h, |h, v| (h ^ v as u64).wrapping_mul(0x100_0000_01b3))
+            });
+            let old = generate_wall(&WallParams { masonry: Masonry { vary: 1.0, ..p.masonry.clone() }, growth: artifactgen::skin::Growth { moss: 0.0, ..p.growth.clone() }, ..p });
+            assert_eq!([shape, print(&old)], was, "{style:?} {k}");
         }
     });
 }

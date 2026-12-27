@@ -109,11 +109,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // From afar the fine cracks calm down and the big forms speak. Moss grows where it is damp and where it can hold on, and
     // softens the stone below it.
-    let moss = lay_moss(wide_o.z, near_o.z, length(at_x));
-    let calm = mix(1.0, 0.45, smoothstep(60.0, 250.0, length(at_x) * 1500.0));
-    let keep = calm * (1.0 - 0.4 * moss.a);
-    pbr.material.base_color = vec4(mix(mix(wide, near * wide / laid.mean.rgb, calm), moss.rgb, moss.a) * tint.rgb, pbr.material.base_color.a);
-    pbr.material.perceptual_roughness = clamp(mix(mix(wide_o.y, near_o.y, calm), 0.97, moss.a) * material.perceptual_roughness, 0.05, 1.0);
+    let px = length(at_x);
+    let calm = mix(1.0, 0.45, smoothstep(60.0, 250.0, px * 1500.0));
+    var keep = calm;
+    var stone = mix(wide, near * wide / laid.mean.rgb, calm);
+    var rough = mix(wide_o.y, near_o.y, calm);
+    if laid.whole.z > 0.0 {
+        let moss = lay_moss(wide_o.z, near_o.z, px);
+        keep *= 1.0 - 0.4 * moss.a;
+        stone = mix(stone, moss.rgb, moss.a);
+        rough = mix(rough, 0.97, moss.a);
+    }
+    pbr.material.base_color = vec4(stone * tint.rgb, pbr.material.base_color.a);
+    pbr.material.perceptual_roughness = clamp(rough * material.perceptual_roughness, 0.05, 1.0);
     pbr.diffuse_occlusion = vec3(mix(1.0, near_o.x, keep) * wide_o.x);
 
     // The relief as metres of height for each metre along and down. The bands are bent, and the relief bends with them.
