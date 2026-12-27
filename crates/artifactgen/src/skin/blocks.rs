@@ -164,19 +164,21 @@ impl Hit {
 /// The sides that come close to a spot. Where two of them face each other, what is left between them is a sliver.
 #[derive(Clone, Copy, Default)]
 struct Near {
-    sides: [(f32, Vec2); 16],
+    sides: [(f32, Vec2); 24],
     n: usize,
+    /// Metres behind a side where it stops counting. 0: never. Worn blocks reach far out, and too many sides would come together.
+    behind: f32,
 }
 impl Near {
     fn add(&mut self, d: f32, way: Vec2, thin: f32) {
-        if d < thin && self.n < self.sides.len() { self.sides[self.n] = (d, way); self.n += 1 }
+        if d < thin && (self.behind == 0.0 || d > -self.behind) && self.n < self.sides.len() { self.sides[self.n] = (d, way); self.n += 1 }
     }
     fn sliver(&self, thin: f32) -> f32 {
         let mut much = 0f32;
         for (i, (a, u)) in self.sides[..self.n].iter().enumerate() {
             for (b, v) in &self.sides[..i] {
                 let wide = a.max(0.0) + b.max(0.0);
-                if wide < thin { much = much.max(smoothstep(-0.3, -0.75, u.dot(*v)) * smoothstep(thin, 0.3 * thin, wide)) }
+                if wide < thin { much = much.max(smoothstep(-0.3, -0.75, u.dot(*v)) * smoothstep(thin, 0.3 * thin, wide) * if self.behind > 0.0 { smoothstep(-self.behind, -0.5 * self.behind, a.min(*b)) } else { 1.0 }) }
             }
         }
         much
@@ -190,7 +192,7 @@ struct Air {
     /// Turns each shoulder's width and slope up or down along its way.
     sway: Vec2,
 }
-/// How round the edge between face and side is, once another side comes in.
+/// How round the edge between face and side is, once another side comes in. Every side has to tell, or one far away would leave its mark.
 fn bent(bend: f32, side: f32, new: f32, k: f32) -> f32 {
     lerp(bend, k, (0.5 + 0.5 * (side - new) / k.max(1e-6)).clamp(0.0, 1.0))
 }
@@ -200,6 +202,8 @@ const FREE: f32 = 1.05;
 const CLOSE: f32 = 0.15;
 /// How far a worn side falls for each metre out, at the least.
 const SLOPE: f32 = 0.7;
+/// How far parts of parts may add up, against one: 1 + 0.75 + 0.75² + 0.75³.
+const PARTS: f32 = 2.74;
 /// The widest shoulder, against `roll`.
 const WIDEST: f32 = 1.4;
 /// The seeds round one cell, and between which joints each lies.
@@ -255,15 +259,22 @@ impl Bed {
     fn edge(&self, r: f32, least: f32, most: f32) -> f32 {
         self.lip * if self.soft { lerp(0.3, most, r) } else { lerp(least, most, r.powi(2)) }
     }
+    /// The furthest a block can stand over `depth`: by itself, as a part of a part, between its joints, and with its face tilted.
+    fn most(&self, joints: &[Joints; 3]) -> f32 {
+        if !self.soft { return 6.0 * self.stray }
+        self.stray * (1.0 + self.lift + PARTS * self.part) + joints.iter().map(|j| j.step).sum::<f32>() + self.tilt * 2.2 * 1.6 * 0.5 * self.cell.truncate().length()
+    }
     /// The worn shoulder of a side `d` metres away: how high it leaves the block, and how round it is. None for a sharp one.
     /// It widens and steepens along its way, so no edge looks planed.
     fn shoulder(&self, name: u32, d: f32, air: Air, most: f32) -> Option<(f32, f32)> {
         if !self.soft || r(name, 8) >= self.worn { return None }
-        let sway = air.sway.dot(Vec2::from_angle(r(name, 12) * std::f32::consts::TAU));
+        let sway = air.sway.dot(Vec2::new(r(name, 12), r(name, 13)) * 2.4 - 1.2);
         let wide = lerp(0.35, 1.25, r(name, 9)) * lerp(0.55, 1.15, (air.gape * 0.5).min(1.0)) * (1.0 + 1.1 * sway).clamp(0.3, 1.8);
         let wide = wide.min(WIDEST);
         let slope = lerp(SLOPE, 1.7, (r(name, 10) - 0.8 * sway).clamp(0.0, 1.0));
-        Some((d * slope - (self.sink * wide * air.gape).min(0.4 * most), (self.roll * wide).min(most)))
+        // A metre out it drops away, or a block would still show where the search has lost its joints.
+        let far = 4.0 * (d + 0.4 * self.size).min(0.0);
+        Some((d * slope + far - (self.sink * wide * air.gape).min(0.4 * most), (self.roll * wide).min(most)))
     }
     fn wall(&self, s: &Space, p: Vec3, joints: &[Lines; 3], air: Air, name: u64, beat: f32) -> Hit {
         patch(s, p, self.cell, self.salt, name, |q| (std::array::from_fn(|k| joints[k].of.home(s, q)), smoothstep(0.02, 0.30, s.noise(q.seat, self.size * 1.5, 0x77))), |patch| {
@@ -284,7 +295,7 @@ impl Bed {
         let Patch { seeds, homes, size, broken, .. } = patch;
         let (size, broken) = (*size, broken[i]);
         let apart = self.apart * air.gape;
-        let mut near = Near::default();
+        let mut near = Near { behind: if self.soft { 0.25 * self.size } else { 0.0 }, ..Default::default() };
         let q = &seeds[i];
         let id = q.id;
         let far = q.off.length_squared();
@@ -292,7 +303,8 @@ impl Bed {
         let mut depth = self.depth + self.stray * (2.0 * r(id, 1) - 1.0) - if r(id, 2) < self.gone * lerp(1.0, 2.2 * broken, self.zone) { self.stray * 2.5 } else if proud { -self.lift * self.stray } else { 0.0 };
         // It ends well before the search loses it.
         let mut side = (if s.wrap.is_some() { 1.58 } else { 1.0 } - far.sqrt()) * 4.5 * self.size;
-        let lost = beat.max(self.floor);
+        // Parts of a split block may stand higher than the block did.
+        let lost = beat.max(self.floor) - if self.soft { PARTS * self.part * self.stray } else { 0.0 };
         let mut bend = 0.0;
         for (k, j) in joints.iter().enumerate() { depth += j.stand(s, homes[i][k]) }
         for (k, j) in joints.iter().enumerate() {
@@ -309,10 +321,8 @@ impl Bed {
                 // Too far away to touch it, or already lost.
                 if d > 0.0 && d * 2.0 + free > side + 2.0 * self.lip && worn.is_none_or(|(z, k)| z > side + k) { continue }
                 if d < 0.0 && depth + d * if self.soft { SLOPE } else { 2.0 } + free < lost { return NOTHING }
-                side = match worn {
-                    Some((z, k)) => { bend = bent(bend, side, z, k); low(side, z, k) }
-                    None => low(side, d * lerp(2.0, if self.soft { 4.0 } else { 6.0 }, r(own, 51)) + free, self.edge(r(own, 61), 0.15, 2.0)),
-                };
+                let (z, k) = worn.unwrap_or_else(|| (d * lerp(2.0, if self.soft { 4.0 } else { 6.0 }, r(own, 51)) + free, self.edge(r(own, 61), 0.15, 2.0)));
+                (side, bend) = (low(side, z, k), bent(bend, side, z, k));
             }
         }
         if depth + side < lost { return NOTHING }
@@ -342,8 +352,8 @@ impl Bed {
             // Seen from the block, the neighbour lies against `to`. Undersides are steep, upper sides lie back.
             let steep = lerp(1.5, if self.soft { 3.5 } else { 5.5 }, r(name, 5)) * if to.y > 0.0 { 1.25 } else { 0.8 };
             // Some shoulders are worn right round, and then no upright side is left.
-            if let Some((z, k)) = self.shoulder(name, d, air, 1e3) { (side, bend) = (low(side, z + free, k), bent(bend, side, z + free, k)); continue }
-            side = low(side, d * steep + free, self.edge(r(name, 4), 0.12, 2.0));
+            let (z, k) = self.shoulder(name, d, air, 1e3).unwrap_or_else(|| (d * steep, self.edge(r(name, 4), 0.12, 2.0)));
+            (side, bend) = (low(side, z + free, k), bent(bend, side, z + free, k));
             if !self.soft && self.roll > 0.0 && r(name, 8) < self.worn { side = low(side, d * 0.9 + free - self.sink, self.roll) }
         }
         side -= near.sliver(self.thin) * 4.0 * self.thin;
@@ -365,11 +375,9 @@ impl Bed {
                 let name = hash_u32(id ^ if w > 0.0 { 0x51 } else { 0xa3 });
                 let mut near = near;
                 near.add(x * w + gap, n * w, self.thin);
-                let mut bend = bend;
-                let wall = match self.shoulder(name, x * w + gap, air, 0.5 * half.min_element()) {
-                    Some((z, k)) => { bend = bent(bend, side, z, k); low(side, z, k) }
-                    None => low(side, (x * w + gap) * steep, self.edge(r(name, 25), 0.1, 1.5)),
-                } - near.sliver(self.thin) * 2.0 * self.thin;
+                let (out, soft) = self.shoulder(name, x * w + gap, air, 0.5 * half.min_element()).unwrap_or_else(|| ((x * w + gap) * steep, self.edge(r(name, 25), 0.1, 1.5)));
+                let (wall, bend) = (low(side, out, soft), bent(bend, side, out, soft));
+                let wall = wall - near.sliver(self.thin) * 2.0 * self.thin;
                 let rest = 0.5 * (long - cut * w);
                 let z = depth + self.stray * self.part * (2.0 * r(name, 1) - 1.0) * 0.75f32.powi(k as i32);
                 top = top.top(self.piece(name, v, mid + n * w * (cut * w + rest), if level { half.with_y(rest) } else { half.with_x(rest) }, z, (wall, bend), k + 1, lean, broken, air, near));
@@ -390,7 +398,7 @@ impl Bed {
                 front = low(front, chop, self.lip * lerp(0.1, 1.2, r(id, 53 + f)));
             }
         }
-        Hit { high: depth + low(front, side, (self.lip * lerp(0.3, 1.4, r(id, 34))).max(0.65 * bend)), id, over: 1e3, fresh: fresh * smoothstep(0.0, 0.04, side - front) }
+        Hit { high: depth + low(front, side, (self.lip * lerp(0.3, 1.4, r(id, 34))).max(if self.soft { 0.65 * bend } else { 0.0 })), id, over: 1e3, fresh: fresh * smoothstep(0.0, 0.04, side - front) }
     }
 }
 /// The long joints round a spot. They are the same in all variants, or they would end where two tiles meet.
@@ -412,7 +420,7 @@ pub(super) fn heap(s: &Space, p: Vec3, beds: &[Bed], net: &Net, beat: f32) -> Hi
     let hit = beds.iter().fold(NOTHING, |top, b| {
         let high = top.high.max(beat);
         // A small block never stands this far over its bed.
-        if high > b.depth + 6.0 * b.stray + CLOSE * size { return top }
+        if high > b.depth + b.most(&net.joints) + CLOSE * size { return top }
         [parts[16], parts[17], parts[18], parts[19]] = [b.cell.x.to_bits(), b.cell.y.to_bits(), b.cell.z.to_bits(), b.salt];
         top.top(b.wall(s, p, &net.lines, net.air, tag(&parts), high))
     });

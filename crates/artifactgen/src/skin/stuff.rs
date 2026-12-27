@@ -249,12 +249,12 @@ impl Cliff {
             ])
         } else {
             ([
-                Bed { tilt: 0.13, round: 0.08, roll: 0.24 * b, worn: 0.62, sink: 0.05 * b, part: 1.0, again: 0.72, ..bed(Vec3::new(1.9, 1.30, 1.9), 3, 0.0, 0.10) },
-                Bed { tilt: 0.24, round: 0.10, roll: 0.09 * b, worn: 0.6, sink: 0.02 * b, proud: 0.18, lift: 2.6, lip: 0.035 * b, split: 0.5, again: 0.45, thin: 0.02 * b, press: 0.30, crush: 0.4, ..bed(Vec3::new(0.42, 0.28, 0.42), 4, -0.13, 0.045) },
+                Bed { tilt: 0.13, round: 0.08, roll: 0.24 * b, worn: 0.62, sink: 0.05 * b, part: 1.0, ..bed(Vec3::new(1.9, 1.30, 1.9), 3, 0.0, 0.10) },
+                Bed { tilt: 0.24, round: 0.10, roll: 0.09 * b, worn: 0.6, sink: 0.02 * b, proud: 0.13, lift: 2.6, lip: 0.035 * b, split: 0.5, again: 0.45, thin: 0.02 * b, press: 0.30, crush: 0.4, ..bed(Vec3::new(0.42, 0.28, 0.42), 4, -0.13, 0.045) },
                 Bed { tilt: 0.36, round: 0.12, roll: 0.03 * b, worn: 0.6, sink: 0.008 * b, lip: 0.014 * b, split: 0.0, thin: 0.0, apart: apart * 0.3, ..bed(Vec3::new(0.16, 0.11, 0.16), 5, -0.25, 0.028) },
             ], [
-                Joints { way: [0, 1], far: b * 1.15, live: 0.86, long: b * 4.5, step: 0.008 * b + 0.075 * ledge, salt: 0x61 },
-                Joints { way: [1, 0], far: b * 2.1, live: 0.44, long: b * 2.6, step: 0.025 * b, salt: 0x62 },
+                Joints { way: [0, 1], far: b * 1.35, live: 0.70, long: b * 3.6, step: 0.008 * b + 0.065 * ledge, salt: 0x61 },
+                Joints { way: [1, 0], far: b * 2.1, live: 0.48, long: b * 2.6, step: 0.025 * b, salt: 0x62 },
                 Joints { way: [1, 1], far: b * 4.2, live: 0.44, long: b * 3.0, step: 0.020 * b, salt: 0x63 },
             ])
         };
@@ -272,26 +272,28 @@ impl Cliff {
                 let old = heap(&same, p, &beds, &net, -1e3).sunk(sink);
                 if rise >= 1.1 * b { old } else { old.top(heap(s, p, &beds, &net, old.high + rise).sunk(rise)) }
             };
+        // Dirt fills the deepest gaps, so nothing shows of the blocks down there.
+        let dry = if granite { 1.0 } else { smoothstep(-0.375 * b, -0.33 * b, hit.high) };
         // Lips crumble in some places, in no pattern.
-        let worn = (-hit.over / (0.030 * b)).exp() * smoothstep(0.10 * b, 0.05 * b, hit.over);
+        let worn = (-hit.over / (0.030 * b)).exp() * smoothstep(0.10 * b, 0.05 * b, hit.over) * dry;
         let crumble = if worn <= 0.0 { 0.0 } else { worn * smoothstep(0.0, 0.5, s.fbm(q.p, b * 0.16, 4, 0.55, 14) + 0.35 * s.fbm(q.p, b * 0.9, 2, 0.8, 15)) };
         let coarse = smoothstep(-0.3, 0.4, s.fbm(q.p, b * 0.55, 3, 0.7, 20));
         let split = plates(&same, p, Vec3::new(0.24, 0.16, 0.24) * b, if granite { 0.09 } else { 0.04 }, 18) * b * if granite { 0.010 } else { 0.022 } * coarse;
         // Worn shoulders end in a real joint. It narrows to a hair, and opens a few centimetres further on.
-        let near = smoothstep(0.10 * b, 0.05 * b, hit.over);
+        let near = smoothstep(0.10 * b, 0.05 * b, hit.over) * dry;
         let crack = if granite || near <= 0.0 { 0.0 } else {
             let ajar = smoothstep(-0.30, 0.45, s.fbm(q.p, b * 0.42, 4, 0.75, 33) + 0.45 * s.fbm(q.p, b * 1.4, 2, 0.8, 34) + 0.25 * (cracks - 0.6));
-            lerp(0.25, 1.0, ajar) * (-hit.over / ((0.004 + 0.022 * ajar) * b)).exp() * near
+            lerp(0.25, 1.0, ajar) * (-hit.over / ((0.007 + 0.024 * ajar) * b)).exp() * near
         };
         // Level beds run on through one block after another. Some stand a little proud, and the parting between two shows for a few metres.
         let (bed_step, parting) = if granite { (0.0, 0.0) } else {
             let y = p.y + 0.035 * b * s.fbm(q.p, b * 0.8, 3, 0.8, 35);
             let (id, lo, hi) = s.stretch(y, b * 0.27, 0.8, 0.0, 0, 0x36, false, true);
             let near = (y - lo).min(hi - y);
-            let shows = smoothstep(-0.05, 0.40, s.fbm3(q.p, Vec3::new(b * 1.7, b * 0.35, b * 1.7), 3, 0.8, 37) + 0.10 * self.ledges);
+            let shows = smoothstep(-0.05, 0.40, s.fbm3(q.p, Vec3::new(b * 2.4, b * 0.35, b * 2.4), 3, 0.8, 37) + 0.16 * self.ledges);
             (self.ledges.min(2.0) * shows * (unit(hash_u32(id ^ 0x37)) - 0.4) * smoothstep(0.0, 0.055 * b, near), shows * (-near / (0.007 * b)).exp())
         };
-        let skin = split + bed_step * b * 0.030 - parting * b * 0.008 - crack * b * 0.050 - crumble * b * 0.016 + s.fbm(q.p, b * 0.11, 6, 0.80, 7) * b * lerp(0.0030, 0.0062, coarse) + s.fbm(q.p, 0.012, 3, 0.6, 8) * 0.0009;
+        let skin = split + bed_step * b * 0.036 - parting * b * 0.010 - crack * b * 0.034 - crumble * b * 0.016 + s.fbm(q.p, b * 0.11, 6, 0.80, 7) * b * lerp(0.0030, 0.0062, coarse) + s.fbm(q.p, 0.012, 3, 0.6, 8) * 0.0009;
         // Colour with a cause, and no light in it. Old faces wear a grey crust that darkens with age and wet. What broke off lately is
         // warm and pale. Iron bleeds from seams, lichen sits on old open faces, dirt gathers deep between the blocks.
         let (mut c, rough) = stone(s, self.kind, q.p, 0, 0.0);
