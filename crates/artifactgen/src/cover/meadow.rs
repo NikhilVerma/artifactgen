@@ -360,8 +360,25 @@ fn from_above(tiles: &[Vec<Facet>], tex: &PbrTextures, low: Vec3, tall: f32) -> 
         albedo: map(TexKind::Color, a, &|s| [to_srgb8(s.c.x), to_srgb8(s.c.y), to_srgb8(s.c.z), to_u8(s.rank)]),
         // The picture's right is x and its foot is z, so the green of a normal map points to -z.
         normal: map(TexKind::Normal, a, &|s| [to_u8(s.n.x * 0.5 + 0.5), to_u8(-s.n.z * 0.5 + 0.5), to_u8(s.n.y * 0.5 + 0.5), 255]),
-        orm: map(TexKind::Linear, a, &|s| [to_u8(s.sky), to_u8(s.rough), 0, to_u8(s.high / tall.max(1e-3))]),
+        orm: spread_out(map(TexKind::Linear, a, &|s| [to_u8(s.sky), to_u8(s.rough), 0, to_u8(s.high / tall.max(1e-3))]), a, n),
     }).collect(), all.iter().map(|a| a.1).sum::<Vec3>() / count)
+}
+/// Makes the smaller pictures as rough as the leaves in one spot are at odds: many small mirrors that face all ways are one dull surface.
+/// The shorter their average normal, the wider they spread the light.
+fn spread_out(mut orm: Tex, a: &[Above], mut n: usize) -> Tex {
+    // For each spot the sum of normals and of the squares of what `alpha` is in GGX, roughness squared.
+    let mut v: Vec<Vec4> = a.iter().map(|s| s.n.normalize_or(Vec3::Y).extend(s.rough.powi(4))).collect();
+    for mip in orm.mips.iter_mut().skip(1) {
+        n /= 2;
+        v = (0..n * n).map(|i| { let (x, y) = (i % n * 2, i / n * 2); (v[y * n * 2 + x] + v[y * n * 2 + x + 1] + v[(y + 1) * n * 2 + x] + v[(y + 1) * n * 2 + x + 1]) * 0.25 }).collect();
+        for (o, s) in mip.chunks_exact_mut(4).zip(&v) {
+            let r = s.truncate().length().clamp(1e-3, 1.0);
+            // How tightly normals with this average lie together (von Mises-Fisher), as GGX's `alpha` squared.
+            let wide = (1.0 - r * r) / (r * (3.0 - r * r));
+            o[1] = to_u8((s.w + wide).min(1.0).powf(0.25));
+        }
+    }
+    orm
 }
 /// What one spot of the ground is: leaf colour, the way the leaf faces, metres over the soil, share of the sky that reaches it.
 struct Above { c: Vec3, n: Vec3, rough: f32, sky: f32, high: f32, rank: f32 }

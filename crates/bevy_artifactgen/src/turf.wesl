@@ -112,8 +112,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.base_color = vec4<f32>(mix(soil, leaf, dense), pbr.material.base_color.a);
     pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, matter.y, dense);
     pbr.material.metallic *= 1.0 - dense;
-    // `SHEEN` in meadow.rs.
-    pbr.material.reflectance = mix(pbr.material.reflectance, vec3<f32>(0.1), dense);
+    // Leaf wax mirrors 4 %, as most things do.
+    pbr.material.reflectance = mix(pbr.material.reflectance, vec3<f32>(0.5), dense);
     pbr.material.diffuse_transmission = turf.b.w * dense;
     pbr.N = normalize(mix(pbr.N, lean, dense));
     // Occlusion dims the sky's light alone.

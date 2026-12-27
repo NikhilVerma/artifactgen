@@ -319,12 +319,9 @@ impl MeadowHandles {
         t
     }
 }
-/// How much the meadow as a whole mirrors, as Bevy's `reflectance`. One leaf has 0.45. But a flat ground seen along its length would shine
-/// like water with that, and the leaves of a meadow face all ways.
-pub const SHEEN: f32 = 0.1;
 /// One tile's ground as a `StandardMaterial`, without any shader of ours. One picture for `TILE` metres, so repeat it and expect to see that.
 pub fn plain_ground(m: &Meadow, tile: usize, images: &mut Assets<Image>) -> StandardMaterial {
-    StandardMaterial { diffuse_transmission: m.far.through, reflectance: SHEEN, ..to_material(&m.above[tile], images, true) }
+    StandardMaterial { diffuse_transmission: m.far.through, ..to_material(&m.above[tile], images, true) }
 }
 /// Where a tile stands on a slope: `height` and the ground's `normal` at the tile's middle, after `turns` quarter turns.
 ///

@@ -69,8 +69,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
     var color = apply_pbr_lighting(pbr);
 @if(ENVIRONMENT_MAP)
-    // One more look at the sky, so only where leaves above take some of it.
-    if sky < 0.97 { color = vec4(max(color.rgb - sky_through_leaf(pbr) * (1.0 - pbr.diffuse_occlusion), vec3(0.0)), color.a); }
+    // Only for plants that stand alone, as near plants have it. One more look at the sky, so only where leaves above take some of it.
+    if laws.c.z > 0.5 && sky < 0.97 { color = vec4(max(color.rgb - sky_through_leaf(pbr) * (1.0 - pbr.diffuse_occlusion), vec3(0.0)), color.a); }
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }
