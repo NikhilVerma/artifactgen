@@ -223,13 +223,13 @@ impl Cliff {
         // About a quarter of the wall is broken up. Round that lies a zone with a few larger pieces.
         let zone = s.fbm(q.p, b * 3.4, 4, 0.8, 14);
         let busy = lerp(0.07, 1.0, smoothstep(0.02, 0.55, zone).powf(1.3));
-        let near = lerp(0.15, 1.0, smoothstep(-0.25, 0.30, zone));
+        let near = lerp(0.25, 1.0, smoothstep(-0.25, 0.30, zone));
         let soft = lerp(0.015, 0.07, self.age);
         let big = if granite { Vec3::new(2.2, 3.4, 2.2) } else { Vec3::new(3.0, 1.8, 3.0) } * b;
         let (part, small, chip) = (big * 0.40, if granite { Vec3::new(0.40, 0.46, 0.40) } else { Vec3::new(0.46, 0.27, 0.46) } * b, Vec3::new(0.085, 0.07, 0.085) * b);
         // Granite steps are low, and only some are sharp. A tall one would be known again wherever the tile returns.
-        let one = s.facets(p, big, soft * if granite { 2.5 } else { 1.3 }, 3) * b * if granite { 0.20 } else { 0.34 };
-        let half = s.facets(p, part, soft * if granite { 0.5 } else { 1.0 }, 15) * b * if granite { 0.21 } else { 0.14 } * near;
+        let one = s.facets(p, big, soft * if granite { 2.5 } else { 1.3 }, 3) * b * if granite { 0.17 } else { 0.26 };
+        let half = s.facets(p, part, soft * if granite { 0.8 } else { 1.0 }, 15) * b * if granite { 0.11 } else { 0.14 } * near;
         let two = s.facets(p, small, soft * 1.4, 4) * b * 0.115 * busy;
         let three = s.facets(p, chip, soft * 2.0, 5) * b * 0.026 * busy;
         // Few beds stand out, and each only for a stretch.
@@ -256,19 +256,20 @@ impl Cliff {
         let (c3, halo3, slab) = run(small, (0.004 * b).max(s.least * 0.6), 4, if granite { 0.35 } else { 0.6 }, 0.38);
         let crack = c1.max(c2 * near).max(c3 * busy) * self.cracks;
         // The quiet faces are not smooth: low planes, as rock splits, and a skin.
-        let swell = s.facets(p, Vec3::splat(b * 0.62), 0.03, 17) * b * 0.045 + s.facets(p, Vec3::new(0.20, 0.15, 0.20) * b * if granite { 1.5 } else { 1.0 }, 0.04, 18) * b * 0.020 + s.fbm(q.p, b * 0.8, 4, 0.8, 19) * b * 0.016;
+        let swell = s.facets(p, Vec3::splat(b * 0.62), 0.03, 17) * b * if granite { 0.065 } else { 0.045 } + s.facets(p, Vec3::new(0.20, 0.15, 0.20) * b * if granite { 1.5 } else { 1.0 }, 0.04, 18) * b * 0.020 + s.fbm(q.p, b * 0.8, 4, 0.8, 19) * b * 0.016;
         let hand = s.fbm(q.p, b * 0.05, 6, 0.75, 7) * b * lerp(0.0065, 0.0085, busy);
         let grain = s.fbm(q.p, 0.012, 3, 0.6, 8) * 0.0011;
         let (mut c, rough) = stone(s, self.kind, q.p, block, 0.25);
         let k = pal(self.kind);
         let broad = s.fbm(q.p, b * 1.3, 4, 0.7, 12);
+        // Broad stains belong to the wide layer. Strong ones on a tile would be known again wherever it returns.
         // Pieces show their own colour only where they have broken lately.
         c *= 1.0 + 0.24 * busy * (unit(hash_u32(slab ^ 21)) - 0.5);
         let fresh = busy * smoothstep(0.72, 0.95, unit(hash_u32(slab ^ 22)));
-        c = c.lerp(c * Vec3::new(1.14, 0.78, 0.52), (self.age * (smoothstep(0.0, 0.7, broad) * if granite { 0.40 } else { 0.55 } + 0.6 * fresh)).min(1.0));
+        c = c.lerp(c * Vec3::new(1.14, 0.78, 0.52), (self.age * (smoothstep(0.0, 0.7, broad) * if granite { 0.16 } else { 0.22 } + 0.4 * fresh)).min(1.0));
         c = c.lerp(c * Vec3::new(1.05, 0.76, 0.55), (halo1 * 0.5 + halo3 * 0.35 * busy).min(1.0) * self.age);
         let wet = s.fbm3(q.p, Vec3::new(b * 0.14, b * 1.3, b * 0.14), 4, 0.6, 13) + 0.9 * broad;
-        c = c.lerp(k.dark * 0.8, smoothstep(0.35, 1.05, wet + 0.6 * q.drip) * self.age * 0.40);
+        c = c.lerp(k.dark * 0.8, smoothstep(0.35, 1.05, wet + 0.6 * q.drip) * self.age * 0.18);
         let low = -(two + three) / (b * 0.05);
         c *= lerp(1.0, 0.80, smoothstep(0.2, 1.0, low) * self.age);
         c = c.lerp(hex(0x2a231b), crack.min(1.0) * 0.75);
