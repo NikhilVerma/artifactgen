@@ -167,7 +167,7 @@ pub struct MeadowField {
     pub ground: Box<dyn Fn(Vec2) -> f32 + Send + Sync>,
 }
 #[derive(Component)]
-struct Patch(usize);
+struct Patch;
 #[derive(Component)]
 struct NearPlant;
 #[derive(Default)]
@@ -221,7 +221,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
         let (tile, turns) = m.at(c.x, c.y);
         let l = level(y, tile);
         let (outer, inner) = on_slope(Vec3::new(p.x, y, p.y), normal, turns);
-        let blades = (Patch(tile), Mesh3d(f.handles.tiles[tile][l].1.clone()), MeshMaterial3d(f.handles.material.clone()), NotShadowCaster);
+        let blades = (Patch, Mesh3d(f.handles.tiles[tile][l].1.clone()), MeshMaterial3d(f.handles.material.clone()), NotShadowCaster);
         // Level ground needs no second entity.
         let id = if inner == Transform::IDENTITY { cmd.spawn((blades, outer)).id() } else {
             let up = cmd.spawn((outer, Visibility::default())).id();

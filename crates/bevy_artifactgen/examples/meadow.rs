@@ -7,6 +7,7 @@
 //! - `truth`  the plants themselves everywhere, no blades. Slow
 //! - `walk=2.0:60`  metres and frames, saved one by one. `stand=60` stands still in the wind
 //! - `hills`, `mask`  uneven ground; paths and bare spots
+//! - `plain`, `average`  ground without the meadow on it; ground in one flat colour, as engines without the table have it
 //! - `time`  frame times: with nothing, ground, blades, and all
 use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget, ShadowLodOrigin}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat, TextureUsages}, renderer::RenderDevice, view::screenshot::{Screenshot, save_to_disk}}};
 use bevy_artifactgen::artifactgen::{MeshData, cover::{CoverAsset, CoverParams, Ground, GroundParams, Species, ecology::Layer, generate_cover, generate_ground, meadow::*}};
@@ -63,7 +64,7 @@ fn view(see: &str, z: f32) -> Transform {
     Transform::from_translation(eye).looking_at(Vec3::new(0.3, hill(Vec2::new(0.3, z - far)), z - far), Vec3::Y)
 }
 #[allow(clippy::too_many_arguments)]
-fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut blades: ResMut<Assets<BladeMaterial>>, mut turfs: ResMut<Assets<TurfMaterial>>, mut images: ResMut<Assets<Image>>) {
+fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut blades: ResMut<Assets<BladeMaterial>>, mut turfs: ResMut<Assets<TurfMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     let layers = layers();
     let t = Instant::now();
     let covers: Vec<Arc<CoverAsset>> = layers.iter().map(|l| Arc::new(generate_cover(&l.plant))).collect();
@@ -116,8 +117,15 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
         g.push(Vec3::new(p.x, hill(p), p.y), slope(p), p / 2.0, Vec4::new(1.0, 0.0, 0.0, -1.0), Vec2::ZERO);
     } }
     for j in 0..n { for i in 0..n { let a = j * (n + 1) + i; let b = a + n + 1; g.idx.extend([a, b, b + 1, a, b + 1, a + 1]) } }
-    let turf = if asked("plain") { TurfMaterial { base: to_material(&soil.tex, &mut images, true), ..default() } } else { h.turf(to_material(&soil.tex, &mut images, true)) };
-    cmd.spawn((Mesh3d(meshes.add(to_mesh(&g, false))), MeshMaterial3d(turfs.add(turf)), NotShadowCaster));
+    let soil = to_material(&soil.tex, &mut images, true);
+    let c = m.far.color * 0.3;
+    let average = StandardMaterial { base_color: Color::linear_rgb(c.x, c.y, c.z), perceptual_roughness: 1.0, reflectance: 0.0, ..default() };
+    let mut field = cmd.spawn((Mesh3d(meshes.add(to_mesh(&g, false))), NotShadowCaster));
+    match (asked("plain"), asked("average")) {
+        (true, _) => field.insert(MeshMaterial3d(plain.add(soil))),
+        (_, true) => field.insert(MeshMaterial3d(plain.add(average))),
+        _ => field.insert(MeshMaterial3d(turfs.add(h.turf(soil)))),
+    };
     if !truth { cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: if asked("bare") { vec![] } else { up }, density, ground: Box::new(hill) }) }
 
     let mut picture = Image::new_target_texture(1920, 1080, TextureFormat::Rgba8UnormSrgb, None);

@@ -199,6 +199,47 @@ For mushrooms, `height` stretches the stem, `width` the cap, `density` the numbe
 
 **A budget for plants.** `ecology::afford(plants, &covers, area_m2, 200_000.0)` picks the finest level of detail at which 100 m² cost at most that many triangles. If even the lightest is too dear, some plants go and the rest grow a little. It returns the plants and the level to draw them with.
 
+**A whole meadow.** `cover::meadow` carries plants on to the horizon. Bake it once from the same layers as `ecology::plant`:
+
+```rust
+let m = Arc::new(meadow(&MeadowParams::default(), &layers, &covers, &soil));   // about 2 s
+// Where it grows: 0 bare, 1 full. Paths, rock feet, bare spots.
+let density = Density::new(Vec2::splat(-64.0), Vec2::splat(128.0), (512, 512), |p| if on_path(p) { 0.0 } else { 1.0 });
+
+// Bevy: add `CoverPlugin` and `MeadowPlugin`, and put `Walker` on the camera.
+let h = upload_meadow(&m, &density, &mut meshes, &mut blades, &mut images);
+let ground = turf_materials.add(h.turf(your_ground_material));       // lies over your own ground, by density
+let near = covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaves, &mut images)).collect();
+cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: near, density, ground: Box::new(|p| height(p)) });
+```
+
+- Tiles come and go round the camera. Beyond the density picture its rim goes on for ever, so leave a border of 0 where the meadow must end.
+- The ground may slope and bend. Each 2 m tile tilts to fit it, so bumps smaller than that poke through a little.
+- Blades cast no shadow, but trees and rocks cast theirs on them. The shade between blades is worked out in the shader.
+- `per_100m2` is the budget for the 100 m² round the eye (200,000). `fade` says where the blades end (32 to 60 m) and the ground goes on alone. `near` says where the plants themselves take over: at 1.1 m only low cameras see them. They cost a lot, about 6 ms at 1.5 m.
+- One camera at a time. Draw depth first (`DepthPrepass`), as for trees.
+- `CoverParams::texture_size` sets the size of a plant's own textures: 2048 is 64 MB for each kind, 1024 is 16 MB. A meadow needs little of them, since its blades share one small sheet.
+
+*In your own renderer*, all of it is data in `Meadow`:
+
+1. `at(x, z)` names the tile on each 2 m square and its quarter turns. `tiles[i].levels` are its meshes, each with the metres from which it will do. Pick by the distance to the tile's middle, and switch without a fade.
+2. A corner stands at `pos + spread * width(d, rank.x) ^ rank.w * up`, with its height times `mix(0.4, 1, up)`, and `d` from the eye to `pos`:
+
+```wgsl
+fn width(d: f32, rank: f32) -> f32 {
+    let share = min(pow(crowd / d, fall), 1.0);
+    return clamp((share - rank) / (0.2 * share), 0.0, 1.0) * pow(max(d / full, 1.0), thin) * smoothstep(near * 0.85, near * 1.15, d);
+}
+// up = grown(d, density at the corner, rank.y)
+fn grown(d: f32, density: f32, plant: f32) -> f32 {
+    return clamp((density * (1.0 - smoothstep(fade_from, fade_to, d)) * 1.15 - plant) / 0.15, 0.0, 1.0);
+}
+```
+
+3. Wind is as for the plants (`aux.x`, and `rank.z` swings a second). Light too: `orm` alpha is light let through, `aux.y` is sky light. The sun's share is `sky ^ (SUN_LOST / sun height)`.
+4. The ground: `answer.cells` says how much colour comes back for each unit of sun, by the height of the sun, the height of the eye and the angle between them. Blend it over your ground by density. `above` is a repeating picture of the plants for detail. `crates/bevy_artifactgen/src/turf.wesl` is the whole of it.
+5. Without the table, take `far.color * 0.3` as a flat colour with roughness 1, no gloss, and the ground's own normal. On our grass mix it comes out a quarter too bright by day and half as bright as it should be under clouds. **Low sun breaks it**: a third of the light with the sun at the side, and less than a tenth against the sun, where a real meadow glows.
+
 **Soil**: `GroundParams`, from `generate_ground`. The tile repeats. `Ground::height(x, z)` gives the height anywhere.
 
 **Wind**: change the `Wind` resource. `strength: 0.0` stops it, 0.35 is a light breeze, 1 is a strong wind. Long grass gives most, moss hardly moves, and mushrooms, litter and stones stay put (`Species::give`). If you write your own shader: in `aux` (the second UV), the fraction of `x` is how far a point moves in full wind, in metres, and the whole part numbers the stem it belongs to.
@@ -367,6 +408,17 @@ Soil, 4096 texture, 2 m tile: 3.4 s, [125000, 968] triangles (near, far), 256 MB
 
 Run it yourself: `cargo run --release -p artifactgen --example cost`.
 
+A meadow without end, on an M3 Pro at 1920 x 1080, seen from 1.5 m (`cargo run --release -p bevy_artifactgen --example meadow -- x time`):
+
+| | triangles | memory |
+|---|---|---|
+| plants close to the eye, below 1.3 m only | up to 6,480 each | as in the table above |
+| blades, on the 100 m² round the eye | 191,000 | meshes 17 MB, texture 3 MB |
+| blades, all in view | 224,000 | the same |
+| ground beyond | none of its own | picture 6 MB, table 1.6 KB |
+
+The blades add about 3 ms: 1.4 ms of it is pixels, the rest corners and the processor's work on some 2,900 tiles.
+
 Start with rocks at `texture_size: 1024` and a small planted area. Clover, Fern, Heather and FeatherMoss cost the most triangles.
 
 ## 6. Other ways to use it
@@ -418,7 +470,7 @@ for piece in &hit.pieces {
 Please do not spend time finding these again.
 
 - **It does not pass for a photo yet.** In a blind test on 25 December 2026, two AI judges spotted every render. A second test asked only how believable each asset is, whatever the light: real photos scored about 9.7 out of 10, our slate, lichen rock and limestone 7.4, lava 6.7. Main complaints: slate grain looks like wood, limestone slots are too straight, cracks do not shift the rock, small bubbles in lava look flat, leaf veins are faint.
-- **Dense plants are slow.** The example in section 3 plants 4,275 tufts in a 4 m circle and runs at 26 frames per second. Use a smaller radius or lower `amount` first.
+- **Dense plants are slow.** The example in section 3 plants 4,275 tufts in a 4 m circle and runs at 26 frames per second. Use a smaller radius or lower `amount` first, or `cover::meadow` for a whole field.
 - **Baking uses every CPU core.** It runs in the background, but the loading screen can stutter while it works. The example takes about 12 seconds the first time and 2 after that, when the rock comes from the cache.
 - **Some pillars get stretched to reach their box.** `rock.stretch` shows by how much. In our tests one of six did, twice its height. Try another seed if a side is above 1.2.
 - **Pillars and slabs have less detail for their size**, because the mesh grid follows the longest side. Raise `mesh_resolution` if you see it.

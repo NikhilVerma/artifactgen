@@ -63,6 +63,7 @@ fn the_budget_holds() {
     let edge = (100.0 / std::f32::consts::PI).sqrt();
     let sum: f32 = (0..rings).map(|i| { let (a, b) = (i as f32 / rings as f32 * edge, (i + 1) as f32 / rings as f32 * edge); most((a + b) * 0.5) * std::f32::consts::PI * (b * b - a * a) }).sum();
     assert!(sum < 1.03 * m.params.per_100m2, "{sum} triangles in the meshes round the eye");
+    assert!(sum > 0.8 * m.params.per_100m2, "only {sum} triangles used");
     assert!(most(30.0) < 0.2 * most(0.0));
 }
 #[test]

@@ -56,13 +56,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.base_color = alpha_discard(pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
     let p = in.world_position.xyz;
     let d = distance(p, view.world_position);
-    let above = textureSample(above_map, above_way, p.xz / turf.b.z);
+    // The picture grows with distance, one doubling at a time, so its grain keeps about the size on the screen that blades have there.
+    // It lies still on the ground, and the doublings melt into each other.
+    let step = max(log2(d / 6.0), 0.0);
+    let at = p.xz / turf.b.z;
+    let above = mix(textureSample(above_map, above_way, at * exp2(-floor(step))), textureSample(above_map, above_way, at * exp2(-floor(step) - 1.0) + 0.37), fract(step));
     // Where the meadow thins out, its low growth goes first, spot by spot, and leaves the soil bare between the last plants.
     let grows = textureSampleLevel(density_map, density_way, (p.xz - turf.area.xy) / turf.area.zw, 0.0).r;
     let dense = smoothstep(0.0, 0.35, grows * 1.35 - (1.0 - above.a * above.a));
     // How this spot differs from the average. Between the blades one looks deeper down.
-    // The picture repeats, so it fades before one can see that.
-    let tint = mix(above.rgb / turf.color.rgb * (above.a / turf.color.a), vec3<f32>(1.0), smoothstep(8.0, 30.0, d)) * mix(turf.b.w, 1.0, smoothstep(2.0, turf.b.y, d));
+    let tint = mix(above.rgb / turf.color.rgb * (above.a / turf.color.a), vec3<f32>(1.0), 0.6 * smoothstep(100.0, 300.0, d)) * mix(turf.b.w, 1.0, smoothstep(2.0, turf.b.y, d));
     // This colour answers the sky and lamps only. Blades pass sky light on to each other, and their wax mirrors some of it.
     pbr.material.base_color = vec4<f32>(mix(pbr.material.base_color.rgb, turf.color.rgb * tint * 1.2 + 0.03, dense), pbr.material.base_color.a);
     pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 1.0, dense);

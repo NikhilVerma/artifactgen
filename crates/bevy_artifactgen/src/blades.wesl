@@ -21,7 +21,7 @@ struct Blade {
     @location(2) uv: vec2<f32>,
     @location(3) aux: vec2<f32>,
     @location(4) spread: vec3<f32>,
-    // Rank, the plant's rank, swings a second, and how it grows: 1 to its sides, 0.5 in every direction.
+    // Rank, the plant's rank, swings a second, and how it grows: 1 to its sides, 0.5 in every direction, less for large leaves.
     @location(5) rank: vec4<f32>,
 }
 fn density_at(p: vec2<f32>) -> f32 {

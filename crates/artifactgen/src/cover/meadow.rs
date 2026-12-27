@@ -9,7 +9,7 @@
 //! the ground, so the eye still meets as many blades on its way down. Blades keep their real width as long as it is more than about a
 //! pixel and grow from there on, so they never flicker. A blade narrows to nothing before its rank goes, so a coarser mesh leaves out
 //! only what is gone already.
-use super::{CoverAsset, Ground, LEVELS, Species, ecology::{Layer, Plant, Site, plant}};
+use super::{CoverAsset, Ground, LEVELS, ecology::{Layer, Plant, Site, plant}};
 use crate::{mesh::*, util::*};
 use glam::{Vec2, Vec3, Vec4};
 use rayon::prelude::*;
@@ -310,6 +310,15 @@ const ROUND: f32 = 4.0;
 const BOWED: f32 = 0.2;
 /// Blades are this much wider than real ones, since there are fewer.
 const WIDER: f32 = 1.1;
+/// Large leaves keep this share of their slope.
+const LAID: f32 = 0.3;
+/// Triangles that a piece takes in the mesh for `from` metres on.
+fn triangles(broad: bool, rank: f32, from: f32) -> usize {
+    match broad {
+        true => if from < ROUND { 4 } else { 2 },
+        false => if rank > BOWED || from >= 12.0 { 1 } else { 3 },
+    }
+}
 /// One blade or leaf, boiled down.
 struct Part {
     /// Foot, middle and tip: place, and half a width to one side.
@@ -439,19 +448,15 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
     let mut starts = vec![0.0, laws.crowd + SLACK];
     while starts.last().unwrap() * 1.5 < p.fade.1 * 0.8 { starts.push(starts.last().unwrap() * 1.5) }
     let holds = |from: f32| laws.share((from - SLACK).max(1e-3));
-    // How many blades the budget pays for: what the meshes hold, three triangles for a bowed one and one for the rest, in each ring of 100 square metres round the eye.
+    // Of the 100 square metres round the eye, how many each mesh covers.
     let edge = (100.0 / std::f32::consts::PI).sqrt();
-    let rings: f32 = (0..100).map(|i| {
-        let (a, b) = (i as f32 * edge / 100.0, (i + 1) as f32 * edge / 100.0);
-        let s = holds(*starts.iter().rev().find(|s| **s <= b).unwrap());
-        (s + 2.0 * s.min(BOWED)) * std::f32::consts::PI * (b * b - a * a)
-    }).sum();
-    // On average over the 100 square metres.
-    let per_blade = 1.0 + 2.0 * BOWED * 1.6;
-    let blades = (p.per_100m2 / rings) as usize;
+    let mut covers_m2 = vec![0f32; starts.len()];
+    for i in 0..200 {
+        let (a, b) = (i as f32 * edge / 200.0, (i + 1) as f32 * edge / 200.0);
+        covers_m2[starts.iter().rposition(|s| *s <= b).unwrap()] += std::f32::consts::PI * (b * b - a * a);
+    }
 
     struct Kept { plant: usize, layer: usize, part: usize, key: f32, seen: f32, stands_for: f32 }
-    let blades = (blades as f32 * TILE * TILE) as usize;
     let picked: Vec<Vec<Kept>> = own.par_iter().map(|plants| {
         // What one sees of each piece among all the others, from three heights. That decides how likely it is to stay.
         let mut whose: Vec<(u32, u32)> = vec![];
@@ -478,12 +483,20 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
             }
         }
         all.sort_by(|a, b| a.key.total_cmp(&b.key));
-        // Broad leaves take more triangles than blades, so fewer pieces fit where there are many.
-        let broad = all.iter().take(blades.max(8)).filter(|k| { let q = &plants[k.plant]; shapes[q.layer][q.variant % shapes[q.layer].len()].0[k.part].broad }).count() as f32 / blades.max(8) as f32;
-        let blades = (blades as f32 * per_blade / (per_blade * (1.0 - broad) + 3.1 * broad)) as usize;
+        // As many pieces as the budget pays for, best first.
+        let is_broad: Vec<bool> = all.iter().map(|k| { let q = &plants[k.plant]; shapes[q.layer][q.variant % shapes[q.layer].len()].0[k.part].broad }).collect();
+        let cost = |count: usize| starts.iter().zip(&covers_m2).map(|(from, m2)| {
+            let stand = ((count as f32 * holds(*from)).ceil() as usize).min(count);
+            is_broad[..stand].iter().enumerate().map(|(r, b)| triangles(*b, r as f32 / count as f32, *from)).sum::<usize>() as f32 / (TILE * TILE) * m2
+        }).sum::<f32>();
+        let (mut blades, mut over) = (0, all.len() + 1);
+        while over - blades > 1 {
+            let mid = (blades + over) / 2;
+            if cost(mid) <= p.per_100m2 { blades = mid } else { over = mid }
+        }
         // A piece that had little chance to stay stands for many like it, so it shows larger. Seed heads would be missing otherwise.
-        let last = all.get(blades.max(8)).map_or(f32::MAX, |k| k.key);
-        all.truncate(blades.max(8));
+        let last = all.get(blades).map_or(f32::MAX, |k| k.key);
+        all.truncate(blades);
         for k in &mut all { k.stands_for = (1.0 / (1.0 - (-k.seen * last).exp()).max(1e-3)).min(3.0) }
         all
     }).collect();
@@ -494,15 +507,23 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
             for (r, k) in kept.iter().enumerate() {
                 let rank = r as f32 / kept.len() as f32;
                 // The first ranks show how blades bow. The many others fill in as single triangles, and from 12 m on nobody can tell.
-                let plain = rank > BOWED || from >= 12.0;
+                let plain = triangles(false, rank, from) == 1;
                 if rank >= most { break }
                 let q = &plants[k.plant];
                 let s = &shapes[k.layer][q.variant % shapes[k.layer].len()].0[k.part];
                 let turn = |v: Vec3| q.rot * v;
-                let more = k.stands_for.powf(if s.broad { 0.5 } else { 0.8 });
-                let line = s.line.map(|(c, w)| (turn(c * q.scale) + q.pos, turn(w * q.scale) * more));
-                let nrm = turn(s.nrm);
-                let row = Vec4::new(rank, rank_of(k.plant), layers[k.layer].plant.species.give().1, if s.broad { 0.5 } else { 1.0 });
+                // One knows the size of a fallen leaf, so only small things grow.
+                let large = s.broad && s.line[0].0.distance(s.line[2].0) > 0.02;
+                let more = if large { 1.0 } else { k.stands_for.powf(if s.broad { 0.5 } else { 0.8 }) };
+                let mut line = s.line.map(|(c, w)| (turn(c * q.scale) + q.pos, turn(w * q.scale) * more));
+                let mut nrm = turn(s.nrm);
+                // A fallen leaf is crumpled, and some of it always faces the sky. As one flat plate it would turn all black against the sun.
+                if large {
+                    let mid = line[1].0.y;
+                    for (c, w) in &mut line { c.y = mid + (c.y - mid) * LAID; w.y *= LAID }
+                    nrm = Vec3::new(nrm.x * LAID, nrm.y, nrm.z * LAID).normalize_or(Vec3::Y);
+                }
+                let row = Vec4::new(rank, rank_of(k.plant), layers[k.layer].plant.species.give().1, if large { 0.2 } else if s.broad { 0.5 } else { 1.0 });
                 let mut put = |c: Vec3, off: Vec3, n: Vec3, uv: Vec2, aux: Vec2| {
                     m.pos.push(c);
                     m.spread.push(off);
@@ -520,7 +541,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
                     let x = w.normalize_or(Vec3::X) * s.round;
                     let a = put(c, (line[0].0 - c) * more, nrm, s.uv[0], s.aux[0]);
                     let b = put(c, (line[2].0 - c) * more, nrm, s.uv[2], s.aux[2]);
-                    if from < ROUND {
+                    if triangles(true, rank, from) == 4 {
                         // Close by a leaf has six corners, and those keep the area of the whole.
                         let k = 2.0 / (1.0 + s.shape[0] + s.shape[1]).max(1.2);
                         let mut rim = |t: f32, wide: f32, sign: f32| {
@@ -612,8 +633,4 @@ fn sheet(covers: &[Arc<CoverAsset>], size: u32) -> (PbrTextures, usize) {
         Tex { size: n, height: n, srgb: get(&covers[0]).srgb, format: TexFormat::Rgba8, mips }
     };
     (PbrTextures { albedo: map(&|c| &c.tex.albedo), normal: map(&|c| &c.tex.normal), orm: map(&|c| &c.tex.orm) }, side)
-}
-/// Whether plants of this kind belong in a meadow's blades. Stones and mushrooms are solid and turn into flakes.
-pub fn suits(s: Species) -> bool {
-    !matches!(s, Species::Gravel | Species::Mushroom | Species::Cones | Species::Twigs) && LEVELS > 1
 }
