@@ -64,6 +64,17 @@ fn print(w: &Piece) -> u64 {
     }
     h
 }
+/// The same for all but the colour: shape, normals, occlusion, roughness and mask of every level.
+fn calm(w: &Piece) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    let mut eat = |b: &[u8]| for x in b { h = (h ^ *x as u64).wrapping_mul(0x100000001b3) };
+    for l in &w.lods {
+        for v in &l.mesh.pos { v.to_array().iter().for_each(|f| eat(&f.to_le_bytes())) }
+        for i in &l.mesh.idx { eat(&i.to_le_bytes()) }
+        for t in [&l.tex.normal, &l.tex.orm, &l.mask] { t.mips.iter().for_each(|m| eat(m)) }
+    }
+    h
+}
 /// The same, for every byte of every level. Only where the numbers were taken, since another machine rounds sines its own way.
 /// First the shape of walls as they come. Then all of it, colours too, without moss and with stones as mixed as `vary: 1.0` has them.
 /// Last all of it as walls come today, with their moss and calm stones.
@@ -79,6 +90,14 @@ fn whole_walls_stay_byte_for_byte() {
         (Style::Ashlar, [[0xd2f3e56e1c9407f3, 0x029b892e5035e4a0, 0x7e3dab7316edf0f2], [0x98a5f61375298824, 0xc869df0bc217de2f, 0xa95cfdd1aeefa134], [0x5724ed6c3f1033d1, 0x100d2c41aa806bf7, 0x99c0b9c5eeeb58e5], [0x64a1deca0ace8ee4, 0x7653d232dbe8f9ad, 0x81012187ff1b5bb2]]),
         (Style::Brick, [[0x9d06d13c4296969f, 0xd6d4a718d238273a, 0x104bac66d6eceabe], [0xa14df33682e64e20, 0x887d6c3d61431ac0, 0xc8340da5a49635bf], [0x09510e505d6295aa, 0xa5ca9a5713e1f0f8, 0xdce7a84dc046cb3f], [0xadf9b1e8005b4171, 0xe010d364d0022688, 0xb911db185efebd33]]),
     ];
+    // All but the colour of walls as they come today.
+    let calms: [(Style, [u64; 4]); 5] = [
+        (Style::Rubble, [0xcd49b8a619672f5a, 0x6f87ed739b139189, 0x74ed45820f6bd489, 0x79412c524f59728c]),
+        (Style::Slates, [0xe9f79e4b89ebc74a, 0x1d072a325c79db80, 0xf54e71dacebb69db, 0xe6e42c3bbcfa0ec5]),
+        (Style::Cut, [0xd74bb79c652b1029, 0x2783a12f83a10e46, 0x3dc2694ba6dd0e5d, 0x18b2234d3b3f90b0]),
+        (Style::Ashlar, [0xeea31255cc2d1fe3, 0xe2b882a84dc1ead2, 0xd8ef7099871a3d05, 0x569f040fd499a48c]),
+        (Style::Brick, [0xfb7b2defc4ea599d, 0x6ec51a6e79c01599, 0x991eefb30c2ff7ad, 0xe2d485bdf027cb92]),
+    ];
     was.into_par_iter().for_each(|(style, was)| {
         for (k, was) in was.into_iter().enumerate() {
             let p = WallParams { size: Vec3::new(1.6, 1.4, 0.4), masonry: Masonry::of(style, RockKind::Limestone), battlements: k & 1 > 0, arch: (k & 2 > 0).then_some(Vec2::new(0.6, 0.8)), seed: 1 + k as u32, texture_size: 128, triangles: 8_000, ..Default::default() };
@@ -89,6 +108,8 @@ fn whole_walls_stay_byte_for_byte() {
                 v.chain(m.idx.iter().copied()).fold(h, |h, v| (h ^ v as u64).wrapping_mul(0x100_0000_01b3))
             });
             let old = generate_wall(&WallParams { masonry: Masonry { vary: 1.0, ..p.masonry.clone() }, growth: artifactgen::skin::Growth { moss: 0.0, ..p.growth.clone() }, ..p });
+            // Asked first, so a change of colour alone can't hide a change of shape.
+            assert_eq!(calm(&now), calms.iter().find(|c| c.0 == style).unwrap().1[k], "{style:?} {k}: more than the colour changed");
             assert_eq!([shape, print(&old), print(&now)], was, "{style:?} {k}");
         }
     });
