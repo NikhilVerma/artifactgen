@@ -72,7 +72,11 @@ pub struct Sheet {
 }
 
 /// `f(slot, u, v)` describes the tissue. `aspect[slot]` is slot length over width in the real leaf, for true relief slopes.
-pub fn paint(pal: &Palette, size: usize, cols: usize, aspect: &(dyn Fn(usize) -> f32 + Sync), f: &(dyn Fn(usize, f32, f32) -> Tissue + Sync)) -> Sheet {
+pub fn paint(pal: &Palette, cols: usize, aspect: &(dyn Fn(usize) -> f32 + Sync), f: &(dyn Fn(usize, f32, f32) -> Tissue + Sync)) -> Sheet {
+    paint_sized(pal, SHEET, cols, aspect, f)
+}
+/// `paint` on a sheet `size` texels wide.
+pub fn paint_sized(pal: &Palette, size: usize, cols: usize, aspect: &(dyn Fn(usize) -> f32 + Sync), f: &(dyn Fn(usize, f32, f32) -> Tissue + Sync)) -> Sheet {
     let slots = cols * ROWS;
     let (sw, sh) = (size / cols, size / ROWS);
     let n = size * size;

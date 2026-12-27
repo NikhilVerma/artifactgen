@@ -110,3 +110,44 @@ fn a_low_sun_shines_through_and_a_high_view_sees_shade() {
     // Against the light a meadow glows.
     assert!(at(2, TURNS - 1, 0)[1] > at(2, TURNS / 2, 0)[1]);
 }
+/// Nothing to plant, nothing planted, or next to nothing: bare soil, and every number stays a number.
+#[test]
+fn a_meadow_may_be_empty() {
+    let m = made();
+    let thin = |amount: f32| vec![Layer { amount, plant: m.layers[0].plant.clone() }];
+    let cases: [(&str, Vec<Layer>, Vec<Arc<CoverAsset>>); 3] = [("no layers", vec![], vec![]), ("amount 0", thin(0.0), vec![m.covers[0].clone()]), ("hardly any", thin(0.002), vec![m.covers[0].clone()])];
+    for (what, layers, covers) in cases {
+        let e = meadow(&params(), &layers, &covers, &m.soil);
+        println!("{what}: {:?} plants", e.tiles.iter().map(|t| t.plants.len()).collect::<Vec<_>>());
+        assert_eq!(e.is_empty(), e.tiles.iter().all(|t| t.plants.is_empty()), "{what}");
+        if what != "hardly any" { assert!(e.is_empty(), "{what}") }
+        assert!(e.answer.cells.iter().flatten().chain(&e.far.color.to_array()).all(|x| x.is_finite() && *x >= 0.0), "{what}");
+        assert!(!e.above.mips.is_empty() && !e.tex.albedo.mips.is_empty(), "{what}");
+        if !e.is_empty() { assert!(e.ground.min_element() > 0.0, "{what}: the ground takes its colour from a bare tile") }
+    }
+}
+/// The first way to call it, from before sheets had a size.
+#[test]
+fn leaves_paint_as_they_always_did() {
+    use artifactgen::cover::{leaf::{Sheet, Tissue, paint}, optics::Palette};
+    #[allow(clippy::type_complexity)]
+    let _: fn(&Palette, usize, &(dyn Fn(usize) -> f32 + Sync), &(dyn Fn(usize, f32, f32) -> Tissue + Sync)) -> Sheet = paint;
+}
+#[test]
+fn a_thin_strip_counts_as_grown() {
+    let d = Density::new(Vec2::splat(-4.0), Vec2::splat(8.0), (80, 80), |p| if (0.3..0.7).contains(&p.x) { 0.8 } else { 0.0 });
+    assert!((d.most(Vec2::ZERO, Vec2::splat(2.0)) - 0.8).abs() < 0.01);
+    assert_eq!(d.most(Vec2::new(1.0, 0.0), Vec2::splat(2.0)), 0.0);
+    // The rim goes on, as in `at`.
+    let rim = Density::new(Vec2::ZERO, Vec2::splat(4.0), (4, 4), |p| if p.x > 3.0 { 1.0 } else { 0.0 });
+    assert_eq!(rim.most(Vec2::splat(90.0), Vec2::splat(92.0)), 1.0);
+}
+/// A plant thins out as one: all its blades ask the density at its root.
+#[test]
+fn blades_know_the_root_of_their_plant() {
+    for t in &made().meadow.tiles { for (_, b) in &t.levels {
+        for (r, rank) in b.root.iter().zip(&b.rank) {
+            assert!(t.plants.iter().enumerate().any(|(i, p)| t.rank(i) == rank.y && p.pos.x == r.x && p.pos.z == r.y));
+        }
+    } }
+}

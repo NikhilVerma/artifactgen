@@ -203,3 +203,85 @@ fn a_tile_leans_with_the_ground_and_its_plants_do_not() {
         assert!(m.transform_vector3(Vec3::Y).distance(Vec3::Y) < 1e-4);
     }
 }
+
+/// A picture from above of a meadow's ground, or of its blades too, in plain light.
+struct FromAbove { high: f32, fov: f32, blades: bool, density: fn(Vec2) -> f32, x: f32 }
+fn from_above(p: FromAbove) -> Vec<[u8; 3]> {
+    use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() });
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut turf: ResMut<Assets<TurfMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let layers = [Layer { amount: 1.0, plant: CoverParams { texture_size: 256, variants: 2, ..default() } }];
+        let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
+        let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() });
+        let m = meadow(&MeadowParams { variants: 1, ..default() }, &layers, &covers, &soil);
+        let density = Density::new(Vec2::splat(-8.0), Vec2::splat(16.0), (160, 160), p.density);
+        let h = upload_meadow(&m, &density, &mut meshes, &mut leaves, &mut images);
+        cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0))), MeshMaterial3d(turf.add(h.turf(StandardMaterial { base_color: Color::srgb(1.0, 0.0, 0.0), perceptual_roughness: 1.0, reflectance: 0.0, ..default() })))));
+        if p.blades { cmd.insert_resource(MeadowField { meadow: std::sync::Arc::new(m), handles: h, covers: vec![], density, ground: Box::new(|_| 0.0) }) }
+        let mut picture = Image::new_target_texture(300, 300, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Walker, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, Projection::from(PerspectiveProjection { fov: p.fov, near: 0.02, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(p.x, p.high, 0.0).looking_at(Vec3::X * p.x, Vec3::NEG_Z)));
+        cmd.spawn((DirectionalLight { ..default() }, Transform::from_xyz(1.0, 3.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+    });
+    photo(app).expect("the device refused").0
+}
+fn apart(a: &[[u8; 3]], b: &[[u8; 3]]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| (0..3).map(|k| a[k].abs_diff(b[k]) as f32).sum::<f32>()).sum::<f32>() / (a.len() * 3) as f32
+}
+#[test]
+#[ignore = "needs a graphics card"]
+fn the_ground_does_not_jump_as_one_walks() {
+    // 1 cm nearer changes next to nothing at 13 m. So it must at 12, 24 and 48.
+    let step = |d: f32| { let look = |high| from_above(FromAbove { high, fov: 0.08, blades: false, density: |_| 1.0, x: 0.0 }); apart(&look(d - 0.005), &look(d + 0.005)) };
+    let calm = step(13.0);
+    for d in [12.0, 24.0, 48.0] { let s = step(d); println!("{d} m: {s:.2}, at 13 m {calm:.2}"); assert!(s < calm * 2.0 + 0.3, "the ground jumps by {s} at {d} m") }
+}
+#[test]
+#[ignore = "needs a graphics card"]
+fn thin_growth_is_not_brighter_than_thick() {
+    // Green where the meadow covers the red soil.
+    let green = |density| { let p = from_above(FromAbove { high: 3.0, fov: 0.5, blades: false, density, x: 0.0 }); let g: Vec<f32> = p.iter().filter(|c| c[1] > c[0]).map(|c| c[1] as f32).collect(); (g.iter().sum::<f32>() / g.len().max(1) as f32, g.len() as f32 / p.len() as f32) };
+    let (thin, thick) = (green(|_| 0.65), green(|_| 1.0));
+    println!("green and share of the ground: thin {thin:?}, thick {thick:?}");
+    assert!(thin.0 < thick.0 * 1.08, "thin growth shines: {thin:?} against {thick:?}");
+    assert!(thin.1 > 0.1 && thin.1 < 0.6 && thick.1 > 0.9, "thin {thin:?}, thick {thick:?}");
+    // The first plants stand on soil.
+    assert_eq!(green(|_| 0.35).1, 0.0);
+}
+#[test]
+#[ignore = "needs a graphics card"]
+fn crouching_without_near_plants_shows_blades() {
+    let look = |blades| from_above(FromAbove { high: 0.5, fov: 0.9, blades, density: |_| 1.0, x: 1.0 });
+    let (with, without) = (look(true), look(false));
+    let n = with.iter().zip(&without).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 8)).count();
+    println!("{n} of 90000 pixels show blades");
+    assert!(n > 20000, "a bald spot under the eye: {n} pixels show blades");
+}
+/// Plants that fade out before a bright wall, with depth drawn first: the wall shows through the gaps, not the empty background.
+#[test]
+#[ignore = "needs a graphics card"]
+fn fading_plants_leave_no_holes() {
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() });
+    app.add_systems(Startup, |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let plant = generate_cover(&CoverParams { texture_size: 256, variants: 1, ..default() });
+        let h = upload_cover(&plant, &mut meshes, &mut leaves, &mut images);
+        let mesh = meshes.add(to_mesh(&plant.variants[0][1], true));
+        let mut picture = Image::new_target_texture(300, 300, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::srgb(1.0, 0.0, 1.0).into(), ..default() }, bevy::core_pipeline::tonemapping::Tonemapping::None, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, Projection::from(PerspectiveProjection { fov: 0.1, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 0.2, 5.0).looking_at(Vec3::Y * 0.2, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+        cmd.spawn((Mesh3d(meshes.add(Cuboid::new(9.0, 9.0, 0.1))), MeshMaterial3d(plain.add(StandardMaterial { base_color: Color::WHITE, unlit: true, ..default() })), Transform::from_xyz(0.0, 0.0, -3.0)));
+        for i in 0..9 { cmd.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(h.material.clone()), Transform::from_xyz(i as f32 * 0.04 - 0.16, 0.0, 0.0), bevy::camera::visibility::VisibilityRange { start_margin: 0.0..0.0, end_margin: 4.0..6.0, use_aabb: false })); }
+    });
+    let p = photo(app).expect("the device refused").0;
+    let holes = p.iter().filter(|c| c[0] > 200 && c[1] < 60 && c[2] > 200).count();
+    let plant = p.iter().filter(|c| c[0] < 200).count();
+    println!("{plant} pixels of plants, {holes} holes");
+    assert!(plant > 2000, "no plants in the picture");
+    assert_eq!(holes, 0, "one sees through the wall behind the plants");
+}

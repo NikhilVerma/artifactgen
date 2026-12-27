@@ -83,6 +83,8 @@ pub struct Blades {
     pub uv: Vec<Vec2>,
     /// Wind and sky light, as in `MeshData::aux`.
     pub aux: Vec<Vec2>,
+    /// Where the blade's plant is rooted: x and z. A plant thins out as one, so ask for the density there.
+    pub root: Vec<Vec2>,
     /// x: the blade's rank, for distance. y: its plant's rank, for density. z: swings per second in the wind.
     /// w: raise `Laws::width` to this. Blades grow to their sides, 1. Leaves grow in every direction, 0.5.
     pub rank: Vec<Vec4>,
@@ -93,7 +95,7 @@ impl Blades {
         self.idx.len() / 3
     }
     pub fn bytes(&self) -> usize {
-        self.pos.len() * 68 + self.idx.len() * 4
+        self.pos.len() * 76 + self.idx.len() * 4
     }
 }
 #[cfg_attr(feature = "job", derive(serde::Serialize, serde::Deserialize))]
@@ -143,16 +145,16 @@ pub const VIEWS: usize = 4;
 /// A renderer that draws the blades uses the same: `sky.powf(SUN_LOST / sun_height)`.
 pub const SUN_LOST: f32 = 0.6;
 /// One triangle of a real plant, for looking at a tile: place, normal, texture and sky light of each corner.
-struct Facet { p: [Vec3; 3], n: [Vec3; 3], uv: [Vec2; 3], sky: [f32; 3] }
+struct Facet { p: [Vec3; 3], n: [Vec3; 3], uv: [Vec2; 3], sky: [f32; 3], rank: f32 }
 type Hit = (f32, u32, [f32; 3]);
-struct Seen { n: Vec3, c: Vec3, rough: f32, through: f32, sky: f32 }
+struct Seen { n: Vec3, c: Vec3, rough: f32, through: f32, sky: f32, rank: f32 }
 fn facets(tile: &Tile, covers: &[Arc<CoverAsset>], level: usize, place: &(dyn Fn(usize, Vec2) -> Vec2 + Sync)) -> Vec<Facet> {
-    tile.plants.iter().flat_map(|q| {
+    tile.plants.iter().enumerate().flat_map(|(number, q)| {
         let v = &covers[q.layer].variants;
         let m = &v[q.variant % v.len()][level];
         m.idx.chunks_exact(3).map(move |t| {
             let i = [t[0] as usize, t[1] as usize, t[2] as usize];
-            Facet { p: i.map(|i| q.rot * (m.pos[i] * q.scale) + q.pos), n: i.map(|i| q.rot * m.nrm[i]), uv: i.map(|i| place(q.layer, m.uv[i])), sky: i.map(|i| m.aux[i].y) }
+            Facet { p: i.map(|i| q.rot * (m.pos[i] * q.scale) + q.pos), n: i.map(|i| q.rot * m.nrm[i]), uv: i.map(|i| place(q.layer, m.uv[i])), sky: i.map(|i| m.aux[i].y), rank: rank_of(number) }
         })
     }).collect()
 }
@@ -185,7 +187,7 @@ fn look(facets: &[Facet], eye: Vec3, n: usize, tex: &PbrTextures) -> Vec<(f32, O
         let uv = t.uv[0] * w[0] + t.uv[1] * w[1] + t.uv[2] * w[2];
         let n = (t.n[0] * w[0] + t.n[1] * w[1] + t.n[2] * w[2]).normalize_or(Vec3::Y);
         let (c, r) = (texel(&tex.albedo, uv), texel(&tex.orm, uv));
-        Seen { n: if n.dot(eye) < 0.0 { -n } else { n }, c: linear(c), rough: r[1] as f32 / 255.0, through: r[3] as f32 / 255.0, sky: t.sky[0] * w[0] + t.sky[1] * w[1] + t.sky[2] * w[2] }
+        Seen { n: if n.dot(eye) < 0.0 { -n } else { n }, c: linear(c), rough: r[1] as f32 / 255.0, through: r[3] as f32 / 255.0, sky: t.sky[0] * w[0] + t.sky[1] * w[1] + t.sky[2] * w[2], rank: t.rank }
     }))).collect()
 }
 impl Answer {
@@ -230,14 +232,35 @@ impl Answer {
         Answer { cells: sum }
     }
 }
-/// The first tile from above, as a texture that repeats every `TILE` metres. Colour, and in alpha how much sky a spot sees.
-fn from_above(tile: &[Facet], tex: &PbrTextures, far: &Far) -> Tex {
+/// A tile from above, as a texture that repeats every `TILE` metres, and its average colour before shade.
+fn from_above(tile: &[Facet], tex: &PbrTextures, far: &Far) -> (Tex, Vec3) {
     let n = 1024;
     let seen = look(tile, Vec3::Y, n, tex);
-    Tex::new(n as u32, n as u32, TexKind::Color, seen.iter().flat_map(|(_, s)| {
-        let (c, sky) = s.as_ref().map_or((far.color * 0.8, 0.3), |s| (s.c, s.sky));
-        [to_srgb8(c.x), to_srgb8(c.y), to_srgb8(c.z), to_u8(sky)]
-    }).collect())
+    // Between the plants the low growth goes first.
+    let spots: Vec<_> = seen.iter().map(|(_, s)| s.as_ref().map_or((far.color * 0.8, 0.3, 1.0), |s| (s.c, s.sky, s.rank))).collect();
+    let mean = spots.iter().map(|s| s.0).sum::<Vec3>() / spots.len() as f32;
+    let ranks = even(spots.iter().map(|s| s.2).collect(), n);
+    (Tex::new(n as u32, n as u32, TexKind::Color, spots.iter().zip(&ranks).flat_map(|((c, sky, _), rank)| {
+        let c = *c * *sky;
+        [to_srgb8(c.x), to_srgb8(c.y), to_srgb8(c.z), to_u8(*rank)]
+    }).collect()), mean)
+}
+/// Blends ranks over a centimetre or two, about what one sees as one spot, and spreads them evenly from 0 to 1 again. So where the
+/// meadow is a third dense, a third of its ground is green.
+fn even(mut rank: Vec<f32>, n: usize) -> Vec<f32> {
+    const R: usize = 5;
+    for stride in [1, n, 1, n] {
+        rank = (0..n * n).into_par_iter().map(|i| {
+            let along = i / stride % n;
+            let first = i - along * stride;
+            (0..=2 * R).map(|k| rank[first + (along + n + k - R) % n * stride]).sum::<f32>()
+        }).collect();
+    }
+    let mut order: Vec<u32> = (0..rank.len() as u32).collect();
+    order.par_sort_unstable_by(|a, b| rank[*a as usize].total_cmp(&rank[*b as usize]).then(a.cmp(b)));
+    let last = (order.len() - 1) as f32;
+    for (k, i) in order.into_iter().enumerate() { rank[i as usize] = k as f32 / last }
+    rank
 }
 /// The shine of a leaf's wax, as Bevy and most engines work it out (GGX), for a reflectance of 0.45.
 fn shine(n: Vec3, v: Vec3, l: Vec3, rough: f32) -> f32 {
@@ -266,11 +289,18 @@ pub struct Meadow {
     pub tex: PbrTextures,
     pub far: Far,
     pub answer: Answer,
-    /// The plants from above, `TILE` metres wide, for the ground between the blades: colour, and sky light in alpha.
+    /// The plants from above, `TILE` metres wide, for the ground between the blades: colour times sky light. Alpha is the rank of the
+    /// plant one sees there, so the ground thins out as the plants do.
     pub above: Tex,
+    /// Average colour of the plants from above, linear, before any shade.
+    pub ground: Vec3,
     pub ms: f32,
 }
 impl Meadow {
+    /// Nothing grows: no layers, or none with an amount. Draw your own ground alone.
+    pub fn is_empty(&self) -> bool {
+        self.tiles.iter().all(|t| t.plants.is_empty())
+    }
     /// Which tile lies on a square of `TILE` metres, and how many quarter turns it has made.
     pub fn at(&self, x: i32, z: i32) -> (usize, u32) {
         let h = hash3(x, z, 5, self.params.site.seed);
@@ -301,6 +331,14 @@ impl Density {
         let (i, j) = (q.x as usize, q.y as usize);
         let g = |a: usize, b: usize| self.data[b.min(h - 1) * w + a.min(w - 1)] as f32 / 255.0;
         lerp(lerp(g(i, j), g(i + 1, j), q.x.fract()), lerp(g(i, j + 1), g(i + 1, j + 1), q.x.fract()), q.y.fract())
+    }
+    /// The densest that `at` gets on a rectangle, or a little more. 0 means that nothing grows there.
+    pub fn most(&self, from: Vec2, to: Vec2) -> f32 {
+        let (w, h) = (self.cells.0 as usize, self.cells.1 as usize);
+        let last = Vec2::new(w as f32 - 1.0, h as f32 - 1.0);
+        let cell = |p: Vec2| ((p - self.from) / self.size * Vec2::new(w as f32, h as f32) - 0.5).clamp(Vec2::ZERO, last);
+        let (a, b) = (cell(from).floor(), cell(to).ceil());
+        (a.y as usize..=b.y as usize).flat_map(|y| &self.data[y * w + a.x as usize..=y * w + b.x as usize]).max().map_or(0.0, |m| *m as f32 / 255.0)
     }
 }
 
@@ -530,6 +568,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
                     m.nrm.push(n.normalize_or(nrm));
                     m.uv.push(place(k.layer, uv));
                     m.aux.push(aux);
+                    m.root.push(Vec2::new(q.pos.x, q.pos.z));
                     m.rank.push(row);
                     m.pos.len() as u32 - 1
                 };
@@ -600,11 +639,18 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
     let k = 1.0 / sum.max(1e-9);
     let far = Far { color: far.color * k, rough: far.rough * k, through: far.through * k, sky: far.sky * k, tall: far.tall * k * 1.3 };
     let real = |tile: &Tile, level: usize| facets(tile, covers, level, &place);
-    let (answer, above) = rayon::join(|| Answer::measure(&tiles.iter().take(2).map(|t| real(t, LEVELS - 1)).collect::<Vec<_>>(), &tex), || from_above(&real(&tiles[0], 2), &tex, &far));
-    Meadow { params: p.clone(), tiles, laws, tex, far, answer, above, ms: t0.ms() }
+    // In a sparse mix a tile may be bare. The fullest speak for all.
+    let mut full: Vec<&Tile> = tiles.iter().collect();
+    full.sort_by_key(|t| std::cmp::Reverse(t.plants.len()));
+    let (answer, (above, ground)) = rayon::join(|| Answer::measure(&full.iter().take(2).map(|t| real(t, LEVELS - 1)).collect::<Vec<_>>(), &tex), || from_above(&real(full[0], 2), &tex, &far));
+    Meadow { params: p.clone(), tiles, laws, tex, far, answer, above, ground, ms: t0.ms() }
 }
 /// All sheets side by side, small. Returns how many lie along each side.
 fn sheet(covers: &[Arc<CoverAsset>], size: u32) -> (PbrTextures, usize) {
+    if covers.is_empty() {
+        let blank = |kind| Tex::new(1, 1, kind, vec![128; 4]);
+        return (PbrTextures { albedo: blank(TexKind::Color), normal: blank(TexKind::Normal), orm: blank(TexKind::Linear) }, 1);
+    }
     let side = (1..).find(|s| s * s >= covers.len()).unwrap();
     let cell = (size.next_power_of_two().max(64) as usize / side.next_power_of_two()).max(32);
     let side = side.next_power_of_two();

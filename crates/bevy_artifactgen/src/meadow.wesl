@@ -9,7 +9,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import bevy_artifactgen::blades::{Blade, stand, laws};
+import bevy_artifactgen::blades::{Blade, stand, laws, density_at, root_of};
 
 @if(ENVIRONMENT_MAP)
 import bevy_artifactgen::leaf::sky_through_leaf;
@@ -27,11 +27,13 @@ struct Placed {
 @vertex
 fn vertex(v: Blade) -> Placed {
     var out: Placed;
-    out.world_position = vec4<f32>(stand(v, mesh_functions::get_world_from_local(v.instance_index), 0.0), 1.0);
+    let m = mesh_functions::get_world_from_local(v.instance_index);
+    out.world_position = vec4<f32>(stand(v, m, 0.0), 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
     out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, v.instance_index);
     out.uv = v.uv;
-    out.uv_b = v.aux;
+    // Where few plants stand, they take little light from each other.
+    out.uv_b = vec2<f32>(v.aux.x, 1.0 - (1.0 - v.aux.y) * density_at(root_of(v, m).xz));
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = v.instance_index;
     return out;

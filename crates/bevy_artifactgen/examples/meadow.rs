@@ -92,7 +92,20 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
             let c = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * TILE;
             let (tile, turns) = m.at(x, z);
             let (o, i) = on_slope(Vec3::new(c.x, hill(c), c.y), slope(c), turns);
-            cmd.spawn((o, Visibility::default())).with_children(|k| for (a, b, l, g) in &real[tile] {
+            // Where the meadow is thin, a tile of its own with only the plants that stand.
+            let spin = Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
+
+            let thin = asked("mask") && (0..81).any(|k| thick(c + Vec2::new((k % 9) as f32 / 4.0 - 1.0, (k / 9) as f32 / 4.0 - 1.0)) < 1.0);
+            let own: Vec<(f32, f32, usize, Handle<Mesh>)> = if thin {
+                let mut all = vec![MeshData::default(); covers.len()];
+                for (n, p) in m.tiles[tile].plants.iter().enumerate() {
+                    if m.laws.grown(0.0, thick(c + (spin * p.pos).xz()), m.tiles[tile].rank(n)) < 0.5 { continue }
+                    let v = &covers[p.layer].variants;
+                    all[p.layer].append(&v[p.variant % v.len()][2], |v| p.rot * (v * p.scale) + p.pos, |v| p.rot * v)
+                }
+                all.into_iter().enumerate().filter(|a| a.1.tris() > 0).map(|(k, g)| (0.0, 400.0, k, meshes.add(to_mesh(&g, true)))).collect()
+            } else { vec![] };
+            cmd.spawn((o, Visibility::default())).with_children(|k| for (a, b, l, g) in if thin { &own } else { &real[tile] } {
                 k.spawn((Mesh3d(g.clone()), MeshMaterial3d(up[*l].material.clone()), i, bevy::camera::visibility::VisibilityRange::abrupt(*a, *b)));
             });
         } }

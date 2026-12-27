@@ -224,7 +224,7 @@ pub fn generate_cover(p: &CoverParams) -> CoverAsset {
     let look = Look::new(p, &mut rng);
     let cols = p.species.cols();
     let size = p.texture_size.next_power_of_two().clamp(256, 4096) as usize;
-    let sheet = join((0..if p.varied { 4 } else { 1 }).map(|k| paint(&pal, size, cols, &|s| look.aspect(s), &|s, u, v| look.tissue(s + k * cols * ROWS, u, v))).collect());
+    let sheet = join((0..if p.varied { 4 } else { 1 }).map(|k| paint_sized(&pal, size, cols, &|s| look.aspect(s), &|s, u, v| look.tissue(s + k * cols * ROWS, u, v))).collect());
     let variants = (0..p.variants.max(1))
         .into_par_iter()
         .map(|i| {

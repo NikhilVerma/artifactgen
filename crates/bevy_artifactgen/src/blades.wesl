@@ -23,6 +23,8 @@ struct Blade {
     @location(4) spread: vec3<f32>,
     // Rank, the plant's rank, swings a second, and how it grows: 1 to its sides, 0.5 in every direction, less for large leaves.
     @location(5) rank: vec4<f32>,
+    // Where its plant is rooted, x and z.
+    @location(6) root: vec2<f32>,
 }
 fn density_at(p: vec2<f32>) -> f32 {
     return textureSampleLevel(density_map, density_way, (p - laws.area.xy) / laws.area.zw, 0.0).r;
@@ -37,11 +39,15 @@ fn grown(d: f32, density: f32, plant: f32) -> f32 {
     let stand = density * (1.0 - smoothstep(laws.b.x, laws.b.y, d));
     return clamp((stand * 1.15 - plant) / 0.15, 0.0, 1.0);
 }
+fn root_of(v: Blade, m: mat4x4<f32>) -> vec3<f32> {
+    return mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.root.x, 0.0, v.root.y, 1.0)).xyz;
+}
 // `back` = 1 gives last frame.
 fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
     let foot = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.position, 1.0)).xyz;
     let d = distance(foot, view.world_position);
-    let up = grown(d, density_at(foot.xz), v.rank.y);
+    let root = root_of(v, m);
+    let up = grown(distance(root, view.world_position), density_at(root.xz), v.rank.y);
     let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up), v.position.z);
     let p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, v.rank.x), v.rank.w) * up, 1.0)).xyz;
     return bend_at(p, v.aux.x, back, v.rank.z);

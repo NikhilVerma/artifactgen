@@ -20,8 +20,9 @@ struct Turf {
     b: vec4<f32>,
     // The rectangle of the density picture: corner, size.
     area: vec4<f32>,
-    // Average colour, and average sky light in the picture.
+    // Average colour before shade, and average of the picture, which has the shade in it.
     color: vec4<f32>,
+    mean: vec4<f32>,
     answer: array<vec4<f32>, 100>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> turf: Turf;
@@ -50,6 +51,11 @@ fn sky_back(view_y: f32) -> f32 {
     return mix(turf.answer[SUNS * TURNS * c].a, turf.answer[SUNS * TURNS * (c + 1u)].a, p - f32(c));
 }
 
+fn doubling(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, k: f32) -> vec4<f32> {
+    let s = exp2(-k);
+    return textureSampleGrad(above_map, above_way, at * s + 0.37 * k, dx * s, dy * s);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
@@ -58,14 +64,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let d = distance(p, view.world_position);
     // The picture grows with distance, one doubling at a time, so its grain keeps about the size on the screen that blades have there.
     // It lies still on the ground, and the doublings melt into each other.
+    // Each doubling has its own size and its own place, whichever of the two it comes in as. So nothing jumps where they change turns.
     let step = max(log2(d / 6.0), 0.0);
     let at = p.xz / turf.b.z;
-    let above = mix(textureSample(above_map, above_way, at * exp2(-floor(step))), textureSample(above_map, above_way, at * exp2(-floor(step) - 1.0) + 0.37), fract(step));
-    // Where the meadow thins out, its low growth goes first, spot by spot, and leaves the soil bare between the last plants.
-    let grows = textureSampleLevel(density_map, density_way, (p.xz - turf.area.xy) / turf.area.zw, 0.0).r;
-    let dense = smoothstep(0.0, 0.35, grows * 1.35 - (1.0 - above.a * above.a));
+    let above = mix(doubling(at, dpdx(at), dpdy(at), floor(step)), doubling(at, dpdx(at), dpdy(at), floor(step) + 1.0), fract(step));
+    // Alpha is the rank of the plant that one sees here: the ground thins out as the plants do. Far off, single plants blur into a share.
+    // The first plants stand on bare soil. Low growth joins them where they stand closer, or it lies on the path like spilt paint.
+    let grows = clamp((textureSampleLevel(density_map, density_way, (p.xz - turf.area.xy) / turf.area.zw, 0.0).r - 0.4) / 0.6, 0.0, 1.0);
+    let dense = mix(clamp((grows * 1.15 - above.a) / 0.15, 0.0, 1.0), grows, smoothstep(6.0, 25.0, d));
     // How this spot differs from the average. Between the blades one looks deeper down.
-    let tint = mix(above.rgb / turf.color.rgb * (above.a / turf.color.a), vec3<f32>(1.0), 0.6 * smoothstep(100.0, 300.0, d)) * mix(turf.b.w, 1.0, smoothstep(2.0, turf.b.y, d));
+    let tint = mix(above.rgb / max(turf.mean.rgb, vec3<f32>(1e-3)), vec3<f32>(1.0), 0.6 * smoothstep(100.0, 300.0, d)) * mix(turf.b.w, 1.0, smoothstep(2.0, turf.b.y, d));
     // This colour answers the sky and lamps only. Blades pass sky light on to each other, and their wax mirrors some of it.
     pbr.material.base_color = vec4<f32>(mix(pbr.material.base_color.rgb, turf.color.rgb * tint * 1.2 + 0.03, dense), pbr.material.base_color.a);
     pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 1.0, dense);
