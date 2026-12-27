@@ -1021,7 +1021,9 @@ impl RockField {
             let t = self.smooth(&self.moss, p) * (1.0 - new.0);
             if t > 0.0 {
                 // Cushions grow as domes that touch. They bridge cracks and pits, and thin out at the rim.
-                let dome = worley(p * (self.scale / 0.075), k.seed ^ 142);
+                let dome = worley(p * (self.scale / crate::moss::CUSHION), k.seed ^ crate::moss::CUSHION_SALT);
+                // The rim is no feather edge: it stands up from the stone within a finger's width.
+                let t = t + (0.007 / self.scale).min(0.02) * smoothstep(0.08, 0.40, t * self.scale * 100.0);
                 let lump = 0.50 + 0.75 * (1.0 - dome.f1 * dome.f1).max(0.0) + 0.16 * noise(p * (self.scale / 0.021), k.seed ^ 143);
                 d = smin(d, smooth_d - t * lump * lerp(0.75, 1.25, unit(dome.id)), t * 0.35);
             }

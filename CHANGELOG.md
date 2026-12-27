@@ -4,6 +4,8 @@ The same settings and seed give the same asset on the same version. A new versio
 
 ## Unreleased
 
+- **All baked moss looks different for the same seed**, on rocks, walls, sheets and dressed meshes. They now share one moss: tufts of half a centimetre to three, sharp stars in one place and soft velvet in the next, on cushions of ten centimetres. Each cushion and tuft has its own green, young growth is paler, old leaves are browner, and the colour holds no shade. On rocks the moss stands up from the stone at its rim, so **meshes of mossy rocks change too**, by up to 7 mm. A mossy rock takes about 1.3 times as long to bake
+- **Texture layout of rocks changed**: steep patches that smeared into streaks get their own piece of the texture. UVs differ for the same seed, shapes do not
 - **Existing seeds change** on far and broad cliffs of all six stones, rocks and surfaces with baked moss, pitted basalt rocks and split wooden shingles. Ledges, moss gaps, bubbles and splits lose their painted shadows. Long cracks on distant granite now have depth. Moss on sheets and rocks and lava bubbles affect the optional sky occlusion map. Moss species blend on rocks, and fine shoot relief fades on coarser maps.
 
 - `root_flare_on` fits a continuous ring of buttresses to the trunk and terrain within a set distance and a set number of triangles, with lighter levels. `root_flare` uses the same closed shape and `broken_limb` includes splinters in its length. Both change shape for existing seeds. `broken_limb_parts` separates exposed wood for shading.

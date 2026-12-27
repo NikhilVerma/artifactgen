@@ -78,7 +78,7 @@ pub fn grain_height(f: &RockField, p: Vec3, texel: f32, age: f32, l: &Lichen) ->
 }
 
 /// Everything at one point on the finished surface. `texel` is the texel size in field units.
-pub fn shade(f: &RockField, p: Vec3, n: Vec3, big: Vec3, texel: f32, li: &Lichen) -> Surface {
+pub fn shade(f: &RockField, p: Vec3, n: Vec3, big: Vec3, texel: f32, li: &Lichen, green: (Vec3, f32)) -> Surface {
     let k: &RockParams = &f.p;
     let mm = 0.001 / f.scale;
     let age = f.age(p).clamp(0.0, 1.0);
@@ -281,8 +281,7 @@ pub fn shade(f: &RockField, p: Vec3, n: Vec3, big: Vec3, texel: f32, li: &Lichen
     // Moss. The cushion itself is already in the mesh.
     let moss = f.moss(p);
     if moss > 0.0 {
-        let t = moss_cover(f, p, texel);
-        let m = moss_pigment(f, p, texel, mid, moss);
+        let (m, t) = green;
         c = c.lerp(m, t);
         rough = lerp(rough, 1.0, t);
     }
@@ -412,80 +411,6 @@ fn inner_limestone(f: &RockField, p: Vec3, texel: f32, blotch: f32, mid: f32) ->
     }
     c
 }
-/// Share of this spot that moss hides. The rim breaks up into single shoots.
-pub fn moss_cover(f: &RockField, p: Vec3, texel: f32) -> f32 {
-    let moss = f.moss(p);
-    if moss <= 0.0 {
-        return 0.0;
-    }
-    let mm = 0.001 / f.scale;
-    let tuft = worley(p / (6.5 * mm).max(texel * 2.2), f.p.seed ^ 135);
-    smoothstep(0.0, 0.22, moss + 0.10 - 0.42 * tuft.f1 * (1.0 - smoothstep(0.3, 1.1, moss)) + 0.10 * noise(p / (28.0 * mm), f.p.seed ^ 149))
-}
-// Below two samples per feature, fade relief instead of inflating it to fit the grid.
-fn resolved(width: f32, texel: f32) -> f32 {
-    smoothstep(1.0, 2.0, width / texel)
-}
-
-/// Millimetre shoots on tufts and cushions. Both normal and sky taps sample this surface.
-pub fn moss_height(f: &RockField, p: Vec3, texel: f32) -> f32 {
-    let mm = 0.001 / f.scale;
-    let layer = |width: f32, top: f32, salt| {
-        let weight = resolved(width * mm, texel);
-        if weight == 0.0 { return 0.0 }
-        weight * (top - worley(p / (width * mm), f.p.seed ^ salt).f1)
-    };
-    // Match the height spread of LOD0 star and feather moss at 1.54 mm per texel.
-    // These are amplitudes of the cell fields, not the height of a whole shoot.
-    layer(3.2, 0.9, 136) * 9.4 * mm + layer(15.0, 0.8, 138) * 21.0 * mm + layer(38.0, 0.8, 144) * 4.6 * mm
-}
-
-pub(super) fn moss_pigment(f: &RockField, p: Vec3, texel: f32, mid: f32, moss: f32) -> Vec3 {
-    let k = &f.p;
-    let mm = 0.001 / f.scale;
-    let shoot = worley(p / (3.2 * mm), k.seed ^ 136);
-    let tone = 0.5 + 0.5 * fbm(p * 7.0, 3, 0.6, k.seed ^ 137);
-    // A few centimetres of intergrowth. No whole cell changes species at its edge.
-    let patch = noise(p * (f.scale / 0.075), k.seed ^ 142);
-    let kind = 0.35 * patch + 0.675 + 0.9 * noise(p * (f.scale / 0.45), k.seed ^ 147);
-    let tuft = worley(p / (15.0 * mm).max(texel * 2.0), k.seed ^ 138);
-    let dry = smoothstep(0.25, 0.75, noise(p * (f.scale / 0.16), k.seed ^ 148) + 0.35 * mid) + 0.5 * (1.0 - smoothstep(0.1, 0.6, moss));
-    moss_color(kind, tone, dry, shoot, tuft, resolved(3.2 * mm, texel))
-}
-
-fn moss_color(kind: f32, tone: f32, dry: f32, shoot: Cell, tuft: Cell, detail: f32) -> Vec3 {
-    let mix = smoothstep(0.39, 0.71, kind);
-    let deep = hex(0x222d10).lerp(hex(0x343d14), mix);
-    let young = hex(0x567029).lerp(hex(0x838d36), mix);
-    // Different shoots expose different proportions of new tips and old brown leaves.
-    // Both traits belong to the shoot, independent of the depth of the gap around it.
-    let age = (unit(shoot.id) - 0.5) * detail;
-    let hue = (unit(hash_u32(shoot.id ^ 143)) - 0.5) * detail;
-    let green = deep.lerp(young, (0.375 + 0.55 * tone) * 0.45);
-    let tip = Vec3::new(0.24, 0.54, 0.64);
-    let ochre = Vec3::new(0.40, -0.10, -0.20);
-    let m = green * 0.68 * lerp(0.92, 1.08, unit(tuft.id)) * (Vec3::ONE - age * tip + hue * ochre);
-    m.lerp(hex(0x8a6f36) * 0.64, dry.min(1.0) * 0.6)
-}
-
-#[test]
-fn pigment_same_moss_in_gap_and_on_top() {
-    let cell = |f1| Cell { f1, id: 42, center: Vec3::ZERO, f2: 1.0 };
-    let at = |d| moss_color(0.7, 0.4, 0.1, cell(d), cell(d), 1.0);
-    assert_eq!(at(0.1), at(0.9));
-}
-
-#[test]
-fn moss_species_mix_and_unresolved_shoots_fade() {
-    let at = |kind, id, detail| {
-        let cell = || Cell { f1: 0.2, id: 42, center: Vec3::ZERO, f2: 1.0 };
-        moss_color(kind, 0.4, 0.1, Cell { id, ..cell() }, cell(), detail)
-    };
-    assert!(at(0.549, 0, 1.0).distance(at(0.551, 0, 1.0)) < 0.001);
-    assert_ne!(at(0.55, 0, 1.0), at(0.55, u32::MAX, 1.0));
-    assert_eq!(at(0.55, 0, resolved(3.2, 4.0)), at(0.55, u32::MAX, resolved(3.2, 4.0)));
-}
-
 #[test]
 fn pigment_bubble_depth_only_affects_shape_and_sky() {
     let mut f = RockField::build(&super::RockParams { kind: RockKind::Basalt, sim_resolution: 40, pitting: 1.0, ..Default::default() });
@@ -496,7 +421,7 @@ fn pigment_bubble_depth_only_affects_shape_and_sky() {
         for _ in 0..12 { p.y -= f.skin(p, cell); }
         p.y -= 2.0 * cell;
         if f.in_bubble(p, cell) > 0.3 {
-            let color = |f: &RockField| shade(f, p, Vec3::Y, Vec3::Y, cell, &li).albedo;
+            let color = |f: &RockField| shade(f, p, Vec3::Y, Vec3::Y, cell, &li, (Vec3::ZERO, 0.0)).albedo;
             let inside = color(&f);
             f.p.pitting = 0.0;
             assert_eq!(inside, color(&f));

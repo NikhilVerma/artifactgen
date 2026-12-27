@@ -17,6 +17,13 @@ pub fn unwrap(m: &mut MeshData, size: u32) -> f32 {
 }
 /// `fold` scales what counts as a tiny chart. Many small solids in one mesh need a small one, or whole faces of theirs fold away.
 pub fn unwrap_folding(m: &mut MeshData, size: u32, fold: f32) -> f32 {
+    lay_out(m, size, fold, false)
+}
+/// For rocks: a steep patch that is large enough to notice gets a chart that faces it. Walls keep the layout they always had.
+pub fn unwrap_steep(m: &mut MeshData, size: u32) -> f32 {
+    lay_out(m, size, 1.0, true)
+}
+fn lay_out(m: &mut MeshData, size: u32, fold: f32, steep: bool) -> f32 {
     let nt = m.idx.len() / 3;
     let tri = |t: usize| [m.idx[t * 3] as usize, m.idx[t * 3 + 1] as usize, m.idx[t * 3 + 2] as usize];
     let fnrm: Vec<Vec3> = (0..nt).map(|t| { let [a, b, c] = tri(t); (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).normalize_or(Vec3::Y) }).collect();
@@ -132,6 +139,41 @@ pub fn unwrap_folding(m: &mut MeshData, size: u32, fold: f32) -> f32 {
                 }
             }
         }
+    }
+    // Folding left some steep patches on a chart that sees them edge-on, and their texture smears into streaks. One that
+    // is large enough to notice gets a chart that faces it.
+    let area = |t: usize| { let [a, b, c] = tri(t); (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).length() * 0.5 };
+    // Some sixty texels, or padding would eat a small texture.
+    let least = (0..nt).map(area).sum::<f32>() * (120.0 / (size as f32 * size as f32)).max(3e-5);
+    for _ in 0..if steep { 3 } else { 0 } {
+        let thin = |t: usize| fnrm[t].dot(AX[side[t] as usize].0) < 0.34;
+        let mut seen = vec![false; nt];
+        let mut moves = vec![];
+        for s in 0..nt {
+            if seen[s] || !thin(s) {
+                continue;
+            }
+            seen[s] = true;
+            let mut patch = vec![s];
+            let mut i = 0;
+            while i < patch.len() {
+                for a in adj[patch[i]] {
+                    if a != u32::MAX && !seen[a as usize] && side[a as usize] == side[s] && thin(a as usize) {
+                        seen[a as usize] = true;
+                        patch.push(a as usize);
+                    }
+                }
+                i += 1;
+            }
+            if patch.iter().map(|t| area(*t)).sum::<f32>() > least {
+                let to = best(patch.iter().map(|t| fnrm[*t] * area(*t)).sum::<Vec3>());
+                moves.extend(patch.into_iter().filter(|t| fnrm[*t].dot(AX[to as usize].0) > 0.34).map(|t| (t, to)));
+            }
+        }
+        if moves.is_empty() {
+            break;
+        }
+        moves.into_iter().for_each(|(t, to)| side[t] = to);
     }
     let (mut chart, counts) = flood(&side);
     let mut nc = counts.len();

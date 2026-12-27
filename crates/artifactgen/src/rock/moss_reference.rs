@@ -1,7 +1,6 @@
 //! Compare the rock's moss with the actual LOD0 cover, without a lighting model.
 use super::*;
 use crate::cover::{CoverParams, Species, generate_cover};
-use crate::rock::material::moss_pigment;
 use crate::skin::Bvh;
 
 const PIXEL: f32 = 0.0015389078;
@@ -171,6 +170,7 @@ fn rock_reference() {
             .unwrap()
             .1
     });
+    let bed = crate::skin::Space::solid(f.p.seed, PIXEL);
     let step = PIXEL / f.scale;
     let patches: Vec<_> = (0..64)
         .into_par_iter()
@@ -179,13 +179,14 @@ fn rock_reference() {
             (0..N * N)
                 .map(|i| {
                     let p = origin + Vec3::new((i % N) as f32, 0., (i / N) as f32) * step;
-                    let center = moss_height(&f, p, step);
-                    let sky = moss_sky(step, |x, z| moss_height(&f, p + Vec3::new(x, 0., z), step));
-                    let c = moss_pigment(&f, p, step, fbm(p * 9., 3, 0.5, f.p.seed ^ 102), 1.);
+                    let m = Patch::new(&bed, p * f.scale, Vec3::Y, 1., PIXEL, REACH);
+                    let top = m.top(Vec2::ZERO);
+                    let (sky, c) = (m.sky(&bed, &top, PIXEL), m.pigment(&bed, &top, PIXEL));
+                    let h = top.height + m.shoots(&bed, Vec2::ZERO, PIXEL) + dome(&bed, p * f.scale);
                     Sample {
                         sky,
                         c,
-                        h: center * f.scale,
+                        h,
                         count: 1,
                         ..Default::default()
                     }

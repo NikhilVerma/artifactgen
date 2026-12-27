@@ -1,9 +1,10 @@
 //! Bake each level of detail: mesh from the field, then every texel looked up on the true surface.
 use super::lichen::{Growth, lichen};
-use super::material::{grain_height, moss_cover, moss_height, shade};
+use super::material::{grain_height, shade};
 use super::decimate::decimate;
 use super::{RockError, RockField, RockParams, atlas, surface};
 use crate::mesh::*;
+use crate::moss::{Patch, REACH, dome};
 use crate::util::*;
 use glam::{Mat3, Vec2, Vec3};
 use rayon::prelude::*;
@@ -180,7 +181,7 @@ pub(super) fn generate_small(p: &RockParams, least: u32, stop: &AtomicBool) -> R
             f.base = mesh.bounds().0.y;
         }
         let size = (tex >> l).clamp(least, 8192);
-        atlas::unwrap(&mut mesh, size);
+        atlas::unwrap_steep(&mut mesh, size);
         if l0 && chopped {
             fresh = mesh.pos.par_iter().map(|p| f.fresh(*p).0).collect();
         }
@@ -375,6 +376,9 @@ fn bake(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool) ->
     // Broad quantities change slowly, so the mesh vertices carry them.
     let broad: Vec<(Vec3, f32)> = m.pos.par_iter().map(|p| { let b = f.coarse_normal(*p); (b, f.sky(*p + b * 0.004, b)) }).collect();
     let grown = Growth::new(f, texel);
+    // Moss counts in metres.
+    let fine = texel * f.scale;
+    let bed = crate::skin::Space::solid(f.p.seed, fine);
     let mut out: Vec<Option<Texel>> = Vec::with_capacity(s * s);
     owner
         .par_iter()
@@ -404,13 +408,27 @@ fn bake(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool) ->
             // Grain is finer than the field, so tilt the normal by its slope.
             let (u, vv) = basis(g);
             let age = f.age(p);
-            let moss = moss_cover(f, p, texel);
             let big = mix(&|i| broad[i].0).normalize_or(nn);
+            let much = f.moss(p);
+            let green = (much > 0.0).then(|| {
+                let m = Patch::new(&bed, p * f.scale, big, much, fine, REACH);
+                let top = m.top(Vec2::ZERO);
+                (m.cover(&bed, &top), m, top)
+            });
+            let moss = green.as_ref().map_or(0.0, |g| g.0);
             let grows = |q: Vec3| lichen(f, &grown, q, big, texel, age.clamp(0.0, 1.0));
             let li = grows(p);
+            let (mu, mv) = basis(big);
             let gh = |q: Vec3, li: &crate::rock::lichen::Lichen| {
                 let r = if moss < 1.0 { grain_height(f, q, texel, age, li) } else { 0.0 };
-                if moss > 0.0 { lerp(r, moss_height(f, q, texel), moss) } else { r }
+                match &green {
+                    Some((_, m, _)) if moss > 0.0 => {
+                        let by = (q - p) * f.scale;
+                        let to = Vec2::new(by.dot(mu), by.dot(mv));
+                        lerp(r, (m.top(to).height + m.shoots(&bed, to, fine) + dome(&bed, q * f.scale)) / f.scale, moss)
+                    }
+                    _ => r,
+                }
             };
             let h0 = gh(p, &li);
             // Lobes and rims are relief too, so look again beside this spot.
@@ -422,16 +440,16 @@ fn bake(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool) ->
                 d = (d + nn * (0.14 - d.dot(nn))).normalize();
             }
             let open = broad[v[0] as usize].1 * w[0] + broad[v[1] as usize].1 * w[1] + broad[v[2] as usize].1 * w[2];
-            let sf = shade(f, p, d, big, texel, &li);
+            let sf = shade(f, p, d, big, texel, &li, green.as_ref().map_or((Vec3::ZERO, 0.0), |(t, m, top)| (m.pigment(&bed, top, fine), *t)));
             let frame = Mat3::from_cols(tan, n.cross(tan) * sign, n);
             let ts = (frame.inverse() * d).normalize_or(Vec3::Z);
             // How deep this texel sits below the smooth shape, plus what the whole rock blocks.
             let sunk = (f.eval(p + big * 0.018, texel) / 0.018).clamp(0.0, 1.0);
             let ao = open * lerp(0.35, 1.0, smoothstep(0.0, 0.8, sunk)) * (1.0 - 0.55 * li.cover * li.shut);
-            let ao = if moss > 0.0 {
-                let sky = moss_sky(texel, |x, y| moss_height(f, p + u * x + vv * y, texel));
-                ao * lerp(1.0, sky, moss)
-            } else { ao };
+            let ao = match &green {
+                Some((_, m, top)) if moss > 0.0 => ao * lerp(1.0, m.sky(&bed, top, fine), moss),
+                _ => ao,
+            };
             // Even a pit too small for the mesh can hide sky. Direct light belongs to the engine.
             let ao = if f.p.kind == super::RockKind::Basalt && f.p.pitting > 0.0 {
                 ao * lerp(1.0, 0.08, smoothstep(0.10, 0.95, f.in_bubble(p, texel)))
@@ -497,46 +515,6 @@ pub(crate) fn bleed(maps: &mut [&mut Vec<u8>], full: &mut [bool], s: usize) {
             }
         }
     }
-}
-
-/// Average the sky at four points inside the texel. Each row and column shares its
-/// horizon samples. A slope s leaves 1/(1+s²) of the cosine-weighted sky visible.
-fn moss_sky(texel: f32, height: impl Fn(f32, f32) -> f32) -> f32 {
-    const OFFSET: f32 = 0.4;
-    let centers = [-OFFSET, OFFSET].map(|x| [-OFFSET, OFFSET].map(|y| height(x * texel, y * texel)));
-    let mut sky = 0.0;
-    for along_x in [true, false] {
-        for (i, side) in [-OFFSET, OFFSET].into_iter().enumerate() {
-            let h = if along_x { [centers[0][i], centers[1][i]] } else { centers[i] };
-            for (j, sign) in [-1.0, 1.0].into_iter().enumerate() {
-                // The other half of this texel can itself hide sky.
-                let mut slopes = [0.0f32; 2];
-                slopes[1-j] = ((h[j] - h[1-j]) / (2.0 * OFFSET * texel)).max(0.0);
-                for r in [0.85, 1.8, 3.8, 7.8, 15.8] {
-                    let (a, b) = (sign * r * texel, side * texel);
-                    let high = if along_x { height(a, b) } else { height(b, a) };
-                    for (k, x) in [-OFFSET, OFFSET].into_iter().enumerate() {
-                        slopes[k] = slopes[k].max((high - h[k]) / (a - x * texel).abs());
-                    }
-                }
-                for s in slopes { sky += 1.0 / (1.0 + s*s); }
-            }
-        }
-    }
-    sky / 16.0
-}
-
-#[test]
-fn moss_gaps_hide_sky_at_shoot_and_tuft_scale() {
-    let sky = |near, far| moss_sky(1.0, |x, y| {
-        let r = x.abs().max(y.abs());
-        if r < 0.5 { 0.0 } else if r <= 1.0 { near } else { far }
-    });
-    assert_eq!(sky(0.0, 0.0), 1.0);
-    assert_eq!(sky(-1.0, -6.0), 1.0);
-    assert!(sky(1.0, 0.0) < 0.5);
-    assert!(sky(0.0, 2.0) < 0.5);
-    assert_eq!(sky(1.0, 0.0), sky(1.0, 1.0));
 }
 
 #[cfg(test)]
