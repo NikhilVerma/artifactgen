@@ -150,6 +150,34 @@ fn frond(m: &MeshData, corners: &[u32], slices: usize) -> Vec<Form> {
         }).collect::<Vec<_>>()
     }).collect()
 }
+/// A stalk with many small parts at its top, a seed spike or a flower head: a thin stem and a slim head. `mids` are the middles of the parts.
+fn spike(m: &MeshData, corners: &[u32], mids: &[Vec3]) -> Option<Form> {
+    let at = |i: u32| m.pos[i as usize];
+    let foot = corners.iter().map(|i| at(*i)).min_by(|a, b| a.y.total_cmp(&b.y))?;
+    let mut far: Vec<f32> = mids.iter().map(|p| p.distance(foot)).collect();
+    far.sort_by(f32::total_cmp);
+    // The stem is made of a few parts, the head of all others.
+    let from = far[far.len() / 6];
+    let head: Vec<u32> = corners.iter().copied().filter(|i| at(*i).distance(foot) >= from).collect();
+    let neck = head.iter().map(|i| at(*i)).min_by(|a, b| a.distance_squared(foot).total_cmp(&b.distance_squared(foot)))?;
+    let tip = head.iter().map(|i| at(*i)).max_by(|a, b| a.distance_squared(foot).total_cmp(&b.distance_squared(foot)))?;
+    let along = (tip - neck).normalize_or_zero();
+    if along == Vec3::ZERO { return None }
+    let away = |p: Vec3| (p - neck) - along * (p - neck).dot(along);
+    let mut off: Vec<f32> = head.iter().map(|i| away(at(*i)).length()).collect();
+    off.sort_by(f32::total_cmp);
+    let wide = off[off.len() * 7 / 10].max(5e-4);
+    let mid = head.iter().map(|i| at(*i)).sum::<Vec3>() / head.len() as f32;
+    let near = |p: Vec3, all: &[u32]| all.iter().copied().min_by(|a, b| at(*a).distance_squared(p).total_cmp(&at(*b).distance_squared(p)));
+    let (seed, stalk) = (near(mid, &head)?, near(foot.lerp(neck, 0.5), corners)?);
+    // It faces up a little, so that it shows its width from every side a person sees it from.
+    let side = along.cross(Vec3::new(0.35, 0.2, 0.9)).normalize_or(Vec3::X);
+    let n = side.cross(along).normalize_or(Vec3::Y);
+    let c = |p: Vec3, off: Vec3, uv: u32, hand: f32| Corner { pos: p, off, nrm: (n + side * hand * 0.5).normalize(), uv: m.uv[uv as usize], aux: near(p, corners).map_or(Vec2::ZERO, |i| m.aux[i as usize]), grows: 0.6 };
+    let thin = side * (wide * 0.3).min(0.0015);
+    let v = vec![c(foot, -thin, stalk, -1.0), c(foot, thin, stalk, 1.0), c(mid, Vec3::ZERO, stalk, 0.0), c(neck, Vec3::ZERO, seed, 0.0), c(mid, side * wide, seed, 1.0), c(mid, -side * wide, seed, -1.0), c(tip, Vec3::ZERO, seed, 0.0)];
+    Some(Form { v, idx: vec![0, 1, 2, 3, 4, 5, 5, 4, 6] })
+}
 /// A few leaflets round one point, as clover has them: a triangle through their tips.
 fn fan(m: &MeshData, corners: &[u32], wide: f32) -> Option<Form> {
     let at = |i: u32| m.pos[i as usize];
@@ -220,6 +248,20 @@ fn seen(side: &Side, count: usize, corner: impl Fn(usize) -> [(Vec3, Vec2, f32, 
     }
     top.into_iter().map(|t| t.1).collect()
 }
+/// For each pixel of the plant 1 where all round it is plant too, up to 2.5 where it is nearly alone.
+fn lonely(n: (usize, usize), real: &[Option<Vec3>]) -> Vec<f32> {
+    const ROUND: usize = 12;
+    // Sums over all above and to the left, so that any square is four look-ups.
+    let mut sum = vec![0u32; (n.0 + 1) * (n.1 + 1)];
+    for y in 0..n.1 { for x in 0..n.0 { sum[(y + 1) * (n.0 + 1) + x + 1] = real[y * n.0 + x].is_some() as u32 + sum[y * (n.0 + 1) + x + 1] + sum[(y + 1) * (n.0 + 1) + x] - sum[y * (n.0 + 1) + x] } }
+    (0..real.len()).map(|i| {
+        let (x, y) = (i % n.0, i / n.0);
+        let (a, b, c, d) = (x.saturating_sub(ROUND), y.saturating_sub(ROUND), (x + ROUND + 1).min(n.0), (y + ROUND + 1).min(n.1));
+        let at = |x: usize, y: usize| sum[y * (n.0 + 1) + x] as f32;
+        let full = (at(c, d) - at(a, d) - at(c, b) + at(a, b)) / ((2 * ROUND + 1) * (2 * ROUND + 1)) as f32;
+        1.0 + 1.5 * (1.0 - full * 3.0).max(0.0)
+    }).collect()
+}
 /// Sky light and place of what each side sees of a mesh.
 fn spots(sides: &[Side], count: usize, corner: &(dyn Fn(usize) -> [(Vec3, f32); 3] + Sync)) -> Vec<(Vec3, f32)> {
     sides.par_iter().flat_map_iter(|s| {
@@ -267,7 +309,7 @@ fn evenly(shows: &[f32], laws: &Laws, area: f32) -> f32 {
         let sum: f32 = (0..8).map(|u| shows.iter().enumerate().map(|(i, a)| a * laws.width(*d, (i as f32 + (u as f32 + 0.5) / 8.0) / n).powf(faster)).sum::<f32>()).sum::<f32>() / 8.0;
         (sum / all * area).max(1e-6).ln()
     }).sum::<f32>();
-    let (mut lo, mut hi) = (0.5f32, 1.5f32);
+    let (mut lo, mut hi) = (0.5f32, 1.1f32);
     if shows.is_empty() { return 1.0 }
     for _ in 0..16 { let f = (lo + hi) * 0.5; if error(f) < 0.0 { lo = f } else { hi = f } }
     lo
@@ -284,34 +326,50 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
     let paint = |f: &Form| { let uv = f.v.iter().map(|c| c.uv).sum::<Vec2>() / f.v.len() as f32; linear(texel(&tex.albedo, place(uv))) * f.v.iter().map(|c| c.aux.y).sum::<f32>() / f.v.len() as f32 * 0.8 };
     let mut choices: Vec<Choice> = all.iter().enumerate().flat_map(|(piece, s)| forms(s).into_iter().map(move |form| (piece, form))).map(|(piece, form)| Choice { piece, color: paint(&form), form }).collect();
     // Stems with many leaflets.
-    let mut strands = std::collections::BTreeMap::<i32, (Vec<u32>, std::collections::BTreeSet<u32>, Vec<u32>)>::new();
+    let mut strands = std::collections::BTreeMap::<i32, (Vec<u32>, std::collections::BTreeSet<u32>, Vec<u32>, std::collections::BTreeSet<u32>)>::new();
     for (t, piece) in m.idx.chunks_exact(3).zip(&owner).filter(|t| *t.1 != u32::MAX) {
         let s = strands.entry(m.aux[t[0] as usize].x.floor() as i32).or_default();
         s.0.extend(t);
+        s.3.insert(*piece);
         if all[*piece as usize].broad { s.1.insert(*piece); s.2.extend(t); }
     }
-    let leafy: usize = strands.values().filter(|s| s.1.len() >= 14).map(|s| s.2.len()).sum();
+    // Leaflets of one leaf touch in the middle. Husks along a stem do not.
+    let close = |leaflets: &std::collections::BTreeSet<u32>| {
+        let mids: Vec<Vec3> = leaflets.iter().map(|i| all[*i as usize].line[1].0).collect();
+        let long = leaflets.iter().map(|i| { let l = &all[*i as usize].line; l[0].0.distance(l[2].0) }).sum::<f32>() / mids.len() as f32;
+        let mid = mids.iter().sum::<Vec3>() / mids.len() as f32;
+        mids.iter().all(|p| p.distance(mid) < long)
+    };
+    let leafy: usize = strands.values().filter(|s| s.3.len() >= 14).map(|s| s.0.len()).sum();
     // Seed spikes have many small parts too, but a tuft is mostly blades.
     let fronds = leafy * 2 > m.idx.len();
-    for (k, (mut corners, leaflets, mut leaves)) in strands.into_values().enumerate() {
+    for (k, (mut corners, leaflets, mut leaves, pieces)) in strands.into_values().enumerate() {
         for c in [&mut corners, &mut leaves] { c.sort_unstable(); c.dedup() }
         let mut add = |piece: usize, form: Form| choices.push(Choice { piece, color: paint(&form), form });
         // No piece has a number above those of the parts, a hundred to a strand.
         let first = all.len() + k * 100;
-        match leaflets.len() {
-            14.. => frond(m, &corners, 9).into_iter().enumerate().for_each(|(i, f)| add(first + i, f)),
-            3..=5 => [1.0, 1.25].iter().filter_map(|wide| fan(m, &leaves, *wide)).for_each(|f| add(first, f)),
+        if pieces.len() >= 14 && !fronds {
+            let mids: Vec<Vec3> = pieces.iter().map(|i| all[*i as usize].line[1].0).collect();
+            spike(m, &corners, &mids).into_iter().for_each(|f| add(first, f));
+            continue;
+        }
+        match if pieces.len() >= 14 { 14 } else { leaflets.len() } {
+            // Fine slices and wide ones. What one fills, the other gains nothing by.
+            14.. => [9, 6, 4].iter().flat_map(|slices| frond(m, &corners, *slices)).enumerate().for_each(|(i, f)| add(first + i, f)),
+            3..=5 if close(&leaflets) => [1.0, 1.25].iter().filter_map(|wide| fan(m, &leaves, *wide)).for_each(|f| add(first, f)),
             _ => {}
         }
     }
+    // What stands out alone makes the outline: a stalk above the tuft, a blade that hangs to the side.
+    let alone: Vec<Vec<f32>> = sides.par_iter().zip(&real).map(|(s, real)| lonely(s.n, real)).collect();
     // Which pixels each would cover, and how much each is worth: the plant's own, if about the right colour. Beyond the outline it costs.
     let covers: Vec<Vec<(u32, f32)>> = choices.par_iter().map(|c| {
         let mut out = vec![];
         let mut first = 0u32;
-        for (s, real) in sides.iter().zip(&real) {
+        for ((s, real), alone) in sides.iter().zip(&real).zip(&alone) {
             for t in c.form.idx.chunks_exact(3) {
                 s.draw([0, 1, 2].map(|k| { let v = &c.form.v[t[k] as usize]; v.pos + v.off }), |i, _, _| out.push((first + i as u32, match real[i] {
-                    Some(r) => odd(r) * (1.0 - ((r - c.color).length() / (mean.length() * 2.0).max(1e-3)).min(0.9)),
+                    Some(r) => alone[i] * odd(r) * (1.0 - ((r - c.color).length() / (mean.length() * 2.0).max(1e-3)).min(0.9)),
                     None => -0.5,
                 })));
             }

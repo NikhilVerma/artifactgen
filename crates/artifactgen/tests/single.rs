@@ -1,0 +1,96 @@
+//! Single plants as blades: the ranks keep the rule, every level is a cut of the finest, and any settings work.
+use artifactgen::{cover::{CoverAsset, CoverParams, Species, generate_cover, single::*}, util::{hash3, unit}};
+use std::sync::Arc;
+
+fn plant(species: Species, seed: i32) -> CoverParams {
+    CoverParams { species, seed: seed as _, texture_size: 256, variants: 2, ..Default::default() }
+}
+fn bake(p: &SingleParams, plants: &[CoverParams]) -> (Vec<Arc<CoverAsset>>, Singles) {
+    let covers: Vec<_> = plants.iter().map(|p| Arc::new(generate_cover(p))).collect();
+    let s = singles(p, &covers);
+    (covers, s)
+}
+fn kinds() -> Vec<CoverParams> {
+    vec![plant(Species::Meadow, 3), plant(Species::RoughGrass, 5), plant(Species::DryGrass, 6), plant(Species::Clover, 2), plant(Species::Plantain, 4), plant(Species::Dandelion, 7), plant(Species::Fern, 8), plant(Species::LeafLitter, 9)]
+}
+/// A thousand plants, each with its own u, together lose just as many pieces as the rule says, even if each has only one.
+#[test]
+fn a_thousand_plants_keep_the_rule() {
+    let laws = singles(&SingleParams::default(), &[]).laws;
+    for n in [1, 5, 50] { for d in [2.0f32, 3.5, 5.0, 8.0, 13.0, 21.0, 34.0, 55.0] {
+        let standing: usize = (0..1000).map(|k| { let u = unit(hash3(k, n, 5, 9)); (0..n).filter(|i| (*i as f32 + u) / (n as f32) < laws.share(d)).count() }).sum();
+        let share = standing as f32 / (1000 * n) as f32;
+        assert!((share - laws.share(d)).abs() < 0.05, "n {n}, {d} m: {share} stand, the rule says {}", laws.share(d));
+    } }
+}
+/// Whatever u a plant has, the mesh for its distance holds every piece that still stands there.
+#[test]
+fn no_level_lacks_a_piece_that_stands() {
+    let (_, s) = bake(&SingleParams::default(), &kinds());
+    for v in s.kinds.iter().flatten() {
+        let mut d = 0.5;
+        while d < s.params.fade.1 {
+            let mesh = &v.levels.iter().rev().find(|l| l.0 <= d).unwrap().1;
+            let held = mesh.rank.iter().map(|r| (r.x * v.pieces as f32).round() as u32 + 1).max().unwrap_or(0);
+            // With u = 0 the most pieces stand.
+            let stand = (0..v.pieces).filter(|i| *i as f32 / (v.pieces as f32) < s.laws.share(d)).count() as u32;
+            assert!(held >= stand, "at {d} m {stand} pieces stand, the mesh has {held}");
+            d *= 1.03;
+        }
+    }
+}
+#[test]
+fn each_level_is_the_beginning_of_the_one_before() {
+    let (_, s) = bake(&SingleParams::default(), &kinds());
+    for (k, v) in s.kinds.iter().enumerate().flat_map(|(k, v)| v.iter().map(move |v| (k, v))) {
+        assert!(v.pieces > 0, "kind {k} has no blades");
+        assert!(v.levels[0].0 == 0.0 && v.levels.last().unwrap().1.tris() * 5 <= v.levels[0].1.tris().max(10), "kind {k} is not light far off");
+        for w in v.levels.windows(2) {
+            let (a, b) = (&w[0].1, &w[1].1);
+            assert!(w[0].0 < w[1].0 && b.tris() < a.tris());
+            assert!(a.pos.starts_with(&b.pos) && a.spread.starts_with(&b.spread) && a.rank.starts_with(&b.rank) && a.idx.starts_with(&b.idx));
+        }
+    }
+}
+/// The plants of any game: any size of picture, any number of variants, few triangles or many, one plant or none.
+#[test]
+fn odd_settings_work() {
+    let odd = [
+        CoverParams { variants: 1, height: 3.0, density: 0.1, ..plant(Species::Meadow, 91) },
+        CoverParams { variants: 5, texture_size: 128, width: 4.0, dryness: 1.0, ..plant(Species::Fern, 92) },
+        CoverParams { density: 3.0, flowers: 1.0, damage: 1.0, ..plant(Species::Clover, 93) },
+        plant(Species::StarMoss, 94), plant(Species::Heather, 97), plant(Species::Twigs, 95), plant(Species::Gravel, 96),
+    ];
+    for triangles in [1.0, 7.0, 300.0] {
+        let p = SingleParams { triangles, texture_size: 100, ..Default::default() };
+        let (covers, s) = bake(&p, &odd);
+        assert_eq!(s.kinds.iter().map(|k| k.len()).collect::<Vec<_>>(), covers.iter().map(|c| c.variants.len()).collect::<Vec<_>>());
+        for v in s.kinds.iter().flatten() {
+            let b = &v.levels[0].1;
+            assert!(b.tris() as f32 <= triangles * p.fronds);
+            assert!(b.idx.iter().all(|i| (*i as usize) < b.pos.len()));
+            assert!(b.pos.iter().chain(&b.spread).chain(&b.nrm).all(|p| p.is_finite()) && b.uv.iter().all(|u| u.is_finite()) && b.aux.iter().all(|a| a.is_finite() && a.y >= 0.0));
+            assert!(v.tint.is_finite() && v.tint.min_element() > 0.0 && v.lost.0.is_finite() && v.lost.1.is_finite());
+        }
+    }
+    assert!(singles(&SingleParams::default(), &[]).kinds.is_empty());
+}
+#[test]
+fn the_same_plants_give_the_same_blades() {
+    let plants = [plant(Species::Meadow, 3), plant(Species::Fern, 8)];
+    let (a, b) = (bake(&SingleParams::default(), &plants).1, bake(&SingleParams::default(), &plants).1);
+    for (a, b) in a.kinds.iter().flatten().zip(b.kinds.iter().flatten()) {
+        assert!(a.tint == b.tint && a.lost == b.lost && a.levels.len() == b.levels.len());
+        for (x, y) in a.levels.iter().zip(&b.levels) { assert!(x.0 == y.0 && x.1.pos == y.1.pos && x.1.spread == y.1.spread && x.1.uv == y.1.uv && x.1.idx == y.1.idx) }
+    }
+}
+/// At the seam nobody should see the change: about the same outline, and the same colour.
+#[test]
+fn blades_look_like_their_plant() {
+    let (_, s) = bake(&SingleParams::default(), &kinds());
+    for (k, v) in s.kinds.iter().enumerate().flat_map(|(k, v)| v.iter().map(move |v| (k, v))) {
+        assert!(v.seam.area > 0.5 && v.seam.area < 1.35, "kind {k} covers {}", v.seam.area);
+        let off = ((v.seam.blades * v.tint - v.seam.plant) / v.seam.plant).abs().max_element();
+        assert!(off < 0.15, "kind {k}: colour off by {off}");
+    }
+}
