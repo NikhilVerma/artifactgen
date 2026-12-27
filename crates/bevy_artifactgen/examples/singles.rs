@@ -8,10 +8,12 @@
 //! - `seam`  no pictures. Real plants against blades alone, not the way from one to the other: draws each variant alone at `far` metres (2, 3, 4) from four sides, by day and overcast, a millimetre a pixel, and counts.
 //!   The real plant has the level a game shows there: the finest to 3.1 m, the second to 7.6, then the lightest. `u=0.5` is the same for all, or a list
 //!   `each` adds the worst of each variant. `level=1` takes this level of the real plant at every distance. Fails if a picture is missing
+//! - `film`  frames of a walk through the change-over and back, drawn as in a game, then with real plants only: a meadow tuft, dry grass and
+//!   a dandelion from 4 m to 2 m, and a fern through its own seam, four times as large
 //! - `fine`  each kind alone, 4 times as large as on a screen, for averaging down: plant and blades side by side
 //! - `plain`  light ground without soil, to see dark leaves
 //! - `triangles=120`  for each plant
-//! - `time`  no pictures: the meadow's mix on every 100 square metres to 27 m, as nothing, as real plants, and as a game draws them, in turn, in ms a frame. With shadows, and with both where one takes over
+//! - `time`  no pictures: the meadow's mix on every 100 square metres to 27 m, as nothing, as real plants, and as a game draws them, in turn, in ms a frame. With shadows, and with both where one takes over. `shadow=40`  metres up to which plants with blades cast one
 //! - `table`  only numbers: triangles for each level, and how well the outline and the colour match
 use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, prelude::*, render::{Render, RenderApp, RenderSystems, renderer::RenderDevice, render_resource::{PollType, TextureFormat, TextureUsages}, view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk}}};
 use bevy_artifactgen::artifactgen::{cover::{CoverAsset, CoverParams, GroundParams, Species, generate_cover, generate_ground, single::*}, util::{hash3, unit}};
@@ -42,6 +44,8 @@ fn plants() -> Vec<(&'static str, CoverParams, [f32; 2])> {
 struct Plan { out: String, shots: Vec<Shot>, at: usize, frame: usize, target: Handle<Image> }
 #[derive(Clone)]
 struct Shot { name: String, light: String, kind: usize, far: f32, blades: bool, variant: usize, side: usize, u: f32 }
+/// Frames of a walk in one direction.
+const FILM: usize = 50;
 /// Pixels on a side for the seam, a millimetre each.
 const LOOK: i32 = 960;
 /// Of each shot of the seam: pixels of the plant, their colour, and which.
@@ -92,7 +96,11 @@ fn main() {
                     shots.push(Shot { name: p.0.into(), light: light.into(), kind, far, blades, variant, side, u });
                 } } } } } }
             }
-            for light in word("light").unwrap_or("day".into()).split(',').filter(|_| !seam) {
+            if asked("film") { for (kind, from, to) in [(0, 4.0, 2.0), (6, 20.0, 12.0)] { for blades in [true, false] { for i in 0..=FILM * 2 {
+                let part = 1.0 - (i as f32 / FILM as f32 - 1.0).abs();
+                shots.push(Shot { name: format!("film_{}_{}_{i:03}", plants()[kind].0, if blades { "game" } else { "real" }), light: "day".into(), kind, far: from + (to - from) * part, blades, variant: 0, side: 0, u: 0.5 });
+            } } } }
+            for light in word("light").unwrap_or("day".into()).split(',').filter(|_| !seam && !asked("film")) {
                 if let Some(p) = word("patch") {
                     for blades in [false, true] { shots.push(Shot { name: format!("{p}_{light}_{}", if blades { "blades" } else { "plants" }), light: light.into(), kind: (p == "forest") as usize, far: 0.0, blades, variant: 0, side: 0, u: 0.5 }) }
                     continue;
@@ -177,7 +185,7 @@ fn clock(mut cmd: Commands, made: Res<Made>, cam: Single<&mut Transform, With<Ca
 /// One plant among others: real at any distance, or real near by and blades beyond.
 fn grow(cmd: &mut Commands, made: &Made, kind: usize, variant: usize, at: Transform, blades: bool, u: f32) {
     let c = &made.covers[kind];
-    let e = if blades { let k = &made.singles.kinds[kind]; spawn_single(cmd, c, variant, &k[variant % k.len()], at, u, SingleView::default()) } else { spawn_cover(cmd, c, variant, at, 1.0) };
+    let e = if blades { let k = &made.singles.kinds[kind]; spawn_single(cmd, c, variant, &k[variant % k.len()], at, u, SingleView { shadow: word("shadow").map_or(SingleView::default().shadow, |s| s.parse().unwrap()), ..default() }) } else { spawn_cover(cmd, c, variant, at, 1.0) };
     cmd.entity(e).insert(Stood);
 }
 /// One plant alone, all real or all blades whatever the distance, to compare the two.
@@ -201,13 +209,16 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(E
     if p.at == p.shots.len() { if p.frame == 200 { exit.write(if !asked("seam") || report(&p, &counted) { AppExit::Success } else { AppExit::error() }); } return }
     let s = p.shots[p.at].clone();
     if p.frame == 1 {
-        old.iter().for_each(|e| cmd.entity(e).despawn());
+        // A walk goes past plants that stay.
+        let stay = asked("film") && p.at > 0 && (p.shots[p.at - 1].kind, p.shots[p.at - 1].blades) == (s.kind, s.blades);
+        if !stay { old.iter().for_each(|e| cmd.entity(e).despawn()) }
         // To compare: blades up to the eye, so that the pictures show them and not how they grow. A patch is drawn as in a game.
-        if s.far > 0.0 { for (_, m) in blades.iter_mut() { m.extension.laws.a.x = -m.extension.laws.a.x.abs() } }
+        if s.far > 0.0 && !asked("film") { for (_, m) in blades.iter_mut() { m.extension.laws.a.x = -m.extension.laws.a.x.abs() } }
         let variant = s.variant;
         if let Projection::Perspective(l) = &mut *lens {
             if asked("seam") { l.fov = 2.0 * (LOOK as f32 * 0.0005 / s.far).atan() }
             // Four pixels for each of a screen 1080 high.
+            if asked("film") && s.kind == 6 { l.fov = 2.0 * (0.45f32.tan() / 4.0).atan() }
             if asked("fine") { l.fov = 2.0 * (0.45f32.tan() * 1440.0 / 4.0 / 1080.0).atan() }
         }
         if asked("seam") {
@@ -216,6 +227,11 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(E
             let eye = Vec3::new(0.0, 1.5, (s.far * s.far - 1.69f32).max(0.5).sqrt());
             *t = Transform::from_translation(eye).looking_at(Vec3::Y * 0.2, Vec3::Y);
             stand(&mut cmd, &made, s.kind, variant, Transform::from_rotation(Quat::from_rotation_y(a)), eye, s.blades, s.u);
+        } else if asked("film") {
+            let eye = Vec3::new(0.0, 1.5, (s.far * s.far - 2.25).sqrt());
+            *t = Transform::from_translation(eye).looking_at(Vec3::Y * 0.15, Vec3::Y);
+            let row: &[(usize, f32)] = if s.kind == 0 { &[(0, -0.55), (2, 0.0), (5, 0.5)] } else { &[(6, 0.0)] };
+            if !stay { for (kind, x) in row { grow(&mut cmd, &made, *kind, variant, Transform::from_xyz(*x, 0.0, 0.0), s.blades, s.u) } }
         } else if s.far > 0.0 {
             let eye = Vec3::new(0.0, 1.5, (s.far * s.far - 1.69f32).max(0.5).sqrt());
             *t = Transform::from_translation(eye).looking_at(Vec3::Y * 0.12, Vec3::Y);
@@ -243,7 +259,7 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(E
         }
     }
     // A new light waits for shaders and the sky.
-    let wait = if p.at == 0 || p.shots[p.at - 1].light != s.light { 40 } else { 6 };
+    let wait = if p.at == 0 || p.shots[p.at - 1].light != s.light { 40 } else if asked("film") { 4 } else { 6 };
     if p.frame == wait {
         if asked("seam") {
             let n = p.at;

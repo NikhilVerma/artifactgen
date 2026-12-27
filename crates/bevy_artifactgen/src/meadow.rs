@@ -174,7 +174,7 @@ fn pick_levels(eyes: Query<&GlobalTransform, With<Camera>>, mut plants: Query<(&
 pub struct SingleView {
     /// Stretches the distances at which the real plant's own levels change, as in `spawn_cover`.
     pub quality: f32,
-    /// Metres up to which the plant casts a shadow. It is the same light mesh all the way, so the change to blades does not touch it.
+    /// Metres up to which the plant casts a shadow. It comes from light meshes of its own, so the change to blades does not touch it.
     pub shadow: f32,
 }
 impl Default for SingleView {
@@ -217,12 +217,21 @@ impl SinglePlant {
             let end_margin = if i == LEVELS - 1 || range.end_margin.end > from { from..to } else { range.end_margin.clone() };
             parts.push((part(VisibilityRange { end_margin, ..range }), self.real[i].clone()));
         }
-        // Its shadow comes from one mesh of its own, whatever stands above it.
-        let shade = part(VisibilityRange { start_margin: 0.0..0.0, end_margin: self.view.shadow * 0.85..self.view.shadow, use_aabb: false });
+        // Its shadow comes from meshes of its own: the stand-in near by, and further off the lightest level, which has a sixth of its
+        // triangles. They change over well away from where the blades take over, and at a few distances only.
+        let mut lighter = 6.0 * self.built.log2().round().max(0.0).exp2();
+        while seam.is_some() && lighter < to && lighter * 1.15 > from * 0.77 { lighter *= 2.0 }
+        let last = self.view.shadow * 0.85..self.view.shadow;
+        let lighter = lighter..lighter * 1.15;
+        let shades = if lighter.end < last.start {
+            vec![(part(VisibilityRange { start_margin: 0.0..0.0, end_margin: lighter.clone(), use_aabb: false }), &self.shade), (part(VisibilityRange { start_margin: lighter, end_margin: last, use_aabb: false }), &self.real[LEVELS - 1])]
+        } else {
+            vec![(part(VisibilityRange { start_margin: 0.0..0.0, end_margin: last, use_aabb: false }), &self.shade)]
+        };
         // Where the blades have no width, they need not be drawn.
         let blades = seam.map(|_| part(VisibilityRange::abrupt(from * 0.77, end.1)));
         for (e, mesh) in parts { cmd.entity(e).insert((Mesh3d(mesh), MeshMaterial3d(self.material.clone()))); }
-        cmd.entity(shade).remove::<NotShadowCaster>().insert((Mesh3d(self.shade.clone()), MeshMaterial3d(self.material.clone()), RenderLayers::layer(crate::SHADOW_ONLY)));
+        for (e, mesh) in shades { cmd.entity(e).remove::<NotShadowCaster>().insert((Mesh3d(mesh.clone()), MeshMaterial3d(self.material.clone()), RenderLayers::layer(crate::SHADOW_ONLY))); }
         if let Some(e) = blades { cmd.entity(e).insert((Mesh3d(self.blades.levels[0].1.clone()), SingleLevels(self.blades.levels.clone()), MeshMaterial3d(self.blades.material.clone()), self.blades.tag(self.u))); }
     }
 }
@@ -507,7 +516,7 @@ mod tests {
             world.flush();
             let parts: Vec<(VisibilityRange, bool, bool)> = world.query::<(&VisibilityRange, Has<NotShadowCaster>, Has<SingleLevels>)>().iter(&world).map(|p| (p.0.clone(), p.1, p.2)).collect();
             let shades: Vec<_> = parts.iter().filter(|p| !p.1).collect();
-            assert!(shades.len() == 1 && shades[0].0.start_margin.start == 0.0 && shades[0].0.end_margin.end == 40.0, "{species:?} {near} {scale}: the shadow changes");
+            let shade = |d: f32| shades.iter().filter(|p| p.0.is_visible_at_all(d)).count();
             // The size it was given, to the nearest step.
             let size = world.query_filtered::<&Transform, With<SinglePlant>>().single(&world).unwrap().scale.y;
             assert!((size / scale - 1.0).abs() < 0.045, "{scale} became {size}");
@@ -515,6 +524,9 @@ mod tests {
             let seam = s.kinds[0][0].seam(size);
             assert_eq!(seam.is_none(), near_here * 1.2 > s.params.fade.0, "{species:?} {near} {scale}: {seam:?}");
             let (from, to) = seam.map_or(s.params.fade, |s| (step_up(s.0), step_up(s.0) * DISSOLVED));
+            // One mesh casts its shadow through the whole seam, and there is always one.
+            if seam.is_some() && to < 34.0 { for k in 0..=20 { let d = from * 0.77 + (to - from * 0.77) * k as f32 / 20.0; assert_eq!(shade(d), 1, "{species:?} {near} {scale}: the shadow changes at {d} m, in the seam from {from} to {to}") } }
+            for k in 0..39 { assert!((1..=2).contains(&shade(k as f32)), "{species:?} {near} {scale}: {} shadows at {k} m", shade(k as f32)) }
             // How much of the real plant's dots a level draws, as Bevy does it.
             let part = |x: f32, r: &std::ops::Range<f32>| ((x - r.start) / (r.end - r.start).max(1e-6)).clamp(0.0, 1.0);
             let solid = |d: f32| parts.iter().filter(|p| p.1 && !p.2).map(|p| (if p.0.start_margin.end == 0.0 { 1.0 } else { part(d, &p.0.start_margin) }) * (1.0 - part(d, &p.0.end_margin))).fold((0.0f32, 0), |a, x| (a.0 + x, a.1 + (x > 0.0) as i32));
@@ -560,7 +572,7 @@ mod tests {
             app.world_mut().get_mut::<Transform>(e).unwrap().scale = Vec3::splat(size);
             app.update();
             assert_eq!(starts(&mut app), [(step_up(3.0 * world) * 0.77, world)], "a size of {world}");
-            assert_eq!(app.world_mut().query::<&SinglePart>().iter(app.world()).count(), 5);
+            assert_eq!(app.world_mut().query::<&SinglePart>().iter(app.world()).count(), 6);
         }
         assert!(app.world().get_entity(own).is_ok(), "the game's own child is gone");
     }
