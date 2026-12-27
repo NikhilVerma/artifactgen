@@ -147,6 +147,10 @@ fn numbers(m: &Maps) {
         let all = (0..n * n).into_par_iter().filter(|o| { let (x, y) = (o % n, o / n); let h = m.high[*o]; Vec2::new(m.high[y * n + (x + far) % n] - h, m.high[(y + far) % n * n + x] - h).length() / px > least }).count();
         all as f32 / (n * n) as f32 * 100.0
     };
+    let mean = m.color.iter().copied().sum::<Vec3>() / (n * n) as f32;
+    let grey = |c: &Vec3| c.element_sum() / 3.0;
+    let spread = (m.color.iter().map(|c| (grey(c) - grey(&mean)).powi(2)).sum::<f32>() / (n * n) as f32).sqrt() / grey(&mean);
+    println!("  colour {:.3} {:.3} {:.3}, spread {spread:.2}", mean.x, mean.y, mean.z);
     println!("{line} steeper than 0.5, 1, 2, 4: {:.1} {:.1} {:.1} {:.1} %", steep(0.5), steep(1.0), steep(2.0), steep(4.0));
 }
 fn show(m: &Maps, name: &str) {
