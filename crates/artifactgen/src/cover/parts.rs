@@ -108,12 +108,13 @@ impl Builder {
         Vec2::new(self.strand + (self.sway * reach).min(0.99), (-self.shade * 0.42 * (1.0 - h).powf(1.4)).exp())
     }
     pub fn strip(&mut self, st: &[Station], slot: usize, half: usize) {
-        let row = half * 2 + 1;
+        // Zero means only the two edges survive. A midrib needs a third vertex.
+        let row = (half * 2 + 1).max(2);
         let first = self.m.pos.len() as u32;
         for s in st {
             let n = s.side.cross(s.along).normalize_or(Vec3::Y);
             for k in 0..row {
-                let u = k as f32 / half as f32 - 1.0;
+                let u = if half == 0 { 2.0 * k as f32 - 1.0 } else { k as f32 / half as f32 - 1.0 };
                 let u = u * if u < 0.0 { s.edge.0 } else { s.edge.1 };
                 // A torn end is ragged: every strand let go at its own length.
                 let rag = if s.jag > 0.0 { s.jag * (unit(hash3(k as i32, slot as i32, (s.p.x * 9e4) as i32, 77)) - 0.75) } else { 0.0 };
@@ -235,8 +236,8 @@ impl Builder {
     /// A broad leaf over a curved midrib. `outline(v)` gives the half width as a share of the widest point.
     #[allow(clippy::too_many_arguments)]
     pub fn leaf(&mut self, base: Vec3, along: Vec3, up: Vec3, len: f32, width: f32, droop: f32, fold: f32, wave: f32, slot: usize, stations: usize, half: usize, outline: &dyn Fn(f32) -> f32, seed: u32) {
-        let n = ((stations as f32 * self.detail.sqrt()).round() as usize).max(3);
-        let half = if self.detail < 0.5 { 1 } else { half };
+        let n = if half == 0 { stations } else { ((stations as f32 * self.detail.sqrt()).round() as usize).max(3) };
+        let half = if self.detail < 0.5 { half.min(1) } else { half };
         let mut d = along.normalize_or(Vec3::Y);
         let side = d.cross(up).normalize_or(d.cross(Vec3::X).normalize_or(Vec3::Z));
         let mut p = base;
@@ -455,7 +456,17 @@ impl Builder {
     }
     /// A broken stone: a ball cut by random planes.
     pub fn stone(&mut self, at: Vec3, r: f32, slot: usize, rng: &mut Rng) {
-        let (rows, cols) = if self.detail > 0.9 && r > 0.004 { (9, 14) } else if self.detail > 0.3 { (5, 8) } else { (3, 5) };
+        let far = self.detail <= super::LOD_DETAIL[2];
+        // Coarse inscribed polygons lose projected area. Compensate in radius.
+        let (rows, cols, radius_scale) = if self.detail > 0.9 && r > 0.004 {
+            (9, 14, 1.0)
+        } else if !far {
+            (5, 8, 1.0)
+        } else if self.detail == super::LOD_DETAIL[2] {
+            (4, 5, 1.11)
+        } else {
+            (3, 4, 1.23)
+        };
         let cuts: Vec<(Vec3, f32)> = (0..11).map(|_| (rng.dir(), rng.range(0.58, 0.98))).collect();
         let squash = Vec3::new(1.0, rng.range(0.5, 0.85), rng.range(0.65, 1.0));
         let turn = Quat::from_axis_angle(Vec3::Y, rng.range(0.0, 6.28)) * Quat::from_axis_angle(Vec3::X, rng.normal() * 0.3);
@@ -478,7 +489,10 @@ impl Builder {
         for i in 0..=rows {
             for k in 0..=cols {
                 let (fi, fk) = ((i as f32).clamp(0.02, rows as f32 - 0.02), k as f32);
-                let p = shape(dir(fi, fk));
+                let p = if far {
+                    // Collapse the tiny rings at the two poles to single points.
+                    shape(dir(i as f32, fk)) * radius_scale
+                } else { shape(dir(fi, fk)) };
                 let (du, dv) = (shape(dir(fi, fk + 0.2)) - shape(dir(fi, fk - 0.2)), shape(dir(fi + 0.2, fk)) - shape(dir(fi - 0.2, fk)));
                 let n = du.cross(dv).normalize_or(p.normalize_or(Vec3::Y));
                 let n = if n.dot(p) < 0.0 { -n } else { n };
@@ -491,7 +505,8 @@ impl Builder {
         for i in 0..rows as u32 {
             for k in 0..cols as u32 {
                 let a = first + i * row + k;
-                self.m.idx.extend([a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+                if !far || i != 0 { self.m.idx.extend([a, a + 1, a + row + 1]); }
+                if !far || i + 1 != rows { self.m.idx.extend([a, a + row + 1, a + row]); }
             }
         }
     }
@@ -530,6 +545,25 @@ impl Builder {
                 self.m.idx.extend([first + j, first + (j + 1) % 5, first + 5]);
             }
         }
+    }
+    /// Distant sprays use one triangle per surviving scale. Spread the foot across
+    /// the shoot and keep the real tip, atlas slot, bend and wind anchor.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pointed(&mut self, base: Vec3, dir: Vec3, up: Vec3, len: f32, width: f32, slot: usize, bend: f32) {
+        let side = dir.cross(up).normalize_or(basis(dir).0);
+        let n = side.cross(dir).normalize_or(up);
+        let first = self.m.pos.len() as u32;
+        let tip = base + dir * len + n * (len * bend);
+        for (u, v) in [(-1.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
+            let p = if v == 1.0 { tip } else { base + side * (0.5 * width * u) };
+            let nn = (n + side * (0.25 * u) - dir * bend).normalize_or(n);
+            let t = (side - nn * side.dot(nn)).normalize_or(side);
+            let w = if nn.cross(t).dot(dir) > 0.0 { -1.0 } else { 1.0 };
+            // Match the diamond’s mean longitudinal texture coordinate (about 0.48).
+            let uv = slot_uv(self.cols, (self.page, self.pages), slot, 0.9 * u, 0.22 + 0.78 * v);
+            self.m.push(p, nn, uv, t.extend(w), self.aux(p));
+        }
+        self.m.idx.extend([first, first + 1, first + 2]);
     }
     /// Small pointed scale: two triangles with a fold. Used for spikelets, buds and moss leaves.
     pub fn scale(&mut self, base: Vec3, dir: Vec3, up: Vec3, len: f32, width: f32, slot: usize, bend: f32) {

@@ -1,0 +1,304 @@
+//! CPU silhouettes and matched diffuse views, e.g. levels DIR Fern.
+//! Distance sets the orthographic pixel footprint at 1440p and 60 degrees vertically.
+use artifactgen::{
+    cover::*,
+    export::png,
+    glam::{Mat3, Vec2, Vec3},
+    util::*,
+    *,
+};
+use std::{
+    collections::hash_map::DefaultHasher,
+    fs,
+    hash::{Hash, Hasher},
+};
+
+const F: f32 = 1247.077;
+struct View {
+    rot: Mat3,
+    origin: Vec2,
+    size: usize,
+    scale: f32,
+}
+struct Hit {
+    z: f32,
+    c: Vec3,
+    n: Vec3,
+}
+struct Image {
+    area: f32,
+    c: Vec3,
+    mask: Vec<f32>,
+    lights: [Vec<u8>; 2],
+}
+impl View {
+    fn new(m: &MeshData, variant: usize, dist: f32) -> Self {
+        let rot = Mat3::from_rotation_x(0.61) * Mat3::from_rotation_y(variant as f32 * 1.9 + 0.25);
+        let (lo, hi) = m
+            .pos
+            .iter()
+            .map(|p| (rot * *p).truncate())
+            .fold((Vec2::MAX, Vec2::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        let scale = F / dist;
+        let size = (((hi - lo).max_element() * 1.25 * scale).ceil() as usize + 10).max(64);
+        Self {
+            rot,
+            origin: (lo + hi) * 0.5,
+            size,
+            scale,
+        }
+    }
+    fn draw(&self, m: &MeshData, t: &Tex, picture: bool) -> Image {
+        let s = self.size;
+        // Resolve even subpixel blades before comparing covered fractions.
+        let ss = (3500. / self.scale).ceil().clamp(1., 32.) as usize;
+        let w = s * ss;
+        assert!(w <= 6400, "oversized CPU view");
+        let project = |p: Vec3| {
+            let v = self.rot * p;
+            ((v.truncate() - self.origin) * Vec2::new(1., -1.) * (self.scale * ss as f32)
+                + w as f32 * 0.5)
+                .extend(v.z)
+        };
+        let pts: Vec<_> = m.pos.iter().copied().map(project).collect();
+        let mut hit: Vec<_> = (0..w * w)
+            .map(|_| Hit {
+                z: f32::MIN,
+                c: Vec3::ZERO,
+                n: Vec3::ZERO,
+            })
+            .collect();
+        for tri in m.idx.chunks_exact(3) {
+            let [i, j, k] = [0, 1, 2].map(|n| tri[n] as usize);
+            let [a, b, c] = [i, j, k].map(|n| pts[n].truncate());
+            let det = (b - a).perp_dot(c - a);
+            if det.abs() < 1e-7 {
+                continue;
+            }
+            let lo = a.min(b).min(c).as_uvec2();
+            let hi = a.max(b).max(c).min(Vec2::splat((w - 1) as f32)).as_uvec2();
+            for y in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    let p = Vec2::new(x as f32, y as f32) + 0.5;
+                    let u = (b - p).perp_dot(c - p) / det;
+                    let v = (c - p).perp_dot(a - p) / det;
+                    let q = 1. - u - v;
+                    if u.min(v).min(q) < 0. {
+                        continue;
+                    }
+                    let z = pts[i].z * u + pts[j].z * v + pts[k].z * q;
+                    let h = &mut hit[y as usize * w + x as usize];
+                    if z <= h.z {
+                        continue;
+                    }
+                    h.z = z;
+                    let uv = m.uv[i] * u + m.uv[j] * v + m.uv[k] * q;
+                    let at = (uv * t.size as f32)
+                        .clamp(Vec2::ZERO, Vec2::splat((t.size - 1) as f32))
+                        .as_uvec2();
+                    let o = 4 * (at.y * t.size + at.x) as usize;
+                    h.c =
+                        Vec3::from_array([0, 1, 2].map(|k| hex((t.mips[0][o + k] as u32) << 16).x));
+                    if picture {
+                        let n = (self.rot * (m.nrm[i] * u + m.nrm[j] * v + m.nrm[k] * q))
+                            .normalize_or(Vec3::Z);
+                        h.n = if n.z < 0. { -n } else { n };
+                    }
+                }
+            }
+        }
+        let mut lights = [Vec::new(), Vec::new()];
+        let mut mask = vec![0.; s * s];
+        let mut total = [0f64; 3];
+        let mut count = 0;
+        let sun = Vec3::new(-1., 0.18, 0.36).normalize();
+        for (i, alpha) in mask.iter_mut().enumerate() {
+            let mut col = [Vec3::ZERO; 2];
+            for y in 0..ss {
+                let o = (i / s * ss + y) * w + i % s * ss;
+                for h in &hit[o..o + ss] {
+                    if h.z == f32::MIN {
+                        continue;
+                    }
+                    *alpha += 1.;
+                    count += 1;
+                    for k in 0..3 {
+                        total[k] += h.c[k] as f64;
+                    }
+                    if picture {
+                        col[0] += h.c * (0.22 + 1.8 * sun.dot(h.n).max(0.));
+                        col[1] += h.c * (0.85 + 0.35 * h.n.y);
+                    }
+                }
+            }
+            let samples = (ss * ss) as f32;
+            *alpha /= samples;
+            if picture {
+                for k in 0..2 {
+                    let c = col[k] / samples + Vec3::splat(0.055) * (1. - *alpha);
+                    lights[k].extend(c.to_array().map(to_srgb8));
+                    lights[k].push(255);
+                }
+            }
+        }
+        Image {
+            area: count as f32 / (ss * ss) as f32,
+            c: Vec3::from_array(total.map(|v| (v / count.max(1) as f64) as f32)),
+            mask,
+            lights,
+        }
+    }
+}
+fn iou(a: &Image, b: &Image) -> f32 {
+    let common = a
+        .mask
+        .iter()
+        .zip(&b.mask)
+        .map(|(a, b)| a.min(*b) as f64)
+        .sum::<f64>() as f32;
+    common / (a.area + b.area - common).max(1e-5)
+}
+fn fingerprint(m: &MeshData) -> u64 {
+    let mut h = DefaultHasher::new();
+    m.idx.hash(&mut h);
+    for v in &m.pos {
+        v.to_array().map(f32::to_bits).hash(&mut h)
+    }
+    for v in &m.nrm {
+        v.to_array().map(f32::to_bits).hash(&mut h)
+    }
+    for v in &m.uv {
+        v.to_array().map(f32::to_bits).hash(&mut h)
+    }
+    for v in &m.tan {
+        v.to_array().map(f32::to_bits).hash(&mut h)
+    }
+    for v in &m.aux {
+        v.to_array().map(f32::to_bits).hash(&mut h)
+    }
+    h.finish()
+}
+fn asset(species: Species) -> CoverAsset {
+    generate_cover(&CoverParams {
+        species,
+        variants: 3,
+        ..Default::default()
+    })
+}
+fn main() {
+    let dir = std::env::args().nth(1).expect("output directory");
+    fs::create_dir_all(&dir).unwrap();
+    let only: Vec<_> = std::env::args().skip(2).collect();
+    for species in Species::ALL {
+        let name = format!("{species:?}");
+        if !only.is_empty() && !only.contains(&name) {
+            continue;
+        }
+        let a = asset(species);
+        let mut rows = String::from(
+            "species,variant,level,metres,tris,hash,area_px,area_ratio,iou,next_iou,r,g,b\n",
+        );
+        for (variant, lods) in a.variants.iter().enumerate() {
+            for (l, m) in lods.iter().enumerate() {
+                let d = LOD_METRES[l.saturating_sub(1)];
+                for dist in [d, d * 0.5] {
+                    let view = View::new(&lods[0], variant, dist);
+                    let zero = view.draw(&lods[0], &a.tex.albedo, false);
+                    let current = view.draw(m, &a.tex.albedo, false);
+                    let next = if l + 1 < LEVELS {
+                        iou(&current, &view.draw(&lods[l + 1], &a.tex.albedo, false))
+                    } else {
+                        1.
+                    };
+                    let [r, g, b] = (current.c / zero.c.max(Vec3::splat(1e-6))).to_array();
+                    rows += &format!(
+                        "{name},{variant},{l},{dist},{},{:016x},{:.3},{:.5},{:.5},{next:.5},{r:.5},{g:.5},{b:.5}\n",
+                        m.tris(),
+                        fingerprint(m),
+                        current.area,
+                        current.area / zero.area,
+                        iou(&zero, &current)
+                    );
+                }
+            }
+            println!("{name} {variant}: {:?}", lods.each_ref().map(|m| m.tris()));
+        }
+        fs::write(format!("{dir}/{name}.csv"), rows).unwrap();
+        if !only.is_empty() && std::env::var_os("TABLE_ONLY").is_none() {
+            for d in [1, 2, 4, 8] {
+                let view = View::new(&a.variants[0][0], 0, d as f32);
+                for (l, m) in a.variants[0].iter().enumerate() {
+                    for (k, bytes) in view
+                        .draw(m, &a.tex.albedo, true)
+                        .lights
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let tex =
+                            Tex::new(view.size as u32, view.size as u32, TexKind::Color, bytes);
+                        fs::write(format!("{dir}/{name}-{d}-{l}-{k}.png"), png(&tex)).unwrap();
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_cover(species: Species, level: usize, overlap: f32) {
+        let a = asset(species);
+        for (v, m) in a.variants.iter().enumerate() {
+            for d in [LOD_METRES[level - 1], LOD_METRES[level - 1] * 0.5] {
+                let view = View::new(&m[0], v, d);
+                let base = view.draw(&m[0], &a.tex.albedo, false);
+                let far = view.draw(&m[level], &a.tex.albedo, false);
+                let area = far.area / base.area;
+                let rgb = far.c / base.c;
+                let outline = iou(&base, &far);
+                assert!(
+                    (area - 1.).abs() <= 0.05
+                        && (rgb - 1.).abs().max_element() <= 0.05
+                        && outline >= overlap,
+                    "{species:?} {v} L{level} at {d}m: area {area}, RGB {rgb}, silhouette IoU {outline}"
+                );
+            }
+        }
+    }
+    fn check_cost(species: Species) {
+        for levels in asset(species).variants {
+            for i in 2..LEVELS {
+                let (a, b) = (levels[i - 1].tris(), levels[i].tris());
+                assert!(a * 10 >= 18 * b, "{species:?} L{i}: {a} to {b}");
+            }
+        }
+    }
+    #[test]
+    fn fern_level_two_keeps_leaflets() {
+        check_cover(Species::Fern, 2, 0.75)
+    }
+    #[test]
+    fn fern_level_three_keeps_leaflets() {
+        check_cover(Species::Fern, 3, 0.75)
+    }
+    #[test]
+    fn fern_budget() {
+        check_cost(Species::Fern)
+    }
+    #[test]
+    fn distant_plants_keep_cover() {
+        for species in [Species::Heather, Species::StarMoss, Species::Gravel] {
+            for level in [2, 3] {
+                check_cover(species, level, 0.5);
+            }
+        }
+    }
+    #[test]
+    fn distant_plants_fit_budget() {
+        for species in [Species::Heather, Species::StarMoss, Species::Gravel] {
+            check_cost(species)
+        }
+    }
+}
