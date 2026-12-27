@@ -318,6 +318,8 @@ Gravel and twigs have no blades worth making: their lightest mesh has 60 and 84 
 
 **Wind**: change the `Wind` resource. `strength: 0.0` stops it, 0.35 is a light breeze, 1 is a strong wind. Long grass gives most, moss hardly moves, and mushrooms, litter and stones stay put (`Species::give`). If you write your own shader: in `aux` (the second UV), the fraction of `x` is how far a point moves in full wind, in metres, and the whole part numbers the stem it belongs to.
 
+**Plants in your own shader.** Draw both sides, and turn the normal round on the side seen from behind. Let light through: the alpha of the `orm` texture is the share, texel by texel. `CoverAsset::transmission` is its average, for shaders without room for the texture. Use one of them, not both. Without these two, blades turned away from the sun go almost black. `aux.y` is the shade inside the tuft. Multiply only sky light with it, not the sun. `sway.wesl` shows all of it.
+
 **Look before you choose.** In a clone of the repo, `cargo run --release -p playground` opens a window with every slider. Under Light you can switch the sky; `python3 tools/fetch_skies.py` gets more of them. Drop your own `.hdr` files into `skies/`.
 
 ## 4b. Shapes the game already has, and things that are built or grown
