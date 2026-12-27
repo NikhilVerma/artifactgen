@@ -2,10 +2,12 @@
 pub mod cover;
 pub mod hdri;
 pub mod laid;
+pub mod meadow;
 pub mod stone;
 pub mod sky;
 pub use cover::*;
 pub use laid::*;
+pub use meadow::*;
 pub use stone::*;
 pub use artifactgen;
 

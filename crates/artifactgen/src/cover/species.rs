@@ -180,6 +180,8 @@ pub struct CoverParams {
     pub dew: f32,
     /// Gives leaf litter from one tree only.
     pub tree: Option<Tree>,
+    /// Width of the plant's textures. 2048 takes 64 MB, 1024 takes 16, and `varied` takes four times that.
+    pub texture_size: u32,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Tree {
@@ -193,7 +195,7 @@ impl Tree {
 }
 impl Default for CoverParams {
     fn default() -> Self {
-        CoverParams { species: Species::Meadow, seed: 1, height: 1.0, width: 1.0, density: 1.0, vigor: 1.0, dryness: 0.25, damage: 0.3, droop: 1.0, flowers: 0.5, wax: 0.5, redness: 0.0, variants: 6, varied: false, stone: crate::rock::RockKind::Granite, fungus: Fungus::PennyBun, cap: None, cone: Cone::Pine, open: 0.75, rust: 0.0, bloom: 0.0, dew: 0.0, tree: None }
+        CoverParams { species: Species::Meadow, seed: 1, height: 1.0, width: 1.0, density: 1.0, vigor: 1.0, dryness: 0.25, damage: 0.3, droop: 1.0, flowers: 0.5, wax: 0.5, redness: 0.0, variants: 6, varied: false, stone: crate::rock::RockKind::Granite, fungus: Fungus::PennyBun, cap: None, cone: Cone::Pine, open: 0.75, rust: 0.0, bloom: 0.0, dew: 0.0, tree: None, texture_size: SHEET as u32 }
     }
 }
 
@@ -221,7 +223,8 @@ pub fn generate_cover(p: &CoverParams) -> CoverAsset {
     let mut rng = Rng::new(p.seed as u64 ^ 0x1eaf);
     let look = Look::new(p, &mut rng);
     let cols = p.species.cols();
-    let sheet = join((0..if p.varied { 4 } else { 1 }).map(|k| paint(&pal, cols, &|s| look.aspect(s), &|s, u, v| look.tissue(s + k * cols * ROWS, u, v))).collect());
+    let size = p.texture_size.next_power_of_two().clamp(256, 4096) as usize;
+    let sheet = join((0..if p.varied { 4 } else { 1 }).map(|k| paint(&pal, size, cols, &|s| look.aspect(s), &|s, u, v| look.tissue(s + k * cols * ROWS, u, v))).collect());
     let variants = (0..p.variants.max(1))
         .into_par_iter()
         .map(|i| {

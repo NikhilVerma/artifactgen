@@ -1,0 +1,48 @@
+// Where a meadow's blades stand and how wide they are. `artifactgen::cover::meadow::Laws` has the same few lines.
+import bevy_pbr::render::{mesh_functions, mesh_view_bindings::view};
+import bevy_artifactgen::wind::bend_at;
+
+struct Laws {
+    // near, fall, thin, full. A negative `near` draws blades right up to the eye
+    a: vec4<f32>,
+    // fade from, fade to, up to where all ranks stand, sun lost in the canopy
+    b: vec4<f32>,
+    // The rectangle of the density picture: corner, size.
+    area: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> laws: Laws;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var density_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var density_way: sampler;
+
+struct Blade {
+    @builtin(instance_index) instance_index: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) aux: vec2<f32>,
+    @location(4) spread: vec3<f32>,
+    // Rank, the plant's rank, swings a second, and how it grows: 1 to its sides, 0.5 in every direction.
+    @location(5) rank: vec4<f32>,
+}
+fn density_at(p: vec2<f32>) -> f32 {
+    return textureSampleLevel(density_map, density_way, (p - laws.area.xy) / laws.area.zw, 0.0).r;
+}
+fn width(d: f32, rank: f32) -> f32 {
+    let near = abs(laws.a.x);
+    let share = min(pow(laws.b.z / max(d, 1e-3), laws.a.y), 1.0);
+    let here = select(1.0, smoothstep(near * 0.85, near * 1.15, d), laws.a.x > 0.0);
+    return clamp((share - rank) / (0.2 * share), 0.0, 1.0) * pow(max(d / laws.a.w, 1.0), laws.a.z) * here;
+}
+fn grown(d: f32, density: f32, plant: f32) -> f32 {
+    let stand = density * (1.0 - smoothstep(laws.b.x, laws.b.y, d));
+    return clamp((stand * 1.15 - plant) / 0.15, 0.0, 1.0);
+}
+// `back` = 1 gives last frame.
+fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
+    let foot = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.position, 1.0)).xyz;
+    let d = distance(foot, view.world_position);
+    let up = grown(d, density_at(foot.xz), v.rank.y);
+    let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up), v.position.z);
+    let p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, v.rank.x), v.rank.w) * up, 1.0)).xyz;
+    return bend_at(p, v.aux.x, back, v.rank.z);
+}

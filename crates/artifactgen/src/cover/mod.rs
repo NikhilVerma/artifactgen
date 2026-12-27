@@ -4,6 +4,7 @@ pub mod ecology;
 pub mod fungus;
 pub mod ground;
 pub mod leaf;
+pub mod meadow;
 pub mod optics;
 mod parts;
 mod spectra;

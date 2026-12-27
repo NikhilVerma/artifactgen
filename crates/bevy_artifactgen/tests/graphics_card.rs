@@ -64,7 +64,7 @@ fn app(most: u32) -> App {
             .disable::<bevy::log::LogPlugin>()
             .disable::<bevy::winit::WinitPlugin>(),
     );
-    app.add_plugins((CoverPlugin, StonePlugin, LaidPlugin));
+    app.add_plugins((CoverPlugin, StonePlugin, LaidPlugin, MeadowPlugin));
     app
 }
 #[derive(Resource)]
@@ -148,5 +148,58 @@ fn a_tree_shades_itself_only_for_one_sun_above_the_ground() {
         let n = apart(suns);
         println!("{what}: {n} pixels changed, one sun: {one}");
         assert!(n < 20, "{what}: {n} pixels changed");
+    }
+}
+
+/// Blades and ground of a meadow, with TAA, so motion vectors too, on a device that promises 16 textures.
+/// The left half has no meadow: the soil must show there, and nothing else.
+fn field(blades: bool) -> Vec<[u8; 3]> {
+    use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
+    let mut app = app(16);
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut turf: ResMut<Assets<TurfMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let layers = [Layer { amount: 1.0, plant: CoverParams { texture_size: 256, variants: 2, ..default() } }];
+        let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
+        let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() });
+        let m = meadow(&MeadowParams { variants: 1, ..default() }, &layers, &covers, &soil);
+        let density = Density::new(Vec2::splat(-8.0), Vec2::splat(16.0), (64, 64), |p| if p.x > 0.0 { 1.0 } else { 0.0 });
+        let h = upload_meadow(&m, &density, &mut meshes, &mut leaves, &mut images);
+        cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0))), MeshMaterial3d(turf.add(h.turf(StandardMaterial { base_color: Color::srgb(1.0, 0.0, 0.0), perceptual_roughness: 1.0, ..default() })))));
+        if blades { cmd.insert_resource(MeadowField { meadow: std::sync::Arc::new(m), handles: h, covers: vec![], density, ground: Box::new(|_| 0.0) }) }
+        let mut picture = Image::new_target_texture(400, 200, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Walker, (Hdr, Msaa::Off, TemporalAntiAliasing::default(), ScreenSpaceAmbientOcclusion::default(), CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 0.0, -4.0), Vec3::Y)));
+        cmd.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, Transform::from_xyz(1.0, 3.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+    });
+    photo(app).expect("the device refused").0
+}
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_meadow_draws_and_keeps_to_its_density() {
+    let (with, without) = (field(true), field(false));
+    let red = |p: &[[u8; 3]], left: bool| p.iter().enumerate().filter(|(i, c)| (i % 400 < 170) == left && (i % 400 < 170 || i % 400 > 230) && i / 400 > 40 && c[0] > c[1].saturating_mul(2)).count();
+    let one_side = 170 * 159;
+    for p in [&with, &without] {
+        assert!(red(p, true) > one_side * 9 / 10, "the bare side is not bare: {}", red(p, true));
+        assert!(red(p, false) < one_side / 10, "the soil shows through the meadow: {}", red(p, false));
+    }
+    let changed = with.iter().zip(&without).filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 10)).count();
+    println!("{changed} pixels changed by the blades");
+    assert!(changed > 5000, "the blades are missing: {changed} pixels changed");
+}
+/// A tile on a slope: its corners lie on the slope's plane, and what stands up still stands up.
+#[test]
+fn a_tile_leans_with_the_ground_and_its_plants_do_not() {
+    for (n, turns) in [(Vec3::new(0.3, 1.0, -0.5), 0), (Vec3::new(-0.7, 1.0, 0.1), 3), (Vec3::Y, 1), (Vec3::new(0.0, 1.0, 0.9), 2)] {
+        let n = n.normalize();
+        let (outer, inner) = on_slope(Vec3::new(3.0, 2.0, 1.0), n, turns);
+        let m = outer.compute_affine() * inner.compute_affine();
+        let spin = Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
+        for c in [Vec3::new(1.0, 0.0, 1.0), Vec3::new(-1.0, 0.0, 0.4)] {
+            let (p, flat) = (m.transform_point3(c) - Vec3::new(3.0, 2.0, 1.0), spin * c);
+            assert!(p.dot(n).abs() < 1e-4 && p.xz().distance(flat.xz()) < 1e-4, "{p} for {flat} on {n}");
+        }
+        assert!(m.transform_vector3(Vec3::Y).distance(Vec3::Y) < 1e-4);
     }
 }

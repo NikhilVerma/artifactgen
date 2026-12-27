@@ -1,0 +1,205 @@
+//! A meadow to the horizon, without a window: stills, walks and frame times at 1920 x 1080.
+//! `cargo run --release -p bevy_artifactgen --example meadow -- <folder> [words]`
+//!
+//! - `mix=grass|clover|litter`  what grows
+//! - `light=day|low|against|grey`  one or more, with commas
+//! - `see=near,10,30,100,down`  how far away the camera looks from 1.5 m
+//! - `truth`  the plants themselves everywhere, no blades. Slow
+//! - `walk=2.0:60`  metres and frames, saved one by one. `stand=60` stands still in the wind
+//! - `hills`, `mask`  uneven ground; paths and bare spots
+//! - `time`  frame times: with nothing, ground, blades, and all
+use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget, ShadowLodOrigin}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat, TextureUsages}, renderer::RenderDevice, view::screenshot::{Screenshot, save_to_disk}}};
+use bevy_artifactgen::artifactgen::{MeshData, cover::{CoverAsset, CoverParams, Ground, GroundParams, Species, ecology::Layer, generate_cover, generate_ground, meadow::*}};
+use bevy_artifactgen::*;
+use std::{sync::Arc, time::Instant};
+
+fn word(k: &str) -> Option<String> {
+    std::env::args().find_map(|a| a.strip_prefix(&format!("{k}=")).map(String::from))
+}
+fn asked(k: &str) -> bool {
+    std::env::args().any(|a| a == k)
+}
+fn layers() -> Vec<Layer> {
+    let l = |species, amount| Layer { amount, plant: CoverParams { species, texture_size: 1024, ..default() } };
+    match word("mix").as_deref().unwrap_or("grass") {
+        "clover" => vec![l(Species::Clover, 0.8), l(Species::Lawn, 0.6), l(Species::Dandelion, 0.5)],
+        "litter" => vec![l(Species::LeafLitter, 0.7), l(Species::DryGrass, 0.4)],
+        "one" => vec![l(Species::Meadow, 1.0)],
+        _ => vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.4), l(Species::Dandelion, 0.4), l(Species::LeafLitter, 0.2)],
+    }
+}
+fn hill(p: Vec2) -> f32 {
+    if asked("hills") { 1.6 * (p.x * 0.09).sin() * (p.y * 0.07 + 0.6).cos() + 0.35 * (p.x * 0.31 + p.y * 0.23).sin() - 1.6 * 0.0 } else { 0.0 }
+}
+fn slope(p: Vec2) -> Vec3 {
+    let e = 0.1;
+    Vec3::new(hill(p - Vec2::X * e) - hill(p + Vec2::X * e), 2.0 * e, hill(p - Vec2::Y * e) - hill(p + Vec2::Y * e)).normalize()
+}
+fn thick(p: Vec2) -> f32 {
+    if !asked("mask") { return 1.0 }
+    let path = ((p.x - 1.2 - 1.5 * (p.y * 0.12).sin()).abs() - 0.45) / 0.5;
+    let spot = ((p - Vec2::new(-4.0, -9.0)).length() - 1.6) / 1.2;
+    path.min(spot).clamp(0.0, 1.0)
+}
+#[derive(Resource)]
+struct Plan { out: String, shots: Vec<(String, Transform, String)>, at: usize, frame: usize, target: Handle<Image>, last: Instant, took: Vec<f32>, set: usize }
+#[derive(Component)]
+struct Sun;
+
+fn main() {
+    let mut app = App::new();
+    app.add_plugins((DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>(), ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO), CoverPlugin, MeadowPlugin))
+        .insert_resource(Wind { strength: if asked("time") || word("stand").is_some() { 0.5 } else { 0.0 }, ..default() })
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(1.0 / 30.0)))
+        .add_systems(Startup, setup)
+        .add_systems(Update, if asked("time") { clock.into_configs() } else { shoot.into_configs() });
+    // Without a window nothing else waits for the card, and frames pile up.
+    app.sub_app_mut(RenderApp).add_systems(Render, (|gpu: Res<RenderDevice>| { gpu.poll(PollType::wait_indefinitely()).expect("the graphics card stopped answering"); }).in_set(RenderSystems::Cleanup));
+    app.run();
+}
+fn view(see: &str, z: f32) -> Transform {
+    let eye = Vec3::new(0.3, hill(Vec2::new(0.3, z)) + 1.5, z);
+    let far = match see { "near" => 2.5, "down" => 0.6, n => n.parse::<f32>().unwrap_or(10.0) };
+    Transform::from_translation(eye).looking_at(Vec3::new(0.3, hill(Vec2::new(0.3, z - far)), z - far), Vec3::Y)
+}
+#[allow(clippy::too_many_arguments)]
+fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut blades: ResMut<Assets<BladeMaterial>>, mut turfs: ResMut<Assets<TurfMaterial>>, mut images: ResMut<Assets<Image>>) {
+    let layers = layers();
+    let t = Instant::now();
+    let covers: Vec<Arc<CoverAsset>> = layers.iter().map(|l| Arc::new(generate_cover(&l.plant))).collect();
+    let soil: Ground = generate_ground(&GroundParams { texture_size: 1024, ..default() });
+    println!("plants and soil: {:.1} s", t.elapsed().as_secs_f32());
+    let num = |k: &str, d: f32| word(k).and_then(|v| v.parse().ok()).unwrap_or(d);
+    let p = MeadowParams { per_100m2: num("budget", 200_000.0), near: num("near", 1.1), fade: (num("fade", 60.0) * 0.53, num("fade", 60.0)), ..default() };
+    let m = Arc::new(meadow(&p, &layers, &covers, &soil));
+    println!("meadow: {:.0} ms, {:?}, {:?}", m.ms, m.laws, m.far);
+    for (i, t) in m.tiles.iter().enumerate() { println!("tile {i}: {} plants, levels {:?}", t.plants.len(), t.levels.iter().map(|(d, b)| (*d, b.tris())).collect::<Vec<_>>()) }
+    println!("meshes {:.1} MB, texture {:.1} MB", m.tiles.iter().flat_map(|t| &t.levels).map(|l| l.1.bytes()).sum::<usize>() as f32 / 1e6, [&m.tex.albedo, &m.tex.orm].iter().map(|t| t.bytes()).sum::<usize>() as f32 / 1e6);
+    let density = Density::new(Vec2::splat(-60.0), Vec2::splat(120.0), (480, 480), thick);
+    let h = upload_meadow(&m, &density, &mut meshes, &mut blades, &mut images);
+    let up: Vec<_> = covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect();
+    let truth = asked("truth");
+    // The truth: whole tiles of real plants.
+    if truth {
+        let real: Vec<Vec<(f32, f32, usize, Handle<Mesh>)>> = m.tiles.iter().map(|t| [(0.0, 4.0, 1), (4.0, 7.0, 2), (7.0, 400.0, 3)].into_iter().flat_map(|(a, b, l)| {
+            let mut all = vec![MeshData::default(); covers.len()];
+            for p in &t.plants { let v = &covers[p.layer].variants; all[p.layer].append(&v[p.variant % v.len()][l], |v| p.rot * (v * p.scale) + p.pos, |v| p.rot * v) }
+            all.into_iter().enumerate().filter(|a| a.1.tris() > 0).map(|(k, g)| (a, b, k, meshes.add(to_mesh(&g, true)))).collect::<Vec<_>>()
+        }).collect()).collect();
+        let half = num("half", 13.0) as i32;
+        for x in -half..half { for z in -2 * half + 2..2 {
+            let c = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * TILE;
+            let (tile, turns) = m.at(x, z);
+            let (o, i) = on_slope(Vec3::new(c.x, hill(c), c.y), slope(c), turns);
+            cmd.spawn((o, Visibility::default())).with_children(|k| for (a, b, l, g) in &real[tile] {
+                k.spawn((Mesh3d(g.clone()), MeshMaterial3d(up[*l].material.clone()), i, bevy::camera::visibility::VisibilityRange::abrupt(*a, *b)));
+            });
+        } }
+    }
+    let mut in_view = [0f32; 2];
+    for x in -40..40i32 { for z in -40..40i32 {
+        let c = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * TILE;
+        let d = (c.length_squared() + 2.25).sqrt();
+        if d > p.fade.1 + 1.4 { continue }
+        let n = m.tiles[m.at(x, z).0].levels.iter().rev().find(|l| l.0 <= d).unwrap().1.tris() as f32;
+        // How much of the tile lies within 5.64 m, a circle of 100 square metres.
+        let part = (0..64).filter(|i| (c + (Vec2::new((i % 8) as f32, (i / 8) as f32) / 8.0 + 0.0625 - 0.5) * TILE).length() < 5.64).count() as f32 / 64.0;
+        in_view[0] += n * part;
+        if z < 0 && c.x.abs() < -c.y * 0.86 + 1.5 { in_view[1] += n }
+    } }
+    println!("blade triangles: {:.0} on 100 m2 round the eye, {:.0} in view", in_view[0], in_view[1]);
+    // The ground, as one sheet that follows the hills.
+    let mut g = MeshData::default();
+    let n = 200;
+    for j in 0..=n { for i in 0..=n {
+        let p = Vec2::new(i as f32 / n as f32 - 0.5, j as f32 / n as f32 - 0.5) * 400.0 + Vec2::new(0.3, 0.0);
+        g.push(Vec3::new(p.x, hill(p), p.y), slope(p), p / 2.0, Vec4::new(1.0, 0.0, 0.0, -1.0), Vec2::ZERO);
+    } }
+    for j in 0..n { for i in 0..n { let a = j * (n + 1) + i; let b = a + n + 1; g.idx.extend([a, b, b + 1, a, b + 1, a + 1]) } }
+    let turf = if asked("plain") { TurfMaterial { base: to_material(&soil.tex, &mut images, true), ..default() } } else { h.turf(to_material(&soil.tex, &mut images, true)) };
+    cmd.spawn((Mesh3d(meshes.add(to_mesh(&g, false))), MeshMaterial3d(turfs.add(turf)), NotShadowCaster));
+    if !truth { cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: if asked("bare") { vec![] } else { up }, density, ground: Box::new(hill) }) }
+
+    let mut picture = Image::new_target_texture(1920, 1080, TextureFormat::Rgba8UnormSrgb, None);
+    picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+    let target = images.add(picture);
+    cmd.spawn((Camera3d::default(), Walker, ShadowLodOrigin, (Hdr, Msaa::Off, DepthPrepass, Tonemapping::AcesFitted, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.9, near: 0.05, ..default() }), view("10", 0.0)));
+    cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: num("shadow", if truth { 60.0 } else { 40.0 }), first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
+    let mut shots = vec![];
+    for l in word("light").unwrap_or("day".into()).split(',') {
+        for s in word("see").unwrap_or("30".into()).split(',') {
+            let name = format!("{l}_{s}");
+            if let Some(w) = word("walk") {
+                let (m, n) = w.split_once(':').unwrap();
+                let (m, n) = (m.parse::<f32>().unwrap(), n.parse::<usize>().unwrap());
+                for i in 0..n { shots.push((format!("{name}_{i:03}"), view(s, -m * i as f32 / n as f32), l.to_string())) }
+            } else {
+                for i in 0..num("stand", 1.0) as usize { shots.push((format!("{name}_{i:03}"), view(s, 0.0), l.to_string())) }
+            }
+        }
+    }
+    let out = std::env::args().nth(1).unwrap_or("out".into());
+    std::fs::create_dir_all(&out).unwrap();
+    cmd.insert_resource(Plan { out, shots, at: 0, frame: 0, target, last: Instant::now(), took: vec![], set: 0 });
+}
+fn light(l: &str, cmd: &mut Commands, cam: Entity, sun: &mut (Mut<DirectionalLight>, Mut<Transform>), images: &mut Assets<Image>) {
+    // The camera looks along -z. Turn 0 has the sun behind it.
+    let (height, turn, cloud, ev) = match l { "low" => (12.0, 60.0, 0.2, 13.0), "against" => (18.0, 172.0, 0.2, 13.2), "grey" => (45.0, 40.0, 1.0, 12.2), _ => (45.0, 50.0, 0.2, 14.2) };
+    let s = sky::Sky { sun_height: height, sun_turn: turn, cloud, ..default() };
+    let (c, lux) = s.sun();
+    (sun.0.color, sun.0.illuminance) = (c, lux);
+    *sun.1 = Transform::default().looking_to(-s.sun_dir(), Vec3::Y);
+    let map = images.add(s.cubemap(256));
+    cmd.entity(cam).remove::<EnvironmentMapLight>().insert((Exposure { ev100: ev }, Skybox { image: Some(map.clone()), brightness: 1000.0, ..default() }, GeneratedEnvironmentMapLight { environment_map: map, intensity: 1000.0, ..default() }));
+}
+#[allow(clippy::type_complexity)]
+fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Transform), (With<Walker>, Without<Sun>)>, sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>, mut lit: Local<String>, mut late: Local<u32>) {
+    let (e, mut t) = cam.into_inner();
+    if p.at == p.shots.len() {
+        *late += 1;
+        if *late > 20 { exit.write(AppExit::Success); }
+        return;
+    }
+    let (name, at, l) = p.shots[p.at].clone();
+    let fresh = *lit != l;
+    if fresh { light(&l, &mut cmd, e, &mut sun.into_inner(), &mut images); *lit = l; p.frame = 0 }
+    *t = at;
+    p.frame += 1;
+    // The first picture of a light waits for shaders and the sky.
+    let wait = if p.frame < if asked("truth") { 12 } else { 30 } && (p.at == 0 || name.ends_with("_000")) { if asked("truth") { 12 } else { 30 } } else if word("stand").is_some() { 1 } else { 3 };
+    if p.frame >= wait {
+        let to = format!("{}/{name}.png", p.out);
+        cmd.spawn(Screenshot::image(p.target.clone())).observe(save_to_disk(to));
+        p.at += 1;
+        p.frame = if p.shots.get(p.at).is_some_and(|s| s.0.ends_with("_000")) { if asked("truth") { 6 } else { 20 } } else { 100 - if word("stand").is_some() { 0 } else { 99 } };
+    }
+}
+/// Turn about, twice: the ground alone; blades narrowed to nothing, which costs all but pixels; blades.
+#[allow(clippy::type_complexity)]
+fn clock(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Transform), (With<Walker>, Without<Sun>)>, sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>, mut images: ResMut<Assets<Image>>, mut blades: ResMut<Assets<BladeMaterial>>, mut field: Query<&mut Visibility, (With<MeshMaterial3d<BladeMaterial>>, Without<Sun>)>, mut exit: MessageWriter<AppExit>, mut all: Local<[Vec<f32>; 3]>) {
+    const WHAT: [&str; 3] = ["ground", "blades without pixels", "blades"];
+    let (e, mut t) = cam.into_inner();
+    if p.frame == 0 && p.set == 0 { light("day", &mut cmd, e, &mut sun.into_inner(), &mut images); *t = view(&word("see").unwrap_or("30".into()), 0.0) }
+    let now = Instant::now();
+    let dt = (now - p.last).as_secs_f32() * 1e3;
+    p.last = now;
+    p.frame += 1;
+    let what = p.set % 3;
+    let fade = word("fade").and_then(|v| v.parse().ok()).unwrap_or(60.0);
+    if p.frame == 1 {
+        for mut v in &mut field { *v = if what > 0 { Visibility::Inherited } else { Visibility::Hidden } }
+        for (_, m) in blades.iter_mut() { m.extension.laws.b.y = if what == 1 { 0.01 } else { fade }; m.extension.laws.b.x = if what == 1 { 0.0 } else { fade * 0.53 } }
+    }
+    let settle = if p.set == 0 { 120 } else { 25 };
+    if p.frame > settle { p.took.push(dt) }
+    if p.frame < settle + 60 { return }
+    p.took.sort_by(f32::total_cmp);
+    all[what].push(p.took[p.took.len() / 2]);
+    p.took.clear();
+    p.frame = 0;
+    p.set += 1;
+    if p.set == 6 {
+        for (w, a) in WHAT.iter().zip(all.iter()) { println!("{w}: {a:.2?} ms") }
+        exit.write(AppExit::Success);
+    }
+}

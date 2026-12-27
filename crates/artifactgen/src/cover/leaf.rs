@@ -6,6 +6,7 @@ use crate::util::*;
 use glam::{Vec2, Vec3};
 use rayon::prelude::*;
 
+/// Width of one sheet unless `CoverParams::texture_size` says otherwise.
 pub const SHEET: usize = 2048;
 /// Slots per row. Blades are narrow, so sixteen fit; leaves need the pixels, so they get eight.
 pub const BLADE_COLS: usize = 16;
@@ -49,7 +50,7 @@ pub fn join(s: Vec<Sheet>) -> Sheet {
     if s.len() == 1 {
         return s.into_iter().next().unwrap();
     }
-    let n = SHEET;
+    let n = s[0].tex.albedo.size as usize;
     let tile = |get: &dyn Fn(&Sheet) -> &Tex, kind: TexKind| {
         let mut out = vec![0u8; n * n * 16];
         for (k, t) in s.iter().enumerate() {
@@ -71,15 +72,15 @@ pub struct Sheet {
 }
 
 /// `f(slot, u, v)` describes the tissue. `aspect[slot]` is slot length over width in the real leaf, for true relief slopes.
-pub fn paint(pal: &Palette, cols: usize, aspect: &(dyn Fn(usize) -> f32 + Sync), f: &(dyn Fn(usize, f32, f32) -> Tissue + Sync)) -> Sheet {
+pub fn paint(pal: &Palette, size: usize, cols: usize, aspect: &(dyn Fn(usize) -> f32 + Sync), f: &(dyn Fn(usize, f32, f32) -> Tissue + Sync)) -> Sheet {
     let slots = cols * ROWS;
-    let (sw, sh) = (SHEET / cols, SHEET / ROWS);
-    let n = SHEET * SHEET;
+    let (sw, sh) = (size / cols, size / ROWS);
+    let n = size * size;
     let mut t = Vec::with_capacity(n);
     (0..n)
         .into_par_iter()
         .map(|i| {
-            let (x, y) = (i % SHEET, i / SHEET);
+            let (x, y) = (i % size, i / size);
             let slot = ((y / sh) * cols + x / sw).min(slots - 1);
             let u = (((x % sw) as f32 + 0.5) / sw as f32 - 0.5) / 0.45;
             let v = (0.985 - ((y % sh) as f32 + 0.5) / sh as f32) / 0.97;
@@ -89,14 +90,14 @@ pub fn paint(pal: &Palette, cols: usize, aspect: &(dyn Fn(usize) -> f32 + Sync),
     let light = Vec3::new(0.21, 0.72, 0.07);
     let (mut al, mut no, mut or) = (vec![0u8; n * 4], vec![0u8; n * 4], vec![0u8; n * 4]);
     let sums: Vec<(f32, f32)> = al
-        .par_chunks_mut(SHEET * 4)
-        .zip(no.par_chunks_mut(SHEET * 4))
-        .zip(or.par_chunks_mut(SHEET * 4))
+        .par_chunks_mut(size * 4)
+        .zip(no.par_chunks_mut(size * 4))
+        .zip(or.par_chunks_mut(size * 4))
         .enumerate()
         .map(|(y, ((al, no), or))| {
             let (mut a, mut b) = (0.0, 0.0);
-            for x in 0..SHEET {
-                let i = y * SHEET + x;
+            for x in 0..size {
+                let i = y * size + x;
                 let q = &t[i];
                 let o = pal.at(q.chl, q.brown);
                 let (r, tr) = (o.reflect.lerp(o.reflect + Vec3::splat(0.10), q.pale), o.transmit);
@@ -113,7 +114,7 @@ pub fn paint(pal: &Palette, cols: usize, aspect: &(dyn Fn(usize) -> f32 + Sync),
                 let g = |dx: i32, dy: i32| {
                     let xx = (x as i32 + dx).clamp((x / sw * sw) as i32, (x / sw * sw + sw - 1) as i32) as usize;
                     let yy = (y as i32 + dy).clamp((y / sh * sh) as i32, (y / sh * sh + sh - 1) as i32) as usize;
-                    t[yy * SHEET + xx].height
+                    t[yy * size + xx].height
                 };
                 let px = 1.0 / (sw as f32 * 0.9);
                 let py = aspect(slot.min(slots - 1)) / (sh as f32 * 0.97);
@@ -127,7 +128,7 @@ pub fn paint(pal: &Palette, cols: usize, aspect: &(dyn Fn(usize) -> f32 + Sync),
         })
         .collect();
     let (a, b) = sums.iter().fold((0.0, 0.0), |s, v| (s.0 + v.0, s.1 + v.1));
-    let s = SHEET as u32;
+    let s = size as u32;
     Sheet {
         tex: PbrTextures { albedo: Tex::new(s, s, TexKind::Color, al), normal: Tex::new(s, s, TexKind::Normal, no), orm: Tex::new(s, s, TexKind::Linear, or) },
         transmission: if b > 0.0 { a / b } else { 0.0 },
