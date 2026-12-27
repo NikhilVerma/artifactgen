@@ -150,14 +150,14 @@ pub(super) struct Hit {
     pub over: f32,
     /// 1 where a corner broke off not long ago.
     pub fresh: f32,
-    /// Metres from the middle of the piece to its nearer side.
+    /// Metres from the middle of the piece to its nearer side. Where two pieces meet, the smaller one counts on both sides.
     pub size: f32,
 }
 const NOTHING: Hit = Hit { high: -1e3, id: 0, over: 1e3, fresh: 0.0, size: 0.0 };
 impl Hit {
     pub fn top(self, o: Hit) -> Hit {
         let (a, b) = if self.high >= o.high { (self, o) } else { (o, self) };
-        Hit { over: a.over.min(a.high - b.high), ..a }
+        Hit { over: a.over.min(a.high - b.high), size: a.size.min(b.size + 4.0 * (a.high - b.high)), ..a }
     }
     pub fn sunk(self, by: f32) -> Hit {
         Hit { high: self.high - by, ..self }
