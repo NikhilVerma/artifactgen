@@ -10,8 +10,8 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import bevy_artifactgen::blades::{Blade, stand, laws, density_at, root_of};
-import bevy_artifactgen::field::{broad, broad_tint};
+import bevy_artifactgen::blades::{Blade, stand, laws, density_at, root_of, own_of};
+import bevy_artifactgen::field::{broad, broad_tint, aged};
 
 @if(ENVIRONMENT_MAP)
 import bevy_artifactgen::leaf::sky_through_leaf;
@@ -36,6 +36,8 @@ fn vertex(v: Blade) -> Placed {
     out.uv = v.uv;
     // Where few plants stand, they take little light from each other.
     out.uv_b = vec2<f32>(v.aux.x, pow(v.aux.y, density_at(root_of(v, m).xz)));
+    // How a blade sways is of no use to its colour. How old its plant is, is.
+    if laws.b.w > 0.0 { let root = root_of(v, m); out.uv_b.x = own_of(v, root, distance(root, view.world_position)).age; }
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = v.instance_index;
     return out;
@@ -57,7 +59,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if laws.b.w > 0.0 {
         let d = distance(in.world_position.xyz, view.world_position);
         // The plants at arm's length have their own colour, so the patches come up behind them.
-        pbr.material.base_color = vec4(pbr.material.base_color.rgb * broad_tint(broad(in.world_position.xz, d, u32(laws.c.w)).x, laws.b.w * smoothstep(1.0, 4.0, d)), 1.0);
+        pbr.material.base_color = vec4(mix(pbr.material.base_color.rgb, aged(pbr.material.base_color.rgb, in.uv_b.x), smoothstep(0.8, 1.6, d)) * broad_tint(broad(in.world_position.xz, d, u32(laws.c.w)).x, laws.b.w * smoothstep(1.0, 4.0, d)), 1.0);
+    }
+    if laws.b.w > 0.0 {
+        // Blades too thin to see one by one shade like the field they make.
+        let d = distance(in.world_position.xyz, view.world_position);
+        pbr.N = normalize(mix(pbr.N, vec3(0.0, 1.0, 0.0), laws.ground.y * smoothstep(1.0, 6.0, d)));
     }
     pbr.material.diffuse_transmission *= textureSampleBias(metallic_roughness_texture, base_color_sampler, in.uv, view.mip_bias).a;
     // The further off, the flatter the look, and there a full meadow hides the dark feet that these few blades show.

@@ -22,13 +22,18 @@ The same settings and seed give the same asset on the same version. A new versio
 - `thing::Thing` asks for any of these in one way. `artifactgen build` and `artifactgen dress`, the Blender panel and the playground use it
 - Rocks: small stones are no longer cubes, boulders touch their box in points, `within` keeps a carved stone close to its outline, open outlines are closed, `ground_shade` makes the dark foot. **The same seed gives another rock than in 0.1.0**
 - `compress_small`: 39 MB a surface at 4096 instead of 67
-- **Meadows to the horizon** (`cover::meadow`, `MeadowPlugin` in Bevy): real plants close to the eye, their blades as few triangles to 60 m, and ground that answers the sun as the plants on it do. About 200,000 triangles for the 100 m² round the eye. A density map makes paths, bare spots and borders. All of it is plain data for other engines. Plants of old seeds do not change
+- **Meadows to the horizon** (`cover::meadow`, `MeadowPlugin` in Bevy): real plants close to the eye, their blades as few triangles to 120 m with ordinary shadows, and ground as an ordinary material between them. Your engine does all the light. About 200,000 triangles for the 100 m² round the eye. A density map makes paths, bare spots and borders. All of it is plain data for other engines. Plants of old seeds do not change
 - **Single plants as blades** (`cover::single`, `upload_singles` and `spawn_single` in Bevy): every variant of a plant you baked, as about 120 triangles near by and 5 far off, for games that place plants one by one. Judged alone, from all sides, with the shade and the mean colour of the real plant. Real plant and blades overlap where one takes over, and one shadow runs through. Kinds whose blades would cover too little, such as leaf litter, keep their real meshes. The guide says when blades save time and when they don't
 - **Meadow tiles for your own renderer.** If you followed `cover::meadow` before its release:
-  - `Meadow::above` is now **one picture for each tile**. Lay the one that `at` names, turned like the tile. One picture everywhere showed as rows of pale bands
+  - **No light is baked in any more.** `Meadow::answer`, `Answer`, `SUNS`, `TURNS` and `VIEWS` are gone. `Meadow::above` holds a `PbrTextures` for each tile: leaf colour, normal, occlusion, roughness and height. Blades cast ordinary shadows, and `Laws::lost` is 0 for a meadow
+  - Tiles repeat after `REPEAT` (16), so `Meadow::piece` can join them. **The same seed lays its tiles in another order**
+  - Blades go to 120 m (`fade`), and with `uneven` above 0 plants stand in groups and differ in height, bend and age. **Your meadow looks different**
+  - New: `Blades::open`, and in Bevy `plain_ground` and `plain_blades`, for renderers without our shaders
+  - Bevy: single plants are drawn as before, but for rounding: 52 of 6.2 million colour values in our test picture differ, by 5 of 255 at most
+  - `Meadow::above` is **one for each tile**. Lay the one that `at` names, turned like the tile. One picture everywhere showed as rows of pale bands
   - New `MeadowParams::uneven`, 0.6 by default: drier, darker, taller and lower patches several metres wide. **Your meadow looks different with it.** Set it to 0 for the even look, or if your renderer does not draw `Meadow::broad` yet
   - Pick a tile's level by the distance to its **nearest point** (`apart`), not to its middle. By the middle, blades go too early
-  - `SUN_LOST` is gone. Each mix has its own `Laws::lost`, two numbers, and `Laws::sunlit` uses them. Code that lists every field of `Laws` needs `lost`
+  - `SUN_LOST` is gone. Each single plant has its own `Laws::lost`, two numbers, and `Laws::sunlit` uses them. Code that lists every field of `Laws` needs `lost`
   - Blades of the same seed look different: thinner near the eye, and they keep their shape from one mesh to the next. The budget now counts from the eye of one who stands (`EYE`)
   - The shader takes a plant's `MeshTag` and scale into account for single plants only
 - Bevy: `spawn_cover` rounds the distances of its levels to a few steps, at most 4.4 % off (`scale_step`). Before, plants that each had a size of their own could use up Bevy's list of ranges

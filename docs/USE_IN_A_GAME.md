@@ -215,8 +215,9 @@ cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: near, density, 
 
 - Tiles come and go round the camera. Beyond the density picture its rim goes on for ever, so leave a border of 0 where the meadow must end.
 - The ground may slope and bend. Each 2 m tile tilts to fit it, so bumps smaller than that poke through a little.
-- Blades cast no shadow, but trees and rocks cast theirs on them. The shade between blades is worked out in the shader.
-- `per_100m2` is the budget for the 100 m² round the eye (200,000). `fade` says where the blades end (32 to 60 m) and the ground goes on alone. `near` says where the plants themselves take over: at 1.1 m only low cameras see them. They cost a lot, about 6 ms at 1.5 m.
+- Blades cast and catch the engine's shadows. How far is up to your light: `CascadeShadowConfigBuilder { maximum_distance: 15.0, .. }` is a good start, and 40 m costs a little more.
+- `plain_ground(&m, 0, &mut images)` is the ground of a full meadow, a `StandardMaterial`; its UVs are metres / 2. For paths and bare spots use `h.turf(your_ground)`.
+- `per_100m2` is the budget for the 100 m² round the eye (200,000). `fade` says where the blades end (64 to 120 m) and the ground goes on alone. `near` says where the plants themselves take over: at 1.1 m only low cameras see them. They cost a lot, about 6 ms at 1.5 m.
 - An empty mix, or one where every amount is 0, gives a meadow with `is_empty()`. Bevy then shows your ground alone.
 - With no `covers` in `MeadowField`, blades go on up to the eye.
 - One camera at a time. Draw depth first (`DepthPrepass`), as for trees.
@@ -238,11 +239,14 @@ fn grown(d: f32, density: f32, plant: f32) -> f32 {
 }
 ```
 
-3. Wind is as for the plants (`aux.x`, and `rank.z` swings a second). Light too: `orm` alpha is light let through, `aux.y` is sky light. The sun's share is `sky ^ (lost.0 * h ^ -lost.1)`, with `h` the sine of the sun's height, never below 0.08, and `lost` from `Laws`: each mix is measured with real shadows. `Laws::sunlit` is the same line. Where few plants stand they shade each other less: `sky = pow(sky, density at root)`.
-4. The ground: `answer.cells` says how much colour comes back for each unit of sun, by the height of the sun, the height of the eye and the angle between them. Blend it over your ground by density. `above` holds a picture of each tile for detail, with the shade in it: divide by the average of all of them and it only varies your colour. Lay the picture of the tile that `meadow.at(x, z)` names, with the same quarter turns. One picture everywhere shows as rows of pale bands. Its alpha says how dense the meadow must be before that spot turns green. Begin at a density of about 0.45, so that the first plants stand on bare soil. `crates/bevy_artifactgen/src/turf.wesl` is the whole of it.
-   In the sun a real meadow goes from black to a white glint within a finger's width. So stretch the fine part of `above` by about 1.6 for the sun's share, and take only 0.6 of it for the sky's. A flat ground looks darker than the plants, even with just as much light.
-   **Broad patches** (`MeadowParams::uneven`, 0.6 unless you say otherwise, 0 for a lawn): `meadow.broad(place, metres from the eye)` says how dry and how tall the meadow is there. Its note gives the two lines for colour and height, and `field.wesl` has the same in a shader. Use it for blades and ground alike.
-5. Without the table, take `far.color * 0.3` as a flat colour with roughness 1, no gloss, and the ground's own normal. On our grass mix it comes out a quarter too bright by day and half as bright as it should be under clouds. **Low sun breaks it**: a third of the light with the sun at the side, and less than a tenth against the sun, where a real meadow glows.
+3. Wind is as for the plants (`aux.x`, and `rank.z` swings a second). `orm` alpha is the light a leaf lets through, `aux.y` its share of the sky: use it as occlusion for sky light only, never for the sun.
+4. **Your engine does the light.** Nothing in the meadow holds a shadow or a highlight, so it works under any sun and sky. Let the blades cast and catch ordinary shadows: that is where the dark depth at their feet comes from. Work out a blade's width from the **camera** in the shadow pass too, not from the light, or shadow and blade won't match.
+5. The ground between the blades: `above[i]` is an ordinary material for each tile, 2 m wide: leaf colour, normal, and occlusion, roughness and height in one picture. The green of the normal map points to -z of the tile. Where the meadow is full, one tile over and over will do. For paths and bare spots, lay the tile that `meadow.at(x, z)` names, with the same quarter turns, and mix it over your soil by density. The colour's alpha says how dense the meadow must be before that spot turns green. Begin at a density of about 0.45, so that the first plants stand on bare soil. `turf.wesl` does this.
+   A flat ground can't look like standing grass from far away: it shines against the sun and is too bright by day. So let blades run on to where you stop looking, 120 m by default.
+6. **Far off, join tiles.** Every mesh costs its share in the picture and in each shadow map. `meadow.piece(x, z, n, from)` gives `n` x `n` tiles as one mesh with the same blades, so nothing jumps where it takes over. The order of tiles begins anew after `REPEAT` (16) tiles, so 16 pieces of 8 m and one of 32 m do for any field. Lift each corner by the height of your ground at its `root`.
+7. **Broad patches and groups** (`MeadowParams::uneven`, 0.6 unless you say otherwise, 0 for a lawn): `meadow.broad(place, metres from the eye)` says how dry and how tall the meadow is over several metres. `own` in `field.wesl` gives each plant its height, bend and age, and makes groups and thin places about a metre wide. It is in the shader only, so carry it over from there.
+
+*Without any shader of ours*: `blades.open(&laws, metres, density)` gives a tile's blades at one distance as an ordinary mesh for a two-sided material. `plain_ground` and `plain_blades` are the two `StandardMaterial`s for Bevy. You lose wind, the smooth change with distance, and the groups. A plain material also has no place for `aux.y`, so switch on your engine's ambient occlusion: without it our test field was about a fifth too bright under clouds.
 
 **Single plants among other grass.** `cover::single` turns each plant you baked into a few narrow blades, about 120 triangles at 3 m, and 5 to 30 at 40 m. Your game places them one by one:
 
@@ -492,11 +496,17 @@ A meadow without end, on an M3 Pro at 1920 x 1080, seen from 1.5 m (`cargo run -
 | | triangles | memory |
 |---|---|---|
 | plants close to the eye, below 1.3 m only | up to 6,480 each | as in the table above |
-| blades, on the 100 m² round the eye | 191,000 | meshes 17 MB, texture 3 MB |
-| blades, all in view | 224,000 | the same |
-| ground beyond | none of its own | picture 6 MB, table 1.6 KB |
+| blades, on the 100 m² round the eye | 188,000 | see what the example prints |
+| ground | none of its own | the same |
 
-The blades add about 3 ms: 1.4 ms of it is pixels, the rest corners and the processor's work on some 2,900 tiles.
+What blades and their shadows add to a plain ground:
+
+| blades to | shadows to | ms |
+|---|---|---|
+| 60 m | almost none | 3.2 |
+| 60 m | 15 m | 4.5 |
+| 60 m | 40 m | 4.8 |
+| 120 m (default) | 15 m | 4.5 |
 
 Start with rocks at `texture_size: 1024` and a small planted area. Clover, Fern, Heather and FeatherMoss cost the most triangles.
 

@@ -1,7 +1,7 @@
 // Where a meadow's blades stand and how wide they are. `artifactgen::cover::meadow::Laws` has the same few lines.
 import bevy_pbr::render::{mesh_functions, mesh_view_bindings::view};
 import bevy_artifactgen::wind::bend_at;
-import bevy_artifactgen::field::broad;
+import bevy_artifactgen::field::{broad, own, Own};
 
 struct Laws {
     // near, fall, thin, full. A negative `near` draws blades right up to the eye
@@ -12,7 +12,8 @@ struct Laws {
     c: vec4<f32>,
     // The rectangle of the density picture: corner, size.
     area: vec4<f32>,
-    // x: metres between two heights in `height_map`, or 0 where the mesh stands on the ground already.
+    // x: metres between two heights in `height_map`, or 0 where the mesh stands on the ground already. y: how much a blade faces up, as the
+    // field does that it is part of. z, w: `low` and `waves` of `own`.
     ground: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> laws: Laws;
@@ -60,6 +61,10 @@ fn root_of(v: Blade, m: mat4x4<f32>) -> vec3<f32> {
     if laws.ground.x > 0.0 { return vec3<f32>(r.x, height_at(r.xz), r.z); }
     return r;
 }
+// As the plant itself, so all its blades agree. Real plants close to the eye don't have it, so it comes up behind them.
+fn own_of(v: Blade, root: vec3<f32>, away: f32) -> Own {
+    return own(root.xz, away, v.rank.y, laws.b.w * smoothstep(0.8, 1.6, away), u32(laws.c.w), laws.ground.z, laws.ground.w);
+}
 // `back` = 1 gives last frame.
 fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
     let root = root_of(v, m);
@@ -70,12 +75,14 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
     let away = distance(root, eye);
     var up = 0.0;
     var tall = 1.0;
+    var mine = Own(1.0, 1.0, vec2(0.0), 0.0);
     if laws.b.w > 0.0 {
+        mine = own_of(v, root, away);
         // Patches end sooner or later, so that far off the blades don't stop at one line.
         let b = broad(root.xz, away, u32(laws.c.w)) * laws.b.w;
         up = grown(away * (1.0 + 0.5 * max(0.4 * laws.b.w - b.y, 0.0)), density_at(root.xz), v.rank.y);
         // The last ones sink into the ground's grain.
-        tall = (1.0 + 0.6 * b.y) * mix(1.0, 0.25, smoothstep(laws.b.y * 0.25, laws.b.y, away));
+        tall = (1.0 + 0.6 * b.y) * mine.tall * mix(1.0, 0.25, smoothstep(laws.b.y * 0.25, laws.b.y, away));
     } else {
         up = grown(away, density_at(root.xz), v.rank.y);
     }
@@ -89,7 +96,14 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
         rank += bitcast<f32>(mesh_functions::get_tag(v.instance_index));
     }
     let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up) * tall, v.position.z);
-    var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), v.rank.w) * up, 1.0)).xyz;
+    var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), v.rank.w) * mine.wide * up, 1.0)).xyz;
     if laws.ground.x > 0.0 { p.y += root.y; }
+    if laws.b.w > 0.0 {
+        // It hangs over further up more than below, and keeps its length.
+        let h = max(p.y - root.y, 0.0);
+        let far = h * h / (h + 0.15);
+        let over = mine.bend * far;
+        p = vec3<f32>(p.x + over.x, p.y - 0.5 * dot(over, over) / max(h, 0.02), p.z + over.y);
+    }
     return bend_at(p, v.aux.x, back, v.rank.z);
 }

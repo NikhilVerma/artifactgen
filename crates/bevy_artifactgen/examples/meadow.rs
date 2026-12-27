@@ -31,7 +31,7 @@ fn layers() -> Vec<Layer> {
         "clover" => vec![l(Species::Clover, 0.8), l(Species::Lawn, 0.6), l(Species::Dandelion, 0.5)],
         "litter" => vec![l(Species::LeafLitter, 0.7), l(Species::DryGrass, 0.4)],
         "one" => vec![l(Species::Meadow, 1.0)],
-        _ => vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.4), l(Species::Dandelion, 0.4), l(Species::LeafLitter, 0.2)],
+        _ => vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4)],
     }
 }
 fn hill(p: Vec2) -> f32 {
@@ -82,7 +82,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let soil: Ground = generate_ground(&GroundParams { texture_size: 1024, ..default() });
     println!("plants and soil: {:.1} s", t.elapsed().as_secs_f32());
     let num = |k: &str, d: f32| word(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let p = MeadowParams { per_100m2: num("budget", 200_000.0), near: num("near", 1.1), fade: (num("fade", 60.0) * 0.53, num("fade", 60.0)), uneven: num("uneven", MeadowParams::default().uneven), ..default() };
+    let p = MeadowParams { per_100m2: num("budget", 200_000.0), near: num("near", 1.1), fade: (num("fade", 120.0) * 0.53, num("fade", 120.0)), uneven: num("uneven", MeadowParams::default().uneven), ..default() };
     let m = Arc::new(meadow(&p, &layers, &covers, &soil));
     println!("meadow: {:.0} ms, {:?}, {:?}", m.ms, m.laws, m.far);
     for (i, t) in m.tiles.iter().enumerate() { println!("tile {i}: {} plants, levels {:?}", t.plants.len(), t.levels.iter().map(|(d, b)| (*d, b.tris())).collect::<Vec<_>>()) }
@@ -126,6 +126,8 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     if gb(worst) > most { eprintln!("that is above {most} GB: nothing drawn. Try a smaller half="); std::process::exit(3) }
     if asked("plan") { std::process::exit(0) }
     let h = upload_meadow(&m, &density, &mut meshes, &mut blades, &mut images);
+    // To try: how soft, how closed, how wavy.
+    for (_, b) in blades.iter_mut() { let g = &mut b.extension.laws.ground; (g.y, g.z, g.w) = (num("soft", 0.5), num("low", 1.5), num("waves", 1.0)); }
     let up: Vec<_> = covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect();
     if truth {
         let real: Vec<Vec<(f32, f32, usize, Handle<Mesh>)>> = if places.iter().all(|p| p.2) { vec![] } else { m.tiles.iter().map(|t| [(0.0, 4.0, 1), (4.0, 7.0, 2), (7.0, 400.0, 3)].into_iter().flat_map(|(a, b, l)| {
@@ -165,9 +167,9 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     println!("blade triangles: {:.0} on 100 m2 round the eye, {:.0} in view", in_view[0], in_view[1]);
     // The ground, as one sheet that follows the hills.
     let mut g = MeshData::default();
-    let n = 200;
+    let n = 800;
     for j in 0..=n { for i in 0..=n {
-        let p = Vec2::new(i as f32 / n as f32 - 0.5, j as f32 / n as f32 - 0.5) * 400.0 + Vec2::new(0.3, 0.0);
+        let p = Vec2::new(i as f32 / n as f32 - 0.5, j as f32 / n as f32 - 0.5) * 1600.0 + Vec2::new(0.3, 0.0);
         g.push(Vec3::new(p.x, hill(p), p.y), slope(p), p / 2.0, Vec4::new(1.0, 0.0, 0.0, -1.0), Vec2::ZERO);
     } }
     for j in 0..n { for i in 0..n { let a = j * (n + 1) + i; let b = a + n + 1; g.idx.extend([a, b, b + 1, a, b + 1, a + 1]) } }
@@ -206,7 +208,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = images.add(picture);
     cmd.spawn((Camera3d::default(), Walker, ShadowLodOrigin, (Hdr, Msaa::Off, DepthPrepass, Tonemapping::AcesFitted, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.9, near: 0.05, ..default() }), view("10", 0.0)));
-    cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: num("shadow", if truth { 60.0 } else { 40.0 }), first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
+    cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: num("shadow", if truth { 60.0 } else { 15.0 }), first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
     let mut shots = vec![];
     for l in word("light").unwrap_or("day".into()).split(',') {
         for s in word("see").unwrap_or("30".into()).split(',') {
@@ -267,7 +269,7 @@ fn clock(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Trans
     p.last = now;
     p.frame += 1;
     let what = p.set % 3;
-    let fade = word("fade").and_then(|v| v.parse().ok()).unwrap_or(60.0);
+    let fade = word("fade").and_then(|v| v.parse().ok()).unwrap_or(120.0);
     // The first tiles come a frame late, so ask each time.
     let show = if what > 0 { Visibility::Inherited } else { Visibility::Hidden };
     for mut v in &mut field { if *v != show { *v = show } }

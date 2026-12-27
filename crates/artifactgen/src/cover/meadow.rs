@@ -38,7 +38,7 @@ pub struct MeadowParams {
 }
 impl Default for MeadowParams {
     fn default() -> Self {
-        MeadowParams { site: Site { gaps: 0.0, ..Site::default() }, variants: 4, per_100m2: 200_000.0, near: 1.1, fade: (32.0, 60.0), texture_size: 512, uneven: 0.6 }
+        MeadowParams { site: Site { gaps: 0.0, ..Site::default() }, variants: 4, per_100m2: 200_000.0, near: 1.1, fade: (64.0, 120.0), texture_size: 512, uneven: 0.6 }
     }
 }
 /// Side of a tile in metres.
@@ -263,11 +263,25 @@ fn from_above(tiles: &[Vec<Facet>], tex: &PbrTextures, low: Vec3, tall: f32) -> 
     let map = |kind, a: &[Above], texel: &dyn Fn(&Above) -> [u8; 4]| Tex::new(n as u32, n as u32, kind, a.iter().flat_map(texel).collect());
     let count = all.len().max(1) as f32;
     (all.iter().map(|(a, _)| PbrTextures {
-        albedo: map(TexKind::Color, a, &|s| [to_srgb8(s.c.x), to_srgb8(s.c.y), to_srgb8(s.c.z), to_u8(s.rank)]),
+        albedo: as_a_field(map(TexKind::Color, a, &|s| [to_srgb8(s.c.x), to_srgb8(s.c.y), to_srgb8(s.c.z), to_u8(s.rank)]), all.iter().map(|a| a.1).sum::<Vec3>() / count),
         // The picture's right is x and its foot is z, so the green of a normal map points to -z.
-        normal: map(TexKind::Normal, a, &|s| [to_u8(s.n.x * 0.5 + 0.5), to_u8(-s.n.z * 0.5 + 0.5), to_u8(s.n.y * 0.5 + 0.5), 255]),
+        normal: map(TexKind::Normal, a, &|s| { let n = (s.n * Vec3::new(0.45, 1.0, 0.45)).normalize_or(Vec3::Y); [to_u8(n.x * 0.5 + 0.5), to_u8(-n.z * 0.5 + 0.5), to_u8(n.y * 0.5 + 0.5), 255] }),
         orm: spread_out(map(TexKind::Linear, a, &|s| [to_u8(s.sky), to_u8(s.rough), 0, to_u8(s.high / tall.max(1e-3))]), a, n),
     }).collect(), all.iter().map(|a| a.1).sum::<Vec3>() / count)
+}
+/// Where one dot of the picture is a hand wide or more, one looks from so far off that it stands for the whole field and not for what lies
+/// between the blades. A field gives back less than a leaf does, since leaves catch each other's light, and the green stays.
+fn as_a_field(mut t: Tex, leaf: Vec3) -> Tex {
+    let field = leaf * Vec3::new(0.5, 0.62, 0.55);
+    for (k, mip) in t.mips.iter_mut().enumerate() {
+        // Quiet close by too: nothing down there should draw the eye.
+        let far = lerp(0.6, 1.0, smoothstep(1.0, 5.0, k as f32));
+        for p in mip.chunks_exact_mut(4) {
+            let c = linear([p[0], p[1], p[2], 0]).lerp(field, far);
+            p[..3].copy_from_slice(&c.to_array().map(to_srgb8));
+        }
+    }
+    t
 }
 /// Makes the smaller pictures as rough as the leaves in one spot are at odds: many small mirrors that face all ways are one dull surface.
 /// The shorter their average normal, the wider they spread the light.
@@ -294,6 +308,8 @@ fn seen_from_above(tile: &[Facet], tex: &PbrTextures, color: Vec3, n: usize) -> 
     const LOW: f32 = 0.3;
     /// Share of the sky, and of the height, that a leaf down in a gap has of a leaf in the open.
     const DEEP: f32 = 0.65;
+    /// Share of the ground between the blades that is old, dead leaves.
+    const THATCH: f32 = 0.1;
     let m = n / 2;
     let round = |k: usize, y: f32| { let a = (k as f32 + 0.3) / SIDES as f32 * std::f32::consts::TAU; Vec3::new(a.cos() * (1.0 - y * y).sqrt(), y, a.sin() * (1.0 - y * y).sqrt()) };
     let spots = |eye: Vec3, w: usize| -> Vec<(f32, Seen)> { look(tile, eye, w, tex).into_iter().map(|(high, s)| (high, s.unwrap_or_else(|| Seen::low(color)))).collect() };
@@ -317,9 +333,12 @@ fn seen_from_above(tile: &[Facet], tex: &PbrTextures, color: Vec3, n: usize) -> 
         let broad = blur(fine.iter().map(|s| s.c[c]).collect(), n, n / 40);
         met.iter().zip(broad).map(|(m, b)| (m / b.max(1e-4)).clamp(0.2, 2.0)).collect()
     }).collect();
+    let thatch = Vec3::new(1.0, 0.82, 0.45) * mean.dot(Vec3::new(0.2126, 0.7152, 0.0722)) * 0.42;
     let ranks = even(fine.iter().map(|s| s.rank).collect(), n);
     for (i, s) in fine.iter_mut().enumerate() {
-        s.c = (s.c * Vec3::new(more[0][i], more[1][i], more[2][i])).min(Vec3::ONE);
+        let leaf = s.c * Vec3::new(more[0][i], more[1][i], more[2][i]);
+        // The blades that stand on it show the tips. Between them one sees what lies below: old leaves, brown and dull, and a few green ones.
+        s.c = leaf.lerp(thatch, THATCH).min(Vec3::ONE);
         s.rank = ranks[i];
     }
     (fine, mean)
@@ -455,6 +474,8 @@ const WIDEST: f32 = 1.5;
 const LAID: f32 = 0.3;
 /// A fallen leaf that shows less than this share of itself to low looks counts as covered.
 const HIDDEN: f32 = 0.05;
+/// How much more likely petals are to stay than leaves of the same size.
+const FLOWERS: f32 = 6.0;
 /// Triangles that a piece takes.
 fn triangles(s: &Part, rank: f32) -> usize {
     match (s.rim.is_some(), s.broad) {
@@ -482,6 +503,37 @@ pub(super) struct Part {
 }
 /// Leaves longer than this are known by their outline.
 const LARGE: f32 = 0.02;
+/// Joins the petals of each flower into one round piece, and its yellow middle into another. Few pieces of a plant stay, and a lone petal
+/// is no flower.
+fn heads((parts, mut whose): (Vec<Part>, Vec<u32>), tex: &Tex) -> (Vec<Part>, Vec<u32>) {
+    // 1 for petals, 2 for the middle.
+    let kind: Vec<u8> = parts.iter().map(|p| { let c = linear(texel(tex, p.uv[1])); if c.min_element() > 0.4 { 1 } else if c.x > 0.45 && c.x > c.y * 1.2 && c.z < 0.15 { 2 } else { 0 } }).collect();
+    let mut found: Vec<(u8, Vec<usize>, Vec3)> = vec![];
+    for (i, p) in parts.iter().enumerate().filter(|p| kind[p.0] > 0) {
+        let at = p.line[1].0;
+        match found.iter_mut().find(|f| f.0 == kind[i] && f.2.distance(at) < 0.035) {
+            Some(f) => { f.1.push(i); f.2 = f.1.iter().map(|i| parts[*i].line[1].0).sum::<Vec3>() / f.1.len() as f32 }
+            None => found.push((kind[i], vec![i], at)),
+        }
+    }
+    found.retain(|f| f.1.len() > 3);
+    let mut to: Vec<u32> = vec![u32::MAX; parts.len()];
+    let joined: Vec<bool> = (0..parts.len()).map(|i| found.iter().any(|f| f.1.contains(&i))).collect();
+    let made: Vec<Part> = found.iter().map(|(k, all, mid)| {
+        let far = all.iter().flat_map(|i| parts[*i].line.iter().map(|l| l.0.distance(*mid))).fold(0.0, f32::max);
+        // It looks up, and a little to its side.
+        let n = (Vec3::Y * 1.5 + all.iter().map(|i| parts[*i].nrm * parts[*i].nrm.y.signum()).sum::<Vec3>() / all.len() as f32).normalize();
+        let x = n.any_orthonormal_vector() * far;
+        let mid = *mid + if *k == 2 { n * 0.002 } else { Vec3::ZERO };
+        let one = &parts[all[0]];
+        Part { line: [(mid - x, Vec3::ZERO), (mid, n.cross(x)), (mid + x, Vec3::ZERO)], nrm: n, round: 0.0, uv: [one.uv[1]; 3], half_u: 0.0, aux: one.aux, shape: [0.85, 0.85], broad: true, rim: None }
+    }).collect();
+    let mut out: Vec<Part> = vec![];
+    for (i, p) in parts.into_iter().enumerate() { if !joined[i] { to[i] = out.len() as u32; out.push(p) } }
+    for (f, p) in found.iter().zip(made) { for i in &f.1 { to[*i] = out.len() as u32 } out.push(p) }
+    for w in &mut whose { if *w != u32::MAX { *w = to[*w as usize] } }
+    (out, whose)
+}
 /// Splits a plant's mesh into the pieces it was built from. Also says to which piece each triangle belongs.
 pub(super) fn parts(m: &MeshData) -> (Vec<Part>, Vec<u32>) {
     let mut up: Vec<u32> = (0..m.pos.len() as u32).collect();
@@ -594,7 +646,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
         q.pos = Vec3::new(q.pos.x - mid.x, q.pos.y - ground.height(q.pos.x, q.pos.z), q.pos.z - mid.y);
         own[k as usize].push(q);
     }
-    let shapes: Vec<Vec<(Vec<Part>, Vec<u32>)>> = covers.par_iter().map(|c| c.variants.par_iter().map(|v| parts(&v[1])).collect()).collect();
+    let shapes: Vec<Vec<(Vec<Part>, Vec<u32>)>> = covers.par_iter().map(|c| c.variants.par_iter().map(|v| { let p = parts(&v[1]); if matches!(c.params.species, super::Species::Daisy | super::Species::Dandelion) { heads(p, &c.tex.albedo) } else { p } }).collect()).collect();
     let (tex, side) = sheet(covers, p.texture_size);
     let place = |l: usize, uv: Vec2| (Vec2::new((l % side) as f32, (l / side) as f32) + uv) / side as f32;
 
@@ -652,7 +704,11 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
                 // Few blades hide little. So a fallen leaf that the real plants mostly hide stays away.
                 if shapes[k].rim.is_some() && bare[i][k].1 < bare[i][k].0 * HIDDEN { continue }
                 let u = unit(hash3(i as i32, k as i32, q.layer as i32, 0x51)).max(1e-6);
-                let n = n * dense;
+                // Petals and seed heads are small, but they are the light points one looks for.
+                let c = linear(texel(&covers[q.layer].tex.albedo, shapes[k].uv[1]));
+                let head = matches!(layers[q.layer].plant.species, super::Species::Daisy | super::Species::Dandelion | super::Species::Plantain) && shapes[k].line[1].0.y > covers[q.layer].variants[q.variant % covers[q.layer].variants.len()][1].bounds().1.y * 0.85;
+                let flower = head || c.x > 0.5 && (c.z > 0.4 || c.z < 0.03);
+                let n = n * dense * if flower { FLOWERS } else { 1.0 };
                 all.push(Kept { plant: i, layer: q.layer, part: k, key: -u.ln() / n, seen: n, stands_for: 1.0 });
             }
         }
