@@ -242,8 +242,8 @@ fn the_ground_does_not_jump_as_one_walks() {
 #[test]
 #[ignore = "needs a graphics card"]
 fn thin_growth_is_not_brighter_than_thick() {
-    // Green where the meadow covers the red soil.
-    let green = |density| { let p = from_above(FromAbove { high: 3.0, fov: 0.5, blades: false, density, x: 0.0 }); let g: Vec<f32> = p.iter().filter(|c| c[1] > c[0]).map(|c| c[1] as f32).collect(); (g.iter().sum::<f32>() / g.len().max(1) as f32, g.len() as f32 / p.len() as f32) };
+    // The soil is pure red. Dry blades are straw, a little more red than green, and they cover it too.
+    let green = |density| { let p = from_above(FromAbove { high: 3.0, fov: 0.5, blades: false, density, x: 0.0 }); let g: Vec<f32> = p.iter().filter(|c| c[1] as i32 + 40 > c[0] as i32).map(|c| c[1] as f32).collect(); (g.iter().sum::<f32>() / g.len().max(1) as f32, g.len() as f32 / p.len() as f32) };
     let (thin, thick) = (green(|_| 0.65), green(|_| 1.0));
     println!("green and share of the ground: thin {thin:?}, thick {thick:?}");
     assert!(thin.0 < thick.0 * 1.08, "thin growth shines: {thin:?} against {thick:?}");
