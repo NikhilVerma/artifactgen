@@ -72,6 +72,8 @@ const WIDEST: f32 = 1.25;
 const PIXEL: f32 = 0.002;
 /// Light that gets past a thin leaf, as in `meadow`.
 const PAST: f32 = 0.18;
+/// Share of the triangles that goes to the body of a plant before its outline.
+const BODY: f32 = 0.3;
 /// Sides from which a plant is looked at, and how steeply, as sines.
 const SIDES: usize = 6;
 const STEEP: [f32; 3] = [0.08, 0.35, 0.75];
@@ -130,12 +132,18 @@ fn bow(m: &MeshData, corners: &[u32], area: f32, s: &Part) -> Vec<Form> {
         p / w
     };
     let side = s.line[0].1.normalize_or(Vec3::X);
+    // Half of what it measures from side to side, in a short stretch round the middle, so that its bend does not count.
+    let across = {
+        let near: Vec<f32> = corners.iter().filter(|i| (t(**i) - 0.45).abs() < 0.12).map(|i| (at(*i) - middle(t(*i))).dot(side).abs()).collect();
+        near.iter().copied().reduce(f32::max).unwrap_or(f32::MAX)
+    };
     let mix = |v: f32| { let (k, f) = if v < 0.5 { (0, v * 2.0) } else { (1, v * 2.0 - 1.0) }; (s.uv[k].lerp(s.uv[k + 1], f), s.aux[k].lerp(s.aux[k + 1], f)) };
     [&[0.5][..], &[0.33, 0.68]].into_iter().flat_map(|stations| {
         let mids: Vec<(Vec3, f32)> = stations.iter().map(|v| (middle(*v), *v)).collect();
         let long: f32 = std::iter::once(a).chain(mids.iter().map(|m| m.0)).zip(mids.iter().map(|m| m.0).chain([b])).map(|(p, q)| p.distance(q)).sum();
         // A band with a point has the area of about three quarters of its length.
-        let real = area / (long * 0.75).max(1e-5) * 0.5;
+        // A stalk is a closed tube, and most of its skin looks away: it is never wider than it measures across.
+        let real = (area / (long * 0.75).max(1e-5) * 0.5).min(across * 1.1);
         [1.0, WIDEST].into_iter().map(|wide| {
             let mut v = vec![];
             let mut pair = |p: Vec3, k: f32, w: f32| {
@@ -402,6 +410,8 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
     let leafy: usize = strands.values().filter(|s| s.3.len() >= 14).map(|s| s.0.len()).sum();
     // Seed spikes have many small parts too, but a tuft is mostly blades.
     let fronds = leafy * 2 > m.idx.len();
+    // Seed stalks are for the outline. Far off nobody sees them, unless they carry a flower.
+    let mut stalks = std::collections::BTreeSet::new();
     for (k, (mut corners, leaflets, mut leaves, pieces)) in strands.into_values().enumerate() {
         for c in [&mut corners, &mut leaves] { c.sort_unstable(); c.dedup() }
         let mut add = |piece: usize, form: Form| choices.push(Choice { piece, color: paint(&form), form });
@@ -409,6 +419,7 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
         let first = all.len() + k * 100;
         if pieces.len() >= 14 && !fronds {
             let mids: Vec<(Vec3, f32)> = pieces.iter().map(|i| (all[*i as usize].line[1].0, own[*i as usize].1)).collect();
+            stalks.extend(pieces.iter().map(|i| *i as usize).chain([first]));
             spike(m, &corners, &mids).into_iter().for_each(|f| add(first, f));
             continue;
         }
@@ -420,15 +431,15 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
         }
     }
     // What stands out alone makes the outline: a stalk above the tuft, a blade that hangs to the side.
-    let alone: Vec<Vec<f32>> = sides.par_iter().zip(&real).map(|(s, real)| lonely(s.n, real)).collect();
+    let alone: Vec<f32> = sides.par_iter().zip(&real).map(|(s, real)| lonely(s.n, real)).collect::<Vec<_>>().concat();
     // Which pixels each would cover, and how much each is worth: the plant's own, if about the right colour. Beyond the outline it costs.
     let covers: Vec<Vec<(u32, f32)>> = choices.par_iter().map(|c| {
         let mut out = vec![];
         let mut first = 0u32;
-        for ((s, real), alone) in sides.iter().zip(&real).zip(&alone) {
+        for (s, real) in sides.iter().zip(&real) {
             for t in c.form.idx.chunks_exact(3) {
                 s.draw([0, 1, 2].map(|k| { let v = &c.form.v[t[k] as usize]; v.pos + v.off }), |i, _, _| out.push((first + i as u32, match real[i] {
-                    Some(r) => alone[i] * odd(r) * (1.0 - ((r - c.color).length() / (mean.length() * 2.0).max(1e-3)).min(0.9)),
+                    Some(r) => odd(r) * (1.0 - ((r - c.color).length() / (mean.length() * 2.0).max(1e-3)).min(0.9)),
                     // A few millimetres beside the real blade is as good to the eye, and lets few triangles follow a bend.
                     None => match beside(real, s.n, i) {
                         Some(r) => 0.4 * odd(r) * (1.0 - ((r - c.color).length() / (mean.length() * 2.0).max(1e-3)).min(0.9)),
@@ -445,9 +456,13 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
     let most = p.triangles * if fronds { p.fronds } else { 1.0 };
     let (mut order, mut used) = (vec![], 0usize);
     loop {
+        // The first pieces are all that is left far off, and there only the body of the plant shows. The later ones draw its outline.
+        let outline = used as f32 > most * BODY;
         // Ties go to the first, so the same plant always gives the same blades.
-        let best = (0..choices.len()).into_par_iter().filter(|c| free[*c] && used + choices[*c].form.idx.len() / 3 <= most as usize).map(|c| {
-            let gain: f32 = covers[c].iter().map(|(i, w)| if open[*i as usize] { *w } else { 0.0 }).sum();
+        let best = (0..choices.len()).into_par_iter()
+            .filter(|c| outline || !stalks.contains(&choices[*c].piece) || odd(choices[*c].color) > 1.8)
+            .filter(|c| free[*c] && used + choices[*c].form.idx.len() / 3 <= most as usize).map(|c| {
+            let gain: f32 = covers[c].iter().map(|(i, w)| if !open[*i as usize] { 0.0 } else if outline && *w > 0.0 { *w * alone[*i as usize] } else { *w }).sum();
             (gain / (choices[c].form.idx.len() / 3) as f32, c)
         }).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
         let Some((gain, c)) = best else { break };

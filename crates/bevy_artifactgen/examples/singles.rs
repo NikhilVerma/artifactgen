@@ -175,7 +175,7 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(E
             (l.color, l.illuminance) = (c, lux);
             *to = Transform::default().looking_to(-sky.sun_dir(), Vec3::Y);
             let map = images.add(sky.cubemap(256));
-            cmd.entity(e).remove::<EnvironmentMapLight>().insert((Exposure { ev100: if s.light == "grey" { 12.2 } else { 14.2 } }, GeneratedEnvironmentMapLight { environment_map: map, intensity: 1000.0, ..default() }));
+            cmd.entity(e).remove::<EnvironmentMapLight>().insert((Exposure { ev100: if s.light == "grey" { 10.4 } else { 14.2 } }, GeneratedEnvironmentMapLight { environment_map: map, intensity: 1000.0, ..default() }));
             if !asked("seam") { cmd.entity(e).insert(Skybox { image: Some(images.add(sky.cubemap(256))), brightness: 1000.0, ..default() }); }
             *lit = s.light.clone();
         }
