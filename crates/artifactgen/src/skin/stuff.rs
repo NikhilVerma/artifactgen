@@ -1,9 +1,10 @@
 //! What a wall, a cliff, a plate or a trunk is made of. Each material gives a colour, a height in metres and a roughness for a
 //! point in space. The height never follows a stain, so rust and dirt stay flat.
-use super::{more::*, space::Space};
+use super::{blocks::*, more::*, sheet::around, space::Space};
 use crate::rock::{RockKind, material::pal};
 use crate::util::*;
 use glam::{Vec2, Vec3};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// A point on the shape, and what its surroundings do to it.
@@ -65,7 +66,11 @@ impl Material {
     /// Knobs below zero have no meaning, and no square root. Blocks without a size, or without an end, cannot be counted.
     pub(super) fn tidy(&self) -> Material {
         match self {
-            Self::Cliff(c) => Self::Cliff(Cliff { block: c.block.max(0.01).min(100.0), ledges: c.ledges.max(0.0), cracks: c.cracks.max(0.0), age: c.age.max(0.0), relief: c.relief.max(0.0).min(10.0), ..c.clone() }),
+            Self::Cliff(c) => {
+                // More than this does nothing for a wall of blocks. The other rocks keep theirs open.
+                let most = if c.blocky() { [4.0, 3.0, 1.0] } else { [f32::INFINITY; 3] };
+                Self::Cliff(Cliff { block: c.block.max(0.01).min(100.0), ledges: c.ledges.max(0.0).min(most[0]), cracks: c.cracks.max(0.0).min(most[1]), age: c.age.max(0.0).min(most[2]), relief: c.relief.max(0.0).min(10.0), ..c.clone() })
+            }
             Self::Masonry(m) => Self::Masonry(m.tidy()),
             Self::Plaster(p) => Self::Plaster(Plaster { under: p.under.tidy(), ..p.clone() }),
             m => m.clone(),
@@ -216,66 +221,124 @@ impl Cliff {
 }
 
 impl Cliff {
-    /// Limestone and granite: large quiet faces. Breaks, cracks and thin beds come in groups, and most of the wall has none.
+    /// Limestone and granite: blocks that broke apart, each with faces of its own. The smaller ones lie deeper and show in the gaps.
     fn calm(&self, s: &Space, q: &Spot) -> Look {
         let b = self.block;
         let granite = self.kind == RockKind::Granite;
-        let bend = Vec3::new(s.fbm(q.p, b * 1.7, 4, 0.8, 1), s.fbm(q.p, b * 1.7, 4, 0.8, 2), 0.0) * b * 0.17;
-        let p = q.p + bend;
-        // About a quarter of the wall is broken up. Round that lies a zone with a few larger pieces.
-        let zone = s.fbm(q.p, b * 3.4, 4, 0.8, 14);
-        let busy = lerp(0.07, 1.0, smoothstep(0.02, 0.55, zone).powf(1.3));
-        let near = lerp(0.25, 1.0, smoothstep(-0.25, 0.30, zone));
-        let soft = lerp(0.015, 0.07, self.age);
-        let big = if granite { Vec3::new(2.2, 3.4, 2.2) } else { Vec3::new(3.0, 1.8, 3.0) } * b;
-        let (part, small, chip) = (big * 0.40, if granite { Vec3::new(0.40, 0.46, 0.40) } else { Vec3::new(0.46, 0.27, 0.46) } * b, Vec3::new(0.085, 0.07, 0.085) * b);
-        // Granite steps are low, and only some are sharp. A tall one would be known again wherever the tile returns.
-        let one = s.facets(p, big, soft * if granite { 2.5 } else { 1.3 }, 3) * b * if granite { 0.17 } else { 0.26 };
-        let half = s.facets(p, part, soft * if granite { 0.8 } else { 1.0 }, 15) * b * if granite { 0.11 } else { 0.14 } * near;
-        let two = s.facets(p, small, soft * 1.4, 4) * b * 0.115 * busy;
-        let three = s.facets(p, chip, soft * 2.0, 5) * b * 0.026 * busy;
-        // Few beds stand out, and each only for a stretch.
-        let y = p.y + 0.12 * b * s.noise(q.p, b * 2.3, 6);
-        let bed = |len: f32, salt: u32, live: f32| {
-            let (id, lo, hi) = s.stretch(y, len, 0.95, 0.0, 0, salt, false, true);
-            let e = (y - lo).min(hi - y);
-            let on = live * smoothstep(0.05, 0.40, s.fbm3(q.p + Vec3::Z * unit(id) * 90.0, Vec3::new(b * 2.8, b * 1.4, b * 2.8), 3, 0.8, salt ^ 3));
-            ((unit(hash_u32(id ^ 5)) - 0.5) * smoothstep(0.0, 0.10 * b, e) * on, smoothstep(0.035 * b, 0.0, e) * unit(hash_u32(id ^ 6)) * on)
+        // Long joints wander over many metres, and every edge is ragged close up.
+        let wander = Vec3::new(s.fbm(q.p, b * 3.6, 2, 1.0, 31), s.fbm(q.p, b * 3.6, 2, 1.0, 32), 0.0) * b * 0.42;
+        let p = q.p + wander + Vec3::new(s.fbm(q.p, b * 0.9, 5, 0.70, 1), s.fbm(q.p, b * 0.9, 5, 0.70, 2), 0.0) * b * 0.060;
+        // More than this only makes holes.
+        let (cracks, ledge) = (self.cracks.min(3.0), self.ledges.min(4.0) * b);
+        let apart = if granite { 0.034 } else { 0.018 } * b * (cracks + 0.35 * cracks * cracks);
+        let open = 0.22 * (cracks.min(2.0) - 0.6);
+        // Old rock has worn lips.
+        let worn_lip = lerp(0.45, 1.55, self.age.min(1.0));
+        let bed = |cell: Vec3, salt: u32, depth: f32, stray: f32| Bed {
+            cell: cell * b, salt, depth: depth * b, stray: stray * b, tilt: 0.10, round: 0.05, lip: 0.075 * b, gone: 0.06, proud: 0.10, split: 0.62, again: 0.66, press: 0.055, zone: 1.0, crush: 0.0, thin: 0.05 * b, roll: 0.0, wide: 1.5, apart, floor: -0.5 * b, size: b,
         };
-        let (l1, n1) = bed(b * 1.3, 0x71, near);
-        let (l2, n2) = bed(b * 0.17, 0x72, busy);
-        let ledge = self.ledges * b * (0.34 * l1 + 0.075 * l2 - 0.06 * n1 - 0.016 * n2);
-        // Open joints run along the rims of the pieces, for a while.
-        let run = |cell: Vec3, wide: f32, salt: u32, most: f32, need: f32| {
-            let (gap, id, _) = s.cells(p, cell, salt);
-            let d = gap * cell.min_element();
-            let live = smoothstep(0.0, 0.4, s.fbm(p, b * 2.2, 3, 0.7, salt ^ 9) + 0.55 * self.cracks - need);
-            let half = wide * lerp(0.4, 1.4, unit(hash_u32(id ^ 8)));
-            (smoothstep(half * 2.2, half * 0.4, d) * live * most, live * (-d / (half * 7.0)).exp(), id)
+        let (beds, joints) = if granite {
+            ([
+                Bed { tilt: 0.075, round: 0.075, lip: 0.17 * b, gone: 0.05, proud: 0.12, split: 0.45, again: 0.34, wide: 1.0, zone: 0.8, thin: 0.13 * b, roll: 0.16 * b, ..bed(Vec3::new(2.4, 2.5, 2.4), 3, 0.0, 0.045) },
+                Bed { tilt: 0.16, round: 0.10, lip: 0.07 * b, split: 0.4, again: 0.3, press: 0.25, crush: 0.4, thin: 0.06 * b, roll: 0.07 * b, ..bed(Vec3::new(0.80, 0.72, 0.80), 4, -0.13, 0.035) },
+                Bed { tilt: 0.25, round: 0.12, lip: 0.025 * b, split: 0.0, thin: 0.0, apart: apart * 0.3, ..bed(Vec3::new(0.24, 0.20, 0.24), 5, -0.25, 0.025) },
+            ], [
+                Joints { way: [2, 1], far: b * 2.6, live: 0.62, long: b * 3.4, step: 0.035 * b, salt: 0x61 },
+                Joints { way: [-1, 1], far: b * 3.4, live: 0.50, long: b * 3.4, step: 0.030 * b, salt: 0x62 },
+                Joints { way: [0, 1], far: b * 3.0, live: 0.40, long: b * 2.6, step: 0.005 * b + 0.060 * ledge, salt: 0x63 },
+            ])
+        } else {
+            ([
+                bed(Vec3::new(1.9, 1.30, 1.9), 3, 0.0, 0.055),
+                Bed { tilt: 0.24, round: 0.10, lip: 0.035 * b, split: 0.5, again: 0.45, thin: 0.02 * b, press: 0.30, crush: 0.4, ..bed(Vec3::new(0.42, 0.28, 0.42), 4, -0.13, 0.045) },
+                Bed { tilt: 0.36, round: 0.12, lip: 0.014 * b, split: 0.0, thin: 0.0, apart: apart * 0.3, ..bed(Vec3::new(0.16, 0.11, 0.16), 5, -0.25, 0.028) },
+            ], [
+                Joints { way: [0, 1], far: b * 1.35, live: 0.66, long: b * 3.6, step: 0.008 * b + 0.055 * ledge, salt: 0x61 },
+                Joints { way: [1, 0], far: b * 2.1, live: 0.50, long: b * 2.6, step: 0.025 * b, salt: 0x62 },
+                Joints { way: [1, 1], far: b * 4.2, live: 0.44, long: b * 3.0, step: 0.020 * b, salt: 0x63 },
+            ])
         };
-        let (c1, halo1, block) = run(big, 0.011 * b, 3, 1.0, if granite { 0.56 } else { 0.36 });
-        let (c2, _, _) = run(part, 0.007 * b, 15, 0.8, if granite { 0.68 } else { 0.40 });
-        let (c3, halo3, slab) = run(small, (0.004 * b).max(s.least * 0.6), 4, if granite { 0.35 } else { 0.6 }, 0.38);
-        let crack = c1.max(c2 * near).max(c3 * busy) * self.cracks;
-        // The quiet faces are not smooth: low planes, as rock splits, and a skin.
-        let swell = s.facets(p, Vec3::splat(b * 0.62), 0.03, 17) * b * if granite { 0.065 } else { 0.045 } + s.facets(p, Vec3::new(0.20, 0.15, 0.20) * b * if granite { 1.5 } else { 1.0 }, 0.04, 18) * b * 0.020 + s.fbm(q.p, b * 0.8, 4, 0.8, 19) * b * 0.016;
-        let hand = s.fbm(q.p, b * 0.05, 6, 0.75, 7) * b * lerp(0.0065, 0.0085, busy);
-        let grain = s.fbm(q.p, 0.012, 3, 0.6, 8) * 0.0011;
-        let (mut c, rough) = stone(s, self.kind, q.p, block, 0.25);
+        let same = Space { variant: 0, ..s.clone() };
+        let beds = beds.map(|b| Bed { lip: b.lip * worn_lip, roll: b.roll * worn_lip, ..b });
+        let net = net(&same, p, joints, open, b);
+        // Tiles of every variant end with the same blocks. Further in, others rise through those, and only then those sink away.
+        let rim = s.wrap.map_or(0.0, |w| q.p.x.min(w.x - q.p.x).min(q.p.y).min(w.y - q.p.y));
+        // Smoothing looks a few pixels further.
+        let edge = 0.06 * b + 3.0 * s.least;
+        let (rise, sink) = (smoothstep(edge + 0.8 * b, edge, rim) * 1.1 * b, smoothstep(edge + 0.7 * b, edge + 1.5 * b, rim) * 1.1 * b);
+        let hit = if s.wrap.is_none() || s.variant == 0 { heap(&same, p, &beds, &net, -1e3) }
+            else if sink >= 1.1 * b { heap(s, p, &beds, &net, -1e3) }
+            else {
+                let old = heap(&same, p, &beds, &net, -1e3).sunk(sink);
+                if rise >= 1.1 * b { old } else { old.top(heap(s, p, &beds, &net, old.high + rise).sunk(rise)) }
+            };
+        // Lips crumble in some places, in no pattern.
+        let worn = (-hit.over / (0.030 * b)).exp() * smoothstep(0.10 * b, 0.05 * b, hit.over);
+        let crumble = worn * smoothstep(0.0, 0.5, s.fbm(q.p, b * 0.16, 4, 0.55, 14) + 0.35 * s.fbm(q.p, b * 0.9, 2, 0.8, 15));
+        let coarse = smoothstep(-0.3, 0.4, s.fbm(q.p, b * 0.55, 3, 0.7, 20));
+        let split = plates(&same, p, Vec3::new(0.24, 0.16, 0.24) * b, if granite { 0.09 } else { 0.04 }, 18) * b * if granite { 0.010 } else { 0.022 } * coarse;
+        let skin = split - crumble * b * 0.016 + s.fbm(q.p, b * 0.11, 6, 0.80, 7) * b * lerp(0.0030, 0.0062, coarse) + s.fbm(q.p, 0.012, 3, 0.6, 8) * 0.0009;
+        // Colour with a cause, and no light in it. Old faces wear a grey crust that darkens with age and wet. What broke off lately is
+        // warm and pale. Iron bleeds from seams, lichen sits on old open faces, dirt gathers deep between the blocks.
+        let (mut c, rough) = stone(s, self.kind, q.p, 0, 0.0);
         let k = pal(self.kind);
+        let age = self.age.min(1.0) * 2.0;
         let broad = s.fbm(q.p, b * 1.3, 4, 0.7, 12);
-        // Broad stains belong to the wide layer. Strong ones on a tile would be known again wherever it returns.
-        // Pieces show their own colour only where they have broken lately.
-        c *= 1.0 + 0.24 * busy * (unit(hash_u32(slab ^ 21)) - 0.5);
-        let fresh = busy * smoothstep(0.72, 0.95, unit(hash_u32(slab ^ 22)));
-        c = c.lerp(c * Vec3::new(1.14, 0.78, 0.52), (self.age * (smoothstep(0.0, 0.7, broad) * if granite { 0.16 } else { 0.22 } + 0.4 * fresh)).min(1.0));
-        c = c.lerp(c * Vec3::new(1.05, 0.76, 0.55), (halo1 * 0.5 + halo3 * 0.35 * busy).min(1.0) * self.age);
-        let wet = s.fbm3(q.p, Vec3::new(b * 0.14, b * 1.3, b * 0.14), 4, 0.6, 13) + 0.9 * broad;
-        c = c.lerp(k.dark * 0.8, smoothstep(0.35, 1.05, wet + 0.6 * q.drip) * self.age * 0.18);
-        let low = -(two + three) / (b * 0.05);
-        c *= lerp(1.0, 0.80, smoothstep(0.2, 1.0, low) * self.age);
-        c = c.lerp(hex(0x2a231b), crack.min(1.0) * 0.75);
-        Look { color: c * self.tint, height: (one + half + two + three + ledge + swell + hand + grain - crack * (0.05 * b)) * self.relief, rough: lerp(rough, 0.95, crack), metal: 0.0, grip: crack.max(smoothstep(0.3, 1.2, low) * 0.6).max(n1 * self.ledges) }
+        let own = |a: u32| unit(hash_u32(hit.id ^ a));
+        let deep = smoothstep(-0.12 * b, -0.30 * b, hit.high);
+        let grey = |c: Vec3| Vec3::splat(c.dot(Vec3::new(0.3, 0.6, 0.1)));
+        // How long ago this face broke. Some blocks are young all over, corners often are.
+        let young = hit.fresh.max(0.8 * smoothstep(0.82, 0.92, own(23)));
+        c = c.lerp(grey(c) * Vec3::new(0.98, 0.98, 0.97), 0.55 * (1.0 - young));
+        c *= 1.0 + 0.26 * (own(21) - 0.5);
+        c = c.lerp(k.warm.lerp(k.pale, 0.45) * 1.08, young * lerp(0.35, 0.70, coarse));
+        // The crust breaks up into patches of a hand and of a metre, and is thin where the face is young.
+        let patchy = s.fbm(q.p, b * 0.32, 5, 0.78, 17);
+        let crust = smoothstep(-0.10, 0.50, patchy + 0.42 * broad + 0.5 * (own(22) - 0.5)) * (1.0 - 0.85 * young);
+        c *= Vec3::ONE.lerp(Vec3::new(0.52, 0.53, 0.54), (0.80 * age * crust).min(0.95));
+        // Water runs the same way for metres, over one face after another: dark where it stays wet, clean and pale beside it.
+        let run = s.fbm3(q.p, Vec3::new(b * 0.16, b * 2.2, b * 0.16), 4, 0.62, 13) + 0.7 * broad;
+        c *= Vec3::ONE.lerp(Vec3::new(0.42, 0.42, 0.43), (age * 0.62 * smoothstep(0.18, 0.72, run + 0.6 * q.drip)).min(0.9));
+        c *= 1.0 + 0.20 * age * smoothstep(-0.20, -0.65, run) * (1.0 - crust);
+        // Iron comes out of the seams and spreads a hand wide.
+        let seam = (-hit.over / (0.06 * b)).exp() * smoothstep(0.14 * b, 0.07 * b, hit.over);
+        let iron = smoothstep(0.12, 0.55, s.fbm(q.p, b * 0.75, 4, 0.75, 16) + 0.22 * seam) * lerp(0.45, 1.0, seam);
+        c = c.lerp(c * Vec3::new(1.20, 0.88, 0.58), (0.62 * age * iron).min(0.9));
+        // Lichen in spots of a coin to a hand, where the stone is old and open.
+        let spots = s.fbm(q.p, 0.085, 3, 0.55, 24) + 0.55 * s.fbm(q.p, b * 0.6, 3, 0.7, 25);
+        let lichen = smoothstep(0.34, 0.50, spots) * (1.0 - young) * (1.0 - deep) * age.min(1.3);
+        c = c.lerp(grey(c) * 0.5 + Vec3::new(0.21, 0.21, 0.165), 0.55 * lichen);
+        // Fine grain: pits hold dirt.
+        c *= 1.0 + 0.26 * s.fbm(q.p, 0.035, 3, 0.8, 26);
+        let gap = deep.max(worn * 0.40);
+        c = c.lerp(hex(0x3a3024), (gap * 0.55 * age.sqrt()).min(0.9));
+        let c = c.max(Vec3::splat(0.004));
+        Look { color: c * self.tint, height: (hit.high + skin) * self.relief, rough: lerp(rough, 0.95, deep), metal: 0.0, grip: deep.max(worn * 0.4) }
+    }
+    /// Made of blocks, see `blocks.rs`.
+    pub(super) fn blocky(&self) -> bool {
+        matches!(self.kind, RockKind::Limestone | RockKind::Granite)
+    }
+    /// Damp and dirt under ledges, and faint streaks that run down from them. `high`: metres of height, row by row from the top.
+    pub(super) fn streaks(&self, s: &Space, high: &[f32], w: usize, h: usize, px: Vec2, once: bool) -> Option<Vec<f32>> {
+        if !self.blocky() || self.age <= 0.0 { return None }
+        let look = ((0.05 * self.block / px.y) as usize).max(1);
+        let cols: Vec<Vec<f32>> = (0..w).into_par_iter().map(|x| {
+            let at = |y: i64| high[around(y, h, once) * w + x];
+            let mut out = vec![0.0; h];
+            let mut run = 0f32;
+            // Twice round, so a streak goes on from the foot of the tile at its top.
+            for y in 0..if once { h } else { 2 * h } {
+                let y = y % h;
+                let p = Vec3::new((x as f32 + 0.5) * px.x, (h - y) as f32 * px.y, 0.0);
+                let ledge = smoothstep(0.02, 0.10, (at(y as i64 - look as i64) - at(y as i64)) / self.block);
+                if ledge > 0.0 { run = run.max(ledge * smoothstep(-0.25, 0.45, s.fbm3(p, Vec3::new(0.10, 0.8, 0.10) * self.block, 3, 0.6, 41) + 0.6 * s.noise(p, self.block * 1.6, 42))) }
+                run *= (-px.y / (0.55 * self.block)).exp();
+                out[y] = run;
+            }
+            out
+        }).collect();
+        Some((0..w * h).into_par_iter().map(|o| cols[o % w][o / w] * self.age.min(1.0)).collect())
     }
 }
 

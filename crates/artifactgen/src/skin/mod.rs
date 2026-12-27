@@ -1,5 +1,6 @@
 //! Surfaces for shapes you already have. One set of materials feeds repeating tiles (`generate_sheet`) and
 //! a mesh of your own (`weather`), so a cliff, the wall beside it and the rubble below look like one place.
+mod blocks;
 mod bvh;
 mod chip;
 mod dress;

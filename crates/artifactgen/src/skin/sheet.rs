@@ -194,9 +194,17 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
             });
         }
     }
+    if let (Material::Cliff(c), false) = (&p.material, p.far) && c.blocky() {
+        smooth_steps(&mut high, w, h, px, once);
+        // Normals and the height that goes out are made from the looks.
+        looks.iter_mut().zip(&high).for_each(|(l, h)| l.height = *h);
+    }
     // Before the light is measured, so occlusion and dirt follow.
     let deep = p.relief;
     if deep != 1.0 { looks.iter_mut().zip(&mut high).for_each(|(l, h)| { *h *= deep; l.height = *h; }) }
+    if let (Material::Cliff(c), false) = (&p.material, p.far) && let Some(run) = c.streaks(&s, &high, w, h, px, once) {
+        looks.par_iter_mut().zip(run).for_each(|(l, r)| { l.color *= Vec3::ONE.lerp(Vec3::new(0.50, 0.48, 0.44), 0.75 * r); });
+    }
     // How much the relief looks up. Rows run down the picture.
     let up = |o: usize| { let (x, y) = (o % w, (o / w) as i64); (high[around(y + 1, h, once) * w + x] - high[around(y - 1, h, once) * w + x]) / (2.0 * px.y) };
     // What grows on it is finer than the broad shapes.
@@ -261,8 +269,24 @@ fn soften(v: &mut [f32], w: usize, h: usize, r: usize) {
         v.par_chunks_mut(w).enumerate().for_each(|(y, row)| row.iter_mut().enumerate().for_each(|(x, o)| *o = cols[x][y]));
     }
 }
+/// An edge steeper than the grid can show turns into a row of teeth. Such spots take the mean of their neighbours.
+fn smooth_steps(high: &mut Vec<f32>, w: usize, h: usize, px: Vec2, once: bool) {
+    for _ in 0..2 {
+        let old = &*high;
+        *high = (0..w * h).into_par_iter().map(|o| {
+            let (x, y) = ((o % w) as i64, (o / w) as i64);
+            let at = |i: i64, j: i64| old[around(y + j, h, once) * w + around(x + i, w, once)];
+            let (l, r, u, d, m) = (at(-1, 0), at(1, 0), at(0, -1), at(0, 1), at(0, 0));
+            let bend = ((l + r - 2.0 * m).abs() / px.x).max((u + d - 2.0 * m).abs() / px.y);
+            let part = smoothstep(0.5, 1.6, bend);
+            if part <= 0.0 { return m }
+            let mean = 0.25 * m + 0.125 * (l + r + u + d) + 0.0625 * (at(-1, -1) + at(1, -1) + at(-1, 1) + at(1, 1));
+            lerp(m, mean, part)
+        }).collect();
+    }
+}
 /// Past the rim comes the other side, or the rim itself.
-fn around(i: i64, n: usize, once: bool) -> usize {
+pub(super) fn around(i: i64, n: usize, once: bool) -> usize {
     if once { i.clamp(0, n as i64 - 1) as usize } else { i.rem_euclid(n as i64) as usize }
 }
 /// How much of the sky each spot sees: looks for the horizon in eight directions.

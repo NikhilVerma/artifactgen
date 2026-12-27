@@ -71,6 +71,8 @@ fn lay_taps(at: vec2<f32>, size: vec4<f32>, rule: vec4<f32>) -> array<LayTap, 4>
         for (var j = 0; j < 2; j++) {
             var shift = vec2(lay_along(rows[k], select(0, cols[j], free), size.x, select(rule.y, 0.0, free)), lay_hash(rows[k], 0, 4) * size.y);
             shift.y += tilt * shift.x;
+            // Without a bond `rule.x` is how far each piece may move on its own.
+            if free { shift.y += rule.x * lay_hash(rows[k], cols[j], 6); }
             if !free {
                 let all = i32(round(size.y / rule.x));
                 let stride = 1 + i32(lay_hash(rows[k], 0, 5) * f32(all - 1));

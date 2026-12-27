@@ -211,6 +211,44 @@ fn laying_knows_its_limits() {
     let odd = SheetParams { material: Material::Cliff(Cliff { cracks: -0.01, ledges: -1.0, age: -1.0, ..Default::default() }), texture_size: 128, ..Default::default() }.broad_over(Vec2::new(60.0, 30.0), 128);
     assert!(odd.mean().min_element() > 0.05 && odd.mean().is_finite() && odd.height.high.is_finite(), "{}", odd.mean());
 }
+/// The shader only sees `uniform()`. Whatever slip somebody sets, it must read the tile where Rust reads it.
+#[test]
+fn slip_is_the_same_for_the_shader() {
+    let lay = SheetParams { material: Material::Cliff(Cliff::of(RockKind::Limestone)), metres: Vec2::splat(16.0), ..Default::default() }.laying().unwrap();
+    let spots = |l: Laying| -> Vec<Vec2> { (0..400).flat_map(|i| l.taps(Vec2::new(i as f32 * 1.37, i as f32 * 0.73)).map(|t| t.uv)).collect() };
+    let still = spots(Laying { slip: 0.0, ..lay });
+    for slip in [-1.0, -0.0, 0.0, 1.0, 16.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let l = Laying { slip, ..lay };
+        let sent = l.uniform()[1].x;
+        assert!(sent.is_finite() && sent >= 0.0, "slip {slip} goes out as {sent}");
+        // Rust with the slip that was sent is what the shader does.
+        assert_eq!(spots(l), spots(Laying { slip: sent, ..lay }), "slip {slip}");
+        assert_eq!(spots(l) == still, !(slip.is_finite() && slip > 0.0), "slip {slip}");
+    }
+}
+/// More than a cliff can use does no more than the most it can use, in the wide layer as well as up close.
+#[test]
+fn cliff_limits_hold_in_the_wide_layer() {
+    for kind in [RockKind::Limestone, RockKind::Granite] {
+        let sheets = |ledges, cracks, age| {
+            let p = SheetParams { material: Material::Cliff(Cliff { ledges, cracks, age, ..Cliff::of(kind) }), metres: Vec2::splat(16.0), growth: Growth::NONE, texture_size: 128, ..Default::default() };
+            let s = p.spread(Vec2::new(60.0, 30.0), 128).unwrap();
+            [p.broad_over(Vec2::new(60.0, 30.0), 128), s.wide, s.near]
+        };
+        let most = sheets(4.0, 3.0, 1.0);
+        for (ledges, cracks, age) in [(1e9, 1e9, 1e9), (f32::INFINITY, f32::INFINITY, f32::INFINITY), (f32::INFINITY, 3.0, 1.0), (4.0, 1e9, 1.0), (4.0, 3.0, 1e9)] {
+            for (name, a, b) in sheets(ledges, cracks, age).iter().zip(&most).zip(["broad", "wide", "near"]).map(|((a, b), n)| (n, a, b)) {
+                let what = format!("{kind:?} {name} with ledges {ledges}, cracks {cracks}, age {age}");
+                assert!((a.height.low, a.height.high) == (b.height.low, b.height.high) && a.height.data == b.height.data, "{what}: {} to {} m, not {} to {} m", a.height.low, a.height.high, b.height.low, b.height.high);
+                assert!(a.tex.albedo.mips[0] == b.tex.albedo.mips[0] && a.tex.normal.mips[0] == b.tex.normal.mips[0], "{what}: colour or normals differ");
+                for n in a.tex.normal.mips[0].chunks_exact(4) {
+                    let long = Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) / 127.5 - 1.0;
+                    assert!((long.length() - 1.0).abs() < 0.02, "{what}: a normal is {} long", long.length());
+                }
+            }
+        }
+    }
+}
 /// Moss has causes: the foot of the wall, water from above, joints. No band can cut it, and it does not fade away with distance.
 #[test]
 fn moss_grows_where_it_is_damp() {
@@ -391,4 +429,139 @@ fn a_black_cliff_has_a_colour_to_divide_by() {
     let p = SheetParams { material: Material::Cliff(Cliff { tint: Vec3::new(1.0, 0.0, 0.0), ..Default::default() }), growth: Growth::NONE, texture_size: 64, ..Default::default() };
     assert!(p.spread(Vec2::splat(60.0), 64).unwrap().mean.min_element() > 0.0);
     assert!(p.broad(64).mean().min_element() > 0.0);
+}
+
+/// Height of a cliff at one place on a tile, without a picture in between.
+fn cliff_height(kind: RockKind, seed: u32, variant: u32, metres: Vec2, x: f32, y: f32) -> f32 {
+    let s = Space { wrap: Some(metres), seed, variant, least: 0.01 };
+    Material::Cliff(Cliff::of(kind)).at(&s, &Spot::flat(x, y)).height
+}
+/// The highest tear along a line, in metres, and where. Sides of blocks are steep, so half a millimetre may climb a lot. But seen
+/// 64 times closer a side climbs 64 times less, and a tear stays as high as it was. Looks closer wherever the line is steep or bends.
+fn tear(long: f32, at: impl Fn(f32) -> f32) -> (f32, f32) {
+    const STEP: f32 = 0.0005;
+    let (mut last, mut climb) = (at(0.0), 0f32);
+    let mut worst = (0.0, 0.0);
+    // One step past the end, so the place where a tile starts again counts too.
+    for i in 1..=(long / STEP) as u32 + 1 {
+        let t = i as f32 * STEP;
+        let h = at(t);
+        let d = h - last;
+        if d.abs() > 0.0015 || (d - climb).abs() > 0.0005 {
+            let near: Vec<f32> = (0..=64).map(|k| at(t - STEP + k as f32 * STEP / 64.0)).collect();
+            let (k, mut up) = near.windows(2).map(|h| (h[1] - h[0]).abs()).enumerate().fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+            if up > 0.0003 {
+                // Three times more it goes into the half that climbs more, down to a thousandth of a millimetre.
+                let (mut a, mut b) = (t - STEP + k as f32 * STEP / 64.0, t - STEP + (k + 1) as f32 * STEP / 64.0);
+                for _ in 0..3 {
+                    let m = 0.5 * (a + b);
+                    let (one, two) = ((at(m) - at(a)).abs(), (at(b) - at(m)).abs());
+                    if one > two { (b, up) = (m, one) } else { (a, up) = (m, two) }
+                }
+            }
+            if up > worst.0 { worst = (up, t) }
+        }
+        (last, climb) = (h, d);
+    }
+    worst
+}
+#[test]
+fn a_tear_is_told_from_a_steep_side() {
+    let ramp = |t: f32| 12.0 * (0.02 - (t - 0.5).abs()).max(0.0);
+    assert!(tear(1.0, ramp).0 < 0.0005, "a steep side is no tear");
+    for at in [0.2503, 0.4903, 0.5103, 1.0] {
+        for step in [0.001, -0.001] {
+            let got = tear(1.0, |t| ramp(t) + if t >= at { step } else { 0.0 });
+            assert!(got.0 > 0.0008, "missed a tear of a millimetre at {at}: {got:?}");
+        }
+    }
+}
+#[test]
+fn a_cliff_has_no_torn_faces() {
+    use rayon::prelude::*;
+    for kind in [RockKind::Limestone, RockKind::Granite] {
+        for metres in [Vec2::splat(16.0), Vec2::new(4.0, 8.0)] {
+            let worst = (0..64u32).into_par_iter().map(|line| {
+                let seed = [50, 1, 2, 3][line as usize % 4];
+                let upright = line % 8 >= 4;
+                let (long, wide) = if upright { (metres.y, metres.x) } else { (metres.x, metres.y) };
+                let off = (line as f32 + 0.37) / 64.0 * wide;
+                let (up, at) = tear(long, |t| { let t = t.rem_euclid(long); let (x, y) = if upright { (off, t) } else { (t, off) }; cliff_height(kind, seed, 7, metres, x, y) });
+                (up, at, off, seed)
+            }).reduce(|| (0.0, 0.0, 0.0, 0), |a, b| if b.0 > a.0 { b } else { a });
+            assert!(worst.0 < 0.0005, "{kind:?} {metres}: height jumps by {} m at {} on line {} of seed {}", worst.0, worst.1, worst.2, worst.3);
+        }
+    }
+}
+/// What is baked must agree as well: the pixels at the rim look further in for smoothing, normals, occlusion and streaks.
+#[test]
+fn baked_cliff_variants_agree_at_the_rim() {
+    for kind in [RockKind::Limestone, RockKind::Granite] {
+        for n in [64usize, 2048] {
+            let bake = |variant| generate_sheet(&SheetParams { material: Material::Cliff(Cliff::of(kind)), metres: Vec2::splat(16.0), seed: 2, variant, growth: Growth::NONE, texture_size: n as u32, ..Default::default() });
+            let (a, b) = (bake(0), bake(7));
+            let rim: Vec<usize> = (0..n).flat_map(|i| [i, (n - 1) * n + i, i * n, i * n + n - 1]).collect();
+            let high = |s: &Sheet, o: usize| s.height.metres((o % n) as u32, (o / n) as u32);
+            let height = rim.iter().map(|&o| (high(&a, o) - high(&b, o)).abs()).fold(0.0, f32::max);
+            let most = |a: &artifactgen::Tex, b: &artifactgen::Tex| rim.iter().flat_map(|&o| (0..3).map(move |c| o * 4 + c)).map(|o| a.mips[0][o].abs_diff(b.mips[0][o])).max().unwrap();
+            let got = (height, most(&a.tex.normal, &b.tex.normal), most(&a.tex.albedo, &b.tex.albedo), most(&a.tex.orm, &b.tex.orm));
+            println!("{kind:?} {n}: height {} m, normal {}, colour {}, orm {} of 255", got.0, got.1, got.2, got.3);
+            assert!(got.0 < 0.001 && got.1 <= 3 && got.2 <= 6 && got.3 <= 8, "{kind:?} {n}: rims differ: height {} m, normal {}, colour {}, orm {}", got.0, got.1, got.2, got.3);
+        }
+    }
+}
+/// Any two variants may lie side by side, so they agree along the whole rim, at its worst spot too.
+#[test]
+fn cliff_variants_agree_at_the_worst_spot() {
+    use rayon::prelude::*;
+    for kind in [RockKind::Limestone, RockKind::Granite] {
+        let w = 16.0;
+        let worst = (0..80_000u32).into_par_iter().map(|i| {
+            let (seed, t) = ([50, 1, 2, 3][i as usize % 4], i as f32 / 80_000.0 * w);
+            [(0.002, t), (w - 0.002, t), (t, 0.002), (t, w - 0.002)].iter().map(|&(x, y)| (cliff_height(kind, seed, 0, Vec2::splat(w), x, y) - cliff_height(kind, seed, 7, Vec2::splat(w), x, y)).abs()).fold(0.0, f32::max)
+        }).reduce(|| 0.0, f32::max);
+        assert!(worst < 0.001, "{kind:?}: variants differ by {worst} m at the rim");
+        let inside = (0..2000).map(|i| (cliff_height(kind, 1, 0, Vec2::splat(w), 8.0 + (i % 40) as f32 * 0.1, 5.0 + (i / 40) as f32 * 0.1) - cliff_height(kind, 1, 7, Vec2::splat(w), 8.0 + (i % 40) as f32 * 0.1, 5.0 + (i / 40) as f32 * 0.1)).abs()).fold(0.0, f32::max);
+        assert!(inside > 0.01, "{kind:?}: variants are the same");
+    }
+}
+/// Every step of `ledges` and `cracks` shows, from nothing to twice the usual.
+#[test]
+fn cliff_settings_work_over_their_whole_range() {
+    for kind in [RockKind::Limestone, RockKind::Granite] {
+        let bake = |c: Cliff| generate_sheet(&SheetParams { material: Material::Cliff(c), metres: Vec2::splat(16.0), growth: Growth::NONE, texture_size: 512, ..Default::default() });
+        let apart = |a: &Sheet, b: &Sheet| { let n = a.height.width * a.height.height; (0..n).map(|i| (a.height.metres(i % a.height.width, i / a.height.width) - b.height.metres(i % a.height.width, i / a.height.width)).abs() as f64).sum::<f64>() / n as f64 };
+        let l = [0.0, 0.5, 1.0, 2.0].map(|ledges| bake(Cliff { ledges, ..Cliff::of(kind) }));
+        let c = [0.0, 0.7, 1.5, 2.0].map(|cracks| bake(Cliff { cracks, ..Cliff::of(kind) }));
+        for k in 0..3 {
+            let a = apart(&l[k], &l[k + 1]);
+            assert!(a > 5e-4, "{kind:?}: ledges do nothing at step {k}: {a}");
+        }
+        // How much of the sky open joints take away. The mask counts closed joints as well, so it can't tell.
+        let shut = |s: &Sheet| s.tex.orm.mips[0].chunks_exact(4).map(|p| 255.0 - p[0] as f64).sum::<f64>();
+        let open = c.each_ref().map(shut);
+        println!("{kind:?} cracks {open:?}");
+        // Age rounds the lips.
+        let (new, old) = (bake(Cliff { age: 0.0, ..Cliff::of(kind) }), bake(Cliff { age: 1.0, ..Cliff::of(kind) }));
+        assert!(apart(&new, &old) > 1e-3, "{kind:?}: age leaves the shape alone");
+        // Even at the far ends of all settings at once it stays a wall.
+        for (ledges, cracks, age) in [(1e9, 1e9, 1e9), (0.0, 1e9, 0.0), (1e9, 0.0, 1.0), (0.0, 0.0, 0.0)] {
+            let s = bake(Cliff { ledges, cracks, age, ..Cliff::of(kind) });
+            let deep = s.height.high - s.height.low;
+            assert!(deep > 0.3 && deep < 4.0, "{kind:?} with ledges {ledges}, cracks {cracks}, age {age} is {deep} m deep");
+            assert!(s.tex.albedo.mips[0].chunks_exact(4).any(|p| p[0] > 40), "{kind:?} with ledges {ledges}, cracks {cracks}, age {age} is black");
+        }
+        assert!(open.windows(2).all(|o| o[1] > o[0] * 1.03), "{kind:?}: cracks do nothing: {open:?}");
+    }
+}
+/// Steps too steep for the grid are smoothed. Normals, export and occlusion must all see that, whatever the relief is.
+#[test]
+fn a_cliff_has_one_height_for_everything() {
+    for kind in [RockKind::Limestone, RockKind::Granite] {
+        let bake = |relief: f32| generate_sheet(&SheetParams { material: Material::Cliff(Cliff::of(kind)), metres: Vec2::splat(16.0), growth: Growth::NONE, texture_size: 512, relief, ..Default::default() });
+        let (a, b) = (bake(1.0), bake(0.99999));
+        let height = (0..512 * 512).map(|i| (a.height.metres(i % 512, i / 512) - b.height.metres(i % 512, i / 512)).abs()).fold(0.0, f32::max);
+        let normal = a.tex.normal.mips[0].iter().zip(&b.tex.normal.mips[0]).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(height < 1e-4 && normal <= 1, "{kind:?}: heights differ by {height} m and normals by {normal} of 255");
+    }
 }
