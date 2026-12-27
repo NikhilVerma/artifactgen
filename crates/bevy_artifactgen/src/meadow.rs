@@ -23,9 +23,9 @@ const ROOT: MeshVertexAttribute = MeshVertexAttribute::new("Meadow_Root", 0x6d65
 pub struct LawsUniform {
     /// Near, fall, thin and full. A negative near draws blades right up to the eye.
     pub a: Vec4,
-    /// Fade from, fade to, up to where all ranks stand.
+    /// Fade from, fade to, up to where all ranks stand, how uneven the meadow is.
     pub b: Vec4,
-    /// Sun lost in the canopy: factor and power.
+    /// Sun lost in the canopy: factor and power. 1 for plants that stand alone. Seed of the broad patches.
     pub c: Vec4,
     pub area: Vec4,
 }
@@ -124,7 +124,8 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
     map.sampler = ImageSampler::linear();
     let density_map = images.add(map);
     let l = m.laws;
-    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, 0.0), c: Vec4::new(l.lost.0, l.lost.1, 0.0, 0.0), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y) };
+    let uneven = m.params.uneven.clamp(0.0, 1.0);
+    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, uneven), c: Vec4::new(l.lost.0, l.lost.1, 0.0, (m.params.site.seed & 0xffff) as f32), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y) };
     let base = blade_base(&m.tex, images);
     // The picture's own average, so that it evens out from afar.
     let mean = m.above.iter().map(|t| { let last = t.mips.last().unwrap(); Color::srgba_u8(last[0], last[1], last[2], last[3]).to_linear().to_vec3() }).sum::<Vec3>() / m.above.len().max(1) as f32;
@@ -133,14 +134,14 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
     above.data = Some(m.above.iter().flat_map(|t| t.mips.iter().flatten().copied()).collect());
     above.texture_descriptor.size.depth_or_array_layers = m.above.len() as u32;
     above.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
-    // The shader picks the tiles as `Meadow::at` does. A float holds half of these bits for sure.
-    let seed = m.params.site.seed.wrapping_mul(0x9e37_79b9);
+    // The shader picks the tiles as `Meadow::at` does. A float holds half of a seed's bits for sure.
+    let seed = m.params.site.seed;
     MeadowHandles {
         tiles: m.tiles.iter().map(|t| t.levels.iter().map(|(from, b)| (*from, if b.idx.is_empty() { default() } else { meshes.add(blades_mesh(b)) })).collect()).collect(),
         material: mats.add(BladeMaterial { base, extension: Bladed { wind: default(), laws, density: Some(density_map.clone()) } }),
         density: density_map,
         above: images.add(above),
-        turf: TurfUniform { b: Vec4::new(l.fade.0, l.fade.1, TILE, GAPS), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((seed & 0xffff) as f32), answer: std::array::from_fn(|i| Vec4::from_array(m.answer.cells[i])) },
+        turf: TurfUniform { b: Vec4::new(uneven, 0.0, TILE, GAPS), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((m.params.site.seed & 0xffff) as f32), answer: std::array::from_fn(|i| Vec4::from_array(m.answer.cells[i])) },
     }
 }
 /// Single plants on the graphics card: `kinds[i][variant]`.
@@ -424,7 +425,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
                 if let Some(id) = left.remove(&key) { now.plants.insert(key, id); continue }
                 let up = m.laws.grown(0.0, f.density.at(at.xz()), m.tiles[tile].rank(i));
                 if up <= 0.0 { continue }
-                let t = Transform { translation: at, rotation: spin * q.rot, scale: q.scale * Vec3::new(1.0, 0.4 + 0.6 * up, 1.0) };
+                let t = Transform { translation: at, rotation: spin * q.rot, scale: q.scale * Vec3::new(1.0, (0.4 + 0.6 * up) * (1.0 + 0.6 * m.broad(at.xz(), at.distance(e)).y), 1.0) };
                 let id = cmd.spawn((Root, t, Visibility::default())).with_children(|k| {
                     cover_parts(&f.covers[q.layer], q.variant, NEAR_QUALITY, |(mesh, mat, range, layer), casts| {
                         if range.start_margin.start >= to.start { return }
@@ -442,6 +443,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
 pub struct MeadowPlugin;
 impl Plugin for MeadowPlugin {
     fn build(&self, app: &mut App) {
+        bevy::shader::load_shader_library!(app, "field.wesl");
         bevy::shader::load_shader_library!(app, "blades.wesl");
         embedded_asset!(app, "meadow.wesl");
         embedded_asset!(app, "meadow_prepass.wesl");

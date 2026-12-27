@@ -1,13 +1,14 @@
 // Where a meadow's blades stand and how wide they are. `artifactgen::cover::meadow::Laws` has the same few lines.
 import bevy_pbr::render::{mesh_functions, mesh_view_bindings::view};
 import bevy_artifactgen::wind::bend_at;
+import bevy_artifactgen::field::broad;
 
 struct Laws {
     // near, fall, thin, full. A negative `near` draws blades right up to the eye
     a: vec4<f32>,
-    // fade from, fade to, up to where all ranks stand
+    // fade from, fade to, up to where all ranks stand, how uneven the meadow is
     b: vec4<f32>,
-    // sun lost in the canopy: factor and power; 1 for plants that stand alone
+    // sun lost in the canopy: factor and power; 1 for plants that stand alone; seed of the broad patches
     c: vec4<f32>,
     // The rectangle of the density picture: corner, size.
     area: vec4<f32>,
@@ -49,7 +50,17 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
     let foot = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.position, 1.0)).xyz;
     let root = root_of(v, m);
     let away = distance(root, view.world_position);
-    let up = grown(away, density_at(root.xz), v.rank.y);
+    var up = 0.0;
+    var tall = 1.0;
+    if laws.b.w > 0.0 {
+        // Patches end sooner or later, so that far off the blades don't stop at one line.
+        let b = broad(root.xz, away, u32(laws.c.w)) * laws.b.w;
+        up = grown(away * (1.0 + 0.5 * max(0.4 * laws.b.w - b.y, 0.0)), density_at(root.xz), v.rank.y);
+        // The last ones sink into the ground's grain.
+        tall = (1.0 + 0.6 * b.y) * mix(1.0, 0.3, smoothstep(laws.b.x, laws.b.y, away));
+    } else {
+        up = grown(away, density_at(root.xz), v.rank.y);
+    }
     // In a meadow each blade counts for itself.
     var d = distance(foot, view.world_position);
     var rank = v.rank.x;
@@ -59,7 +70,7 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
         d = away / length(m[1].xyz);
         rank += bitcast<f32>(mesh_functions::get_tag(v.instance_index));
     }
-    let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up), v.position.z);
+    let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up) * tall, v.position.z);
     let p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), v.rank.w) * up, 1.0)).xyz;
     return bend_at(p, v.aux.x, back, v.rank.z);
 }

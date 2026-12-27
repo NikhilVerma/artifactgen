@@ -285,6 +285,43 @@ fn the_ground_shows_the_tile_that_stands_there() {
     for a in &met { for b in &met { if a.0 < b.0 { assert!(a.2 + 10.0 < b.2, "the wrong tile: {a:?} {b:?}") } } }
     assert!((0..3).all(|t| met.iter().any(|m| m.0 == t)) && met.iter().map(|m| m.1).collect::<std::collections::HashSet<_>>().len() > 2, "not all tiles were met");
 }
+/// The broad patches lie on the ground where `Meadow::broad` says, so blades, plants and other engines agree on them.
+#[test]
+#[ignore = "needs a graphics card"]
+fn broad_patches_lie_where_the_core_says() {
+    use bevy_artifactgen::artifactgen::{cover::{ecology::Layer, meadow::*}, mesh::{Tex, TexKind}};
+    let layers = [Layer { amount: 1.0, plant: CoverParams { texture_size: 256, variants: 1, ..default() } }];
+    let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
+    let mut m = meadow(&MeadowParams { variants: 1, uneven: 1.0, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() }));
+    m.above = vec![Tex::new(64, 64, TexKind::Color, [120, 120, 120, 0].repeat(64 * 64))];
+    let m = std::sync::Arc::new(m);
+    let field = m.clone();
+    let mut app = app(16);
+    let at = Vec3::new(-11.0, 20.0, 23.0);
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut turf: ResMut<Assets<TurfMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let h = upload_meadow(&field, &Density::full(), &mut meshes, &mut leaves, &mut images);
+        cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0))), MeshMaterial3d(turf.add(h.turf(StandardMaterial::default())))));
+        let mut picture = Image::new_target_texture(400, 400, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Msaa::Off, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(PerspectiveProjection { fov: 2.0 * 0.5f32.atan(), ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_translation(at).looking_at(at - Vec3::Y, Vec3::NEG_Z)));
+        cmd.spawn((DirectionalLight { illuminance: 6000.0, ..default() }, Transform::from_xyz(0.2, 3.0, 0.3).looking_at(Vec3::ZERO, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+    });
+    let p = photo(app).expect("the device refused").0;
+    // The picture shows 20 m of ground. How red it is goes with the tone.
+    let all: Vec<(f32, f32)> = (0..400).map(|i| {
+        let (u, v) = (i % 20 * 20 + 10, i / 20 * 20 + 10);
+        let g = Vec2::new(at.x, at.z) + (Vec2::new(u as f32 + 0.5, v as f32 + 0.5) / 400.0 - 0.5) * 20.0;
+        (m.broad(g, g.extend(0.0).xzy().distance(at)).x, Color::srgb_u8(p[v * 400 + u][0], 0, 0).to_linear().red)
+    }).collect();
+    let n = all.len() as f32;
+    let (a, b) = all.iter().fold((0.0, 0.0), |s, x| (s.0 + x.0 / n, s.1 + x.1 / n));
+    let (ab, aa, bb) = all.iter().fold((0.0, 0.0, 0.0), |s, x| (s.0 + (x.0 - a) * (x.1 - b), s.1 + (x.0 - a).powi(2), s.2 + (x.1 - b).powi(2)));
+    let same = ab / (aa * bb).sqrt();
+    println!("ground and core go together to {same:.3}, spread of the tone {:.2}, red {b:.3}", (aa / n).sqrt());
+    assert!(same > 0.95 && aa / n > 0.01, "the ground's patches lie elsewhere: {same}");
+}
 /// How bright the plants are (green, 0 to 255) and what share of the ground they cover. The same field over red soil and over blue: what
 /// looks the same in both is plant, green or straw, and what is mixed with soil is not.
 fn plants_only(p: FromAbove) -> (f32, f32) {

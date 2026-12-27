@@ -10,6 +10,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import bevy_artifactgen::blades::{Blade, stand, laws, density_at, root_of};
+import bevy_artifactgen::field::{broad, broad_tint};
 
 @if(ENVIRONMENT_MAP)
 import bevy_artifactgen::leaf::sky_through_leaf;
@@ -52,13 +53,20 @@ fn sun_height() -> f32 {
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
     pbr.material.base_color.a = 1.0;
+    if laws.b.w > 0.0 {
+        let d = distance(in.world_position.xyz, view.world_position);
+        // The plants at arm's length have their own colour, so the patches come up behind them.
+        pbr.material.base_color = vec4(pbr.material.base_color.rgb * broad_tint(broad(in.world_position.xz, d, u32(laws.c.w)).x, laws.b.w * smoothstep(1.0, 4.0, d)), 1.0);
+    }
     pbr.material.diffuse_transmission *= textureSampleBias(metallic_roughness_texture, base_color_sampler, in.uv, view.mip_bias).a;
     // The further off, the flatter the look, and there a full meadow hides the dark feet that these few blades show.
     // A plant that stands alone hides nothing: there `c.z` is 1.
     let sky = 1.0 - (1.0 - in.uv_b.y) * max(min(laws.a.w / distance(in.world_position.xyz, view.world_position), 1.0), laws.c.z);
     pbr.diffuse_occlusion *= sky;
     pbr.specular_occlusion *= sky;
-    pbr.directional_shadow_factor = pow(sky, laws.c.x * pow(max(sun_height(), 0.08), -laws.c.y));
+    let lit = pow(sky, laws.c.x * pow(max(sun_height(), 0.08), -laws.c.y));
+    // Among others a blade is lit or it is not, with little between. On average it gets as much.
+    pbr.directional_shadow_factor = select(mix(lit, smoothstep(0.1, 0.9, lit), 0.6), lit, laws.c.z > 0.5);
     var out: FragmentOutput;
     var color = apply_pbr_lighting(pbr);
 @if(ENVIRONMENT_MAP)

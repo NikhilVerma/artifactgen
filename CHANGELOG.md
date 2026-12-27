@@ -26,6 +26,7 @@ The same settings and seed give the same asset on the same version. A new versio
 - **Single plants as blades** (`cover::single`, `upload_singles` and `spawn_single` in Bevy): every variant of a plant you baked, as about 120 triangles near by and 5 far off, for games that place plants one by one. Judged alone, from all sides, with the shade and the mean colour of the real plant. Real plant and blades overlap where one takes over, and one shadow runs through. Kinds whose blades would cover too little, such as leaf litter, keep their real meshes. The guide says when blades save time and when they don't
 - **Meadow tiles for your own renderer.** If you followed `cover::meadow` before its release:
   - `Meadow::above` is now **one picture for each tile**. Lay the one that `at` names, turned like the tile. One picture everywhere showed as rows of pale bands
+  - New `MeadowParams::uneven`, 0.6 by default: drier, darker, taller and lower patches several metres wide. **Your meadow looks different with it.** Set it to 0 for the even look, or if your renderer does not draw `Meadow::broad` yet
   - Pick a tile's level by the distance to its **nearest point** (`apart`), not to its middle. By the middle, blades go too early
   - `SUN_LOST` is gone. Each mix has its own `Laws::lost`, two numbers, and `Laws::sunlit` uses them. Code that lists every field of `Laws` needs `lost`
   - Blades of the same seed look different: thinner near the eye, and they keep their shape from one mesh to the next. The budget now counts from the eye of one who stands (`EYE`)

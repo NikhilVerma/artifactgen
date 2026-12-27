@@ -33,10 +33,12 @@ pub struct MeadowParams {
     pub fade: (f32, f32),
     /// Width of the one texture that all blades share.
     pub texture_size: u32,
+    /// How uneven the meadow is over several metres, from 0, a lawn, to 1: drier, darker, taller and lower patches. See `broad`.
+    pub uneven: f32,
 }
 impl Default for MeadowParams {
     fn default() -> Self {
-        MeadowParams { site: Site { gaps: 0.0, ..Site::default() }, variants: 4, per_100m2: 200_000.0, near: 1.1, fade: (32.0, 60.0), texture_size: 512 }
+        MeadowParams { site: Site { gaps: 0.0, ..Site::default() }, variants: 4, per_100m2: 200_000.0, near: 1.1, fade: (32.0, 60.0), texture_size: 512, uneven: 0.6 }
     }
 }
 /// Side of a tile in metres.
@@ -79,6 +81,21 @@ impl Laws {
         let stand = density * smoothstep(self.fade.1, self.fade.0, d);
         ((stand * 1.15 - plant) / 0.15).clamp(0.0, 1.0)
     }
+}
+
+/// The broad patches of a meadow. x: dry and pale above 0, lush and dark below. y: tall above 0, short below. Both about -1 to 1.
+/// `d` is the distance from the eye: patches too small to see from there melt away. Give blades and ground the same, times
+/// `MeadowParams::uneven`: colour `* (1 + x * [0.6, 0.38, 0.3])`, height `* (1 + 0.6 * y)`.
+pub fn broad(p: Vec2, d: f32, seed: u32) -> Vec2 {
+    let patches = |size: f32, k: i32| {
+        let q = p / size;
+        let (c, f) = (q.floor().as_ivec2(), q - q.floor());
+        let w = f * f * (3.0 - 2.0 * f);
+        let spot = |x: i32, y: i32| (hash3(c.x + x, c.y + y, k, seed) >> 8) as f32 / 8_388_608.0 - 1.0;
+        lerp(lerp(spot(0, 0), spot(1, 0), w.x), lerp(spot(0, 1), spot(1, 1), w.x), w.y) * (1.0 - smoothstep(0.3, 1.2, d * d / (1500.0 * size)))
+    };
+    let (a, b, c) = (patches(5.0, 11), patches(13.0, 12), patches(40.0, 13));
+    Vec2::new(0.5 * a + 0.6 * b + 0.6 * c, 0.8 * b - 0.7 * a)
 }
 
 /// Blades and leaves as few opaque triangles. A corner stands at `pos + spread * width ^ rank.w`.
@@ -180,10 +197,10 @@ impl Seen {
 /// always gets by, as it does past the shadows that games draw.
 fn reaches(top: &[Hit], n: usize, at: Vec2, high: f32) -> f32 {
     let q = at / TILE * n as f32;
-    0.1 + [(0.0, 0.0), (0.9, 0.3), (-0.3, 0.9), (-0.9, -0.3), (0.3, -0.9)].iter().map(|(x, z)| {
+    0.2 + [(0.0, 0.0), (0.9, 0.3), (-0.3, 0.9), (-0.9, -0.3), (0.3, -0.9)].iter().map(|(x, z)| {
         let c = (q + Vec2::new(*x, *z)).floor().as_ivec2().rem_euclid(glam::IVec2::splat(n as i32));
         // Its own blade does not count, and that may lie a cell further up.
-        if top[c.y as usize * n + c.x as usize].0 > high + 0.018 { 0.0 } else { 0.18 }
+        if top[c.y as usize * n + c.x as usize].0 > high + 0.018 { 0.0 } else { 0.16 }
     }).sum::<f32>()
 }
 fn facets(tile: &Tile, covers: &[Arc<CoverAsset>], level: usize, place: &(dyn Fn(usize, Vec2) -> Vec2 + Sync)) -> Vec<Facet> {
@@ -333,26 +350,35 @@ fn seen_from_above(tile: &[Facet], tex: &PbrTextures, color: Vec3, n: usize) -> 
     // How much of a middling sun reaches a spot, from four sides.
     let suns: Vec<(Vec3, Vec<Hit>)> = (0..4).into_par_iter().map(|k| { let s = round(k * 2, 0.6); (s, hits(tile.iter().map(|t| t.p), s, m)) }).collect();
     // Light that leaves a spot, for white: from the sky, and from the suns that reach it. A flat leaf gets more of both than an upright blade.
-    let light = |cell: usize, w: usize, eye: Vec3, high: f32, s: &Seen| {
+    // The fine drawing takes one sun, or all small shadows would melt into one grey. Tiles lie turned, so no side is favoured.
+    let light = |cell: usize, w: usize, eye: Vec3, high: f32, s: &Seen, from: usize| {
         let at = Vec2::new((cell % w) as f32 + 0.5, (cell / w) as f32 + 0.5) / w as f32 * TILE + Vec2::new(eye.x, eye.z) * (high / eye.y);
         let (n, t) = (s.n, s.through);
         let sky = s.sky * ((1.0 - t) * (0.5 + 0.5 * n.y) + t * (0.5 - 0.5 * n.y));
+        let suns = &suns[..from];
         0.3 * sky + suns.iter().map(|(s, top)| {
             reaches(top, m, at - Vec2::new(s.x, s.z) * (high / s.y), high) * if n.dot(*s) > 0.0 { n.dot(*s) * (1.0 - t) } else { -n.dot(*s) * t }
         }).sum::<f32>() / suns.len() as f32
     };
     // Colour, light and rank of each spot. Between the plants the low growth goes first.
-    let spots = |eye: Vec3, w: usize| -> Vec<(Vec3, f32, f32)> {
-        look(tile, eye, w, tex).into_par_iter().enumerate().map(|(i, (high, s))| { let s = s.unwrap_or_else(|| Seen::low(color)); (s.c, light(i, w, eye, high, &s), s.rank) }).collect()
+    let spots = |eye: Vec3, w: usize, from: usize| -> Vec<(Vec3, f32, f32)> {
+        look(tile, eye, w, tex).into_par_iter().enumerate().map(|(i, (high, s))| { let s = s.unwrap_or_else(|| Seen::low(color)); (s.c, light(i, w, eye, high, &s, from), s.rank) }).collect()
     };
-    let top = spots(Vec3::Y, n);
-    let low: Vec<_> = (0..SIDES).map(|k| spots(round(k, LOW), m)).collect();
+    let top = spots(Vec3::Y, n, 1);
+    // In a gap one sees leaves too, further down and in the shade: those of another place on the tile. Only where that is a gap as well
+    // the bare low growth shows.
+    let gaps: Vec<_> = (0..n * n).into_par_iter().map(|i| {
+        if top[i].2 < 1.0 { return None }
+        let (x, z) = (i % n, i / n);
+        [(0.37, 0.61), (0.71, 0.23), (0.19, 0.83), (0.53, 0.47)].iter().map(|(a, b)| top[(n - 1 - z + (a * n as f32) as usize) % n * n + (x + (b * n as f32) as usize) % n]).find(|t| t.2 < 1.0).map(|t| t.0 * t.1)
+    }).collect();
+    let low: Vec<_> = (0..SIDES).map(|k| spots(round(k, LOW), m, suns.len())).collect();
     let mean = low.iter().flatten().map(|s| s.0).sum::<Vec3>() / (SIDES * m * m) as f32;
     // The same for each colour: what low looks meet, against what one sees from above, both over a hand's width.
     let light: Vec<Vec<f32>> = (0..3).map(|c| {
         let met = blur((0..n * n).map(|i| { let k = i / n / 2 * m + i % n / 2; low.iter().map(|l| (l[k].0 * l[k].1)[c]).sum::<f32>() / SIDES as f32 }).collect(), n, n / 40);
         // Low looks pass over a gap and meet what stands behind it, down in the shade.
-        let fine: Vec<f32> = top.iter().zip(&met).map(|(s, m)| if s.2 == 1.0 { m * DEEP } else { (s.0 * s.1)[c] }).collect();
+        let fine: Vec<f32> = top.iter().zip(&met).map(|(s, m)| if s.2 == 1.0 { m * DEEP } else { (s.0 * s.1)[c] }).zip(&gaps).map(|(f, g)| g.map_or(f, |g| g[c] * DEEP)).collect();
         let broad = blur(fine.clone(), n, n / 40);
         fine.iter().zip(broad).zip(met).zip(&top).map(|(((f, b), m), s)| f * (m / b.max(1e-4)).clamp(0.2, if s.2 == 1.0 { 1.0 } else { 2.0 })).collect()
     }).collect();
@@ -419,6 +445,10 @@ impl Meadow {
     /// Nothing grows: no layers, or none with an amount. Draw your own ground alone.
     pub fn is_empty(&self) -> bool {
         self.tiles.iter().all(|t| t.plants.is_empty())
+    }
+    /// `broad` for this meadow.
+    pub fn broad(&self, p: Vec2, d: f32) -> Vec2 {
+        broad(p, d, self.params.site.seed & 0xffff) * self.params.uneven.clamp(0.0, 1.0)
     }
     /// Which tile lies on a square of `TILE` metres, and how many quarter turns it has made.
     pub fn at(&self, x: i32, z: i32) -> (usize, u32) {

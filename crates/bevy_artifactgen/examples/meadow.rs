@@ -6,6 +6,7 @@
 //! - `see=near,10,30,100,down`  how far away the camera looks from 1.5 m
 //! - `truth`  the plants themselves everywhere, no blades. Slow, and large: `half=` tiles to each side
 //! - `plan`  adds up the memory and stops. Every run does the sum first, and draws nothing above `most=` GB, 4 at most
+//! - `uneven=0.6`  broad patches, from 0, a lawn, to 1. Compare with `truth` at 0
 //! - `clumps=0.3`  clumps on bare ground, this dense on average
 //! - `walk=2.0:60`  metres and frames, saved one by one. `stand=60` stands still in the wind
 //! - `hills`, `mask`  uneven ground; paths and bare spots
@@ -79,7 +80,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let soil: Ground = generate_ground(&GroundParams { texture_size: 1024, ..default() });
     println!("plants and soil: {:.1} s", t.elapsed().as_secs_f32());
     let num = |k: &str, d: f32| word(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let p = MeadowParams { per_100m2: num("budget", 200_000.0), near: num("near", 1.1), fade: (num("fade", 60.0) * 0.53, num("fade", 60.0)), ..default() };
+    let p = MeadowParams { per_100m2: num("budget", 200_000.0), near: num("near", 1.1), fade: (num("fade", 60.0) * 0.53, num("fade", 60.0)), uneven: num("uneven", MeadowParams::default().uneven), ..default() };
     let m = Arc::new(meadow(&p, &layers, &covers, &soil));
     println!("meadow: {:.0} ms, {:?}, {:?}", m.ms, m.laws, m.far);
     for (i, t) in m.tiles.iter().enumerate() { println!("tile {i}: {} plants, levels {:?}", t.plants.len(), t.levels.iter().map(|(d, b)| (*d, b.tris())).collect::<Vec<_>>()) }

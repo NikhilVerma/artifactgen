@@ -12,11 +12,14 @@ import bevy_pbr::{
         view_transformations::position_world_to_view,
     },
 };
+import bevy_artifactgen::field::{hash, broad, broad_tint};
 const SUNS = 5u;
 const TURNS = 5u;
 const VIEWS = 4u;
+const STRETCH = 1.6;
+const GLINT = 0.3;
 struct Turf {
-    // Fade from, fade to, metres that the picture spans, light left between the blades.
+    // How uneven the meadow is, nothing, metres that the picture spans, light left between the blades.
     b: vec4<f32>,
     // The rectangle of the density picture: corner, size.
     area: vec4<f32>,
@@ -52,23 +55,21 @@ fn sky_back(view_y: f32) -> f32 {
     return mix(turf.answer[SUNS * TURNS * c].a, turf.answer[SUNS * TURNS * (c + 1u)].a, p - f32(c));
 }
 
-fn hash(a: u32) -> u32 {
-    var x = a;
-    x ^= x >> 16u;
-    x *= 0x7feb352du;
-    x ^= x >> 15u;
-    x *= 0x846ca68bu;
-    return x ^ (x >> 16u);
-}
-fn doubling(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, k: f32) -> vec4<f32> {
+// The picture at this spot, and its average over a hand's width.
+struct Above { fine: vec4<f32>, wide: vec3<f32> }
+fn doubling(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, k: f32) -> Above {
     let s = exp2(-k);
     let p = at * s + 0.37 * k;
     // The tile that stands here, turned as it is: `artifactgen::cover::meadow::Meadow::at`.
     let c = bitcast<vec2<u32>>(vec2<i32>(floor(p)));
-    let h = hash((c.x * 0x8da6b343u) ^ (c.y * 0xd8163841u) ^ (5u * 0xcb1ab31fu) ^ ((u32(turf.color.w) << 16u) | u32(turf.mean.w)));
+    let h = hash((c.x * 0x8da6b343u) ^ (c.y * 0xd8163841u) ^ (5u * 0xcb1ab31fu) ^ (((u32(turf.color.w) << 16u) | u32(turf.mean.w)) * 0x9e3779b9u));
     let turn = array<vec2<f32>, 4>(vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(-1.0, 0.0), vec2(0.0, -1.0))[(h >> 16u) % 4u];
     let back = mat2x2<f32>(turn.x, turn.y, -turn.y, turn.x);
-    return textureSampleGrad(above_map, above_way, back * (fract(p) - 0.5) + 0.5, h % textureNumLayers(above_map), back * dx * s, back * dy * s);
+    let uv = back * (fract(p) - 0.5) + 0.5;
+    let layer = h % textureNumLayers(above_map);
+    // Sixteen spots for a tile.
+    let small = f32(textureNumLevels(above_map)) - 5.0;
+    return Above(textureSampleGrad(above_map, above_way, uv, layer, back * dx * s, back * dy * s), textureSampleLevel(above_map, above_way, uv, layer, small).rgb);
 }
 
 @fragment
@@ -82,15 +83,33 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Each doubling has its own size and its own place, whichever of the two it comes in as. So nothing jumps where they change turns.
     let step = max(log2(d / 6.0), 0.0);
     let at = p.xz / turf.b.z;
-    let above = mix(doubling(at, dpdx(at), dpdy(at), floor(step)), doubling(at, dpdx(at), dpdy(at), floor(step) + 1.0), fract(step));
+    // Far off one looks flat along the ground, and the picture would blur into one colour. A meadow keeps its grain there, since its
+    // plants stand up. So it blurs less than the look asks for.
+    let crisp = mix(1.0, 0.4, smoothstep(15.0, 60.0, d));
+    let one = doubling(at, dpdx(at) * crisp, dpdy(at) * crisp, floor(step));
+    let two = doubling(at, dpdx(at) * crisp, dpdy(at) * crisp, floor(step) + 1.0);
+    let above = mix(one.fine, two.fine, fract(step));
+    let wide = mix(one.wide, two.wide, fract(step));
     // Alpha is the rank of the plant that one sees here: the ground thins out as the plants do. Far off, single plants blur into a share.
     // The first plants stand on bare soil. Low growth joins them where they stand closer, or it lies on the path like spilt paint.
     let grows = clamp((textureSampleLevel(density_map, density_way, (p.xz - turf.area.xy) / turf.area.zw, 0.0).r - 0.4) / 0.6, 0.0, 1.0);
     let dense = mix(clamp((grows * 1.15 - above.a) / 0.15, 0.0, 1.0), grows, smoothstep(6.0, 25.0, d));
     // How this spot differs from the average. Between the blades one looks deeper down.
-    let tint = mix(above.rgb / max(turf.mean.rgb, vec3<f32>(1e-3)), vec3<f32>(1.0), 0.6 * smoothstep(100.0, 300.0, d)) * mix(turf.b.w, 1.0, smoothstep(2.0, 12.0, d));
+    // Patches as wide as a hand stand out less than they do in the picture: one looks across them, not down on them.
+    let mean = max(turf.mean.rgb, vec3<f32>(1e-3));
+    let calm = mix(vec3<f32>(1.0), wide / mean, 0.6);
+    let far = 1.0 - 0.6 * smoothstep(100.0, 300.0, d);
+    let gaps = mix(turf.b.w, 1.0, smoothstep(2.0, 12.0, d));
+    let fine = (above.rgb - wide) / mean * far;
+    let patch_tint = broad_tint(broad(p.xz, d, u32(turf.mean.w)).x, turf.b.x * smoothstep(1.0, 4.0, d));
+    // The picture has the small shadows of a sun in it. The sky lights gaps as well, so there half of the drawing is enough.
+    let soft = max(calm + 0.6 * fine, vec3<f32>(0.0)) * gaps;
+    // In the sun real leaves go from black to a white glint within a finger's width. The picture shows them from above and a little
+    // blurred, so its drawing is stretched. A flat ground would also look darker than the plants with just as much light.
+    let sharp = max(calm + STRETCH * fine, vec3<f32>(0.0)) * gaps;
+    let glint = GLINT * max(dot(calm + fine, vec3<f32>(0.2126, 0.7152, 0.0722)) - 1.3, 0.0);
     // This colour answers the sky and lamps only. Blades pass sky light on to each other, and their wax mirrors some of it.
-    pbr.material.base_color = vec4<f32>(mix(pbr.material.base_color.rgb, turf.color.rgb * tint * 1.35 + 0.03, dense), pbr.material.base_color.a);
+    pbr.material.base_color = vec4<f32>(mix(pbr.material.base_color.rgb, turf.color.rgb * soft * patch_tint * 1.35 + 0.06, dense), pbr.material.base_color.a);
     pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 1.0, dense);
     let up = normalize(pbr.world_normal);
     pbr.N = normalize(mix(pbr.N, up, dense));
@@ -112,7 +131,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let a = normalize(pbr.V.xz + vec2<f32>(1e-5, 0.0));
             let b = normalize(to.xz + vec2<f32>(1e-5, 0.0));
             let turn = acos(clamp(dot(a, b), -1.0, 1.0)) / 3.14159265;
-            color += vec4<f32>(answer(pbr.V.y, to.y, turn) * lights.directional_lights[i].color.rgb * tint * lit * dense * view.exposure, 0.0);
+            let back = answer(pbr.V.y, to.y, turn);
+            color += vec4<f32>((back * sharp * patch_tint + back.g * glint) * lights.directional_lights[i].color.rgb * lit * dense * view.exposure, 0.0);
         }
     }
     var out: FragmentOutput;
