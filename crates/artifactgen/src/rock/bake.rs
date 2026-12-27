@@ -411,7 +411,7 @@ fn bake(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool) ->
             let big = mix(&|i| broad[i].0).normalize_or(nn);
             let much = f.moss(p);
             let green = (much > 0.0).then(|| {
-                let m = Patch::new(&bed, p * f.scale, big, much, 0.0, fine, REACH);
+                let m = Patch::new(&bed, p * f.scale, big, much, fine, REACH);
                 let top = m.top(Vec2::ZERO);
                 (m.cover(&bed, &top, fine), m, top)
             });

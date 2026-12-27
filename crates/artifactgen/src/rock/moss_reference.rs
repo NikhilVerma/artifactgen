@@ -179,7 +179,7 @@ fn rock_reference() {
             (0..N * N)
                 .map(|i| {
                     let p = origin + Vec3::new((i % N) as f32, 0., (i / N) as f32) * step;
-                    let m = Patch::new(&bed, p * f.scale, Vec3::Y, 1., 0., PIXEL, REACH);
+                    let m = Patch::new(&bed, p * f.scale, Vec3::Y, 1., PIXEL, REACH);
                     let top = m.top(Vec2::ZERO);
                     let (sky, c) = (m.sky(&bed, &top, PIXEL), m.pigment(&bed, &top, PIXEL));
                     let h = top.height + m.shoots(&bed, Vec2::ZERO, PIXEL) + dome(&bed, p * f.scale);

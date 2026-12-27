@@ -64,6 +64,17 @@ fn print(w: &Piece) -> u64 {
     }
     h
 }
+/// The same for all but the colour: shape, normals, occlusion, roughness and mask of every level.
+fn calm(w: &Piece) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    let mut eat = |b: &[u8]| for x in b { h = (h ^ *x as u64).wrapping_mul(0x100000001b3) };
+    for l in &w.lods {
+        for v in &l.mesh.pos { v.to_array().iter().for_each(|f| eat(&f.to_le_bytes())) }
+        for i in &l.mesh.idx { eat(&i.to_le_bytes()) }
+        for t in [&l.tex.normal, &l.tex.orm, &l.mask] { t.mips.iter().for_each(|m| eat(m)) }
+    }
+    h
+}
 /// The same, for every byte of every level. Only where the numbers were taken, since another machine rounds sines its own way.
 /// First the shape of walls as they come. Then all of it, colours too, without moss and with stones as mixed as `vary: 1.0` has them.
 /// Last all of it as walls come today, with their moss and calm stones.
@@ -73,11 +84,19 @@ fn whole_walls_stay_byte_for_byte() {
     use rayon::prelude::*;
     // Plain, with battlements, with an arch, with both.
     let was: [(Style, [[u64; 3]; 4]); 5] = [
-        (Style::Rubble, [[0x300ee254fbec0339, 0x109993be125885ee, 0x794ca6996eb9774f], [0x88d68d92911eb045, 0xa4f65b6c4a54fc60, 0x090be101c13dc2dd], [0x297c2cb941e24dfe, 0x103622bb6d1acc6d, 0xda3a3343f951d38e], [0xe3a2c90fde59e5ad, 0x8d1e96cbdd207cb5, 0xfaa65c0c49c4db4e]]),
-        (Style::Slates, [[0x7912d95c3cee2a93, 0xef82d968a9d2411b, 0xa27524e4c20ff36f], [0x7dca30ae0e6e1901, 0x37ab67508cea506c, 0x4396e8058cf0487c], [0xab7976640948828f, 0x3cff28a40c778a9d, 0x7dc0f4c502f7a128], [0xec3a1deffe592426, 0x6ff01261a5563edd, 0xddb525a008ba0884]]),
-        (Style::Cut, [[0x4554cff3be458d12, 0xaa2722bf1b203ed0, 0x13e0f1c94e3cc6ac], [0xce8bf1a3bfba8553, 0x14d8606bd0cf5a7f, 0xcefcd67b821da4dd], [0xe6e14176675a84a6, 0x83e4e1bd19bfcf16, 0x451488dea1d0e4ee], [0x72832786691435c9, 0x175ccbcb53188c96, 0x2040c025c01725cb]]),
-        (Style::Ashlar, [[0xd2f3e56e1c9407f3, 0x029b892e5035e4a0, 0xd7800cacd334559c], [0x98a5f61375298824, 0xc869df0bc217de2f, 0x7cc2a9eafc44a438], [0x5724ed6c3f1033d1, 0x100d2c41aa806bf7, 0xb2e047fe2fb46492], [0x64a1deca0ace8ee4, 0x7653d232dbe8f9ad, 0xb57029d421ef7adf]]),
-        (Style::Brick, [[0x9d06d13c4296969f, 0xd6d4a718d238273a, 0x63a065320840e016], [0xa14df33682e64e20, 0x887d6c3d61431ac0, 0xc69788b2e5214a0c], [0x09510e505d6295aa, 0xa5ca9a5713e1f0f8, 0x2d39563b67bd378e], [0xadf9b1e8005b4171, 0xe010d364d0022688, 0x6185596709075af4]]),
+        (Style::Rubble, [[0x300ee254fbec0339, 0x109993be125885ee, 0x4999ab04b2d916df], [0x88d68d92911eb045, 0xa4f65b6c4a54fc60, 0x536e9efab86cc031], [0x297c2cb941e24dfe, 0x103622bb6d1acc6d, 0x2e2fd7a51fe03a9a], [0xe3a2c90fde59e5ad, 0x8d1e96cbdd207cb5, 0x9b2fc31d06ee6f88]]),
+        (Style::Slates, [[0x7912d95c3cee2a93, 0xef82d968a9d2411b, 0xf8bb26ed855686ed], [0x7dca30ae0e6e1901, 0x37ab67508cea506c, 0xf8c7c57a9bf52d64], [0xab7976640948828f, 0x3cff28a40c778a9d, 0x8e0e1aa550868e41], [0xec3a1deffe592426, 0x6ff01261a5563edd, 0x603ea7e1e454a72e]]),
+        (Style::Cut, [[0x4554cff3be458d12, 0xaa2722bf1b203ed0, 0xd8e5362982498ed4], [0xce8bf1a3bfba8553, 0x14d8606bd0cf5a7f, 0x843df58900166813], [0xe6e14176675a84a6, 0x83e4e1bd19bfcf16, 0xdb441b7a2e9e8b5e], [0x72832786691435c9, 0x175ccbcb53188c96, 0x02a88fdf2c5b8d9f]]),
+        (Style::Ashlar, [[0xd2f3e56e1c9407f3, 0x029b892e5035e4a0, 0x17bbc2bc802aa68b], [0x98a5f61375298824, 0xc869df0bc217de2f, 0xc8ab4037e17e69af], [0x5724ed6c3f1033d1, 0x100d2c41aa806bf7, 0x1da20aaf742f7954], [0x64a1deca0ace8ee4, 0x7653d232dbe8f9ad, 0x6aaf8586f4abfa9c]]),
+        (Style::Brick, [[0x9d06d13c4296969f, 0xd6d4a718d238273a, 0x476658910dcb2b35], [0xa14df33682e64e20, 0x887d6c3d61431ac0, 0xda29212ebdfb3004], [0x09510e505d6295aa, 0xa5ca9a5713e1f0f8, 0xf633035fc798b7a7], [0xadf9b1e8005b4171, 0xe010d364d0022688, 0x32b90ba5dd55eddf]]),
+    ];
+    // All but the colour of walls as they come today.
+    let calms: [(Style, [u64; 4]); 5] = [
+        (Style::Rubble, [0xcd49b8a619672f5a, 0x6f87ed739b139189, 0x74ed45820f6bd489, 0x79412c524f59728c]),
+        (Style::Slates, [0xe9f79e4b89ebc74a, 0x1d072a325c79db80, 0xf54e71dacebb69db, 0xe6e42c3bbcfa0ec5]),
+        (Style::Cut, [0xd74bb79c652b1029, 0x2783a12f83a10e46, 0x3dc2694ba6dd0e5d, 0x18b2234d3b3f90b0]),
+        (Style::Ashlar, [0xeea31255cc2d1fe3, 0xe2b882a84dc1ead2, 0xd8ef7099871a3d05, 0x569f040fd499a48c]),
+        (Style::Brick, [0xfb7b2defc4ea599d, 0x6ec51a6e79c01599, 0x991eefb30c2ff7ad, 0xe2d485bdf027cb92]),
     ];
     was.into_par_iter().for_each(|(style, was)| {
         for (k, was) in was.into_iter().enumerate() {
@@ -89,6 +108,8 @@ fn whole_walls_stay_byte_for_byte() {
                 v.chain(m.idx.iter().copied()).fold(h, |h, v| (h ^ v as u64).wrapping_mul(0x100_0000_01b3))
             });
             let old = generate_wall(&WallParams { masonry: Masonry { vary: 1.0, ..p.masonry.clone() }, growth: artifactgen::skin::Growth { moss: 0.0, ..p.growth.clone() }, ..p });
+            // Asked first, so a change of colour alone can't hide a change of shape.
+            assert_eq!(calm(&now), calms.iter().find(|c| c.0 == style).unwrap().1[k], "{style:?} {k}: more than the colour changed");
             assert_eq!([shape, print(&old), print(&now)], was, "{style:?} {k}");
         }
     });

@@ -1,5 +1,5 @@
-//! The moss on rocks, walls and sheets: tufts of half a centimetre to three on cushions of ten. Height, normals, sky and
-//! pigment all come from this one shape. Everything here is in metres.
+//! Moss. On rocks: tufts of half a centimetre to three on cushions of ten, where height, normals, sky and pigment all come from
+//! one shape. Walls and sheets have a relief of their own and share the `pigment`. Everything here is in metres.
 use crate::skin::Space;
 use crate::util::*;
 use glam::{Vec2, Vec3};
@@ -38,7 +38,7 @@ pub(crate) struct Patch {
 pub(crate) struct Top {
     pub height: f32,
     /// 0 is an old leaf low on the stem, 1 the young growth at the heart of a tuft.
-    pub young: f32,
+    young: f32,
     /// How much of the spot a leaf covers, 0 between the tufts.
     leaf: f32,
     at: Vec2,
@@ -65,10 +65,10 @@ pub(crate) fn dome(s: &Space, p: Vec3) -> f32 {
 }
 
 impl Patch {
-    /// `much`: how thick the moss is, 1 for a centimetre. `plain`: 1 where no stars grow. `reach`: how far from `p` it will be asked.
-    pub fn new(s: &Space, p: Vec3, n: Vec3, much: f32, plain: f32, texel: f32, reach: f32) -> Patch {
+    /// `much`: how thick the moss is, 1 for a centimetre. `reach`: how far from `p` it will be asked.
+    pub fn new(s: &Space, p: Vec3, n: Vec3, much: f32, texel: f32, reach: f32) -> Patch {
         let (u, v) = basis(n);
-        let velvet_at = |q: Vec3| smoothstep(0.08, 0.30, s.noise(q, 0.21, 150)).max(plain);
+        let velvet_at = |q: Vec3| smoothstep(0.08, 0.30, s.noise(q, 0.21, 150));
         let mut out = Patch { tufts: Vec::new(), p, u, v, velvet: velvet_at(p), seen: resolved(0.008, texel), much };
         if out.seen == 0.0 {
             return out;
@@ -153,13 +153,8 @@ impl Patch {
     }
     fn shoot(&self, s: &Space, q: Vec2) -> (f32, u32) {
         let p = self.p + self.u * q.x + self.v * q.y;
-        if s.wrap.is_none() {
-            let c = worley(p / 0.0032, s.seed ^ 136);
-            (c.f1, c.id)
-        } else {
-            let (_, id, off) = s.cells(p, Vec3::splat(0.0032), 136);
-            (off.length(), id)
-        }
+        let c = worley(p / 0.0032, s.seed ^ 136);
+        (c.f1, c.id)
     }
     /// How much sky the middle sees past its neighbours: the horizon in eight directions, at the size of a leaf, a tuft and a
     /// cushion. A slope s leaves 1/(1+s²) of the cosine-weighted sky. `here`: the top at the middle.
@@ -184,21 +179,27 @@ impl Patch {
     /// The colour of the moss at `t`, chosen at the seat of its tuft, so patches end between tufts.
     pub fn pigment(&self, s: &Space, t: &Top, texel: f32) -> Vec3 {
         let seat = self.p + self.u * t.at.x + self.v * t.at.y;
-        let (r, id) = cushion(s, seat);
-        let own = unit(hash_u32(id ^ 3));
-        // Two mosses share a place in broad patches. Each cushion and each tuft has its own green.
-        let dry = smoothstep(0.30, 0.75, s.noise(seat, 0.16, 148) + 0.3 * s.noise(seat, 0.05, 152)) + 0.4 * (1.0 - smoothstep(0.1, 0.6, self.much));
         // Between the tufts stand single shoots, some of them young.
         let fine = resolved(0.0032, texel);
         let (tuft, bed) = if t.id != 0 { (unit(hash_u32(t.id ^ 143)), 0.0) } else if fine > 0.0 {
             (0.5, (unit(self.shoot(s, t.at).1) - 0.5) * fine)
         } else { (0.5, 0.0) };
-        // They meet as a mix of tufts, not at a line.
-        let kind = smoothstep(-0.14, 0.18, 0.9 * s.noise(seat, 0.42, 147) + 0.30 * s.noise(seat, 0.09, 153) + 0.12 * (own - 0.5) + 0.26 * (tuft - 0.5) + 0.03);
-        // A cushion grows at its crown. Its hem keeps the old leaves.
-        let young = t.young + lerp(0.4, 0.6, self.velvet) * bed + 0.10 * self.velvet + 0.30 * smoothstep(0.80, 0.20, r) - 0.15;
-        color(kind, own, tuft, dry.min(1.0), young.clamp(0.0, 1.0))
+        pigment(s, seat, tuft, t.young + lerp(0.4, 0.6, self.velvet) * bed + 0.10 * self.velvet, self.much, 0.0)
     }
+}
+
+/// The colour of moss at a place. `tuft`: what is its own in the green of this tuft, 0..1. `much`: thin moss dries out.
+/// `damp`: 1 where it never dries, as in a joint, and only the deep green moss lives.
+pub(crate) fn pigment(s: &Space, seat: Vec3, tuft: f32, young: f32, much: f32, damp: f32) -> Vec3 {
+    let (r, id) = cushion(s, seat);
+    let own = unit(hash_u32(id ^ 3));
+    // Two mosses share a place in broad patches, and each cushion and each tuft has its own green.
+    // They meet as a mix of tufts, not at a line.
+    let kind = smoothstep(-0.14, 0.18, 0.9 * s.noise(seat, 0.42, 147) + 0.30 * s.noise(seat, 0.09, 153) + 0.12 * (own - 0.5) + 0.26 * (tuft - 0.5) + 0.03);
+    let dry = smoothstep(0.30, 0.75, s.noise(seat, 0.16, 148) + 0.3 * s.noise(seat, 0.05, 152)) + 0.4 * (1.0 - smoothstep(0.1, 0.6, much));
+    // A cushion grows at its crown. Its hem keeps the old leaves.
+    let young = young + 0.30 * smoothstep(0.80, 0.20, r) - 0.15;
+    color(kind * (1.0 - 0.7 * damp), own, tuft, dry.min(1.0) * (1.0 - 0.6 * damp), young.clamp(0.0, 1.0))
 }
 
 /// Real pigment only: young growth is pale and yellow, old leaves are brown-green. Nothing here knows about depth or light.
@@ -229,7 +230,7 @@ fn moss_keeps_its_colour_far_away() {
     let s = Space::solid(7, 0.001);
     let mean = |texel: f32| {
         let at = |i: usize| Vec3::new((i % 80) as f32, 0.0, (i / 80) as f32) * 0.012;
-        (0..6400).map(|i| { let m = Patch::new(&s, at(i), Vec3::Y, 1.0, 0.0, texel, 0.0); m.pigment(&s, &m.top(Vec2::ZERO), texel) }).sum::<Vec3>() / 6400.0
+        (0..6400).map(|i| { let m = Patch::new(&s, at(i), Vec3::Y, 1.0, texel, 0.0); m.pigment(&s, &m.top(Vec2::ZERO), texel) }).sum::<Vec3>() / 6400.0
     };
     let near = mean(0.001);
     for texel in [0.006, 0.012, 0.024] {
@@ -243,7 +244,7 @@ fn moss_gaps_see_less_sky_than_crowns() {
     let (mut low, mut high) = (vec![], vec![]);
     for i in 0..2000 {
         let p = Vec3::new((i % 50) as f32, 0.0, (i / 50) as f32) * 0.0037;
-        let m = Patch::new(&s, p, Vec3::Y, 1.0, 0.0, 0.0015, REACH);
+        let m = Patch::new(&s, p, Vec3::Y, 1.0, 0.0015, REACH);
         let t = m.top(Vec2::ZERO);
         if t.leaf == 0.0 { low.push(m.sky(&s, &t, 0.0015)) } else if t.young > 0.55 { high.push(m.sky(&s, &t, 0.0015)) }
     }

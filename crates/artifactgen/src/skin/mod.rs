@@ -29,9 +29,9 @@ pub(crate) use wall::{come_down, laid_out};
 pub use sheet::{Heights, Sheet, SheetParams, Spread, generate_sheet};
 pub use space::Space;
 pub use stuff::{Bark, Block, Cliff, Look, Masonry, Material, Metal, Plaster, Spot, Style, TreeKind};
+use crate::moss::pigment;
 use crate::util::*;
-use crate::moss::{Patch, dome};
-use glam::{Vec2, Vec3};
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 /// What settles on a surface over the years. None of it is a hole, so all of it stays flat, except moss, which has cushions.
@@ -91,49 +91,31 @@ impl Growth {
         }
         wet
     }
-    /// How much moss there is, 0..1. `up`: how much the relief looks up, 0 where nobody knows.
-    fn moss_at(&self, s: &Space, q: &Spot, grip: f32, up: f32) -> f32 {
-        if self.moss > 0.0 { lay::amount(self.damp(s, q), Self::hold(s, q, grip, up), 0.0) } else { 0.0 }
-    }
-    /// Lays that moss over a look. `broad`: how much there is within a few centimetres, so a small patch stays low and plain and only
-    /// a wide one swells. `deep`: the strength of the relief, which cushions are part of. Returns how much is left.
-    fn cushions(&self, s: &Space, q: &Spot, l: &mut Look, moss: f32, broad: f32, deep: f32) -> f32 {
-        if moss <= 0.0 {
-            return 0.0;
+    /// Lays moss over a look and returns how much there is. `up`: how much the relief looks up, 0 where nobody knows. `deep`: the
+    /// strength of the relief, which cushions are part of.
+    fn cushions(&self, s: &Space, q: &Spot, l: &mut Look, grip: f32, up: f32, deep: f32) -> f32 {
+        let moss = if self.moss > 0.0 { lay::amount(self.damp(s, q), Self::hold(s, q, grip, up), 0.0) } else { 0.0 };
+        if moss > 0.0 {
+            // Thin moss at the rim dries out. The light follows the raised shoots.
+            let (gap, _, at) = s.cells(q.p, Vec3::splat(0.05), 204);
+            let shoot = s.fbm(q.p, 0.0045f32.max(s.least * 1.5), 2, 0.5, 205);
+            let dome = smoothstep(0.75, 0.0, at.length());
+            // The colours of the moss on rocks. A tip is young growth. A joint stays damp, so it is deep green.
+            let joint = smoothstep(0.2, 0.7, l.grip);
+            let c = pigment(s, q.p, 0.5 + 0.5 * s.noise(q.p, 0.02, 213), 0.42 + 0.75 * shoot - 0.12 * joint, moss, joint);
+            // Drier than on a rock: more olive, less green.
+            let c = c.lerp(hex(0x565330) * lerp(0.75, 1.25, smoothstep(0.03, 0.18, c.y)), 0.30);
+            l.color = l.color.lerp(c, smoothstep(0.15, 0.6, moss + 0.3 * shoot));
+            l.height += deep * moss * (0.006 + 0.012 * dome + 0.004 * smoothstep(0.0, 0.2, gap) + 0.0025 * shoot);
+            l.rough = lerp(l.rough, 0.97, moss);
         }
-        // In a joint it sinks and thins out here and there.
-        let worn = smoothstep(-0.05, 0.45, s.fbm(q.p, 0.13, 3, 0.6, 212)) * smoothstep(0.2, 0.7, l.grip);
-        let moss = moss * (1.0 - 0.58 * worn);
-        let wide = smoothstep(0.55, 0.95, broad) * (1.0 - 0.7 * worn);
-        // A small patch is a scatter of crumbs with stone between them. Each one stands up on its own and none shares a rim.
-        let shoot = s.fbm(q.p, 0.0045f32.max(s.least * 1.5), 2, 0.5, 205);
-        let (gap, _, at) = s.cells(q.p, Vec3::splat(0.05), 204);
-        let crumbs = moss * (0.006 + 0.012 * smoothstep(0.75, 0.0, at.length()) + 0.004 * smoothstep(0.0, 0.2, gap) + 0.0025 * shoot);
-        // A wide one is the same moss as on rocks.
-        let n = if q.n == Vec3::ZERO { Vec3::Z } else { q.n };
-        let m = Patch::new(s, q.p, n, moss, 1.0 - wide, s.least, 0.0);
-        let mut top = m.top(Vec2::ZERO);
-        let whole = m.cover(s, &top, s.least);
-        let cushion = whole * moss * (0.002 + top.height + 0.45 * dome(s, q.p) + m.shoots(s, Vec2::ZERO, s.least));
-        let cover = lerp(smoothstep(0.15, 0.6, moss + 0.3 * shoot), whole, wide);
-        // The tip of a crumb is its young growth.
-        top.young = lerp((0.42 + 0.75 * shoot).clamp(0.0, 1.0), top.young, wide);
-        let c = m.pigment(s, &top, s.least);
-        // Drier than on a rock: more olive, less green.
-        let c = c.lerp(hex(0x565330) * lerp(0.75, 1.25, smoothstep(0.03, 0.18, c.y)), 0.30);
-        l.color = l.color.lerp(c, cover);
-        l.height += deep * lerp(crumbs, cushion, wide);
-        l.rough = lerp(l.rough, 0.97, cover);
         moss
     }
     /// Lays it all over a look. Returns the mask: grip, dirt, drips, moss.
     pub fn dress(&self, s: &Space, q: &Spot, l: &mut Look) -> [f32; 4] {
         let grip = l.grip;
         let [a, b, c] = self.stain(s, q, l);
-        let moss = self.moss_at(s, q, grip, 0.0);
-        // Nobody knows the neighbours here. Where it is damp enough without the ragged part, the patch is a wide one.
-        let broad = if moss > 0.0 { lay::amount(self.damp(s, q), 0.26 + 0.48 * grip, 0.0) } else { 0.0 };
-        [a, b, c, self.cushions(s, q, l, moss, broad, 1.0)]
+        [a, b, c, self.cushions(s, q, l, grip, 0.0, 1.0)]
     }
     /// The flat part of it: grip, dirt and drips.
     fn stain(&self, s: &Space, q: &Spot, l: &mut Look) -> [f32; 3] {
