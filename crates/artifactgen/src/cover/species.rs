@@ -694,7 +694,9 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
         Species::Lawn | Species::Meadow | Species::DryGrass | Species::Fescue | Species::RoughGrass => grass(p, rng, detail, full),
         Species::Clover => {
             let mut b = maker(p, detail, full, 0.09 * p.height, 1.6);
-            if detail > 0.5 {
+            let far = detail <= LOD_DETAIL[2];
+            let distant = detail == LOD_DETAIL[3];
+            if detail > 0.5 || far {
                 b.share = 1.0;
             }
             // Runners creep over the soil, half buried. Leaves and flowers rise from their nodes.
@@ -711,7 +713,10 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                     }).collect::<Vec<_>>()
                 };
                 nodes.extend(&path);
-                if b.keep(i) {
+                if far {
+                    let runner: Vec<_> = path.iter().step_by(if distant { 4 } else { 2 }).copied().collect();
+                    b.tube(&runner, 0.0013, 0.0011, STEM + 1, 3);
+                } else if b.keep(i) {
                     b.tube(&path, 0.0011, 0.0009, STEM + 1, 5);
                 }
             }
@@ -732,9 +737,16 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 }
                 b.flip(i as u32);
                 b.stand(i as u32);
-                b.tube(&path, 0.00075, 0.0005, STEM + r.int(2), 6);
+                let stem = STEM + r.int(2);
+                if far {
+                    let stalk: Vec<_> = path.iter().step_by(if distant { 8 } else { 2 }).copied().collect();
+                    b.tube(&stalk, 0.0009, 0.0006, stem, 3);
+                } else {
+                    b.tube(&path, 0.00075, 0.0005, stem, 6);
+                }
                 let top = *path.last().unwrap();
                 let size = r.log_normal(0.0160, 0.19) * p.width * b.fat();
+                let breadth = if distant { 1.23 } else if far { 1.03 } else { 1.0 };
                 b.bites = p.damage * 0.75;
                 // Three leaflets on one point, held out to the light. In strong sun they fold up along the midrib.
                 let face = (Vec3::Y + r.dir() * 0.42).normalize();
@@ -748,7 +760,7 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                     let d = (fx * a.cos() + fz * a.sin() + face * (lift + r.normal() * 0.10)).normalize();
                     let up = (face - d * face.dot(d) + r.dir() * 0.12).normalize();
                     let shape = Leaflet { fold: shut * r.range(0.75, 1.25), cup: r.range(-0.22, 0.20), wave: r.range(0.10, 0.45), droop: r.range(-0.12, 0.42) * p.droop, teeth: r.range(0.030, 0.055), notch: r.range(0.0, 0.07), crumple: 1.0, lobed: false, torn: 0.0 };
-                    b.leaflet(top + d * 0.0008, d, up, size * r.range(0.93, 1.05), size * r.range(0.86, 0.98), &shape, slot, r.u32(), &clover_outline);
+                    b.leaflet(top + d * 0.0008, d, up, size * r.range(0.93, 1.05), size * r.range(0.86, 0.98) * breadth, &shape, slot, r.u32(), &clover_outline);
                 }
             }
             for f in 0..(p.flowers * 2.6 * rng.f()) as usize {
@@ -781,6 +793,15 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                     let fat = b.fat() * r.range(0.9, 1.12);
                     let slot = if spent > 0.5 { PETAL + 4 + r.int(2) } else { PETAL + r.int(4) };
                     b.flip(r.u32());
+                    if far {
+                        // One folded petal stands in for the calyx, keel and banner.
+                        let bud = BUD + r.int(2);
+                        let open = lerp(r.range(-0.55, 0.05), 0.25, spent);
+                        let seed = r.u32();
+                        b.scale(root, dir, up, len * 0.39, 0.0016 * fat, bud, 0.0);
+                        b.leaf(root + dir * (len * 0.30), dir, up, len * 0.76, 0.0031 * fat, open, -0.5, 0.08, slot, if distant { 2 } else { 4 }, 0, &|v| (0.5 + v).min(1.0), seed);
+                        continue;
+                    }
                     // Stalk and calyx: a thin green cup.
                     b.pod(root, dir, up, len * 0.46, Vec2::splat(0.00075 * fat), 0.0, BUD + r.int(2), &|v| lerp(0.35, 1.0, smoothstep(0.25, 0.9, v)));
                     // Keel and wings, closed around each other.
@@ -1160,6 +1181,9 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
     };
     let mut b = maker(p, detail, full, canopy * p.height, if s == Species::RoughGrass { 4.2 } else if s == Species::Lawn { 1.5 } else { 1.8 });
     b.cols = BLADE_COLS;
+    let simplify = matches!(s, Species::Meadow | Species::DryGrass | Species::RoughGrass)
+        && LOD_DETAIL[1..].contains(&detail);
+    if simplify { b.share = 1.0; }
     let count = (tillers * p.density).round().max(1.0) as usize;
     let mut id = 0u32;
     // Thatch: dead blades and stalks matted on the soil.
@@ -1171,7 +1195,7 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
         let blade = Blade { base: Vec3::new(at.x, 0.001 + 0.007 * r.f(), at.y), turn: r.range(0.0, TAU), lean: r.range(1.25, 1.62), len: l, width: wid * p.width * r.range(0.35, 0.95), flop: 0.4, curl: r.normal() * 0.5, twist: r.normal() * 3.0, veer: if s == Species::RoughGrass { r.normal() * 1.2 } else { 0.0 }, fold: 0.7, kink: r.chance(0.3).then_some(0.5), slot: G_DEAD + r.int(8), stations: 6, cut: false };
         b.flip(0x7000 + i as u32);
         if b.keep(0x7000 + i as u32) {
-            b.blade(&blade);
+            b.blade(&blade, simplify);
         }
     }
     // Grass spreads by side shoots, so it stands in tufts with gaps between, and a tuft shares its luck.
@@ -1233,8 +1257,12 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
             b.flip(id);
             if b.keep(id) {
                 let from = b.m.pos.len();
-                b.blade(&blade);
+                b.blade(&blade, simplify);
                 // Beads as big as a pinhead. Further off they are too small to see.
+                if p.dew > 0.0 && detail <= 0.5 && simplify && slot < G_DEAD {
+                    // Keep the next blade on the same random draw even without beads.
+                    r.int(4);
+                }
                 if p.dew > 0.0 && detail > 0.5 && slot < G_DEAD {
                     b.beads(from, p.dew * if detail > 0.9 { 1.0 } else { 0.4 }, if detail > 0.9 { 1.0 } else { 1.35 }, G_DEW + r.int(4), id);
                 }
@@ -1245,7 +1273,14 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
             let turn = r.range(0.0, TAU);
             let path = b.stem_path(base, turn, r.range(0.02, 0.28), h, r.range(0.0, 0.45) * p.droop, 12, &mut r);
             b.stand(id ^ 0x5151);
-            b.tube(&path, 0.0008, 0.0004, G_STEM + r.int(4), 4);
+            let stem = G_STEM + r.int(4);
+            if simplify {
+                let stride = if detail < 0.2 { 6 } else { 3 };
+                let stalk: Vec<_> = path.iter().step_by(stride).copied().collect();
+                b.tube(&stalk, 0.00092, 0.00046, stem, 3);
+            } else {
+                b.tube(&path, 0.0008, 0.0004, stem, 4);
+            }
             // Ryegrass spike: flat spikelets, left then right, each a stack of scales.
             let first = 7;
             for k in 0..18 {
@@ -1257,6 +1292,12 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 let face = side.cross(ax);
                 let l = 0.0135 * (1.0 - 0.35 * k as f32 / 18.0) * r.range(0.75, 1.15);
                 let open = r.range(0.25, 0.62);
+                if simplify && detail < 0.5 {
+                    // At a distance the stack reads as a single pointed spikelet.
+                    let d = (ax + side * open).normalize();
+                    b.pointed(c, d, face, l * 1.23, 0.0041, G_SEED + r.int(8), 0.08);
+                    continue;
+                }
                 for e in 0..if detail > 0.5 { 7 } else { 2 } {
                     let v = e as f32 / 7.0;
                     let flip = if e % 2 == 0 { 0.22 } else { -0.22 };
@@ -1330,6 +1371,9 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
     };
     let mut b = maker(p, detail, full, canopy * p.height, 1.1);
     b.bites = p.damage * 0.7;
+    let reduce = s == Species::Dandelion && detail <= LOD_DETAIL[2];
+    let distant = reduce && detail == LOD_DETAIL[3];
+    let (st, half) = if distant { (9, 0) } else if reduce { (36, 1) } else { (st, half) };
     let n = (count * p.density).round().max(2.0) as usize;
     let turn0 = rng.range(0.0, TAU);
     for i in 0..n {
@@ -1344,13 +1388,18 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
         let up = (Vec3::Y * a.sin() - out * a.cos() + r.dir() * 0.16).normalize();
         let old = young < 0.3 && r.chance(p.dryness * 0.9);
         let slot = if old { OLD + r.int(4) } else { r.int(12) };
-        if !b.keep(i as u32 * 7 + 1) && detail < 0.2 {
+        if !reduce && !b.keep(i as u32 * 7 + 1) && detail < 0.2 {
             continue;
         }
         let k = (slot % 6) as u32;
         b.stand(i as u32);
         let from = b.m.pos.len();
-        b.leaf(out * 0.003, d, up, l, wid * p.width * p.height * r.log_normal(1.0, 0.13), droop * p.droop * r.range(0.6, 1.3) * if old { 1.5 } else { 1.0 }, r.range(0.12, 0.36), 0.22, slot, st, half, &|v| outline(s, v, k), r.u32());
+        b.leaf(out * 0.003, d, up, l, wid * p.width * p.height * r.log_normal(1.0, 0.13), droop * p.droop * r.range(0.6, 1.3) * if old { 1.5 } else { 1.0 }, r.range(0.12, 0.36), 0.22, slot, st, half, &|v| {
+            if !distant { return outline(s, v, k); }
+            // Average over a segment so a sparse grid cannot miss whole teeth.
+            let span = 1.0 / 9.0;
+            (-2..=2).map(|i| outline(s, (v + span * i as f32 / 5.0).clamp(0.0, 1.0), k)).sum::<f32>() * 0.2
+        }, r.u32());
         for q in &mut b.m.pos[from..] {
             // Soft contact with the soil.
             q.y = if q.y < 0.004 { 0.004 * ((q.y - 0.004) * 60.0).exp() + 0.001 } else { q.y };
@@ -1395,7 +1444,8 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
                     let open = lerp(0.15, 1.45, q.powf(0.7));
                     let dir = (d * open.sin() + ax * open.cos()).normalize();
                     let up = (ax * open.sin() - d * open.cos()).normalize();
-                    b.leaf(top + d * 0.003 * q.sqrt(), dir, up, lerp(0.007, 0.0165, q) * r.range(0.9, 1.1), 0.0021 * b.fat(), 0.3, 0.15, 0.2, PETAL + r.int(6), 3, 1, &|v| (0.5 + v).min(1.0), r.u32());
+                    let (steps, ribs) = if reduce { (if distant { 2 } else { 3 }, 0) } else { (3, 1) };
+                    b.leaf(top + d * 0.003 * q.sqrt(), dir, up, lerp(0.007, 0.0165, q) * r.range(0.9, 1.1), 0.0021 * b.fat(), 0.3, 0.15, 0.2, PETAL + r.int(6), steps, ribs, &|v| (0.5 + v).min(1.0), r.u32());
                 }
                 for i in 0..13 {
                     let a = i as f32 / 13.0 * TAU;

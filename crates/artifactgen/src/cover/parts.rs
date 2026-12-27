@@ -107,14 +107,15 @@ impl Builder {
         let reach = if y < c { y * y / c } else { 2.0 * y - c };
         Vec2::new(self.strand + (self.sway * reach).min(0.99), (-self.shade * 0.42 * (1.0 - h).powf(1.4)).exp())
     }
-    pub fn strip(&mut self, st: &[Station], slot: usize, half: usize) {
+    fn strip(&mut self, st: &[Station], slot: usize, half: usize, pointed: bool) {
         // Zero means only the two edges survive. A midrib needs a third vertex.
         let row = (half * 2 + 1).max(2);
         let first = self.m.pos.len() as u32;
-        for s in st {
+        for (i, s) in st.iter().enumerate() {
+            let tip = pointed && i + 1 == st.len();
             let n = s.side.cross(s.along).normalize_or(Vec3::Y);
-            for k in 0..row {
-                let u = if half == 0 { 2.0 * k as f32 - 1.0 } else { k as f32 / half as f32 - 1.0 };
+            for k in 0..if tip { 1 } else { row } {
+                let u = if tip { 0.0 } else if half == 0 { 2.0 * k as f32 - 1.0 } else { k as f32 / half as f32 - 1.0 };
                 let u = u * if u < 0.0 { s.edge.0 } else { s.edge.1 };
                 // A torn end is ragged: every strand let go at its own length.
                 let rag = if s.jag > 0.0 { s.jag * (unit(hash3(k as i32, slot as i32, (s.p.x * 9e4) as i32, 77)) - 0.75) } else { 0.0 };
@@ -131,7 +132,11 @@ impl Builder {
             for k in 0..row as u32 - 1 {
                 let a = first + i * row as u32 + k;
                 let (b, c, d) = (a + 1, a + row as u32, a + row as u32 + 1);
-                self.m.idx.extend([a, b, d, a, d, c]);
+                if pointed && i as usize + 2 == st.len() {
+                    self.m.idx.extend([a, b, c]);
+                } else {
+                    self.m.idx.extend([a, b, d, a, d, c]);
+                }
             }
         }
     }
@@ -163,8 +168,15 @@ impl Builder {
         }
     }
     /// A blade is a cantilever. It bends until its stiffness balances the weight beyond each point.
-    pub fn blade(&mut self, b: &Blade) {
-        let n = ((b.stations as f32 * self.detail.sqrt()).round() as usize).max(3);
+    pub fn blade(&mut self, b: &Blade, simplify: bool) {
+        // Keep the entire cantilever solution. Short thatch needs fewer spans.
+        let far = simplify && self.detail <= super::LOD_DETAIL[2];
+        let distant = self.detail == super::LOD_DETAIL[3];
+        let n = if !simplify {
+            ((b.stations as f32 * self.detail.sqrt()).round() as usize).max(3)
+        } else if b.stations == 6 {
+            if distant { 2 } else { 3 }
+        } else if distant { 3 } else if far { 6 } else { 7 };
         const M: usize = 16;
         let ds = 1.0 / M as f32;
         let shape = |v: f32| if b.cut { (0.55 + 0.9 * v).min(1.0) * (1.0 - 0.28 * v * v) } else { ((v * 5.0 + 0.55).min(1.0)) * (1.0 - v.powf(2.6)).max(0.0).powf(0.75) };
@@ -201,6 +213,7 @@ impl Builder {
         let st: Vec<Station> = (0..=n)
             .map(|i| {
                 let v = i as f32 / n as f32;
+                let v = if n == 2 && i == 1 { 0.43 } else { v };
                 let f = v * M as f32;
                 let k = (f as usize).min(M - 1);
                 let q = f - k as f32;
@@ -221,14 +234,36 @@ impl Builder {
             e.edge = if b.twist > 0.0 { (1.0, b.twist.min(0.8)) } else { ((-b.twist).min(0.8), 1.0) };
         }
         let from = self.m.pos.len();
-        self.strip(&st, b.slot, if b.width > 0.004 && self.detail > 0.5 { 2 } else { 1 });
+        if far {
+            if n == 3 {
+                // Straight chords cut inside a curved blade. Move the two bends
+                // towards the arc by the average error of the adjoining midpoints.
+                let error = |i: usize| {
+                    let f = (i as f32 + 0.5) * M as f32 / 3.0;
+                    let k = f as usize;
+                    pts[k].0.lerp(pts[k + 1].0, f.fract()) - st[i].p.lerp(st[i + 1].p, 0.5)
+                };
+                let [a, b, c] = [0, 1, 2].map(error);
+                st[1].p += (a + b) * 0.4;
+                st[2].p += (b + c) * 0.4;
+            }
+            // Compensate for the taper and the missing midrib. Centre the flat
+            // ribbon halfway between the old crease and the raised edges.
+            let width = if n == 2 { 1.38 } else if n == 3 { 1.16 + 0.2 * (b.fold - 0.65).max(0.0) } else { 1.07 };
+            for s in &mut st {
+                s.p -= s.side.cross(s.along) * (s.fold * s.w * (width - 0.5));
+                s.w *= width;
+            }
+        }
+        let half = if far { 0 } else if !simplify && b.width > 0.004 && self.detail > 0.5 { 2 } else { 1 };
+        self.strip(&st, b.slot, half, far);
         // The shape a rod takes when wind pushes evenly along it: still at the root, most at the tip. A blade that lies down is held by what it lies on.
         let top = pts.iter().map(|p| p.0.y - b.base.y).fold(0.0, f32::max) / b.len.max(1e-4);
         let give = self.sway * b.len * ((top - 0.12) / 0.5).clamp(0.0, 1.0);
-        let row = (self.m.pos.len() - from) / st.len();
+        let row = (half * 2 + 1).max(2);
         self.stand(b.turn.to_bits());
         for (i, a) in self.m.aux[from..].iter_mut().enumerate() {
-            let v = (i / row) as f32 / n as f32;
+            let v = if far { st[i / row].v } else { (i / row) as f32 / n as f32 };
             a.x = self.strand + (give * (6.0 * v * v - 4.0 * v.powi(3) + v.powi(4)) / 3.0).min(0.99);
         }
         self.strand = 0.0;
@@ -257,7 +292,7 @@ impl Builder {
             d = (Quat::from_axis_angle(side, -droop / n as f32 * (0.5 + v)) * d).normalize();
             p += d * (len / n as f32);
         }
-        self.strip(&st, slot, half);
+        self.strip(&st, slot, half, false);
     }
     /// A whole leaflet as a curved skin: cupped, puckered, folded along the midrib, with a toothed and rolled margin.
     /// `x` runs across, `y` along, both in metres; the normals come from the finished surface.
@@ -266,6 +301,10 @@ impl Builder {
         let (fine, mid) = (self.detail > 0.9, self.detail > 0.5);
         // Stations crowd towards the round end, so the margin is sampled evenly.
         let (a, b) = if f.lobed { if fine { (0, 40) } else if mid { (0, 24) } else if self.detail > 0.2 { (0, 14) } else { (0, 5) } } else if fine { (12, 22) } else if mid { (5, 8) } else if self.detail > 0.2 { (3, 5) } else { (2, 2) };
+        // Only the clover uses the unlobed leaflet at these levels.
+        let clover = !f.lobed && self.detail <= super::LOD_DETAIL[2];
+        let small = clover && self.detail < 0.2;
+        let (a, b) = if clover && !small { (2, 3) } else { (a, b) };
         let n = a + b;
         let us: &[f32] = if fine { &[-1.0, -0.95, -0.55, 0.0, 0.55, 0.95, 1.0] } else if mid { &[-1.0, -0.5, 0.0, 0.5, 1.0] } else { &[-1.0, 0.0, 1.0] };
         let peak = 0.58;
@@ -300,6 +339,7 @@ impl Builder {
         for i in 0..=n {
             let depth = if fine && i > 3 { if i % 2 == 0 { f.teeth * (0.6 + 0.8 * unit(hash_u32(seed ^ i as u32))) } else { 0.0 } } else { 0.0 };
             for &u in us {
+                if small && !matches!((i, u == 0.), (0 | 2 | 4, true) | (1 | 3, false)) { continue; }
                 let (p, tu, tv) = at(u, i as f32, depth);
                 let e = 0.35;
                 let (i0, i1) = ((i as f32 - e).max(0.02), (i as f32 + e).min(n as f32 - 0.02));
@@ -316,6 +356,14 @@ impl Builder {
             }
         }
         let row = us.len() as u32;
+        if small {
+            // Six points around the margin and a low centre to retain the fold.
+            let rim = [0, 2, 5, 6, 4, 1];
+            for i in 0..rim.len() {
+                self.m.idx.extend([first + 3, first + rim[i], first + rim[(i + 1) % rim.len()]]);
+            }
+            return;
+        }
         for i in 0..n as u32 {
             // Where a piece has broken off there is nothing, not a thin strip.
             if f.lobed && outline(station(i as f32)) < 0.004 && outline(station(i as f32 + 1.0)) < 0.004 {

@@ -1,4 +1,5 @@
 //! CPU silhouettes and matched diffuse views, e.g. levels DIR Fern.
+//! With ROW=old or ROW=new, writes unlabelled handover rows beside DIR.
 //! Distance sets the orthographic pixel footprint at 1440p and 60 degrees vertically.
 use artifactgen::{
     cover::*,
@@ -185,6 +186,53 @@ fn asset(species: Species) -> CoverAsset {
         ..Default::default()
     })
 }
+// Same plant either side of each crossing. Crop only the empty margin, keeping
+// the actual pixel footprint and a common baseline throughout the row.
+fn row(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
+    let meshes = &a.variants[1];
+    let mut tiles = vec![];
+    for d in [0.5, 0.88, 0.92, 1.6, 2.35, 2.45, 4., 5.9, 6.1, 8., 10.] {
+        let level = LOD_METRES.iter().filter(|&&cut| d >= cut).count();
+        let v = View::new(&meshes[0], 1, d);
+        let reference = v.draw(&meshes[0], &a.tex.albedo, false);
+        let mut left = v.size;
+        let mut right = 0;
+        for (i, alpha) in reference.mask.iter().enumerate() {
+            if *alpha > 0. {
+                left = left.min(i % v.size);
+                right = right.max(i % v.size);
+            }
+        }
+        let ground = (v.size as f32 * 0.5 + v.origin.y * v.scale).round() as usize;
+        let pad = ((right - left) / 10).max(9);
+        tiles.push((
+            v.size,
+            left.saturating_sub(pad),
+            (right + 1 + pad).min(v.size),
+            ground,
+            v.draw(&meshes[level], &a.tex.albedo, true).lights,
+        ));
+    }
+    let width = 24 + tiles.iter().map(|t| t.2 - t.1 + 6).sum::<usize>();
+    let top = tiles.iter().map(|t| t.3).max().unwrap();
+    let height = top + tiles.iter().map(|t| t.0 - t.3).max().unwrap();
+    for (k, light) in ["sun", "cloud"].iter().enumerate() {
+        let bg = to_srgb8(0.055);
+        let mut bytes = [bg, bg, bg, 255].repeat(width * height);
+        let mut x = 12;
+        for (size, left, right, ground, images) in &tiles {
+            for y in 0..*size {
+                let dst = ((y + top - ground) * width + x) * 4;
+                bytes[dst..dst + 4 * (right - left)]
+                    .copy_from_slice(&images[k][(y * size + left) * 4..(y * size + right) * 4]);
+            }
+            x += right - left + 6;
+        }
+        let tex = Tex::new(width as u32, height as u32, TexKind::Color, bytes);
+        fs::write(format!("{dir}/../r2_{name}_{light}_{stage}.png"), png(&tex)).unwrap();
+    }
+}
+
 fn main() {
     let dir = std::env::args().nth(1).expect("output directory");
     fs::create_dir_all(&dir).unwrap();
@@ -224,7 +272,9 @@ fn main() {
             println!("{name} {variant}: {:?}", lods.each_ref().map(|m| m.tris()));
         }
         fs::write(format!("{dir}/{name}.csv"), rows).unwrap();
-        if !only.is_empty() && std::env::var_os("TABLE_ONLY").is_none() {
+        if let Ok(stage) = std::env::var("ROW") {
+            row(&a, &dir, &name, &stage);
+        } else if !only.is_empty() && std::env::var_os("TABLE_ONLY").is_none() {
             for d in [1, 2, 4, 8] {
                 let view = View::new(&a.variants[0][0], 0, d as f32);
                 for (l, m) in a.variants[0].iter().enumerate() {
@@ -248,10 +298,13 @@ fn main() {
 mod tests {
     use super::*;
 
-    fn check_cover(species: Species, level: usize, overlap: f32) {
+    fn check_cover(species: Species, level: usize, overlap: [f32; 2]) {
         let a = asset(species);
         for (v, m) in a.variants.iter().enumerate() {
-            for d in [LOD_METRES[level - 1], LOD_METRES[level - 1] * 0.5] {
+            for (d, overlap) in [LOD_METRES[level - 1], LOD_METRES[level - 1] * 0.5]
+                .into_iter()
+                .zip(overlap)
+            {
                 let view = View::new(&m[0], v, d);
                 let base = view.draw(&m[0], &a.tex.albedo, false);
                 let far = view.draw(&m[level], &a.tex.albedo, false);
@@ -277,11 +330,11 @@ mod tests {
     }
     #[test]
     fn fern_level_two_keeps_leaflets() {
-        check_cover(Species::Fern, 2, 0.75)
+        check_cover(Species::Fern, 2, [0.75; 2])
     }
     #[test]
     fn fern_level_three_keeps_leaflets() {
-        check_cover(Species::Fern, 3, 0.75)
+        check_cover(Species::Fern, 3, [0.75; 2])
     }
     #[test]
     fn fern_budget() {
@@ -291,7 +344,7 @@ mod tests {
     fn distant_plants_keep_cover() {
         for species in [Species::Heather, Species::StarMoss, Species::Gravel] {
             for level in [2, 3] {
-                check_cover(species, level, 0.5);
+                check_cover(species, level, [0.5; 2]);
             }
         }
     }
@@ -299,6 +352,64 @@ mod tests {
     fn distant_plants_fit_budget() {
         for species in [Species::Heather, Species::StarMoss, Species::Gravel] {
             check_cost(species)
+        }
+    }
+    #[test]
+    fn handovers_keep_the_whole_plant() {
+        for species in [
+            Species::Meadow,
+            Species::RoughGrass,
+            Species::DryGrass,
+            Species::Clover,
+            Species::Dandelion,
+        ] {
+            for level in 1..LEVELS {
+                // At half distance even a subpixel shift at handover can move
+                // a thin blade by its own width. Keep the area and RGB limits.
+                check_cover(species, level, [0.65, 0.55]);
+            }
+        }
+    }
+    #[test]
+    fn handovers_fit_existing_budgets() {
+        // Triangle counts from 282fbbf for default variants, levels 1–3.
+        for (species, limits) in [
+            (
+                Species::Meadow,
+                [[4428, 1580, 464], [4464, 1580, 464], [5028, 1724, 608]],
+            ),
+            (
+                Species::RoughGrass,
+                [[5624, 2020, 616], [5228, 2020, 616], [5300, 2020, 616]],
+            ),
+            (
+                Species::DryGrass,
+                [[2668, 1416, 448], [2704, 1416, 448], [2596, 1416, 448]],
+            ),
+            (
+                Species::Clover,
+                [[11728, 2592, 816], [22376, 5968, 1884], [11728, 2592, 816]],
+            ),
+            (
+                Species::Dandelion,
+                [[2520, 1920, 272], [4010, 3080, 916], [4010, 3080, 916]],
+            ),
+        ] {
+            for (v, levels) in asset(species).variants.iter().enumerate() {
+                for i in 1..LEVELS {
+                    let cost = levels[i].tris();
+                    assert!(
+                        cost * 10 <= limits[v][i - 1] * 11,
+                        "{species:?} {v} L{i}: {cost}"
+                    );
+                    if i >= 2 {
+                        assert!(
+                            levels[i - 1].tris() * 10 >= 18 * cost,
+                            "{species:?} {v} L{i}: {cost}"
+                        );
+                    }
+                }
+            }
         }
     }
 }
