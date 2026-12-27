@@ -1,6 +1,6 @@
 //! A limestone cliff of 200 x 60 m from one tile and one wide layer: cargo run --release -p bevy_artifactgen --example cliff
-//! `-- wall` shows a plain box as a mossy stone wall instead.
-//! `-- shot FOLDER [granite|slate|...|wall]` saves pictures at 10, 50 and 300 m. `-- time` compares the frame time with a plain tile.
+//! `-- wall` shows a plain box as a mossy stone wall instead, `-- cut` one of squared stones without moss.
+//! `-- shot FOLDER [granite|slate|...] [wall|cut]` saves pictures at 10, 50 and 300 m. `-- time` compares the frame time with a plain tile.
 use bevy::camera::RenderTarget;
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::prelude::*;
@@ -31,8 +31,8 @@ struct Shifted;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let kind = RockKind::ALL.into_iter().find(|k| args.iter().any(|a| format!("{k:?}").eq_ignore_ascii_case(a))).unwrap_or(RockKind::Limestone);
-    let wall = args.iter().any(|a| a == "wall");
-    assert!(!(wall && args[0] == "time"), "only the cliff has a plain twin to compare with");
+    let wall = [("wall", Style::Rubble), ("cut", Style::Cut)].into_iter().find(|w| args.iter().any(|a| a == w.0));
+    assert!(!(wall.is_some() && args[0] == "time"), "only the cliff has a plain twin to compare with");
     let mut app = App::new();
     let tour = matches!(args.first().map(String::as_str), Some("shot" | "time"));
     if tour {
@@ -40,30 +40,30 @@ fn main() {
         app.add_plugins(bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO));
         let folder = (args[0] == "shot").then(|| args.get(1).cloned().unwrap_or("out/cliff".into()));
         if let Some(f) = &folder { std::fs::create_dir_all(f).unwrap() }
-        app.insert_resource(Tour { folder, name: if wall { "wall".into() } else { format!("{kind:?}").to_lowercase() }, step: 0, frame: 0, from: std::time::Instant::now(), target: default(), times: default() }).add_systems(Update, drive);
+        app.insert_resource(Tour { folder, name: match wall { Some(("wall", _)) => "wall".into(), Some((n, _)) => format!("{kind:?}_{n}").to_lowercase(), None => format!("{kind:?}").to_lowercase() }, step: 0, frame: 0, from: std::time::Instant::now(), target: default(), times: default() }).add_systems(Update, drive);
         // Waits for the GPU after each frame, so times are true.
         app.sub_app_mut(RenderApp).add_systems(Render, (|d: Res<RenderDevice>| { let _ = d.poll(PollType::wait_indefinitely()); }).in_set(RenderSystems::Cleanup));
     } else {
         app.add_plugins(DefaultPlugins);
     }
-    app.insert_resource(Kind(kind, wall)).add_plugins(LaidPlugin).insert_resource(bevy::light::DirectionalLightShadowMap { size: 4096 }).add_systems(Startup, setup).run();
+    app.insert_resource(Kind(kind, wall.map(|w| w.1))).add_plugins(LaidPlugin).insert_resource(bevy::light::DirectionalLightShadowMap { size: 4096 }).add_systems(Startup, setup).run();
 }
 #[derive(Resource)]
-struct Kind(RockKind, bool);
+struct Kind(RockKind, Option<Style>);
 
 fn setup(mut cmd: Commands, kind: Res<Kind>, device: Res<RenderDevice>, tour: Option<ResMut<Tour>>, mut meshes: ResMut<Assets<Mesh>>, mut laid: ResMut<Assets<LaidMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(900.0, 900.0))), MeshMaterial3d(plain.add(StandardMaterial { base_color: Color::srgb(0.30, 0.31, 0.20), perceptual_roughness: 1.0, ..default() }))));
     // Phones and some browsers cannot read packed textures.
     let packs = device.features().contains(bevy::render::settings::WgpuFeatures::TEXTURE_COMPRESSION_BC);
-    if kind.1 {
+    if let Some(style) = kind.1 {
         // Any upright mesh will do, without UVs. This one is a box.
-        let p = SheetParams { material: artifactgen::skin::Material::Masonry(Masonry::of(Style::Rubble, kind.0)), metres: glam::Vec2::new(20.0, 5.0), texture_size: 4096, growth: Growth { moss: 0.45, ..default() }, ..default() };
+        let p = SheetParams { material: artifactgen::skin::Material::Masonry(Masonry::of(style, kind.0)), metres: glam::Vec2::new(20.0, 5.0), texture_size: 4096, growth: Growth { moss: if style == Style::Rubble { 0.45 } else { 0.0 }, ..default() }, ..default() };
         let mut stone = p.spread(glam::Vec2::new(30.0, 15.0), 2048).unwrap();
         if packs { stone.near.tex.compress_small(); stone.wide.tex.compress_small() }
         cmd.spawn((Shifted, Mesh3d(meshes.add(Cuboid::new(30.0, 15.0, 4.0))), MeshMaterial3d(upload_laid(&stone, Across::Box(Vec3::new(-15.0, -7.5, 2.0)), &mut laid, &mut images)), Transform::from_xyz(-14.0, 7.5, -2.0)));
     } else { cliff(kind.0, packs, tour.as_ref().is_some_and(|t| t.folder.is_none()), &mut cmd, &mut meshes, &mut laid, &mut plain, &mut images) }
     cmd.spawn((Sun, DirectionalLight { illuminance: 90_000.0, shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: 500.0, first_cascade_far_bound: 25.0, ..default() }.build(), sun(false)));
-    let mut cam = cmd.spawn((Camera3d::default(), view(1), bevy::camera::Exposure { ev100: 14.3 }, Projection::from(PerspectiveProjection { fov: 0.75, far: 1000.0, ..default() }), AmbientLight { color: Color::srgb(0.75, 0.87, 1.0), brightness: 9_000.0, ..default() }, Camera { clear_color: Color::srgb(0.55, 0.68, 0.82).into(), ..default() }));
+    let mut cam = cmd.spawn((Camera3d::default(), view(1, kind.1.is_some()), bevy::camera::Exposure { ev100: 14.3 }, Projection::from(PerspectiveProjection { fov: 0.75, far: 1000.0, ..default() }), AmbientLight { color: Color::srgb(0.75, 0.87, 1.0), brightness: 9_000.0, ..default() }, Camera { clear_color: Color::srgb(0.55, 0.68, 0.82).into(), ..default() }));
     if let Some(mut t) = tour {
         t.target = images.add(Image::new_target_texture(1920, 1080, TextureFormat::Rgba8UnormSrgb, None));
         cam.insert(RenderTarget::Image(t.target.clone().into()));
@@ -88,18 +88,18 @@ struct Sun;
 fn sun(right: bool) -> Transform {
     Transform::from_translation(if right { Vec3::new(0.80, 0.55, 0.45) } else { Vec3::new(-0.55, 0.65, 0.55) }).looking_at(Vec3::ZERO, Vec3::Y)
 }
-/// 10, 50 and 300 m away.
-fn view(i: usize) -> Transform {
-    let (from, to) = [(Vec3::new(-20.0, 9.0, 11.0), Vec3::new(-19.0, 10.0, 0.0)), (Vec3::new(-14.0, 16.0, 51.0), Vec3::new(-8.0, 24.0, 0.0)), (Vec3::new(-60.0, 30.0, 290.0), Vec3::new(0.0, 36.0, 0.0))][i];
+/// 10, 50 and 300 m away. A wall is lower, and its foot matters.
+fn view(i: usize, wall: bool) -> Transform {
+    let (from, to) = if wall { [(Vec3::new(-20.0, 2.0, 10.0), Vec3::new(-19.0, 3.6, 0.0)), (Vec3::new(-10.0, 6.0, 50.0), Vec3::new(-13.0, 7.5, 0.0)), (Vec3::new(-60.0, 30.0, 290.0), Vec3::new(-14.0, 20.0, 0.0))][i] } else { [(Vec3::new(-20.0, 9.0, 11.0), Vec3::new(-19.0, 10.0, 0.0)), (Vec3::new(-14.0, 16.0, 51.0), Vec3::new(-8.0, 24.0, 0.0)), (Vec3::new(-60.0, 30.0, 290.0), Vec3::new(0.0, 36.0, 0.0))][i] };
     Transform::from_translation(from).looking_at(to, Vec3::Y)
 }
-fn drive(mut cmd: Commands, mut t: ResMut<Tour>, mut cam: Query<&mut Transform, (With<Camera3d>, Without<Sun>)>, mut light: Query<&mut Transform, With<Sun>>, mut a: Query<&mut Visibility, (With<Shifted>, Without<Plain>)>, mut b: Query<&mut Visibility, With<Plain>>, mut exit: MessageWriter<AppExit>) {
+fn drive(mut cmd: Commands, mut t: ResMut<Tour>, kind: Res<Kind>, mut cam: Query<&mut Transform, (With<Camera3d>, Without<Sun>)>, mut light: Query<&mut Transform, With<Sun>>, mut a: Query<&mut Visibility, (With<Shifted>, Without<Plain>)>, mut b: Query<&mut Visibility, With<Plain>>, mut exit: MessageWriter<AppExit>) {
     let Ok(mut cam) = cam.single_mut() else { return };
     t.frame += 1;
     const NAMES: [&str; 3] = ["10m", "50m", "300m"];
     if let Some(folder) = t.folder.clone() {
         if t.step == 6 { if t.frame > 60 { exit.write(AppExit::Success); } return }
-        *cam = view(t.step / 2);
+        *cam = view(t.step / 2, kind.1.is_some());
         *light.single_mut().unwrap() = sun(t.step % 2 == 1);
         // Shaders compile and textures load during the first frames.
         if t.frame == if t.step == 0 { 240 } else { 20 } {

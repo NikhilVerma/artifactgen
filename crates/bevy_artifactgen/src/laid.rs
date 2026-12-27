@@ -28,7 +28,7 @@ pub struct Laid {
     pub color: Option<Handle<Image>>,
     #[texture(102)]
     pub normal: Option<Handle<Image>>,
-    /// Occlusion, roughness and moss.
+    /// Occlusion, roughness and how damp it is.
     #[texture(103)]
     pub orm: Option<Handle<Image>>,
 }

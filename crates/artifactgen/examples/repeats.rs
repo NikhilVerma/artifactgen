@@ -16,11 +16,11 @@ fn read(t: &Tex, uv: Vec2, l: usize) -> Vec3 {
     let at = |i: i32, j: i32| { let o = (((f.y as i32 + j).rem_euclid(h) * w + (f.x as i32 + i).rem_euclid(w)) * 4) as usize; Vec3::new(m[o] as f32, m[o + 1] as f32, m[o + 2] as f32) / 255.0 };
     at(0, 0).lerp(at(1, 0), d.x).lerp(at(0, 1).lerp(at(1, 1), d.x), d.y)
 }
-fn look(s: &Sheet, uv: Vec2, px: f32) -> (Vec3, Vec3, f32) {
+fn look(s: &Sheet, uv: Vec2, px: f32) -> (Vec3, Vec3, Vec3) {
     let pixel = s.params.metres / Vec2::new(s.tex.albedo.size as f32, s.tex.albedo.height as f32);
     let l = ((px / pixel.max_element()).log2().round().max(0.0) as usize).min(s.tex.albedo.mips.len() - 1);
     let c = read(&s.tex.albedo, uv, l).to_array().map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
-    (Vec3::from(c), read(&s.tex.normal, uv, l) * 2.0 - 1.0, read(&s.tex.orm, uv, l).x)
+    (Vec3::from(c), read(&s.tex.normal, uv, l) * 2.0 - 1.0, read(&s.tex.orm, uv, l))
 }
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -56,7 +56,7 @@ fn main() {
                 let sun = sun.normalize();
                 let one = |o: usize| -> ([u8; 3], u32) {
                     let at = Vec2::new((o % w) as f32, (o / w) as f32) * px + start;
-                    let mut n = (Vec3::ZERO, Vec3::ZERO, 0.0);
+                    let mut n = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
                     let mut reads = 1;
                     if grid {
                         let cell = (at / small.metres).floor();
@@ -67,18 +67,19 @@ fn main() {
                         let wide = px * (1.0 + bend.y).hypot(bend.x).max(1.0);
                         let got = taps.map(|t| if t.weight > 0.0 { look(near[0], t.uv, wide) } else { n });
                         reads = taps.iter().filter(|t| t.weight > 0.0).count() as u32;
-                        for (g, w) in got.iter().zip(meet(taps.map(|t| t.weight), got.map(|g| g.2))) {
+                        for (g, w) in got.iter().zip(meet(taps.map(|t| t.weight), got.map(|g| g.2.x))) {
                             n = (n.0 + g.0 * w, n.1 + g.1 * w, n.2 + g.2 * w);
                         }
                         // The bands are bent, and the relief bends with them.
                         n.1 = Vec3::new(n.1.x - bend.x * n.1.y, n.1.y * (1.0 + bend.y), n.1.z);
                     }
                     let f = look(far, at / far.params.metres, px);
-                    let moss = if grid { 0.0 } else { read(&far.tex.orm, at / far.params.metres, 0).z };
-                    let c = f.0.lerp(n.0 * f.0 / mean, keep * (1.0 - moss));
+                    let green = if grid { (Vec3::ZERO, 0.0) } else { moss(f.2.z, n.2.z, px) };
+                    let c = f.0.lerp(n.0 * f.0 / mean, keep).lerp(green.0, green.1);
+                    let keep = keep * (1.0 - 0.4 * green.1);
                     // The wide layer tilts the near one.
                     let d = Vec3::new(n.1.x * keep + f.1.x, n.1.y * keep + f.1.y, n.1.z).normalize();
-                    let light = 2.2 * d.dot(sun).max(0.0) * Vec3::new(1.0, 0.95, 0.86) + lerp(1.0, n.2, keep) * f.2 * 0.6 * Vec3::new(0.75, 0.87, 1.0);
+                    let light = 2.2 * d.dot(sun).max(0.0) * Vec3::new(1.0, 0.95, 0.86) + lerp(1.0, n.2.x, keep) * f.2.x * 0.6 * Vec3::new(0.75, 0.87, 1.0);
                     ((c * light * 0.8).to_array().map(to_srgb8), reads)
                 };
                 let all: Vec<_> = (0..w * h).into_par_iter().map(one).collect();

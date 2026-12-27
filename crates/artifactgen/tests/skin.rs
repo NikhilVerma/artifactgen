@@ -211,15 +211,38 @@ fn laying_knows_its_limits() {
     let odd = SheetParams { material: Material::Cliff(Cliff { cracks: -0.01, ledges: -1.0, age: -1.0, ..Default::default() }), texture_size: 128, ..Default::default() }.broad_over(Vec2::new(60.0, 30.0), 128);
     assert!(odd.mean().min_element() > 0.05 && odd.mean().is_finite() && odd.height.high.is_finite(), "{}", odd.mean());
 }
-/// Moss lies on the wide layer only, so no band can cut it.
+/// Moss has causes: the foot of the wall, water from above, joints. No band can cut it, and it does not fade away with distance.
 #[test]
-fn moss_is_not_on_the_tile_that_moves() {
-    let p = SheetParams { metres: Vec2::new(8.0, 4.0), texture_size: 256, growth: Growth { moss: 0.7, ..Default::default() }, ..Default::default() };
-    let s = p.spread(Vec2::new(20.0, 10.0), 512).unwrap();
-    assert!(s.near.mask.mips[0].chunks_exact(4).all(|m| m[3] == 0));
-    let moss: Vec<u8> = s.wide.tex.orm.mips[0].chunks_exact(4).map(|m| m[2]).collect();
-    let share = moss.iter().filter(|m| **m > 128).count() as f32 / moss.len() as f32;
-    assert!(share > 0.05 && share < 0.95, "{share}");
+fn moss_grows_where_it_is_damp() {
+    let p = SheetParams { metres: Vec2::new(8.0, 4.0), texture_size: 1024, growth: Growth { moss: 0.45, ..Default::default() }, ..Default::default() };
+    let whole = Vec2::new(24.0, 12.0);
+    let s = p.spread(whole, 1024).unwrap();
+    // Neither layer has moss painted on, so nothing can be cut when the tile shifts.
+    for m in [&s.near.mask, &s.wide.mask] { assert!(m.mips[0].chunks_exact(4).all(|m| m[3] == 0)) }
+    let read = |t: &artifactgen::Tex, uv: Vec2, l: usize, k: usize| { let (w, h) = ((t.size as usize >> l).max(1), (t.height as usize >> l).max(1)); t.mips[l][(((uv.y.rem_euclid(1.0) * h as f32) as usize).min(h - 1) * w + ((uv.x.rem_euclid(1.0) * w as f32) as usize).min(w - 1)) * 4 + k] as f32 / 255.0 };
+    // How much moss there is between two heights, on places that `want` picks by their joints. `l`: level of the near tile.
+    let share = |lo: f32, hi: f32, l: usize, want: &dyn Fn(f32) -> bool| {
+        let (mut sum, mut n) = (0.0, 0.0);
+        for i in 0..40_000 {
+            let at = Vec2::new((i as f32 * 0.618_034).fract() * whole.x, whole.y - lo - (hi - lo) * (i as f32 + 0.5) / 40_000.0);
+            let t = s.laying.taps(at)[0];
+            if !want(read(&s.near.mask, t.uv, 0, 0)) { continue }
+            sum += moss(read(&s.wide.tex.orm, at / whole, 0, 2), read(&s.near.tex.orm, t.uv, l, 2), 0.0078 * (1 << l) as f32).1;
+            n += 1.0;
+        }
+        sum / n
+    };
+    let any = |_: f32| true;
+    let (foot, middle, top) = (share(0.0, 0.5, 0, &any), share(4.0, 8.0, 0, &any), share(11.5, 12.0, 0, &any));
+    assert!(foot > 0.25 && middle < 0.06 && top > middle * 2.0 && top < foot, "foot {foot}, middle {middle}, top {top}");
+    let (joints, faces) = (share(0.2, 1.2, 0, &|r| r > 0.7), share(0.2, 1.2, 0, &|r| r < 0.2));
+    assert!(joints > faces * 1.5, "joints {joints}, faces {faces}");
+    for (lo, hi) in [(0.0, 1.0), (0.5, 2.0)] {
+        let (near, far) = (share(lo, hi, 0, &any), share(lo, hi, 4, &any));
+        assert!((near - far).abs() < 0.10, "from {lo} m: {near} near by, {far} from afar");
+    }
+    let bare = SheetParams { growth: Growth::default(), texture_size: 256, ..p }.spread(whole, 256).unwrap();
+    assert!([&bare.near, &bare.wide].iter().all(|s| s.tex.orm.mips[0].chunks_exact(4).all(|c| c[2] == 0)), "no moss asked, none given");
 }
 /// Slate splits along steep planes: two metres down for each metre along. The pieces of a laid slate cliff must meet along those
 /// planes, and inside a band the planes must run on from one piece to the next.

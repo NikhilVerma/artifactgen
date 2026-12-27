@@ -16,7 +16,7 @@ mod timber;
 mod wall;
 
 pub use dress::{WeatherError, WeatherParams, Weathered, weather};
-pub use lay::{LAY_WGSL, Laying, Tap, meet};
+pub use lay::{LAY_WGSL, Laying, Tap, meet, moss};
 pub use more::{Cover, Ice, Powder, Road, Roof};
 pub use snow::{SNOW_METRES, Snow, ice_sheet, icicles, snow_sheet};
 pub(crate) use bvh::Bvh;
@@ -53,17 +53,67 @@ impl Default for Growth {
 }
 impl Growth {
     pub const NONE: Growth = Growth { wear: 0.0, dirt: 0.0, drips: 0.0, moss: 0.0, soil: 0.0 };
-    /// How high moss stands here, 0..1, before any texture.
-    fn moss_at(&self, s: &Space, q: &Spot, grip: f32) -> f32 {
+    /// How well moss could live here, 0..1. Damp has causes: soil at the foot, water that runs down, shade below a ledge, a face
+    /// that looks up. Where none of them is near, the wall stays bare unless `moss` is high.
+    fn damp(&self, s: &Space, q: &Spot) -> f32 {
         if self.moss <= 0.0 {
             return 0.0;
         }
-        let damp = 0.40 * (1.0 - q.open) + 0.45 * smoothstep(0.0, 0.8, q.n.y) + 0.40 * grip + 0.25 * smoothstep(1.2, 0.0, q.high) + 0.25 * q.drip;
-        let patch = s.fbm(q.p, 0.75, 5, 0.65, 201);
-        smoothstep(0.0, 0.16, patch + damp - lerp(1.45, -0.15, self.moss.min(1.0)))
+        let m = self.moss.min(1.0);
+        let line = q.p.with_y(0.0);
+        // It climbs higher in some places than in others. A tile does not know where its foot is, so it takes a middle way.
+        let foot = if s.wrap.is_some() { 0.4 } else { smoothstep(2.0, 0.0, q.high / ((0.20 + 1.7 * m) * (2.3 * s.fbm(line, 4.5, 4, 0.75, 207)).exp2())) };
+        let dry = (1.0 - 0.75 * foot) * (1.0 - 0.8 * q.drip) * (1.0 - 0.5 * smoothstep(0.1, 0.7, 1.0 - q.open)) * (1.0 - 0.6 * smoothstep(0.0, 0.8, q.n.y));
+        (0.9 * (1.0 - dry) + 0.22 * s.fbm(q.p, 2.4, 3, 0.8, 201) + 0.17 * s.fbm(q.p, 0.6, 5, 0.6, 208) + lerp(-0.30, 0.85, m.powf(1.3))).clamp(0.0, 1.0)
+    }
+    /// How well moss can hold on here, 0..1: joints, cracks and the upper rims of stones. `up`: how much the relief looks up.
+    /// Faces are a little uneven, so cushions have ragged rims.
+    fn hold(s: &Space, q: &Spot, grip: f32, up: f32) -> f32 {
+        (0.48 * grip + 0.28 * smoothstep(0.2, 1.2, up) + 0.26 + 0.34 * s.fbm(q.p, 0.07, 5, 0.45, 209)).clamp(0.0, 1.0)
+    }
+    /// Water on a wall of this height: it comes over the top here and there, and out of a few leaks further down. 0..1.
+    fn water(s: &Space, q: &Spot, tall: f32) -> f32 {
+        let line = q.p.with_y(0.0);
+        let sway = 0.10 * s.fbm(q.p, 0.8, 3, 0.7, 211);
+        // Most of the top stays dry. The more water comes, the further it runs.
+        let over = smoothstep(0.0, 0.55, s.fbm(line, 2.6, 4, 0.7, 210) + 0.4 * sway);
+        let mut wet = over * (-(tall - q.high).max(0.0) / lerp(0.25, 0.16 * tall.min(30.0), over)).exp();
+        let (id, a, b) = s.stretch(q.p.x + sway, 2.8, 0.9, 0.0, 0, 0x2f1, true, true);
+        let r = |k: u32| unit(hash_u32(id ^ k));
+        if r(1) < 0.45 {
+            let down = tall * lerp(0.25, 0.92, r(2)) - q.high;
+            // It spreads and thins out on its way.
+            let wide = lerp(0.10, 0.35, r(4)) + 0.06 * down.max(0.0);
+            let off = (q.p.x + sway - lerp(a, b, 0.5)) / wide;
+            wet = wet.max(smoothstep(-0.04, 0.10, down) * (-down.max(0.0) / lerp(0.6, 4.0, r(3).powi(2))).exp() * (-off * off).exp());
+        }
+        wet
+    }
+    /// Lays moss over a look and returns how much there is.
+    fn cushions(&self, s: &Space, q: &Spot, l: &mut Look, grip: f32) -> f32 {
+        let moss = if self.moss > 0.0 { lay::amount(self.damp(s, q), Self::hold(s, q, grip, 0.0), 0.0) } else { 0.0 };
+        if moss > 0.0 {
+            // Cushions of shoots. Tips catch light, gaps stay dark, and thin moss at the rim dries out.
+            let (gap, id, at) = s.cells(q.p, Vec3::splat(0.05), 204);
+            let shoot = s.fbm(q.p, 0.0045f32.max(s.least * 1.5), 2, 0.5, 205);
+            let dome = smoothstep(0.75, 0.0, at.length());
+            let tone = 0.5 + 0.5 * s.fbm(q.p, 0.16, 4, 0.6, 206);
+            let c = hex(0x252b12).lerp(hex(0x66702f), (0.05 + 0.60 * tone + 0.45 * shoot + 0.20 * unit(id)).clamp(0.0, 1.0)) * lerp(0.55, 1.05, dome);
+            let c = c.lerp(hex(0x8a7436), 0.5 * (1.0 - moss) + 0.35 * smoothstep(0.62, 0.9, tone));
+            l.color = l.color.lerp(c, smoothstep(0.15, 0.6, moss + 0.3 * shoot));
+            l.height += moss * (0.006 + 0.012 * dome + 0.004 * smoothstep(0.0, 0.2, gap) + 0.0025 * shoot);
+            l.rough = lerp(l.rough, 0.97, moss);
+        }
+        moss
     }
     /// Lays it all over a look. Returns the mask: grip, dirt, drips, moss.
     pub fn dress(&self, s: &Space, q: &Spot, l: &mut Look) -> [f32; 4] {
+        let grip = l.grip;
+        let [a, b, c] = self.stain(s, q, l);
+        [a, b, c, self.cushions(s, q, l, grip)]
+    }
+    /// The flat part of it: grip, dirt and drips.
+    fn stain(&self, s: &Space, q: &Spot, l: &mut Look) -> [f32; 3] {
         let patch = s.fbm(q.p, 0.30, 4, 0.6, 202);
         let grip = l.grip;
         // Edges: dust-pale where hands, carts and weather rub.
@@ -83,19 +133,6 @@ impl Growth {
         let mud = self.soil * smoothstep(foot * 1.8, 0.0, q.high) * (0.75 + 0.5 * patch).min(1.0);
         l.color = l.color.lerp(hex(0x5a4934) * (1.0 + 0.25 * patch), mud * 0.85);
         l.rough = lerp(l.rough, 0.96, mud.max(dirt));
-        let moss = self.moss_at(s, q, grip);
-        if moss > 0.0 {
-            // Cushions of shoots. Tips catch light, gaps stay dark, and thin moss at the rim dries out.
-            let (gap, id, at) = s.cells(q.p, Vec3::splat(0.05), 204);
-            let shoot = s.fbm(q.p, 0.0045f32.max(s.least * 1.5), 2, 0.5, 205);
-            let dome = smoothstep(0.75, 0.0, at.length());
-            let tone = 0.5 + 0.5 * s.fbm(q.p, 0.16, 4, 0.6, 206);
-            let c = hex(0x252b12).lerp(hex(0x66702f), (0.05 + 0.60 * tone + 0.45 * shoot + 0.20 * unit(id)).clamp(0.0, 1.0)) * lerp(0.55, 1.05, dome);
-            let c = c.lerp(hex(0x8a7436), 0.5 * (1.0 - moss) + 0.35 * smoothstep(0.62, 0.9, tone));
-            l.color = l.color.lerp(c, smoothstep(0.15, 0.6, moss + 0.3 * shoot));
-            l.height += moss * (0.006 + 0.012 * dome + 0.004 * smoothstep(0.0, 0.2, gap) + 0.0025 * shoot);
-            l.rough = lerp(l.rough, 0.97, moss);
-        }
-        [grip, dirt.max(mud), run, moss]
+        [grip, dirt.max(mud), run]
     }
 }

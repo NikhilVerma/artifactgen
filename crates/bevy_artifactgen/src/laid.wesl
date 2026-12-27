@@ -8,7 +8,7 @@ import bevy_pbr::render::{
     mesh_functions::get_world_from_local,
     pbr_types::STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT,
 };
-import bevy_artifactgen::lay::{lay_place, lay_taps, lay_meet};
+import bevy_artifactgen::lay::{lay_place, lay_taps, lay_meet, lay_moss};
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -94,12 +94,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let taps = lay_taps(at, laid.size, laid.rule);
     var color: array<vec3<f32>, 4>;
     var normal: array<vec3<f32>, 4>;
-    var orm: array<vec2<f32>, 4>;
+    var orm: array<vec3<f32>, 4>;
     for (var k = 0; k < 4; k++) {
         if taps[k].weight > 0.0 {
             color[k] = textureSampleGrad(base_color_texture, base_color_sampler, taps[k].uv, near_x, near_y).rgb;
             normal[k] = unpack(textureSampleGrad(normal_map_texture, base_color_sampler, taps[k].uv, near_x, near_y).xy);
-            orm[k] = textureSampleGrad(metallic_roughness_texture, base_color_sampler, taps[k].uv, near_x, near_y).xy;
+            orm[k] = textureSampleGrad(metallic_roughness_texture, base_color_sampler, taps[k].uv, near_x, near_y).xyz;
         }
     }
     let w = lay_meet(vec4(taps[0].weight, taps[1].weight, taps[2].weight, taps[3].weight), vec4(orm[0].x, orm[1].x, orm[2].x, orm[3].x));
@@ -107,11 +107,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let near_n = normal[0] * w.x + normal[1] * w.y + normal[2] * w.z + normal[3] * w.w;
     let near_o = orm[0] * w.x + orm[1] * w.y + orm[2] * w.z + orm[3] * w.w;
 
-    // From afar the fine cracks calm down and the big forms speak. Moss hides the stone.
-    let moss = wide_o.z;
-    let keep = mix(1.0, 0.45, smoothstep(60.0, 250.0, length(at_x) * 1500.0)) * (1.0 - moss);
-    pbr.material.base_color = vec4(mix(wide, near * wide / laid.mean.rgb, keep) * tint.rgb, pbr.material.base_color.a);
-    pbr.material.perceptual_roughness = clamp(mix(wide_o.y, near_o.y, keep) * material.perceptual_roughness, 0.05, 1.0);
+    // From afar the fine cracks calm down and the big forms speak. Moss grows where it is damp and where it can hold on, and
+    // softens the stone below it.
+    let moss = lay_moss(wide_o.z, near_o.z, length(at_x));
+    let calm = mix(1.0, 0.45, smoothstep(60.0, 250.0, length(at_x) * 1500.0));
+    let keep = calm * (1.0 - 0.4 * moss.a);
+    pbr.material.base_color = vec4(mix(mix(wide, near * wide / laid.mean.rgb, calm), moss.rgb, moss.a) * tint.rgb, pbr.material.base_color.a);
+    pbr.material.perceptual_roughness = clamp(mix(mix(wide_o.y, near_o.y, calm), 0.97, moss.a) * material.perceptual_roughness, 0.05, 1.0);
     pbr.diffuse_occlusion = vec3(mix(1.0, near_o.x, keep) * wide_o.x);
 
     // The relief as metres of height for each metre along and down. The bands are bent, and the relief bends with them.

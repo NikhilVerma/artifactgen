@@ -87,3 +87,11 @@ fn lay_meet(weight: vec4<f32>, open: vec4<f32>) -> vec4<f32> {
     let w = max(h - (max(max(h.x, h.y), max(h.z, h.w)) - 0.12), vec4(0.0));
     return w / dot(w, vec4(1.0));
 }
+// Moss on the laid surface: linear colour, and how much there is. `damp`: blue of the wide layer's orm. `hold`: blue of the near tile's,
+// blended like the rest. `px`: metres that a pixel covers.
+fn lay_moss(damp: f32, hold: f32, px: f32) -> vec4<f32> {
+    let soft = 0.10 + 0.32 * min(px / 0.06, 1.0);
+    let much = smoothstep(-soft, soft, 1.15 * damp + 0.6 * hold - 1.0) * smoothstep(0.02, 0.12, damp);
+    let green = mix(vec3(0.016, 0.022, 0.006), vec3(0.100, 0.115, 0.028), smoothstep(0.10, 1.0, hold));
+    return vec4(mix(vec3(0.155, 0.120, 0.045), green, 0.35 + 0.65 * much), much);
+}

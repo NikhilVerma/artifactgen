@@ -67,21 +67,32 @@ impl SheetParams {
     /// both normals. With `laying` the near tile may stay at any distance. In a plain grid, fade it out from 40 m.
     pub fn broad(&self, texture_size: u32) -> Sheet {
         // Not a whole number, so the two grids never line up.
-        bake(&SheetParams { metres: self.metres * 6.7, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size, ..self.clone() }, false)
+        bake(&SheetParams { metres: self.metres * 6.7, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size, ..self.clone() }, Layer::Tile)
     }
     /// The wide layer for one surface of known size, such as a whole cliff. It covers all of it once, so it never repeats.
     /// `texture_size` is its width in pixels; the height follows, to the next power of two. `whole` is its width and height in metres.
     pub fn broad_over(&self, whole: Vec2, texture_size: u32) -> Sheet {
-        bake(&SheetParams { metres: whole, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size, ..self.clone() }, true)
+        bake(&SheetParams { metres: whole, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size, ..self.clone() }, Layer::Whole)
     }
+}
+/// What a picture is made for.
+#[derive(Clone, Copy, PartialEq)]
+enum Layer {
+    Tile,
+    /// Used a single time, so its forms need not fit each other at the rims.
+    Whole,
+    /// The two halves of a `Spread`. Moss is not painted on either: the near tile knows where it can hold, the wide one where it is damp.
+    Near,
+    Wide,
 }
 /// A near tile, the wide layer over it, and the rule that lays the tile. Everything a shader needs for one large cliff or wall.
 pub struct Spread {
+    /// The blue of its `orm` says how well moss can hold on, most of all in joints. See `moss`.
     pub near: Sheet,
-    /// Covers the whole surface once. The blue of its `orm` is moss, to be laid over the stone: a shift would cut moss on the near tile.
+    /// Covers the whole surface once. The blue of its `orm` says how damp it is there: at the foot, below ledges, and where water runs.
     pub wide: Sheet,
     pub laying: Laying,
-    /// Average colour of the wide layer without moss, linear.
+    /// Average colour of the wide layer, linear.
     pub mean: Vec3,
 }
 impl SheetParams {
@@ -90,18 +101,14 @@ impl SheetParams {
     pub fn spread(&self, whole: Vec2, wide_texture: u32) -> Option<Spread> {
         if !(whole.is_finite() && whole.min_element() > 0.0) { return None }
         let laying = self.laying()?;
-        let near = generate_sheet(&SheetParams { growth: Growth { moss: 0.0, ..self.growth.clone() }, ..self.clone() });
-        let mut wide = self.broad_over(whole, wide_texture);
+        let near = bake(self, Layer::Near);
+        let wide = bake(&SheetParams { metres: whole, far: true, variant: 0, seed: self.seed ^ 0x5bd1, texture_size: wide_texture, ..self.clone() }, Layer::Wide);
         let (mut sum, mut all) = (Vec3::ZERO, 0.0);
-        let mut orm = wide.tex.orm.mips[0].clone();
-        for ((o, c), m) in orm.chunks_exact_mut(4).zip(wide.tex.albedo.mips[0].chunks_exact(4)).zip(wide.mask.mips[0].chunks_exact(4)) {
-            o[2] = m[3];
-            let bare = 1.0 - m[3] as f32 / 255.0;
-            sum += Vec3::from([0, 1, 2].map(|k| hex((c[k] as u32) << 16).x)) * bare;
-            all += bare;
+        for c in wide.tex.albedo.mips[0].chunks_exact(4) {
+            sum += Vec3::from([0, 1, 2].map(|k| hex((c[k] as u32) << 16).x));
+            all += 1.0;
         }
-        wide.tex.orm = Tex::new(wide.tex.orm.size, wide.tex.orm.height, TexKind::Linear, orm);
-        let mean = if all > 1.0 { sum / all } else { wide.mean() };
+        let mean = sum / all;
         Some(Spread { near, wide, laying, mean })
     }
 }
@@ -147,10 +154,10 @@ impl Sheet {
     }
 }
 pub fn generate_sheet(p: &SheetParams) -> Sheet {
-    bake(p, false)
+    bake(p, Layer::Tile)
 }
-/// `once`: the picture is used a single time, so its forms need not fit each other at the rims.
-fn bake(p: &SheetParams, once: bool) -> Sheet {
+fn bake(p: &SheetParams, layer: Layer) -> Sheet {
+    let once = matches!(layer, Layer::Whole | Layer::Wide);
     let p = &SheetParams { material: p.material.tidy(), ..p.clone() };
     let t = Clock::start();
     let w = p.texture_size.next_power_of_two().clamp(64, 8192) as usize;
@@ -184,13 +191,28 @@ fn bake(p: &SheetParams, once: bool) -> Sheet {
     // What grows on it is finer than the broad shapes.
     let fine = Space { least: if once { px.max_element() * 2.0 } else { s.least }, ..s.clone() };
     let open = openness(&high, w, h, px, once);
+    // A surface that is there once knows its foot and its top. Only moss asks: stains stay as they are on the tile.
+    let place = Space { wrap: if once { None } else { s.wrap }, ..fine.clone() };
     let grown: Vec<([f32; 4], f32)> = looks
         .par_iter_mut()
         .enumerate()
         .map(|(o, l)| {
             let q = Spot { open: open[o], ..spot(o % w, o / w) };
-            let m = p.growth.dress(&fine, &q, l);
-            (m, l.height)
+            let grip = l.grip;
+            let [a, b, c] = p.growth.stain(&fine, &q, l);
+            let q = if once && p.growth.moss > 0.0 { let q = Spot { high: q.p.y, ..q }; Spot { drip: Growth::water(&place, &q, p.metres.y), ..q } } else { q };
+            let moss = match layer {
+                Layer::Near => 0.0,
+                Layer::Wide => {
+                    let damp = p.growth.damp(&place, &q);
+                    // Where moss lives, algae and wet darken the stone around it.
+                    l.color *= Vec3::ONE.lerp(Vec3::new(0.60, 0.64, 0.52), 0.8 * smoothstep(0.15, 0.9, damp));
+                    l.metal = damp;
+                    0.0
+                }
+                _ => p.growth.cushions(&place, &q, l, grip),
+            };
+            ([a, b, c, moss], l.height)
         })
         .collect();
     let high: Vec<f32> = grown.iter().map(|g| g.1).collect();
@@ -203,7 +225,8 @@ fn bake(p: &SheetParams, once: bool) -> Sheet {
         let n = Vec3::new((at(x - 1, y) - at(x + 1, y)) / (2.0 * px.x), (at(x, y + 1) - at(x, y - 1)) / (2.0 * px.y), 1.0).normalize() * 0.5 + 0.5;
         al.copy_from_slice(&[to_srgb8(l.color.x), to_srgb8(l.color.y), to_srgb8(l.color.z), 255]);
         no.copy_from_slice(&[to_u8(n.x), to_u8(n.y), to_u8(n.z), 255]);
-        or.copy_from_slice(&[to_u8(open[o]), to_u8(l.rough), to_u8(l.metal), 255]);
+        let blue = if layer == Layer::Near && p.growth.moss > 0.0 { Growth::hold(&s, &spot(o % w, o / w), l.grip, (at(x, y + 1) - at(x, y - 1)) / (2.0 * px.y)) } else { l.metal };
+        or.copy_from_slice(&[to_u8(open[o]), to_u8(l.rough), to_u8(blue), 255]);
         ma.copy_from_slice(&grown[o].0.map(to_u8));
     });
     let (tw, th) = (w as u32, h as u32);

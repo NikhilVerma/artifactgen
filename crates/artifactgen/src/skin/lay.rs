@@ -2,7 +2,7 @@
 //! returns at a fixed distance. Beds and courses run level, so a border between two bands looks like one more of them.
 use super::{SheetParams, stuff::*};
 use crate::util::*;
-use glam::{Vec2, Vec4};
+use glam::{Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 /// The same sums for a shader. `examples/repeats.rs` runs them in Rust.
@@ -127,6 +127,20 @@ impl Laying {
         }
         out
     }
+}
+/// How much moss there is, 0..1. `px`: metres that one pixel covers. From afar joints blur into their stones, so the border between
+/// moss and stone has to blur as well, or thin moss would vanish.
+pub(super) fn amount(damp: f32, hold: f32, px: f32) -> f32 {
+    let soft = 0.10 + 0.32 * (px / 0.06).min(1.0);
+    smoothstep(-soft, soft, 1.15 * damp + 0.6 * hold - 1.0) * smoothstep(0.02, 0.12, damp)
+}
+/// The moss on a laid surface: its linear colour, and how much there is. `damp` is the blue of the wide layer's `orm`, `hold` the blue
+/// of the near tile's. So moss sits in the joints of the very stones one sees, wherever their band has moved. `px`: metres a pixel covers.
+pub fn moss(damp: f32, hold: f32, px: f32) -> (Vec3, f32) {
+    let much = amount(damp, hold, px);
+    // Thin moss dries out and turns brown.
+    let green = Vec3::new(0.016, 0.022, 0.006).lerp(Vec3::new(0.100, 0.115, 0.028), smoothstep(0.10, 1.0, hold));
+    (Vec3::new(0.155, 0.120, 0.045).lerp(green, 0.35 + 0.65 * much), much)
 }
 /// Two pieces meet along cracks and hollows and do not fade into each other. `open` is the red of `tex.orm` at each tap.
 pub fn meet(weight: [f32; 4], open: [f32; 4]) -> [f32; 4] {
