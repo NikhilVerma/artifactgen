@@ -5,7 +5,9 @@ along, down: how strongly the picture matches itself one tile further that way (
 size that a tile has or had: a wall that repeats every 20 m scores nothing at 5.
 worst: the strongest match at any shift longer than 2 m that leaves a quarter of the picture overlapping, and where it is.
 twins: share of 150 square cut-outs that turn up a second time anywhere in the picture (a match above 0.7). A cut-out is a
-seventh of the first tile wide, at least 30 pixels. It counts squares, not stones."""
+seventh of the first tile wide, at least 30 pixels. It counts squares, not stones.
+loud: how far light and dark spots of 1 to 4 m stray from the average, in percent of it. top: the strongest of them against the
+usual one. A single tile always scores 1 along and down. There these two say how easily the eye finds the spot that returns."""
 import sys
 import numpy as np
 
@@ -48,6 +50,11 @@ def twins(g, n, count=150):
         best.append(m.max())
     return np.mean(np.array(best) > 0.7)
 
+def loud(g, px):
+    blur = lambda m: g - flat(g, max(2, round(m / px)))
+    d = (blur(1) - blur(4)) / g.mean()
+    return 100 * d.std(), np.abs(d).max() / d.std()
+
 metres = float(sys.argv[1])
 tiles = [tuple(map(float, (s.split("x") * 2)[:2])) for s in sys.argv[2].split(",")]
 for path in sys.argv[3:]:
@@ -55,6 +62,7 @@ for path in sys.argv[3:]:
     h, w = g.shape
     px = metres / w
     r = max(8, round(tiles[0][0] / px / 4))
+    strength, top = loud(g, px)
     g = flat(g, r)
     s = shifts(g)
     # Shifts in both directions along, so slanting copies count both ways. Up to two pixels off still counts.
@@ -71,4 +79,4 @@ for path in sys.argv[3:]:
     at = np.unravel_index(s.argmax(), s.shape)
     n = max(30, round(tiles[0][0] / px / 7))
     tw = twins(g, n) if n < h / 3 else float("nan")
-    print(f"{line} worst {s.max():.3f} at {(at[1] - w) * px:.1f},{at[0] * px:.1f} m | twins {tw * 100:.0f}%")
+    print(f"{line} worst {s.max():.3f} at {(at[1] - w) * px:.1f},{at[0] * px:.1f} m | twins {tw * 100:.0f}% | loud {strength:.1f}% top {top:.1f}")
