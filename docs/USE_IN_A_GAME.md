@@ -265,10 +265,22 @@ spawn_single(&mut cmd, &real[kind], variant, &handles.kinds[kind][variant], at, 
 | beyond | gone | full |
 
   `blades.seam(scale)` gives the two distances between which the real plant dissolves. Dissolve it by dots, in the depth pass and the main pass alike; `gone` below is what Bevy does. Don't draw it in full to the end and then drop it: that is the jump you want to avoid. And don't switch from one to the other at `near`: the blades have only half their width there, and the plant loses half of what it covers in one step. If your real plants have levels of their own, the one that stands in full at `near` is the one that dissolves.
-- **The shadow never changes.** Blades cast none. Let light meshes of their own cast it, and let the visible ones cast none: `CoverAsset::shadows` up to about 6 m, then the plant's lightest level to as far as you see its shadow. Change from one to the other well outside the seam. Don't draw `shadows` all the way: for a tuft it has six times the triangles of the lightest level, and that cost us about 4 ms.
+- **The shadow never changes.** Blades cast none. Let light meshes of their own cast it, and let the visible ones cast none: `CoverAsset::shadows` up to about 2 m, then the plant's lightest level. Change from one to the other outside the seam, and let the shadow thin out over the last half of its way, so that nobody sees it end. Don't draw `shadows` far: for a tuft it has six times the triangles of the lightest level.
 - **Sizes.** Scale a plant the same in all directions, by more than 0. The seam grows with it, but `fade` is in plain metres. So `blades.seam(scale)` gives nothing where the change-over would end after `fade.0`: at the defaults above a scale of 16.6, for a fern of the usual size above about 3.4. It also gives nothing if there are no blades. Draw the real plant all the way then, and take it away between `fade.0` and `fade.1` as the blades would go.
 - **More than one camera.** Width, change-over and fade belong to each view, so work them out for each. The mesh may be shared: pick it for the nearest eye, since the finer mesh is right for all others too. A mesh picked for a far camera lacks blades for a near one. `spawn_single` does so for all cameras.
 - **In Bevy, sizes go in steps.** `spawn_single` rounds a plant's scale to the nearest of eight steps for each doubling (`scale_step`), at most 4.4 % off. Bevy keeps a slot for each `VisibilityRange` that differs, never frees one, and has 65,535 of them, or 64 in WebGL 2. Our meadow grass, clover and fern in sizes from 0.8 to 1.2 need 58 together, so on such a device keep to few kinds of fern, or fewer sizes. The distances follow when the plant or its parent changes size.
+- **When blades pay, and when they don't.** In Bevy, on an M3 Pro, with the meadow's mix of plants to 27 m, over the empty scene:
+
+| | ms |
+|---|---|
+| real plants alone, with their shadows | 3.9 |
+| real and blades, shadows to 12 m (what `SingleView` sets) | 3.7 to 3.8 |
+| real and blades, shadows to 20 m | 4.2 |
+| real and blades, shadows to 40 m | 4.7 |
+| real and blades, no shadows | 2.9 |
+
+  So blades pay clearly where plants cast no shadow, or only close by. With shadows to 12 m it is nearly a tie, and you gain the look: far off a plant keeps more of its shape than its lightest level does. With shadows beyond that, real plants alone are faster. In Bevy each part of a plant is an object of its own, and that is much of the cost. A renderer that draws all plants of a kind at once will see other numbers: measure there.
+- **Some kinds stay real.** Few triangles cannot follow leaves that lie flat. So if the blades of any variant cover less than `least` (0.7) of the real plant from their worst side, the whole kind keeps its real meshes: `seam` gives nothing, `good` is false. Leaf litter and fescue are such kinds. Litter loses little by it, since its lightest level has about 100 triangles. Set `least` to 0 to take the blades all the same.
 - `seam` says how well the blades stand in for each plant, seen from all sides: what they cover, and their mean colour.
 
 *In your own renderer*, take the same shader lines as for a meadow, with these changes:

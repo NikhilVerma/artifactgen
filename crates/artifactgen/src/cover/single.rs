@@ -22,12 +22,16 @@ pub struct SingleParams {
     pub full: f32,
     /// Metres between which the plants shrink away.
     pub fade: (f32, f32),
+    /// Blades of every variant must cover at least this share of what the real plant covers, from the side where they cover least. Else the
+    /// whole kind keeps its real meshes (`PlantBlades::seam` gives nothing). Leaf litter does: few triangles cannot follow leaves that lie
+    /// flat. 0 takes all blades as they are.
+    pub least: f32,
     /// Width of the one texture that all plants share.
     pub texture_size: u32,
 }
 impl Default for SingleParams {
     fn default() -> Self {
-        SingleParams { triangles: 120.0, fronds: 1.25, near: 3.0, full: 8.0, fade: (60.0, 80.0), texture_size: 512 }
+        SingleParams { triangles: 120.0, fronds: 1.25, near: 3.0, full: 8.0, fade: (60.0, 80.0), least: 0.7, texture_size: 512 }
     }
 }
 impl SingleParams {
@@ -43,6 +47,7 @@ impl SingleParams {
             near: fit(self.near, d.near, 0.1, 1e4),
             full: fit(self.full, d.full, 0.1, 1e4),
             fade: (from, fit(self.fade.1, d.fade.1, 0.0, 2e4).max(from * 1.05)),
+            least: fit(self.least, d.least, 0.0, 1.0),
             texture_size: self.texture_size.clamp(64, 8192),
         }
     }
@@ -53,6 +58,8 @@ pub struct Seam {
     /// What the blades cover against what the plant covers. From the worst side: `worst_area`.
     pub area: f32,
     pub worst_area: f32,
+    /// From the side where they cover least.
+    pub least_area: f32,
     /// Share of the plant's outline that the blades fill.
     pub filled: f32,
     /// Average colour with sky light, linear: the plant's and the blades'.
@@ -72,17 +79,19 @@ pub struct PlantBlades {
     /// any blade. `lost` comes from its own shadows.
     pub laws: Laws,
     pub seam: Seam,
+    /// Whether blades of this kind are good enough to take over: see `SingleParams::least`.
+    pub good: bool,
 }
 impl PlantBlades {
     /// Metres between which the real plant dissolves, for a plant of this size (its scale, the same in all directions). It stands in full
     /// up to the first, and is gone at the second. Its blades have grown in behind it by then: they start at 0.85 times the first and are
     /// complete at 1.15 times.
     ///
-    /// Nothing: draw the real plant as far as you see it. Then there are no blades, or the plant is so large that the change would come
+    /// Nothing: draw the real plant as far as you see it. Then its blades are not good enough, or there are none, or the plant is so large that the change would come
     /// after `Laws::fade` has begun.
     pub fn seam(&self, scale: f32) -> Option<(f32, f32)> {
         let from = self.laws.near * scale;
-        (self.pieces > 0 && scale > 0.0 && from * DISSOLVED <= self.laws.fade.0).then_some((from, from * DISSOLVED))
+        (self.good && self.pieces > 0 && scale > 0.0 && from * DISSOLVED <= self.laws.fade.0).then_some((from, from * DISSOLVED))
     }
     /// Which of `levels` to draw `d` metres from the eye to the root of a plant of this size. With several eyes take the nearest: a finer
     /// mesh is right for all of them.
@@ -522,7 +531,7 @@ fn evenly(b: &Blades, laws: &Laws, sides: &[Side], real: f32) -> f32 {
 }
 fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place: &(dyn Fn(Vec2) -> Vec2 + Sync), swings: f32) -> PlantBlades {
     if m.idx.is_empty() || !m.pos.iter().all(|p| p.is_finite()) {
-        return PlantBlades { levels: vec![(0.0, Blades::default())], pieces: 0, tint: Vec3::ONE, laws: *laws, seam: Seam::default() };
+        return PlantBlades { levels: vec![(0.0, Blades::default())], pieces: 0, tint: Vec3::ONE, laws: *laws, seam: Seam::default(), good: false };
     }
     let sides = Side::all(m);
     let real: Vec<Vec<Option<Vec3>>> = sides.par_iter().map(|s| seen(s, m.idx.len() / 3, |t| [0, 1, 2].map(|k| { let i = m.idx[t * 3 + k] as usize; (m.pos[i], place(m.uv[i]), m.aux[i].y, m.nrm[i]) }), tex)).collect();
@@ -739,6 +748,7 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
     let seam = Seam {
         area: ratio.iter().sum::<f32>() / ratio.len() as f32,
         worst_area: ratio.iter().copied().max_by(|a, b| a.max(1.0 / a).total_cmp(&b.max(1.0 / b))).unwrap_or(1.0),
+        least_area: ratio.iter().copied().fold(f32::MAX, f32::min),
         filled: both / met.len().max(1) as f32,
         plant: average(&real),
         blades: average(&ours),
@@ -756,7 +766,7 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
     let place_of = |side: &MeshData, t: usize| [0, 1, 2].map(|k| { let i = side.idx[t * 3 + k] as usize; (side.pos[i], side.aux[i].y) });
     let lost = sun_lost(m, &spots(&sides, m.idx.len() / 3, &|t| place_of(m, t)), &spots(&sides, b.tris(), &|t| [0, 1, 2].map(|k| { let i = b.idx[t * 3 + k] as usize; (b.pos[i] + b.spread[i], b.aux[i].y) })));
     let tint = (seam.plant / seam.blades.max(Vec3::splat(1e-3))).clamp(Vec3::splat(0.6), Vec3::splat(1.6));
-    PlantBlades { levels, pieces: n as u32, tint: if n == 0 { Vec3::ONE } else { tint }, seam, laws: Laws { lost, ..laws } }
+    PlantBlades { levels, pieces: n as u32, tint: if n == 0 { Vec3::ONE } else { tint }, seam, laws: Laws { lost, ..laws }, good: n > 0 }
 }
 /// Bakes blades for every variant of these plants. Give the plants you have baked already.
 pub fn singles(p: &SingleParams, covers: &[Arc<CoverAsset>]) -> Singles {
@@ -766,7 +776,10 @@ pub fn singles(p: &SingleParams, covers: &[Arc<CoverAsset>]) -> Singles {
     let (tex, side) = sheet(covers, p.texture_size);
     let kinds = covers.iter().enumerate().map(|(l, c)| {
         let place = |uv: Vec2| (Vec2::new((l % side) as f32, (l / side) as f32) + uv) / side as f32;
-        c.variants.par_iter().map(|v| single(&v[1], p, &laws, &tex, &place, c.params.species.give().1)).collect()
+        let mut kind: Vec<PlantBlades> = c.variants.par_iter().map(|v| single(&v[1], p, &laws, &tex, &place, c.params.species.give().1)).collect();
+        // All variants or none: side by side, one would see which are real.
+        if kind.iter().any(|v| v.pieces > 0 && v.seam.least_area < p.least) { for v in &mut kind { v.good = false } }
+        kind
     }).collect();
     Singles { params: p.clone(), tex, kinds, ms: t0.ms() }
 }

@@ -124,7 +124,7 @@ fn bad_settings_neither_hang_nor_break() {
         ("near and full below 0", SingleParams { near: -0.25, full: -0.25, ..d.clone() }),
         ("all 0", SingleParams { near: 0.0, full: 0.0, fade: (0.0, 0.0), texture_size: 0, ..d.clone() }),
         ("no number", SingleParams { near: f32::NAN, full: f32::NAN, fade: (f32::NAN, f32::NAN), triangles: f32::NAN, fronds: f32::NAN, ..d.clone() }),
-        ("without end", SingleParams { near: f32::INFINITY, full: f32::INFINITY, fade: (0.0, f32::INFINITY), triangles: f32::INFINITY, fronds: f32::INFINITY, texture_size: u32::MAX }),
+        ("without end", SingleParams { near: f32::INFINITY, full: f32::INFINITY, fade: (0.0, f32::INFINITY), triangles: f32::INFINITY, fronds: f32::INFINITY, least: f32::INFINITY, texture_size: u32::MAX }),
         ("fade the wrong way round", SingleParams { fade: (80.0, 60.0), ..d.clone() }),
         ("no triangles", SingleParams { triangles: 0.0, ..d.clone() }),
         ("fewer than none", SingleParams { triangles: -5.0, ..d.clone() }),
@@ -169,4 +169,14 @@ fn only_ferns_begin_far_off() {
     for (k, v) in s.kinds.iter().enumerate().flat_map(|(k, v)| v.iter().map(move |v| (k, v))) {
         assert_eq!(v.laws.near > 6.0, k >= 6, "kind {k} begins at {} m", v.laws.near);
     }
+}
+/// Few triangles cannot follow leaves that lie flat: from some sides they cover far too little. Such a kind keeps its real meshes, all
+/// variants alike, unless the game wants the blades all the same.
+#[test]
+fn a_kind_whose_blades_cover_too_little_stays_real() {
+    let plants: Vec<_> = kinds().into_iter().map(|p| CoverParams { variants: 6, ..p }).collect();
+    let (_, s) = bake(&SingleParams::default(), &plants);
+    for (k, kind) in s.kinds.iter().enumerate() { for v in kind { assert_eq!(v.seam(1.0).is_some(), plants[k].species != Species::LeafLitter, "kind {k} covers {}", v.seam.least_area) } }
+    let (_, s) = bake(&SingleParams { least: 0.0, ..Default::default() }, &[plant(Species::LeafLitter, 9)]);
+    assert!(s.kinds[0].iter().all(|v| v.seam(1.0).is_some()));
 }
