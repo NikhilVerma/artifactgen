@@ -198,7 +198,7 @@ struct Air {
 fn bent(bend: f32, side: f32, new: f32, k: f32) -> f32 {
     lerp(bend, k, (0.5 + 0.5 * (side - new) / k.max(1e-6)).clamp(0.0, 1.0))
 }
-/// Tests ask for a search that leaves nothing out, to compare with.
+// Tests ask for a search that leaves nothing out, to compare with.
 #[cfg(test)]
 thread_local! { pub(super) static WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 #[cfg(test)]

@@ -208,7 +208,7 @@ pub(crate) fn come_down(p: &WallParams) -> (Piece, Vec<Loose>) {
             let smear = 0.75 * m.mortar * smoothstep(0.10, 0.45, s.fbm(own, 0.10, 4, 0.6, 93));
             let t = (1.0 - bare).max(smear);
             let pack = m.mortar_color * lerp(0.55, 1.0, m.mortar) * (1.0 + 0.16 * sand);
-            l = Look { color: (c * m.tint).lerp(pack, t), height: bare * (0.004 + s.facets(own, Vec3::splat(0.05), 0.05, 94) * 0.010) + sand * 0.003, rough: lerp(r, 0.95, t), metal: 0.0, grip: 0.7 * (1.0 - bare) };
+            l = Look { color: (c * m.tint).lerp(pack, t), height: bare * (0.004 + s.facets(own, Vec3::splat(0.05), 0.05, 94) * 0.010) + sand * 0.003, rough: lerp(r, 0.95, t), metal: 0.0, grip: 0.7 * (1.0 - bare), ..Look::default() };
         }
         l
     }, &p.growth, 0.8, clock);
@@ -311,7 +311,7 @@ fn block(p: &WallParams, l: &Lump, lean: glam::Quat) -> Piece {
         let v = back * (q.p + Vec3::Y * low);
         let (c, ro) = inside(m, s, v + Vec3::splat((id % 97) as f32), id);
         let mortar = smoothstep(0.25, 0.45, s.fbm(v, 0.14, 5, 0.6, 96)) * m.mortar;
-        Look { color: (c * m.tint).lerp(m.mortar_color, mortar), height: rough(s, v) + 0.003 * mortar, rough: lerp(ro, 0.95, mortar), metal: 0.0, grip: 0.0 }
+        Look { color: (c * m.tint).lerp(m.mortar_color, mortar), height: rough(s, v) + 0.003 * mortar, rough: lerp(ro, 0.95, mortar), metal: 0.0, grip: 0.0, ..Look::default() }
     }, &Growth { drips: 0.0, ..p.growth.clone() }, 0.3, clock)
 }
 /// Where a stone comes to rest: out from the face it sat in, further the higher it was, and a little towards the open end.
@@ -456,7 +456,7 @@ fn chips(p: &WallParams, all: &[Loose], heap: &Heap, count: u32) -> Option<Piece
         let own = glam::Quat::from_axis_angle(Vec3::new(unit(id) - 0.5, 0.2, unit(hash_u32(id)) - 0.5).normalize(), unit(hash_u32(id ^ 7)) * 6.28) * own + Vec3::splat((id % 97) as f32);
         let (c, ro) = inside(m, s, own, id);
         let t = 0.8 * m.mortar * smoothstep(0.05, 0.4, s.fbm(q.p, 0.07, 4, 0.6, 142));
-        Look { color: (c * m.tint).lerp(m.mortar_color, t), height: s.facets(own, Vec3::splat(0.045), 0.05, 144) * 0.005 + s.fbm(own, 0.016, 4, 0.7, 143) * 0.0022, rough: lerp(ro, 0.95, t), metal: 0.0, grip: 0.0 }
+        Look { color: (c * m.tint).lerp(m.mortar_color, t), height: s.facets(own, Vec3::splat(0.045), 0.05, 144) * 0.005 + s.fbm(own, 0.016, 4, 0.7, 143) * 0.0022, rough: lerp(ro, 0.95, t), metal: 0.0, grip: 0.0, ..Look::default() }
     }, &Growth { drips: 0.0, moss: p.growth.moss * 0.7, ..p.growth.clone() }, 0.3, clock))
 }
 /// The heap itself. It thins out into the ground, and its underside lies below it.
@@ -481,7 +481,7 @@ fn dust(p: &WallParams, heap: &Heap) -> Option<Piece> {
         let (c, _) = inside(m, s, q.p, id);
         let broad = s.fbm(q.p, 0.35, 4, 0.6, 154);
         let earth = hex(0x5a4934).lerp(m.mortar_color, (0.35 + 0.45 * broad).clamp(0.0, 0.8) * m.mortar) * (1.0 + 0.2 * s.fbm(q.p, 0.03, 3, 0.6, 155));
-        Look { color: earth.lerp(c * m.tint * 0.9, t), height: a * 0.012 + b * 0.004 + broad * 0.004, rough: 0.95, metal: 0.0, grip: 0.4 * (1.0 - t) }
+        Look { color: earth.lerp(c * m.tint * 0.9, t), height: a * 0.012 + b * 0.004 + broad * 0.004, rough: 0.95, metal: 0.0, grip: 0.4 * (1.0 - t), ..Look::default() }
     }, &Growth { drips: 0.0, wear: 0.0, moss: p.growth.moss * 0.4, ..p.growth.clone() }, 0.3, clock))
 }
 fn loose_spot(p: Vec3, n: Vec3) -> Spot {

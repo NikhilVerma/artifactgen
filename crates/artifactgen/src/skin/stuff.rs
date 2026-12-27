@@ -43,10 +43,13 @@ pub struct Look {
     pub metal: f32,
     /// How well things grow or gather here: 1 in joints and furrows, 0 on smooth faces.
     pub grip: f32,
+    /// How much of the sky a narrow joint shuts out by itself, 0..1. Goes into occlusion, never into colour. The height only shows
+    /// the first centimetres of such a joint.
+    pub slit: f32,
 }
 impl Look {
     fn over(self, top: Look, t: f32) -> Look {
-        Look { color: self.color.lerp(top.color, t), height: lerp(self.height, top.height, t), rough: lerp(self.rough, top.rough, t), metal: lerp(self.metal, top.metal, t), grip: lerp(self.grip, top.grip, t) }
+        Look { color: self.color.lerp(top.color, t), height: lerp(self.height, top.height, t), rough: lerp(self.rough, top.rough, t), metal: lerp(self.metal, top.metal, t), grip: lerp(self.grip, top.grip, t), slit: lerp(self.slit, top.slit, t) }
     }
 }
 
@@ -216,7 +219,7 @@ impl Cliff {
         let low = -(two + three) / (b * 0.05);
         c *= lerp(1.0, 0.80, smoothstep(0.2, 1.0, low) * self.age);
         c = c.lerp(hex(0x2a231b), crack.min(1.0) * 0.75);
-        Look { color: c * self.tint, height: (one + two + three + ledge + hand + grain - crack * (0.05 * b)) * self.relief, rough: lerp(rough, 0.95, crack), metal: 0.0, grip: crack.max(smoothstep(0.3, 1.2, low) * 0.6).max(n1 * self.ledges) }
+        Look { color: c * self.tint, height: (one + two + three + ledge + hand + grain - crack * (0.05 * b)) * self.relief, rough: lerp(rough, 0.95, crack), metal: 0.0, grip: crack.max(smoothstep(0.3, 1.2, low) * 0.6).max(n1 * self.ledges), ..Look::default() }
     }
 }
 
@@ -329,9 +332,11 @@ impl Cliff {
         // Fine grain: pits hold dirt.
         c *= 1.0 + 0.26 * s.fbm(q.p, 0.035, 3, 0.8, 26);
         let gap = deep.max(if granite { worn * 0.40 } else { worn * 0.12 + crack * 0.7 + parting * 0.35 });
-        c = c.lerp(hex(0x3a3024), (gap * 0.55 * age.sqrt()).min(0.9));
+        // The colour of damp soil, not of shade: how dark a gap looks is up to the light and to occlusion.
+        let (soil, most) = if granite { (hex(0x3a3024), 0.55) } else { (Vec3::new(0.120, 0.093, 0.064), 0.70) };
+        c = c.lerp(soil, (gap * most * age.sqrt()).min(0.9));
         let c = c.max(Vec3::splat(0.004));
-        Look { color: c * self.tint, height: (hit.high + skin) * self.relief, rough: lerp(rough, 0.95, deep), metal: 0.0, grip: deep.max(worn * 0.4).max(crack).max(parting * 0.5) }
+        Look { color: c * self.tint, height: (hit.high + skin) * self.relief, rough: lerp(rough, 0.95, deep), metal: 0.0, grip: deep.max(worn * 0.4).max(crack).max(parting * 0.5), slit: 0.60 * crack.max(parting * 0.5) }
     }
     /// Made of blocks, see `blocks.rs`.
     pub(super) fn blocky(&self) -> bool {
@@ -617,7 +622,7 @@ impl Masonry {
         // Dry stone shows dark gaps. Mortar shows itself.
         let cover = smoothstep(0.0, 0.004 + s.least, lerp(fill, top, t) - fill);
         rough = lerp(0.95, rough, cover);
-        Look { color: m.lerp(c, cover), height: lerp(fill, top, t).max(fill), rough, metal: 0.0, grip: 1.0 - cover * 0.9 }
+        Look { color: m.lerp(c, cover), height: lerp(fill, top, t).max(fill), rough, metal: 0.0, grip: 1.0 - cover * 0.9, ..Look::default() }
     }
 }
 
@@ -667,8 +672,8 @@ impl Plaster {
         c = c.lerp(hex(0x3a332a), hair * 0.7);
         let rough_coat = hex(0x8c7c66) * (1.0 + 0.18 * s.fbm(q.p, 0.02, 3, 0.5, 65) + 0.08 * broad);
         let face = wall.height.max(-0.004);
-        let base = Look { color: rough_coat, height: face * 0.35 + self.thick * 0.62 + lumps + s.fbm(q.p, 0.012, 3, 0.6, 66) * 0.0012, rough: 0.96, metal: 0.0, grip: 0.5 };
-        let top = Look { color: c, height: face * 0.15 + self.thick + lumps + trowel + sand * 0.00018 - hair * 0.0015, rough: 0.88, metal: 0.0, grip: hair * 0.6 };
+        let base = Look { color: rough_coat, height: face * 0.35 + self.thick * 0.62 + lumps + s.fbm(q.p, 0.012, 3, 0.6, 66) * 0.0012, rough: 0.96, metal: 0.0, grip: 0.5, ..Look::default() };
+        let top = Look { color: c, height: face * 0.15 + self.thick + lumps + trowel + sand * 0.00018 - hair * 0.0015, rough: 0.88, metal: 0.0, grip: hair * 0.6, ..Look::default() };
         // Plaster dust stays on bricks that were covered.
         let dusty = smoothstep(-0.30, 0.0, rim) * smoothstep(-0.2, 0.5, s.fbm(q.p, 0.07, 4, 0.6, 67) + 0.25);
         let wall = Look { color: wall.color.lerp(rough_coat, dusty * 0.6), grip: 0.6 + 0.4 * wall.grip, ..wall };
@@ -745,7 +750,7 @@ impl Metal {
         let head = (1.0 - (rivet / 0.0095).powi(2)).max(0.0).sqrt() * 0.0045;
         let height = dent * dent.abs() * 0.010 * self.dents - lap * 0.0025 + head - bare * 0.00035 + bare * speck * 0.00025;
         let c = paint.lerp(rust, bare).lerp(hex(0x1c1512), lap * 0.8);
-        Look { color: c, height, rough: lerp(0.48 + 0.12 * chalk + 0.25 * run, 0.90, bare), metal: 0.0, grip: lap.max(bare) }
+        Look { color: c, height, rough: lerp(0.48 + 0.12 * chalk + 0.25 * run, 0.90, bare), metal: 0.0, grip: lap.max(bare), ..Look::default() }
     }
 }
 
@@ -797,7 +802,7 @@ impl Bark {
                 let c = hex(0x75604f).lerp(hex(0x94694f), r * r).lerp(hex(0x8d857a), smoothstep(-0.45, 0.5, broad + 0.7 * (unit(id) - 0.5)) * 0.85);
                 let c = c * (1.0 + 0.10 * fine(97)) * lerp(0.80, 1.0, smoothstep(0.0, 0.25, lip));
                 let furrow = hex(0x352419) * (1.0 + 0.3 * s.fbm(g, 0.02, 3, 0.6, 98));
-                Look { color: furrow.lerp(c, plate), height: plate * deep + plate * (step * 0.0045 + lip * 0.0006) + fine(99) * 0.0005 - deep * 0.6, rough: 0.9, metal: 0.0, grip: 1.0 - plate }
+                Look { color: furrow.lerp(c, plate), height: plate * deep + plate * (step * 0.0045 + lip * 0.0006) + fine(99) * 0.0005 - deep * 0.6, rough: 0.9, metal: 0.0, grip: 1.0 - plate, ..Look::default() }
             }
             TreeKind::Oak => {
                 // Ridges that split and join. A furrow opens because the trunk outgrows its skin.
@@ -814,7 +819,7 @@ impl Bark {
                 let rough = s.fbm3(g, Vec3::new(0.014, 0.040, 1.0), 4, 0.65, 104);
                 let c = hex(0x6e6357).lerp(hex(0x9a9184), smoothstep(-0.3, 0.7, broad + 0.5 * rough)) * (1.0 + 0.16 * rough + 0.12 * (unit(id) - 0.5));
                 let floor = hex(0x33271d).lerp(hex(0x5a4130), smoothstep(-0.2, 0.6, rough));
-                Look { color: floor.lerp(c, smoothstep(0.15, 0.75, ridge)) * (1.0 - 0.35 * cross), height: deep * (ridge - 0.6) - deep * 0.22 * cross + rough * 0.0022, rough: 0.93, metal: 0.0, grip: 1.0 - ridge }
+                Look { color: floor.lerp(c, smoothstep(0.15, 0.75, ridge)) * (1.0 - 0.35 * cross), height: deep * (ridge - 0.6) - deep * 0.22 * cross + rough * 0.0022, rough: 0.93, metal: 0.0, grip: 1.0 - ridge, ..Look::default() }
             }
             TreeKind::Beech => {
                 // Smooth grey skin that keeps every scar, and wrinkles round the trunk.
@@ -824,7 +829,7 @@ impl Bark {
                 let wart = if unit(id) < 0.22 { smoothstep(0.22, 0.05, at.truncate().length()) } else { 0.0 };
                 let patch = 0.55 * smoothstep(-0.5, 0.8, s.fbm(g, 0.35, 5, 0.75, 108)) + 0.45 * smoothstep(-0.1, 0.7, s.fbm(g, 0.09, 5, 0.6, 116));
                 let c = hex(0x7f7f78).lerp(hex(0xa9aaa3), patch * 0.75).lerp(hex(0x6a7258), smoothstep(0.1, 0.7, broad) * 0.45) * (1.0 + 0.10 * ring + 0.06 * fine(109));
-                Look { color: c * (1.0 - 0.25 * wart), height: lump * 0.005 * (0.4 + old) + ring * 0.0010 * (0.4 + old) + wart * 0.0009 + fine(110) * 0.0002, rough: 0.78, metal: 0.0, grip: 0.15 }
+                Look { color: c * (1.0 - 0.25 * wart), height: lump * 0.005 * (0.4 + old) + ring * 0.0010 * (0.4 + old) + wart * 0.0009 + fine(110) * 0.0002, rough: 0.78, metal: 0.0, grip: 0.15, ..Look::default() }
             }
             TreeKind::Birch => {
                 // White paper with dark breathing slits, and black rough diamonds low on old trunks.
@@ -835,7 +840,7 @@ impl Bark {
                 let black = smoothstep(0.0, 0.16, split - lerp(1.1, 0.62, old));
                 let c = hex(0xc4beb2).lerp(hex(0xa08c78), smoothstep(-0.1, 0.8, band) * 0.6).lerp(hex(0x9aa09a), smoothstep(0.1, 0.8, broad) * 0.4);
                 let c = c.lerp(hex(0x2e2a27), mark * 0.85).lerp(hex(0x27221f) * (1.0 + 0.4 * split), black);
-                Look { color: c, height: band * 0.0010 + mark * 0.0008 + black * s.fbm(g, 0.03, 4, 0.7, 115) * 0.010 * old, rough: lerp(0.62, 0.95, black), metal: 0.0, grip: black }
+                Look { color: c, height: band * 0.0010 + mark * 0.0008 + black * s.fbm(g, 0.03, 4, 0.7, 115) * 0.010 * old, rough: lerp(0.62, 0.95, black), metal: 0.0, grip: black, ..Look::default() }
             }
         };
         let grey = l.color.dot(Vec3::new(0.21, 0.72, 0.07));

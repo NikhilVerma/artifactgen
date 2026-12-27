@@ -88,7 +88,7 @@ fn walk(m: &Maps, pos: Vec3, n: Vec3, eye: Vec3, sun: Vec3, deep: f32, half: f32
     (shift, 1.0 - smoothstep(0.04, 0.3, over / half))
 }
 /// `metres`: from the lowest to the highest point of the relief. 0: normals only.
-fn view(m: &Maps, path: &str, metres: f32, cloud: bool) {
+fn view(m: &Maps, path: &str, metres: f32, light: &str) {
     let (w, h) = (1280usize, 1080usize);
     let n = wall();
     // The eye stands 3.2 m from the wall and looks along it, so it sees 3 to 8 m of it at a slant.
@@ -97,7 +97,9 @@ fn view(m: &Maps, path: &str, metres: f32, cloud: bool) {
     let front = (level * 0.62 - n * 0.80 + Vec3::Y * 0.04).normalize();
     let right = front.cross(Vec3::Y).normalize();
     let up = right.cross(front);
-    let sun = (n * 0.52 + Vec3::Y * 0.42 - level * 0.72).normalize();
+    let cloud = light != "sun" && light != "low";
+    // "low" comes from the other side, late in the day.
+    let sun = if light == "low" { n * 0.34 + Vec3::Y * 0.16 + level * 0.92 } else { n * 0.52 + Vec3::Y * 0.42 - level * 0.72 }.normalize();
     let (low, top) = m.high.iter().fold((0f32, 0f32), |a, v| (a.0.min(*v), a.1.max(*v)));
     let deep = metres / (top - low);
     let half = 0.5 * metres;
@@ -114,7 +116,7 @@ fn view(m: &Maps, path: &str, metres: f32, cloud: bool) {
             let pos = eye + d * t;
             let (shift, lit) = if deep > 0.0 { walk(m, pos, n, -d, sun, deep, half, j(3)) } else { (Vec3::ZERO, 1.0) };
             let at = (pos + shift).truncate();
-            let (c, bump, open) = (m.read(&m.color, at), m.read(&m.normal, at), m.read(&m.open, at));
+            let (c, bump, open) = (m.read(&m.color, at), m.read(&m.normal, at), if light == "bare" { 1.0 } else { m.read(&m.open, at) });
             // The slopes count from the world's axes as well. What points out of the wall drops away.
             let bump = Vec3::new(bump.x, bump.y, 0.0) / bump.z.max(0.3);
             let s = (n + bump - n * n.dot(bump)).normalize();
@@ -158,6 +160,9 @@ fn numbers(m: &Maps) {
     let mean = m.color.iter().copied().sum::<Vec3>() / (n * n) as f32;
     let grey = |c: &Vec3| c.element_sum() / 3.0;
     let spread = (m.color.iter().map(|c| (grey(c) - grey(&mean)).powi(2)).sum::<f32>() / (n * n) as f32).sqrt() / grey(&mean);
+    // Colour must not hold shade. Dirt lies in gaps, so some of it is fair.
+    let by = |low: f32, top: f32| { let (s, k) = m.color.iter().zip(&m.open).filter(|(_, o)| **o >= low && **o < top).fold((0.0, 0.0), |a, (c, _)| (a.0 + grey(c), a.1 + 1.0)); s / k / grey(&mean) };
+    println!("  brightness of the colour where the sky is shut out {:.2}, half open {:.2}, open {:.2}", by(0.0, 0.5), by(0.5, 0.85), by(0.85, 2.0));
     println!("  colour {:.3} {:.3} {:.3}, spread {spread:.2}", mean.x, mean.y, mean.z);
     println!("{line} steeper than 0.5, 1, 2, 4: {:.1} {:.1} {:.1} {:.1} %", steep(0.5, None), steep(1.0, None), steep(2.0, None), steep(4.0, None));
     if !m.joint.is_empty() {
@@ -207,10 +212,11 @@ fn show(m: &Maps, name: &str) {
     sizes(m);
     numbers(m);
     let only = std::env::args().nth(5).unwrap_or_default();
-    for (light, cloud) in [("sun", false), ("cloud", true)] {
+    // "bare" is the cloud again, for an engine that leaves the occlusion map out.
+    for light in ["sun", "low", "cloud", "bare"] {
         for (way, deep) in [("flat", 0.0), ("half", 0.58), ("full", 1.17)] {
             if !format!("{light}_{way}").contains(&only) { continue }
-            view(m, &format!("{name}_{light}_{way}.ppm"), deep, cloud)
+            view(m, &format!("{name}_{light}_{way}.ppm"), deep, light)
         }
     }
 }
