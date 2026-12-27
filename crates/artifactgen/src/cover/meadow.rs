@@ -9,7 +9,7 @@
 //! the ground, so the eye still meets as many blades on its way down. Blades keep their real width as long as it is more than about a
 //! pixel and grow from there on, so they never flicker. A blade narrows to nothing before its rank goes, so a coarser mesh leaves out
 //! only what is gone already.
-use super::{CoverAsset, Ground, LEVELS, ecology::{Layer, Plant, Site, plant}};
+use super::{CoverAsset, Ground, ecology::{Layer, Plant, Site, plant}};
 use crate::{mesh::*, util::*};
 use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
 use rayon::prelude::*;
@@ -43,6 +43,8 @@ impl Default for MeadowParams {
 }
 /// Side of a tile in metres.
 pub const TILE: f32 = 2.0;
+/// After this many tiles the order of the tiles begins anew.
+pub const REPEAT: i32 = 16;
 /// Room for an eye on the move, between one look at the distances and the next.
 const SLACK: f32 = 0.25;
 /// How high the eye of one who stands is. The budget counts for it.
@@ -59,7 +61,8 @@ pub struct Laws {
     pub full: f32,
     pub thin: f32,
     pub fade: (f32, f32),
-    /// How much sun blades take from each other, as `Laws::sunlit` uses it. Measured on this mix with real shadows.
+    /// How much sun the blades of a plant that stands alone take from each other, as `Laws::sunlit` uses it. In a meadow blades cast
+    /// ordinary shadows, so there it is 0 and `sunlit` is 1.
     pub lost: (f32, f32),
 }
 impl Laws {
@@ -186,42 +189,16 @@ pub struct Far {
     /// Height of the canopy in metres.
     pub tall: f32,
 }
-/// How the meadow answers light from the sun, seen as a whole: brighter against a low sun, whose light comes through the blades, and
-/// darker where one looks into their shade. Measured on the tiles' own plants. It holds for any sun, so no light is baked in.
-///
-/// `cells[sun + SUNS * (turn + TURNS * view)]`: colour that comes back for each unit of sunlight on a surface that faces the sun.
-/// The sun's height is `(sun / (SUNS - 1))^2` and the view's `(view / (VIEWS - 1))^2`, both as the sine of the angle over the ground.
-/// `turn` goes from 0, the sun behind the one who looks, in even steps to a half turn, looking against it.
-/// The fourth number of each view's first cell is the share of the sky's light on flat ground that comes back, before colour.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Answer {
-    pub cells: Vec<[f32; 4]>,
-}
-pub const SUNS: usize = 5;
-pub const TURNS: usize = 5;
-pub const VIEWS: usize = 4;
-
 /// One triangle of a real plant, for looking at a tile: place, normal, texture and sky light of each corner.
 struct Facet { p: [Vec3; 3], n: [Vec3; 3], uv: [Vec2; 3], sky: [f32; 3], rank: f32 }
 type Hit = (f32, u32, [f32; 3]);
-struct Seen { n: Vec3, c: Vec3, rough: f32, through: f32, sky: f32, rank: f32 }
+struct Seen { n: Vec3, c: Vec3, rough: f32, sky: f32, rank: f32 }
 impl Seen {
     /// Low growth in the gaps between the plants, in their own colour `c`. It lies as deep as the soil and gets as little sun, but most of the sky reaches it. A full
     /// meadow is laid over the ground as one, so what the gaps look like counts too.
     fn low(c: Vec3) -> Seen {
-        Seen { n: Vec3::Y, c, rough: 1.0, through: 0.0, sky: 0.9, rank: 1.0 }
+        Seen { n: Vec3::Y, c, rough: 1.0, sky: 0.9, rank: 1.0 }
     }
-}
-/// Share of the sun that reaches a spot `high` over the soil, from what stands in its way (`hits` from the sun, `n` cells wide). `at` is
-/// where the spot's light would meet the soil. The sun is wider than a thin blade, so its shadow is soft. A broad leaf's is not. A little
-/// always gets by, as it does past the shadows that games draw.
-fn reaches(top: &[Hit], n: usize, at: Vec2, high: f32) -> f32 {
-    let q = at / TILE * n as f32;
-    0.2 + [(0.0, 0.0), (0.9, 0.3), (-0.3, 0.9), (-0.9, -0.3), (0.3, -0.9)].iter().map(|(x, z)| {
-        let c = (q + Vec2::new(*x, *z)).floor().as_ivec2().rem_euclid(glam::IVec2::splat(n as i32));
-        // Its own blade does not count, and that may lie a cell further up.
-        if top[c.y as usize * n + c.x as usize].0 > high + 0.018 { 0.0 } else { 0.16 }
-    }).sum::<f32>()
 }
 fn facets(tile: &Tile, covers: &[Arc<CoverAsset>], level: usize, place: &(dyn Fn(usize, Vec2) -> Vec2 + Sync)) -> Vec<Facet> {
     tile.plants.iter().enumerate().flat_map(|(number, q)| {
@@ -271,79 +248,8 @@ fn look(facets: &[Facet], eye: Vec3, n: usize, tex: &PbrTextures) -> Vec<(f32, O
         let uv = t.uv[0] * w[0] + t.uv[1] * w[1] + t.uv[2] * w[2];
         let n = (t.n[0] * w[0] + t.n[1] * w[1] + t.n[2] * w[2]).normalize_or(Vec3::Y);
         let (c, r) = (texel(&tex.albedo, uv), texel(&tex.orm, uv));
-        Seen { n: if n.dot(eye) < 0.0 { -n } else { n }, c: linear(c), rough: r[1] as f32 / 255.0, through: r[3] as f32 / 255.0, sky: t.sky[0] * w[0] + t.sky[1] * w[1] + t.sky[2] * w[2], rank: t.rank }
+        Seen { n: if n.dot(eye) < 0.0 { -n } else { n }, c: linear(c), rough: r[1] as f32 / 255.0, sky: t.sky[0] * w[0] + t.sky[1] * w[1] + t.sky[2] * w[2], rank: t.rank }
     }))).collect()
-}
-impl Answer {
-    /// The table, and `Laws::lost`.
-    fn measure(tiles: &[Vec<Facet>], tex: &PbrTextures, low: Vec3) -> (Answer, (f32, f32)) {
-        const N: usize = 128;
-        // Each side looks at another tile.
-        const SIDES: usize = 4;
-        let cells: Vec<_> = (0..VIEWS * SIDES).into_par_iter().map(|job| {
-            let (v, side) = (job / SIDES, job % SIDES);
-            let tile = &tiles[side % tiles.len()];
-            let y = (v as f32 / (VIEWS - 1) as f32).powi(2).max(0.03);
-            let a = (side as f32 + 0.3) / SIDES as f32 * std::f32::consts::TAU;
-            let eye = Vec3::new(a.cos() * (1.0 - y * y).sqrt(), y, a.sin() * (1.0 - y * y).sqrt());
-            let mut out = vec![[0f32; 4]; SUNS * TURNS];
-            let mut met = 0f32;
-            // How high something stands in the sun's way, over each spot of soil as the sun sees it.
-            const SHADE: usize = 192;
-            let suns: Vec<(Vec3, Vec3, Vec<Hit>)> = (0..SUNS * TURNS * 2).map(|i| {
-                let (k, hand) = (i / 2, 1.0 - 2.0 * (i % 2) as f32);
-                let h = ((k % SUNS) as f32 / (SUNS - 1) as f32).powi(2).max(0.02);
-                let az = a + hand * (k / SUNS) as f32 / (TURNS - 1) as f32 * std::f32::consts::PI;
-                let from = |h: f32| Vec3::new(az.cos() * (1.0 - h * h).sqrt(), h, az.sin() * (1.0 - h * h).sqrt());
-                // A sun right at the horizon would look through a hundred tiles.
-                let s = from(h.max(0.12));
-                (from(h), s)
-            }).collect::<Vec<_>>().into_par_iter().map(|(l, s)| (l, s, hits(tile.iter().map(|t| t.p), s, SHADE))).collect();
-            // Sky light and sun of what one sees, for each height of the sun.
-            let mut lights = vec![];
-            for (cell, (high, s)) in look(tile, eye, N, tex).into_iter().enumerate() {
-                let plant = s.is_some();
-                let s = s.unwrap_or_else(|| Seen::low(low));
-                met += 1.0;
-                let (n, t) = (s.n, s.through);
-                // The sky lights a face by how much it looks up. The meadow below gives a little back.
-                out[0][3] += s.sky * ((1.0 - t) * (0.5 + 0.5 * n.y) + t * (0.5 - 0.5 * n.y) + 0.1 * (0.5 - 0.5 * n.y));
-                for (k, o) in out.iter_mut().enumerate() {
-                    for (l, sun, top) in &suns[k * 2..k * 2 + 2] {
-                        let l = *l;
-                        let at = Vec2::new((cell % N) as f32 + 0.5, (cell / N) as f32 + 0.5) / N as f32 * TILE + Vec2::new(eye.x, eye.z) * (high / eye.y) - Vec2::new(sun.x, sun.z) * (high / sun.y);
-                        let lit = reaches(top, SHADE, at, high);
-                        if plant { lights.push((k % SUNS, s.sky, lit)) }
-                        let nl = n.dot(l);
-                        let mut c = s.c / std::f32::consts::PI * if nl > 0.0 { nl * (1.0 - t) } else { -nl * t };
-                        if nl > 0.0 && plant { c += Vec3::splat(shine(n, eye, l, s.rough) * nl) }
-                        for (o, c) in o.iter_mut().zip(c.to_array()) { *o += c * lit * 0.5 }
-                    }
-                }
-            }
-            for c in out.iter_mut().flatten() { *c /= met.max(1.0) }
-            (v, out, lights)
-        }).collect();
-        let mut sum = vec![[0f32; 4]; SUNS * TURNS * VIEWS];
-        let k = 1.0 / SIDES as f32;
-        for (v, c, _) in &cells {
-            for (o, c) in sum[*v * SUNS * TURNS..].iter_mut().zip(c) { for (o, c) in o.iter_mut().zip(c) { *o += c * k } }
-        }
-        // The power of its sky light that gives a spot as much sun, for each height of the sun but the lowest, and a line through them.
-        let line: Vec<Vec2> = (1..SUNS).into_par_iter().filter_map(|sun| {
-            let all: Vec<(f32, f32)> = cells.iter().flat_map(|c| &c.2).filter(|l| l.0 == sun).map(|l| (l.1, l.2)).collect();
-            if all.is_empty() { return None }
-            let lit = all.iter().map(|l| l.1).sum::<f32>();
-            let (mut lo, mut hi) = (0.01f32, 60.0f32);
-            for _ in 0..16 { let e = (lo * hi).sqrt(); if all.iter().map(|l| l.0.powf(e)).sum::<f32>() > lit { lo = e } else { hi = e } }
-            Some(Vec2::new((sun as f32 / (SUNS - 1) as f32).powi(2).max(0.08).ln(), lo.ln()))
-        }).collect();
-        let n = line.len().max(1) as f32;
-        let mid = line.iter().sum::<Vec2>() / n;
-        let (up, over) = line.iter().fold((0.0, 0.0), |(a, b), p| (a + (p.x - mid.x) * (p.y - mid.y), b + (p.x - mid.x).powi(2)));
-        let p = if over > 0.0 { (-up / over).clamp(0.0, 3.0) } else { 1.0 };
-        (Answer { cells: sum }, ((mid.y + p * mid.x).exp(), p))
-    }
 }
 /// Each tile from above, as an ordinary material `TILE` metres wide, and the average colour of all. No light is in it.
 ///
@@ -439,16 +345,6 @@ fn even(mut rank: Vec<f32>, n: usize) -> Vec<f32> {
     for (k, i) in order.into_iter().enumerate() { rank[i as usize] = k as f32 / last }
     rank
 }
-/// The shine of a leaf's wax, as Bevy and most engines work it out (GGX), for a reflectance of 0.45.
-fn shine(n: Vec3, v: Vec3, l: Vec3, rough: f32) -> f32 {
-    let h = (v + l).normalize_or(n);
-    let a = (rough * rough).max(0.002);
-    let (nh, nv, nl, lh) = (n.dot(h).max(0.0), n.dot(v).max(1e-4), n.dot(l).max(1e-4), l.dot(h).max(0.0));
-    let d = a * a / (std::f32::consts::PI * (nh * nh * (a * a - 1.0) + 1.0).powi(2));
-    let vis = 0.5 / (nl * (nv * nv * (1.0 - a * a) + a * a).sqrt() + nv * (nl * nl * (1.0 - a * a) + a * a).sqrt());
-    let f0 = 0.16 * 0.45 * 0.45;
-    d * vis * (f0 + (1.0 - f0) * (1.0 - lh).powi(5))
-}
 pub(super) fn texel(t: &Tex, uv: Vec2) -> [u8; 4] {
     let l = t.mips.len().min(3) - 1;
     let s = (t.size >> l) as usize;
@@ -465,7 +361,6 @@ pub struct Meadow {
     pub laws: Laws,
     pub tex: PbrTextures,
     pub far: Far,
-    pub answer: Answer,
     /// Each tile from above, `TILE` metres wide, as an ordinary material for the ground between the blades: leaf colour, normals, and
     /// occlusion, roughness, no metal and height. No light is in it: your engine lights it like any other ground. The colour's alpha is
     /// the rank of the plant one sees there, so the ground thins out as the plants do. The height is 1 at `far.tall` metres. Lay the
@@ -486,8 +381,31 @@ impl Meadow {
     }
     /// Which tile lies on a square of `TILE` metres, and how many quarter turns it has made.
     pub fn at(&self, x: i32, z: i32) -> (usize, u32) {
-        let h = hash3(x, z, 5, self.params.site.seed);
+        let h = hash3(x.rem_euclid(REPEAT), z.rem_euclid(REPEAT), 5, self.params.site.seed);
         (h as usize % self.tiles.len(), (h >> 16) % 4)
+    }
+    /// The blades of `n` x `n` tiles as one mesh, from the tile `x`, `z` on, for `from` metres and further. Places are from the middle of
+    /// the piece, on level ground. It holds what the single tiles hold, so nothing jumps where one takes over from the other. Tiles
+    /// repeat after `REPEAT`, so a few pieces do for a whole field.
+    pub fn piece(&self, x: i32, z: i32, n: i32, from: f32) -> Blades {
+        let mut all = Blades::default();
+        for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
+            let (tile, turns) = self.at(x + i, z + j);
+            let levels = &self.tiles[tile].levels;
+            let b = &levels.iter().rfind(|l| l.0 <= from).unwrap_or(&levels[0]).1;
+            let spin = glam::Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
+            let mid = Vec3::new(i as f32 + 0.5 - n as f32 * 0.5, 0.0, j as f32 + 0.5 - n as f32 * 0.5) * TILE;
+            let first = all.pos.len() as u32;
+            all.pos.extend(b.pos.iter().map(|p| spin * *p + mid));
+            all.spread.extend(b.spread.iter().map(|p| spin * *p));
+            all.nrm.extend(b.nrm.iter().map(|p| spin * *p));
+            all.uv.extend(&b.uv);
+            all.aux.extend(&b.aux);
+            all.root.extend(b.root.iter().map(|r| (spin * Vec3::new(r.x, 0.0, r.y) + mid).xz()));
+            all.rank.extend(&b.rank);
+            all.idx.extend(b.idx.iter().map(|k| k + first));
+        }
+        all
     }
 }
 
@@ -681,7 +599,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
     let place = |l: usize, uv: Vec2| (Vec2::new((l % side) as f32, (l / side) as f32) + uv) / side as f32;
 
     let near = p.near.max(0.3);
-    let mut laws = Laws { near, crowd: near.max(1.5), fall: 1.4, full: 4.0, thin: 0.9, fade: p.fade, lost: (0.24, 1.6) };
+    let laws = Laws { near, crowd: near.max(1.5), fall: 1.4, full: 4.0, thin: 0.9, fade: p.fade, lost: (0.0, 1.0) };
     let mut starts = vec![0.0, laws.crowd + SLACK];
     while starts.last().unwrap() * 1.35 < p.fade.1 * 0.8 { starts.push(starts.last().unwrap() * 1.35) }
     let holds = |from: f32| laws.share((from - SLACK).max(1e-3));
@@ -858,9 +776,8 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
     let real = |tile: &Tile, level: usize| facets(tile, covers, level, &place);
     // Moss, old leaves and seedlings together are much darker than the plants above them.
     let low = far.color * 0.4;
-    let ((answer, lost), (above, ground)) = rayon::join(|| Answer::measure(&tiles.iter().take(4).map(|t| real(t, LEVELS - 1)).collect::<Vec<_>>(), &tex, low), || from_above(&tiles.iter().map(|t| real(t, 2)).collect::<Vec<_>>(), &tex, low, far.tall));
-    laws.lost = lost;
-    Meadow { params: p.clone(), tiles, laws, tex, far, answer, above, ground, ms: t0.ms() }
+    let (above, ground) = from_above(&tiles.iter().map(|t| real(t, 2)).collect::<Vec<_>>(), &tex, low, far.tall);
+    Meadow { params: p.clone(), tiles, laws, tex, far, above, ground, ms: t0.ms() }
 }
 /// All sheets side by side, small. Returns how many lie along each side.
 pub(super) fn sheet(covers: &[Arc<CoverAsset>], size: u32) -> (PbrTextures, usize) {

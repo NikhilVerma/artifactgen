@@ -11,7 +11,8 @@
 //! - `walk=2.0:60`  metres and frames, saved one by one. `stand=60` stands still in the wind
 //! - `hills`, `mask`  uneven ground; paths and bare spots
 //! - `plain`, `average`  ground without the meadow on it; ground in one flat colour, as engines without the table have it
-//! - `ground=table|standard`  the sun's light from the meadow's table; one tile as a `StandardMaterial`, without our shader
+//! - `ground=mixed`  the ground that mixes soil and meadow, as with `mask`. Otherwise it is a `StandardMaterial`
+//! - `blades=plain`  blades as ordinary meshes in a `StandardMaterial`, none of our shaders. Compare with `bare`. Level ground only
 //! - `time`  frame times: with nothing, ground, blades, and all
 use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget, ShadowLodOrigin}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat, TextureUsages}, renderer::RenderDevice, view::screenshot::{Screenshot, save_to_disk}}};
 use bevy_artifactgen::artifactgen::{MeshData, cover::{CoverAsset, CoverParams, Ground, GroundParams, Species, ecology::Layer, generate_cover, generate_ground, meadow::*}};
@@ -177,11 +178,29 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     match (asked("plain"), asked("average")) {
         (true, _) => field.insert(MeshMaterial3d(plain.add(soil))),
         (_, true) => field.insert(MeshMaterial3d(plain.add(average))),
-        _ if word("ground").as_deref() == Some("standard") => field.insert(MeshMaterial3d(plain.add(plain_ground(&m, 0, &mut images)))),
-        _ if word("ground").as_deref() == Some("table") => field.insert(MeshMaterial3d(turfs.add(h.turf_by_table(soil)))),
-        _ => field.insert(MeshMaterial3d(turfs.add(h.turf(soil)))),
+        // Paths and bare spots need the material that mixes. All else is an ordinary one.
+        _ if asked("mask") || word("clumps").is_some() || word("ground").as_deref() == Some("mixed") => field.insert(MeshMaterial3d(turfs.add(h.turf(soil)))),
+        _ => field.insert(MeshMaterial3d(plain.add(plain_ground(&m, 0, &mut images)))),
     };
-    if !truth { cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: if asked("bare") { vec![] } else { up }, density, ground: Box::new(hill) }) }
+    let plain_only = word("blades").as_deref() == Some("plain");
+    if plain_only {
+        // Up to the eye, as with `bare`. A mesh for every step of a sixth in distance.
+        let laws = Laws { near: 0.01, ..m.laws };
+        let mat = plain.add(plain_blades(&m, &mut images));
+        let mut made: std::collections::HashMap<(usize, i32), Handle<Mesh>> = default();
+        let reach = (m.laws.fade.1 / TILE) as i32 + 1;
+        for x in -reach..=reach { for z in -reach..=reach {
+            let c = (Vec2::new(x as f32, z as f32) + 0.5) * TILE;
+            let k = (c.extend(EYE).length().max(1.0).ln() * 6.0).round() as i32;
+            let d = (k as f32 / 6.0).exp();
+            if d >= m.laws.fade.1 { continue }
+            let (tile, turns) = m.at(x, z);
+            let mesh = made.entry((tile, k)).or_insert_with(|| meshes.add(to_mesh(&m.tiles[tile].levels[0].1.open(&laws, d, 1.0), false))).clone();
+            cmd.spawn((Mesh3d(mesh), MeshMaterial3d(mat.clone()), Transform::from_xyz(c.x, 0.0, c.y).with_rotation(Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2))));
+        } }
+        println!("plain blades: {} meshes", made.len());
+    }
+    if !truth && !plain_only { cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: if asked("bare") { vec![] } else { up }, density, ground: Box::new(hill) }) }
 
     let mut picture = Image::new_target_texture(1920, 1080, TextureFormat::Rgba8UnormSrgb, None);
     picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
@@ -249,8 +268,10 @@ fn clock(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Trans
     p.frame += 1;
     let what = p.set % 3;
     let fade = word("fade").and_then(|v| v.parse().ok()).unwrap_or(60.0);
+    // The first tiles come a frame late, so ask each time.
+    let show = if what > 0 { Visibility::Inherited } else { Visibility::Hidden };
+    for mut v in &mut field { if *v != show { *v = show } }
     if p.frame == 1 {
-        for mut v in &mut field { *v = if what > 0 { Visibility::Inherited } else { Visibility::Hidden } }
         for (_, m) in blades.iter_mut() { m.extension.laws.b.y = if what == 1 { 0.01 } else { fade }; m.extension.laws.b.x = if what == 1 { 0.0 } else { fade * 0.53 } }
     }
     let settle = if p.set == 0 { 120 } else { 25 };

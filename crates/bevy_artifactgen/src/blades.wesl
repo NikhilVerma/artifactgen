@@ -12,10 +12,13 @@ struct Laws {
     c: vec4<f32>,
     // The rectangle of the density picture: corner, size.
     area: vec4<f32>,
+    // x: metres between two heights in `height_map`, or 0 where the mesh stands on the ground already.
+    ground: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> laws: Laws;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var density_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var density_way: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var height_map: texture_2d<f32>;
 
 struct Blade {
     @builtin(instance_index) instance_index: u32,
@@ -42,13 +45,26 @@ fn grown(d: f32, density: f32, plant: f32) -> f32 {
     let stand = density * (1.0 - smoothstep(laws.b.x, laws.b.y, d));
     return clamp((stand * 1.15 - plant) / 0.15, 0.0, 1.0);
 }
+// Height of the ground, for pieces so large that they cannot lie on it as a plane. The map repeats, and holds what lies round the eye.
+fn height_at(p: vec2<f32>) -> f32 {
+    let q = p / laws.ground.x;
+    let c = vec2<i32>(floor(q));
+    let f = fract(q);
+    let last = vec2<i32>(textureDimensions(height_map)) - 1;
+    let a = mix(textureLoad(height_map, c & last, 0).r, textureLoad(height_map, (c + vec2(1, 0)) & last, 0).r, f.x);
+    let b = mix(textureLoad(height_map, (c + vec2(0, 1)) & last, 0).r, textureLoad(height_map, (c + vec2(1, 1)) & last, 0).r, f.x);
+    return mix(a, b, f.y);
+}
 fn root_of(v: Blade, m: mat4x4<f32>) -> vec3<f32> {
-    return mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.root.x, 0.0, v.root.y, 1.0)).xyz;
+    let r = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.root.x, 0.0, v.root.y, 1.0)).xyz;
+    if laws.ground.x > 0.0 { return vec3<f32>(r.x, height_at(r.xz), r.z); }
+    return r;
 }
 // `back` = 1 gives last frame.
 fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
-    let foot = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.position, 1.0)).xyz;
     let root = root_of(v, m);
+    var foot = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.position, 1.0)).xyz;
+    if laws.ground.x > 0.0 { foot.y += root.y; }
     // The camera, also while a sun's shadow map is drawn: so a blade is as wide in its shadow as it is in the picture.
     let eye = view.lod_view_world_position;
     let away = distance(root, eye);
@@ -73,6 +89,7 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
         rank += bitcast<f32>(mesh_functions::get_tag(v.instance_index));
     }
     let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up) * tall, v.position.z);
-    let p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), v.rank.w) * up, 1.0)).xyz;
+    var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), v.rank.w) * up, 1.0)).xyz;
+    if laws.ground.x > 0.0 { p.y += root.y; }
     return bend_at(p, v.aux.x, back, v.rank.z);
 }

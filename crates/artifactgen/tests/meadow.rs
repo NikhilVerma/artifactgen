@@ -108,15 +108,6 @@ fn texture_size_is_a_setting_and_stays_2048_by_default() {
     let old: CoverParams = serde_json::from_str(r#"{"species":"Lawn"}"#).unwrap();
     assert_eq!(old.texture_size, 2048);
 }
-#[test]
-fn a_low_sun_shines_through_and_a_high_view_sees_shade() {
-    let a = &made().meadow.answer.cells;
-    let at = |sun: usize, turn: usize, view: usize| a[sun + SUNS * (turn + TURNS * view)];
-    for v in 0..VIEWS { for t in 0..TURNS { println!("view {v} turn {t}: {:?}  sky {:.3}", (0..SUNS).map(|s| (at(s, t, v)[1] * 1000.0).round() / 1000.0).collect::<Vec<_>>(), at(0, 0, v)[3]) } }
-    assert!(a.iter().all(|c| c.iter().all(|x| x.is_finite() && *x >= 0.0)));
-    // Against the light a meadow glows.
-    assert!(at(2, TURNS - 1, 0)[1] > at(2, TURNS / 2, 0)[1]);
-}
 /// Nothing to plant, nothing planted, or next to nothing: bare soil, and every number stays a number.
 #[test]
 fn a_meadow_may_be_empty() {
@@ -128,7 +119,7 @@ fn a_meadow_may_be_empty() {
         println!("{what}: {:?} plants", e.tiles.iter().map(|t| t.plants.len()).collect::<Vec<_>>());
         assert_eq!(e.is_empty(), e.tiles.iter().all(|t| t.plants.is_empty()), "{what}");
         if what != "hardly any" { assert!(e.is_empty(), "{what}") }
-        assert!(e.answer.cells.iter().flatten().chain(&e.far.color.to_array()).all(|x| x.is_finite() && *x >= 0.0), "{what}");
+        assert!(e.far.color.to_array().iter().all(|x| x.is_finite() && *x >= 0.0), "{what}");
         assert!(e.above.iter().all(|t| !t.albedo.mips.is_empty() && !t.normal.mips.is_empty() && !t.orm.mips.is_empty()) && e.above.len() == e.tiles.len() && !e.tex.albedo.mips.is_empty(), "{what}");
         if !e.is_empty() { assert!(e.ground.min_element() > 0.0, "{what}: the ground takes its colour from a bare tile") }
     }
@@ -217,4 +208,22 @@ fn opened_blades_are_an_ordinary_mesh() {
     assert!(area(&near) > 20.0 * closed.max(1e-3) && far.tris() * 3 < near.tris() && far.tris() > 0);
     assert!(b.open(&m.laws, 3.0, 0.0).tris() == 0 && b.open(&m.laws, m.laws.fade.1 + 1.0, 1.0).tris() == 0);
     assert!(near.pos.iter().all(|p| p.is_finite()) && near.idx.iter().all(|i| (*i as usize) < near.pos.len()));
+}
+/// A joined piece holds the blades of its tiles, each where the tile alone has it.
+#[test]
+fn a_piece_is_its_tiles() {
+    let m = &made().meadow;
+    let sum = |p: Vec3| [p.x, p.y, p.z].map(|v| (v * 500.0).round() as i32);
+    let b = m.piece(4, 8, 4, 20.0);
+    let have: std::collections::HashSet<_> = b.pos.iter().map(|p| sum(*p)).collect();
+    let mut tris = 0;
+    for x in 0..4 { for z in 0..4 {
+        // Tiles repeat, so any field place with this remainder is the same.
+        let (tile, turns) = m.at(4 + x - REPEAT, 8 + z + 3 * REPEAT);
+        let l = &m.tiles[tile].levels.iter().rfind(|l| l.0 <= 20.0).unwrap().1;
+        tris += l.tris();
+        let mid = Vec3::new(x as f32 - 1.5, 0.0, z as f32 - 1.5) * TILE;
+        for p in &l.pos { assert!(have.contains(&sum(artifactgen::glam::Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2) * *p + mid))) }
+    } }
+    assert!(tris > 0 && tris == b.tris() && b.idx.iter().all(|i| (*i as usize) < b.pos.len()) && b.root.iter().all(|r| r.abs().max_element() < 4.5));
 }
