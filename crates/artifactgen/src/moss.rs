@@ -31,7 +31,6 @@ pub(crate) struct Patch {
     v: Vec3,
     /// 1 where the moss is velvet: single shoots, no tufts to see.
     velvet: f32,
-    plain: f32,
     seen: f32,
     much: f32,
 }
@@ -39,7 +38,7 @@ pub(crate) struct Patch {
 pub(crate) struct Top {
     pub height: f32,
     /// 0 is an old leaf low on the stem, 1 the young growth at the heart of a tuft.
-    young: f32,
+    pub young: f32,
     /// How much of the spot a leaf covers, 0 between the tufts.
     leaf: f32,
     at: Vec2,
@@ -70,7 +69,7 @@ impl Patch {
     pub fn new(s: &Space, p: Vec3, n: Vec3, much: f32, plain: f32, texel: f32, reach: f32) -> Patch {
         let (u, v) = basis(n);
         let velvet_at = |q: Vec3| smoothstep(0.08, 0.30, s.noise(q, 0.21, 150)).max(plain);
-        let mut out = Patch { tufts: Vec::new(), p, u, v, velvet: velvet_at(p), plain, seen: resolved(0.008, texel), much };
+        let mut out = Patch { tufts: Vec::new(), p, u, v, velvet: velvet_at(p), seen: resolved(0.008, texel), much };
         if out.seen == 0.0 {
             return out;
         }
@@ -143,7 +142,7 @@ impl Patch {
         let ragged = self.much + 0.12 * s.noise(self.p, 0.028, 149);
         // The bed between the tufts ends shoot by shoot: each one is there or not. Only a coarse map has to blend.
         let fine = resolved(0.0032, texel);
-        let own = if fine > 0.0 && ragged < 0.6 + 0.4 * self.plain { (0.22 + 0.75 * self.plain) * (0.5 - self.shoot(s, Vec2::ZERO).0) * fine } else { 0.0 };
+        let own = if fine > 0.0 && ragged < 0.6 { 0.22 * (0.5 - self.shoot(s, Vec2::ZERO).0) * fine } else { 0.0 };
         let soft = lerp(0.095, 0.025, fine);
         smoothstep(0.265 - soft, 0.265 + soft, ragged + own).max(lerp(smoothstep(0.08, 0.32, ragged), t.leaf, self.seen))
     }

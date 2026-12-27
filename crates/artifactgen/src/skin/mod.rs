@@ -101,21 +101,28 @@ impl Growth {
         if moss <= 0.0 {
             return 0.0;
         }
-        // The same moss as on rocks. In a joint it sinks and thins out here and there.
+        // In a joint it sinks and thins out here and there.
         let worn = smoothstep(-0.05, 0.45, s.fbm(q.p, 0.13, 3, 0.6, 212)) * smoothstep(0.2, 0.7, l.grip);
-        let moss = moss * (1.0 - 0.75 * worn);
-        let wide = smoothstep(0.45, 0.90, broad) * (1.0 - 0.7 * worn);
+        let moss = moss * (1.0 - 0.58 * worn);
+        let wide = smoothstep(0.55, 0.95, broad) * (1.0 - 0.7 * worn);
+        // A small patch is a scatter of crumbs with stone between them. Each one stands up on its own and none shares a rim.
+        let shoot = s.fbm(q.p, 0.0045f32.max(s.least * 1.5), 2, 0.5, 205);
+        let (gap, _, at) = s.cells(q.p, Vec3::splat(0.05), 204);
+        let crumbs = moss * (0.006 + 0.012 * smoothstep(0.75, 0.0, at.length()) + 0.004 * smoothstep(0.0, 0.2, gap) + 0.0025 * shoot);
+        // A wide one is the same moss as on rocks.
         let n = if q.n == Vec3::ZERO { Vec3::Z } else { q.n };
         let m = Patch::new(s, q.p, n, moss, 1.0 - wide, s.least, 0.0);
-        let top = m.top(Vec2::ZERO);
-        let cover = m.cover(s, &top, s.least);
+        let mut top = m.top(Vec2::ZERO);
+        let whole = m.cover(s, &top, s.least);
+        let cushion = whole * moss * (0.002 + top.height + 0.45 * dome(s, q.p) + m.shoots(s, Vec2::ZERO, s.least));
+        let cover = lerp(smoothstep(0.15, 0.6, moss + 0.3 * shoot), whole, wide);
+        // The tip of a crumb is its young growth.
+        top.young = lerp((0.42 + 0.75 * shoot).clamp(0.0, 1.0), top.young, wide);
         let c = m.pigment(s, &top, s.least);
         // Drier than on a rock: more olive, less green.
         let c = c.lerp(hex(0x565330) * lerp(0.75, 1.25, smoothstep(0.03, 0.18, c.y)), 0.30);
         l.color = l.color.lerp(c, cover);
-        let low = 0.0060 * broad * broad + 0.95 * (top.height + m.shoots(s, Vec2::ZERO, s.least));
-        let full = 0.002 + top.height + 0.45 * dome(s, q.p) + m.shoots(s, Vec2::ZERO, s.least);
-        l.height += deep * cover * moss * lerp(low, full, wide);
+        l.height += deep * lerp(crumbs, cushion, wide);
         l.rough = lerp(l.rough, 0.97, cover);
         moss
     }
