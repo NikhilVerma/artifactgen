@@ -227,7 +227,9 @@ impl Cliff {
         let granite = self.kind == RockKind::Granite;
         // Long joints wander over many metres, and every edge is ragged close up.
         let wander = Vec3::new(s.fbm(q.p, b * 3.6, 2, 1.0, 31), s.fbm(q.p, b * 3.6, 2, 1.0, 32), 0.0) * b * 0.42;
-        let p = q.p + wander + Vec3::new(s.fbm(q.p, b * 0.9, 5, 0.70, 1), s.fbm(q.p, b * 0.9, 5, 0.70, 2), 0.0) * b * 0.060;
+        // The finest wobbles of an edge would run straight back into the rock below it, like corrugated iron.
+        let wobble = if granite { 5 } else { 3 };
+        let p = q.p + wander + Vec3::new(s.fbm(q.p, b * 0.9, wobble, 0.70, 1), s.fbm(q.p, b * 0.9, wobble, 0.70, 2), 0.0) * b * 0.060;
         // More than this only makes holes.
         let (cracks, ledge) = (self.cracks.min(3.0), self.ledges.min(4.0) * b);
         let apart = if granite { 0.034 } else { 0.018 } * b * (cracks + 0.35 * cracks * cracks);
