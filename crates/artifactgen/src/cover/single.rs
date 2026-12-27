@@ -30,6 +30,23 @@ impl Default for SingleParams {
         SingleParams { triangles: 120.0, fronds: 1.25, near: 3.0, full: 8.0, fade: (60.0, 80.0), texture_size: 512 }
     }
 }
+impl SingleParams {
+    /// The same, with every number one that can be drawn: what is no number becomes the default, and what is too small or too large the
+    /// nearest that works. `Singles::params` says what was used.
+    pub fn checked(&self) -> SingleParams {
+        let d = SingleParams::default();
+        let fit = |x: f32, usual: f32, lo: f32, hi: f32| if x.is_nan() { usual } else { x.clamp(lo, hi) };
+        let from = fit(self.fade.0, d.fade.0, 0.5, 1e4);
+        SingleParams {
+            triangles: fit(self.triangles, d.triangles, 0.0, 5000.0),
+            fronds: fit(self.fronds, d.fronds, 0.0, 10.0),
+            near: fit(self.near, d.near, 0.1, 1e4),
+            full: fit(self.full, d.full, 0.1, 1e4),
+            fade: (from, fit(self.fade.1, d.fade.1, 0.0, 2e4).max(from * 1.05)),
+            texture_size: self.texture_size.clamp(64, 8192),
+        }
+    }
+}
 /// How well the blades stand in for the plant, seen from all sides at the seam.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Seam {
@@ -65,7 +82,7 @@ impl PlantBlades {
     /// after `Laws::fade` has begun.
     pub fn seam(&self, scale: f32) -> Option<(f32, f32)> {
         let from = self.laws.near * scale;
-        (self.pieces > 0 && from > 0.0 && from * DISSOLVED <= self.laws.fade.0).then_some((from, from * DISSOLVED))
+        (self.pieces > 0 && scale > 0.0 && from * DISSOLVED <= self.laws.fade.0).then_some((from, from * DISSOLVED))
     }
     /// Which of `levels` to draw `d` metres from the eye to the root of a plant of this size. With several eyes take the nearest: a finer
     /// mesh is right for all of them.
@@ -93,6 +110,8 @@ const SLACK: f32 = 0.25;
 const WIDEST: f32 = 1.15;
 /// Metres on a side of what one pixel sees of a plant, about as at three metres.
 const PIXEL: f32 = 0.002;
+/// Most pixels of one look at a plant. Plants larger than about a metre get larger pixels.
+const CELLS: f32 = 300_000.0;
 /// Metres from the eye at which a gap of one metre is as wide as a pixel, on a screen 1080 high with a view of 52 degrees.
 const SHARP: f32 = 1118.0;
 /// Pieces that still stand here, in units of `full`, keep the simplest shape they have. A piece never changes its shape, so what makes a
@@ -365,7 +384,7 @@ fn fan(m: &MeshData, corners: &[u32], wide: f32) -> Option<Form> {
 }
 
 /// A look at a plant from one side, on a grid of pixels.
-struct Side { right: Vec3, up: Vec3, back: Vec3, from: Vec2, n: (usize, usize) }
+struct Side { right: Vec3, up: Vec3, back: Vec3, from: Vec2, n: (usize, usize), pixel: f32 }
 impl Side {
     fn all(m: &MeshData) -> Vec<Side> {
         (0..SIDES * STEEP.len()).map(|i| {
@@ -378,16 +397,17 @@ impl Side {
         let right = Vec3::Y.cross(back).normalize();
         let up = back.cross(right);
         let (lo, hi) = m.pos.iter().map(|p| Vec2::new(p.dot(right), p.dot(up))).fold((Vec2::MAX, Vec2::MIN), |(a, b), p| (a.min(p), b.max(p)));
-        let n = ((hi - lo) / PIXEL).ceil() + 9.0;
-        Side { right, up, back, from: lo - PIXEL * 4.0, n: (n.x as usize, n.y as usize) }
+        let pixel = PIXEL.max(((hi - lo).element_product() / CELLS).sqrt()).max((hi - lo).max_element() / CELLS);
+        let n = ((hi - lo) / pixel).ceil() + 9.0;
+        Side { right, up, back, from: lo - pixel * 4.0, n: (n.x as usize, n.y as usize), pixel }
     }
     fn pixel(&self, p: Vec3) -> Option<usize> {
-        let q = (Vec2::new(p.dot(self.right), p.dot(self.up)) - self.from) / PIXEL;
+        let q = (Vec2::new(p.dot(self.right), p.dot(self.up)) - self.from) / self.pixel;
         (q.min_element() >= 0.0 && (q.x as usize) < self.n.0 && (q.y as usize) < self.n.1).then(|| q.y as usize * self.n.0 + q.x as usize)
     }
     /// Calls `f(pixel, how near, weights of the corners)` for each pixel whose middle a triangle covers.
     fn draw(&self, t: [Vec3; 3], mut f: impl FnMut(usize, f32, [f32; 3])) {
-        let q = t.map(|p| (Vec2::new(p.dot(self.right), p.dot(self.up)) - self.from) / PIXEL);
+        let q = t.map(|p| (Vec2::new(p.dot(self.right), p.dot(self.up)) - self.from) / self.pixel);
         let area = (q[1] - q[0]).perp_dot(q[2] - q[0]);
         if area.abs() < 1e-9 { return }
         let (lo, hi) = (q[0].min(q[1]).min(q[2]).max(Vec2::ZERO), q[0].max(q[1]).max(q[2]).min(Vec2::new(self.n.0 as f32, self.n.1 as f32)));
@@ -460,7 +480,7 @@ fn sun_lost(m: &MeshData, real: &[(Vec3, f32)], ours: &[(Vec3, f32)]) -> (f32, f
             let mut top = vec![f32::MIN; sun.n.0 * sun.n.1];
             for t in m.idx.chunks_exact(3) { sun.draw([0, 1, 2].map(|k| m.pos[t[k] as usize]), |i, near, _| top[i] = top[i].max(near)) }
             // A spot shades itself no more than a pixel's slope can explain.
-            real.iter().map(|(p, _)| if sun.pixel(*p).is_some_and(|i| top[i] > p.dot(sun.back) + PIXEL * 3.0) { PAST } else { 1.0 }).sum::<f32>() / real.len() as f32
+            real.iter().map(|(p, _)| if sun.pixel(*p).is_some_and(|i| top[i] > p.dot(sun.back) + sun.pixel * 3.0) { PAST } else { 1.0 }).sum::<f32>() / real.len() as f32
         }).sum::<f32>() / 3.0;
         // The power of the sky light that gives the same average.
         let (mut lo, mut hi) = (0.0f32, 8.0f32);
@@ -497,6 +517,9 @@ fn evenly(b: &Blades, laws: &Laws, sides: &[Side], real: f32) -> f32 {
     lo
 }
 fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place: &(dyn Fn(Vec2) -> Vec2 + Sync), swings: f32) -> PlantBlades {
+    if m.idx.is_empty() || !m.pos.iter().all(|p| p.is_finite()) {
+        return PlantBlades { levels: vec![(0.0, Blades::default())], pieces: 0, tint: Vec3::ONE, laws: *laws, seam: Seam::default() };
+    }
     let sides = Side::all(m);
     let real: Vec<Vec<Option<Vec3>>> = sides.par_iter().map(|s| seen(s, m.idx.len() / 3, |t| [0, 1, 2].map(|k| { let i = m.idx[t * 3 + k] as usize; (m.pos[i], place(m.uv[i]), m.aux[i].y, m.nrm[i]) }), tex)).collect();
     let met: Vec<Vec3> = real.iter().flatten().flatten().copied().collect();
@@ -655,7 +678,7 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
     let plain = {
         // One spot has no size on the screen, so a card reads it from the sharpest picture, while the bake looks at a softer one. Both must
         // fit, with the light they let through.
-        let step = 1.0 / p.texture_size as f32;
+        let step = 1.0 / tex.albedo.size as f32;
         let round = |uv: Vec2| (0..9).map(|k| {
             let at = place(uv) + Vec2::new((k % 3) as f32 - 1.0, (k / 3) as f32 - 1.0) * step;
             let sharp = |t: &Tex| { let n = t.size as usize; let o = ((at.y * n as f32) as usize).min(n - 1) * n + ((at.x * n as f32) as usize).min(n - 1); std::array::from_fn(|c| t.mips[0][o * 4 + c]) };
@@ -729,6 +752,7 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
 /// Bakes blades for every variant of these plants. Give the plants you have baked already.
 pub fn singles(p: &SingleParams, covers: &[Arc<CoverAsset>]) -> Singles {
     let t0 = Clock::start();
+    let p = &p.checked();
     let laws = Laws { near: p.near, crowd: p.full, fall: 2.0, full: p.full, thin: 0.9, fade: p.fade, lost: (0.6, 0.8) };
     let (tex, side) = sheet(covers, p.texture_size);
     let kinds = covers.iter().enumerate().map(|(l, c)| {

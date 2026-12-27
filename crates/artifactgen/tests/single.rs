@@ -115,3 +115,49 @@ fn stalks_come_even_where_leaves_are_few() {
     }
     assert!(seen > 0, "no variant has a stalk");
 }
+
+/// Whatever a tool or a player types in: it ends, soon, with numbers one can draw, or it says to keep the real plant.
+#[test]
+fn bad_settings_neither_hang_nor_break() {
+    let d = SingleParams::default();
+    let bad = [
+        ("near and full below 0", SingleParams { near: -0.25, full: -0.25, ..d.clone() }),
+        ("all 0", SingleParams { near: 0.0, full: 0.0, fade: (0.0, 0.0), texture_size: 0, ..d.clone() }),
+        ("no number", SingleParams { near: f32::NAN, full: f32::NAN, fade: (f32::NAN, f32::NAN), triangles: f32::NAN, fronds: f32::NAN, ..d.clone() }),
+        ("without end", SingleParams { near: f32::INFINITY, full: f32::INFINITY, fade: (0.0, f32::INFINITY), triangles: f32::INFINITY, fronds: f32::INFINITY, texture_size: u32::MAX }),
+        ("fade the wrong way round", SingleParams { fade: (80.0, 60.0), ..d.clone() }),
+        ("no triangles", SingleParams { triangles: 0.0, ..d.clone() }),
+        ("fewer than none", SingleParams { triangles: -5.0, ..d.clone() }),
+    ];
+    let cover = Arc::new(generate_cover(&CoverParams { variants: 0, ..plant(Species::Meadow, 3) }));
+    let fern = Arc::new(generate_cover(&CoverParams { variants: 1, ..plant(Species::Fern, 8) }));
+    let changed = |f: &dyn Fn(&mut artifactgen::MeshData)| { let mut c = generate_cover(&CoverParams { variants: 1, ..plant(Species::Meadow, 3) }); c.variants.iter_mut().flatten().for_each(f); Arc::new(c) };
+    let scaled = |by: f32| changed(&|m| m.pos.iter_mut().for_each(|p| *p *= by));
+    let nothing = changed(&|m| m.idx.clear());
+    let broken = changed(&|m| m.pos[0].x = f32::NAN);
+    let mut all: Vec<(&str, SingleParams, Vec<Arc<CoverAsset>>)> = bad.into_iter().map(|(w, p)| (w, p, vec![cover.clone(), fern.clone()])).collect();
+    all.push(("a plant of 30 m", d.clone(), vec![scaled(100.0)]));
+    all.push(("a plant of a millimetre", d.clone(), vec![scaled(0.003)]));
+    all.push(("a plant of nothing", d.clone(), vec![nothing]));
+    all.push(("a broken plant", d, vec![broken]));
+    for (what, p, covers) in all {
+        let (send, get) = std::sync::mpsc::channel();
+        let given = covers.clone();
+        std::thread::spawn(move || send.send(singles(&p, &given)));
+        let s = get.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(s.tex.albedo.size <= 8192);
+        for (c, k) in covers.iter().zip(&s.kinds) {
+            assert_eq!(c.variants.len(), k.len(), "{what}");
+            for v in k {
+                let l = v.laws;
+                assert!([l.near, l.crowd, l.fall, l.full, l.thin, l.fade.0, l.fade.1, l.lost.0, l.lost.1].iter().all(|x| x.is_finite() && *x >= 0.0) && l.near > 0.0 && l.full > 0.0 && l.fade.1 > l.fade.0, "{what}: {l:?}");
+                assert!(v.tint.is_finite() && v.tint.min_element() > 0.0 && v.levels[0].0 == 0.0 && v.levels.len() < 200, "{what}");
+                assert!(v.levels.iter().all(|l| l.1.pos.iter().chain(&l.1.spread).chain(&l.1.nrm).all(|p| p.is_finite()) && l.1.aux.iter().all(|a| a.is_finite())), "{what}");
+                // Without blades the real plant stays.
+                assert_eq!(v.pieces == 0, v.levels[0].1.idx.is_empty(), "{what}");
+                assert!(v.pieces > 0 || v.seam(1.0).is_none(), "{what}");
+                for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] { assert!(v.seam(scale).is_none(), "{what}: a scale of {scale}") }
+            }
+        }
+    }
+}

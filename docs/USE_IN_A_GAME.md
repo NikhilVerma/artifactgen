@@ -253,7 +253,7 @@ spawn_single(&mut cmd, &real[kind], variant, &handles.kinds[kind][variant], at, 
 
 - `triangles` is for each plant (120), and ferns get `fronds` times as many. `fade` says where the plants shrink away.
 - **Each plant has its own `laws`.** `laws.near` is where its blades may begin: 3 m, or what you set as `near`. The finest blades hold from 2 m, so move it by eye. A fern begins further off, about 15 m, because its leaflets are finer than any blade: draw its lightest real mesh until there. That distance is for a screen 1080 high. On a sharper screen, or with a narrow view, take it further.
-- Everything comes from the plants themselves: any settings, any number of variants, any size of texture. All kinds share one small picture.
+- Everything comes from the plants themselves: any settings, any number of variants, any size of texture. All kinds share one small picture. Numbers that make no sense become the nearest that do (`SingleParams::checked`), and `s.params` says what was used. A plant can end up with 0 `pieces`, for example if it is smaller than a few millimetres or `triangles` is 0: `seam` then says to keep the real mesh. Don't divide by `pieces` in that case.
 - **The change-over.** With `near` for `laws.near * scale`, and all distances from the eye to the plant's root:
 
 | Metres | Real plant | Blades |

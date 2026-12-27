@@ -215,7 +215,7 @@ pub fn upload_singles(s: &Singles, meshes: &mut Assets<Mesh>, mats: &mut Assets<
         let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, 0.0), c: Vec4::new(l.lost.0, l.lost.1, 1.0, 0.0), area: Vec4::new(0.0, 0.0, 1.0, 1.0) };
         let base = StandardMaterial { base_color: Color::linear_rgb(v.tint.x, v.tint.y, v.tint.z), ..base.clone() };
         SingleHandle {
-            levels: v.levels.iter().map(|(from, b)| (*from, meshes.add(blades_mesh(b)))).collect(),
+            levels: v.levels.iter().map(|(from, b)| (*from, if b.idx.is_empty() { default() } else { meshes.add(blades_mesh(b)) })).collect(),
             material: mats.add(BladeMaterial { base, extension: Bladed { wind: default(), laws, density: Some(full.clone()) } }),
             data: Arc::new(PlantBlades { levels: vec![], ..*v }),
         }

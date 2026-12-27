@@ -730,7 +730,7 @@ pub(super) fn sheet(covers: &[Arc<CoverAsset>], size: u32) -> (PbrTextures, usiz
         return (PbrTextures { albedo: blank(TexKind::Color), normal: blank(TexKind::Normal), orm: blank(TexKind::Linear) }, 1);
     }
     let side = (1..).find(|s| s * s >= covers.len()).unwrap();
-    let cell = (size.next_power_of_two().max(64) as usize / side.next_power_of_two()).max(32);
+    let cell = (size.clamp(64, 8192).next_power_of_two() as usize / side.next_power_of_two()).max(32);
     let side = side.next_power_of_two();
     let map = |get: &dyn Fn(&CoverAsset) -> &Tex| {
         let mut mips = vec![];
