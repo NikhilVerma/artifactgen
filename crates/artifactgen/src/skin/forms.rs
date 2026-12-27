@@ -55,7 +55,6 @@ impl Cliff {
         let under = ledge(bed(lo - b * 0.01).0);
         let soft = |d: f32| smoothstep(0.0, 0.10 * b, d);
         let mut h = b * 0.85 * under * soft(y - lo) * (-(y - lo) / (b * 1.8)).exp() - b * 0.30 * ledge(id) * soft(hi - y) * (-(hi - y) / (b * 0.35)).exp();
-        let mut shade = 0.70 * ledge(id) * (-(hi - y) / (b * 0.40)).exp();
         // Whole beds stand forward or back, and wear off towards their upper rim.
         let set = |id: u32| (r(id, 36) - 0.5) * 0.9 * self.ledges;
         h += b * step([y - lo, hi - y], [set(bed(lo - b * 0.01).0), set(id), set(bed(hi + b * 0.01).0)], 0.16 * b);
@@ -64,7 +63,6 @@ impl Cliff {
             let (thin, a, z) = s.stretch(y, b * 0.55, 0.95, 0.0, 0, 0x172, false, true);
             let on = smoothstep(-0.1, 0.4, s.fbm(q.p, b * 3.0, 2, 0.8, 312));
             h += b * 0.10 * on * (r(thin, 1) - 0.5) * smoothstep(0.0, 0.05 * b, (y - a).min(z - y));
-            shade += 0.30 * on * r(thin, 2) * (-(z - y) / (b * 0.05)).exp();
         }
         // Joints stop at a bed. Few are open.
         let lean = bent.x + b * (0.8 * s.fbm(q.p, b * 4.0, 3, 0.9, 306) + 0.16 * s.fbm(q.p, b, 3, 0.7, 307));
@@ -77,7 +75,6 @@ impl Cliff {
         // A gully or two cut through everything.
         let gully = joint(b * 15.0, 0, 0x174, 0.9 * b, 0.5) * smoothstep(-0.25, 0.25, s.fbm(q.p, b * 6.0, 3, 0.8, 308));
         h -= b * (0.10 * crack + 0.42 * gully * self.cracks);
-        shade += 0.45 * crack + 0.12 * gully;
         // Old rock is dark and young rock is pale, in large ragged patches that rain has pulled downwards.
         let comb = s.fbm3(q.p, Vec3::new(b * 0.22, b * 5.0, b * 0.22), 3, 0.5, 309);
         let old = s.fbm3(q.p, Vec3::new(b * 6.0, b * 7.0, b * 6.0), 6, 0.55, 310) + 0.20 * comb;
@@ -95,7 +92,7 @@ impl Cliff {
             (name, from) = (up.0, from + (up.2 - up.1));
         }
         c *= Vec3::ONE.lerp(Vec3::new(0.20, 0.20, 0.21), (wet * (0.70 + 0.6 * self.age)).min(0.95));
-        (h, c * (1.0 - shade.min(0.75)))
+        (h, c)
     }
     fn massive(&self, s: &Space, q: &Spot) -> (f32, Vec3) {
         let b = self.block;
@@ -112,7 +109,6 @@ impl Cliff {
         let wide = |x: f32| { let (_, a, z) = s.stretch(x, b * 8.0, 0.95, 0.0, 0, 0x181, true, true); z - a };
         let room = |x: f32| blunt.min(wide(x)).min(z - a).max(1e-4);
         let mut h = b * step([(lean - a) / room(a - b * 0.01), (z - lean) / room(z + b * 0.01)], [out(a - b * 0.01), out(lean), out(z + b * 0.01)], 1.0);
-        let mut shade = 0.0;
         // Flakes with curved rims, here and there.
         let curl = q.p + Vec3::new(s.fbm(q.p, b * 7.0, 2, 1.2, 322), s.fbm(q.p, b * 8.0, 2, 1.2, 323), 0.0) * b * 2.4;
         let (gap, flake, from) = s.cells(curl, Vec3::new(b * 3.4, b * 8.0, b * 3.4), 324);
@@ -120,12 +116,16 @@ impl Cliff {
             // It grew out of the wall on one side and stands off on the other, so its rim is never drawn all round.
             let off = smoothstep(-0.25, 0.35, from.truncate().dot(Vec2::from_angle(r(flake, 5) * std::f32::consts::TAU)));
             h += b * 0.24 * smoothstep(0.0, lerp(0.30, 0.05, off), gap) * lerp(0.4, 1.0, r(flake, 3));
-            shade += 0.22 * off * smoothstep(0.035, 0.0, gap);
         }
         // One long crack in a while, and hardly a ledge.
-        let (thin, c0, c1) = s.stretch(lean + 0.25 * b * s.fbm(q.p, b * 2.0, 3, 0.9, 325) * 0.4, b * 4.3, 0.95, 0.0, 7, 0x182, true, true);
-        let live = smoothstep(0.0, 0.3, s.fbm(q.p + Vec3::Z * r(thin, 4) * 300.0, b * 6.0, 2, 0.8, 326) - 0.05);
-        shade += 0.55 * live * self.cracks * smoothstep(0.045 * b, 0.0, lean + 0.25 * b * s.fbm(q.p, b * 2.0, 3, 0.9, 325) * 0.4 - c0) * ((c1 - c0) > b) as u32 as f32;
+        let x = lean + 0.10 * b * s.fbm(q.p, b * 2.0, 3, 0.9, 325);
+        let (thin, c0, c1) = s.stretch(x, b * 4.3, 0.95, 0.0, 7, 0x182, true, true);
+        if c1 - c0 > b {
+            let live = smoothstep(0.0, 0.3, s.fbm(q.p + Vec3::Z * r(thin, 4) * 300.0, b * 6.0, 2, 0.8, 326) - 0.05);
+            // Return to the face at both lips so adjoining pillars still meet.
+            let groove = smoothstep(0.05 * b, 0.0, (x - c0 - 0.05 * b).abs());
+            h -= 0.08 * b * self.cracks * live * groove;
+        }
         // Old and young rock lie in large ragged patches, a little taller than wide.
         let wide = s.fbm3(q.p, Vec3::new(b * 6.0, b * 7.0, b * 6.0), 6, 0.6, 327);
         let where_ = s.fbm(q.p, b * 9.0, 3, 0.9, 329);
@@ -154,7 +154,7 @@ impl Cliff {
         }
         c = c.lerp(dark, 0.70 * self.age.sqrt() * smoothstep(0.15, 0.75, 0.7 * where_ + 0.5 * wide + 0.25 * comb));
         c *= Vec3::ONE.lerp(Vec3::new(0.30, 0.29, 0.29), (wet * (0.6 + 0.6 * self.age)).min(0.9));
-        (h, c * (1.0 - shade.min(0.7)))
+        (h, c)
     }
     fn slabs(&self, s: &Space, q: &Spot, bent: Vec3) -> (f32, Vec3) {
         let b = self.block;
@@ -169,12 +169,10 @@ impl Cliff {
         let up = (v - lo) / (hi - lo);
         let power = smoothstep(0.25, 0.95, r(id, 52)) * hold(id, b * 7.0);
         let mut h = b * 0.75 * power * up * smoothstep(0.0, 0.07 * b * long, hi - v);
-        let mut shade = 0.0;
         if r(id, 53) < 0.45 {
             let (thin, a, z) = s.stretch(v, b * 0.42 * long, 0.95, 0.0, 0, 0x192, false, true);
             let on = hold(thin, b * 2.5) * r(thin, 54);
             h += b * 0.16 * on * (v - a) / (z - a) * smoothstep(0.0, 0.03 * b * long, z - v);
-            shade += 0.25 * on * smoothstep(0.05 * b * long, 0.0, z - v);
         }
         // Breaks across a slab stop at its rims, and leave steps like stairs.
         // Square to the slabs, unless the tile has to fit itself.
@@ -185,7 +183,6 @@ impl Cliff {
         let broken = b * 0.34 * smoothstep(0.45, 0.65, r(id, 60)) * hold(id, b * 4.0);
         let out = |p: u32| broken * (r(p, 55) - 0.5);
         h += step([cross - a, z - cross], [out(piece(a - b * 0.01).0), out(part), out(piece(z + b * 0.01).0)], 0.08 * b);
-        shade += 0.45 * (r(part, 56) < 0.3 && broken > 0.05 * b) as u32 as f32 * smoothstep(0.05 * b, 0.0, cross - a);
         let mut c = Vec3::ONE.lerp(pale, 0.35 * smoothstep(0.55, 0.95, r(id, 57)) * hold(id, b * 5.0)).lerp(dark, 0.40 * smoothstep(0.45, 0.05, r(id, 57))) * (1.0 + 0.5 * broken / b * (r(part, 58) - 0.5));
         // Iron runs out of a few slabs, and quartz fills a few cracks.
         let rust = smoothstep(0.10, 0.50, s.fbm3(q.p, Vec3::new(b * 1.1, b * 4.0, b * 1.1), 4, 0.6, 333) + 0.35 * s.fbm(q.p, b * 8.0, 2, 0.9, 334));
@@ -193,7 +190,7 @@ impl Cliff {
         let (vein, a, _) = s.stretch(v + 0.5 * b * s.fbm(q.p, b * 2.5, 3, 0.8, 335), b * 7.0 * long, 0.95, 0.0, 0, 0x194, false, true);
         let d = v + 0.5 * b * s.fbm(q.p, b * 2.5, 3, 0.8, 335) - a;
         c = c.lerp(Vec3::splat(2.3), 0.6 * (r(vein, 59) < 0.5) as u32 as f32 * hold(vein, b * 3.0) * smoothstep(0.06 * b * long, 0.02 * b * long, d));
-        (h, c * (1.0 - shade.min(0.7)))
+        (h, c)
     }
     fn columns(&self, s: &Space, q: &Spot, bent: Vec3) -> (f32, Vec3) {
         let b = self.block;
@@ -204,20 +201,43 @@ impl Cliff {
         let x = q.p.x + 0.5 * b * s.fbm(q.p, b * 5.0, 2, 1.0, 342);
         let (id, a, z) = s.stretch(x, b * 0.55, 0.6, 0.0, flow, 0x1a2, true, true);
         let t = ((x - a) / (z - a)) * 2.0 - 1.0;
-        let edge = (x - a).min(z - x);
         // Whole columns have broken off in places.
         let gone = smoothstep(0.62, 0.70, r(id, 62)) * smoothstep(0.0, 0.15, s.fbm(q.p + Vec3::Z * r(id, 63) * 200.0, b * 3.0, 2, 0.8, 343));
         let h = neat * b * (0.16 * (1.0 - t * t) - 0.30 * gone) + (1.0 - neat) * b * 0.35 * s.facets(q.p, Vec3::splat(b * 0.7), 0.03, 344) + b * 0.35 * smoothstep(0.0, 0.2 * b, bent.y - lo) * (-(bent.y - lo) / (b * 1.5)).exp();
         let mut c = Vec3::ONE * (1.0 + neat * 0.22 * (r(id, 64) - 0.5));
         let old = s.fbm(q.p, b * 6.0, 4, 0.8, 345);
         c = c.lerp(pale, 0.5 * smoothstep(0.0, 0.4, old)).lerp(dark, 0.5 * smoothstep(0.0, 0.4, -old));
-        (h, c * (1.0 - 0.55 * neat * smoothstep(0.05 * b, 0.0, edge) - 0.45 * smoothstep(0.10 * b, 0.0, bent.y - lo)))
+        (h, c)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use rayon::prelude::*;
+    #[test]
+    fn pigment_flat_cliffs_ignore_crack_depth() {
+        let s = Space { wrap: None, seed: 1, variant: 0, least: 0.1 };
+        for kind in [RockKind::Limestone, RockKind::Granite] {
+            let flat = Cliff { relief: 0.0, cracks: 0.0, ..Cliff::of(kind) };
+            let split = Cliff { cracks: 1.5, ..flat.clone() };
+            for i in 0..4096 {
+                let q = Spot::flat((i % 128) as f32 * 0.39, (i / 128) as f32 * 1.35);
+                assert_eq!(flat.forms(&s, &q), split.forms(&s, &q), "{kind:?} at {:?}", q.p);
+            }
+        }
+    }
+
+    #[test]
+    fn pigment_no_band_at_base_of_lava_flow() {
+        let c = Cliff { relief: 0.0, ..Cliff::of(RockKind::Basalt) };
+        let s = Space { wrap: None, seed: 1, variant: 0, least: 0.1 };
+        let q = Spot::flat(1.0, 2.0);
+        let (_, lo, _) = s.stretch(q.p.y, c.block * 7.5, 0.95, 0.0, 0, 0x1a1, false, true);
+        // Keep the same stone and column. Move the flow boundary under it.
+        let at = |offset| c.columns(&s, &q, q.p.with_y(lo + c.block * offset)).1;
+        assert_eq!(at(0.001), at(0.12));
+    }
+
     /// Narrow pillars stand next to wide ones, and the wall must not jump between them.
     #[test]
     fn wide_granite_has_no_false_step() {

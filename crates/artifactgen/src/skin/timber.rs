@@ -140,7 +140,7 @@ impl Timber {
         c = c.lerp(hex(0x1f1813), check * 0.9);
         let _ = n;
         let height = (late - 0.4) * lerp(0.0001, 0.0009, old) + fiber * 0.0003 * (0.4 + old) - check * 0.007 + knot * 0.0006;
-        Look { color: c, height, rough: lerp(0.62, 0.90, old), metal: 0.0, grip: check, ..Look::default() }
+        Look { color: c, height, rough: lerp(0.62, 0.90, old), metal: 0.0, grip: check }
     }
 }
 pub fn generate_timber(p: &Timber) -> Piece {

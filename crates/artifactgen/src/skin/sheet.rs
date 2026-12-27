@@ -209,8 +209,7 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
     let up = |o: usize| { let (x, y) = (o % w, (o / w) as i64); (high[around(y + 1, h, once) * w + x] - high[around(y - 1, h, once) * w + x]) / (2.0 * px.y) };
     // What grows on it is finer than the broad shapes.
     let fine = Space { least: if once { px.max_element() * 2.0 } else { s.least }, ..s.clone() };
-    let mut open = openness(&high, w, h, px, once);
-    open.iter_mut().zip(&looks).for_each(|(o, l)| if l.slit > 0.0 { *o *= 1.0 - l.slit });
+    let open = openness(&high, w, h, px, once);
     // A surface that is there once knows its foot and its top. Only moss asks: stains stay as they are on the tile.
     let place = Space { wrap: if once { None } else { s.wrap }, ..fine.clone() };
     let grown: Vec<([f32; 4], f32)> = looks
@@ -236,6 +235,8 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
         })
         .collect();
     let high: Vec<f32> = grown.iter().map(|g| g.1).collect();
+    // Growth sees bare stone. The exported sky mask sees the final cushions as well.
+    let open = if deep > 0.0 && grown.iter().any(|g| g.0[3] > 0.0) { openness(&high, w, h, px, once) } else { open };
     let at = |x: i64, y: i64| high[around(y, h, once) * w + around(x, w, once)];
     let (mut al, mut no, mut or, mut ma) = (vec![0u8; w * h * 4], vec![0u8; w * h * 4], vec![0u8; w * h * 4], vec![0u8; w * h * 4]);
     al.par_chunks_mut(4).zip(no.par_chunks_mut(4)).zip(or.par_chunks_mut(4)).zip(ma.par_chunks_mut(4)).enumerate().for_each(|(o, (((al, no), or), ma))| {
@@ -313,4 +314,17 @@ fn openness(high: &[f32], w: usize, h: usize, px: Vec2, once: bool) -> Vec<f32> 
             1.0 - lost / 8.0
         })
         .collect()
+}
+
+#[test]
+fn pigment_sky_mask_follows_grown_height() {
+    let p = SheetParams { metres: Vec2::splat(0.6), texture_size: 128, growth: Growth { moss: 1.0, ..Growth::NONE }, ..Default::default() };
+    let sheet = generate_sheet(&p);
+    let bare = generate_sheet(&SheetParams { growth: Growth::NONE, ..p });
+    let red = |s: &Sheet| s.tex.orm.mips[0].iter().step_by(4).copied().collect::<Vec<_>>();
+    assert!(red(&sheet) != red(&bare));
+    let heights: Vec<_> = (0..128*128).map(|i| sheet.height.metres(i%128, i/128)).collect();
+    for (a, b) in red(&sheet).into_iter().zip(openness(&heights, 128, 128, p.metres / 128.0, false)) {
+        assert!(a.abs_diff(to_u8(b)) <= 1);
+    }
 }
