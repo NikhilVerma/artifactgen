@@ -102,10 +102,12 @@ impl Cliff {
         let (pale, dark) = self.shades();
         let k = pal(self.kind);
         // Corners: whole pillars stand a little further out than their neighbours.
-        let lean = q.p.x + b * (1.6 * s.fbm(q.p, b * 14.0, 2, 1.2, 321) + 0.10 * s.fbm(q.p, b * 0.9, 3, 0.7, 330));
+        let lean = q.p.x + b * (2.2 * s.fbm(q.p, b * 14.0, 2, 1.2, 321) + 0.09 * s.fbm(q.p, b * 1.6, 4, 0.8, 330));
+        // A corner is sharp for a while and then grows blunt.
+        let stand = smoothstep(-0.05, 0.40, s.fbm(q.p, b * 6.0, 2, 0.9, 333));
         let (_, a, z) = s.stretch(lean, b * 8.0, 0.95, 0.0, 0, 0x181, true, true);
-        let out = |x: f32| (r(s.stretch(x, b * 8.0, 0.95, 0.0, 0, 0x181, true, true).0, 1) - 0.5) * 1.3;
-        let mut h = b * step([lean - a, z - lean], [out(a - b * 0.01), out(lean), out(z + b * 0.01)], 0.30 * b);
+        let out = |x: f32| (r(s.stretch(x, b * 8.0, 0.95, 0.0, 0, 0x181, true, true).0, 1) - 0.5) * 0.9;
+        let mut h = b * step([lean - a, z - lean], [out(a - b * 0.01), out(lean), out(z + b * 0.01)], b * lerp(1.8, 0.16, stand.sqrt()));
         let mut shade = 0.0;
         // Flakes with curved rims, here and there.
         let curl = q.p + Vec3::new(s.fbm(q.p, b * 7.0, 2, 1.2, 322), s.fbm(q.p, b * 8.0, 2, 1.2, 323), 0.0) * b * 2.4;
@@ -121,23 +123,23 @@ impl Cliff {
         let live = smoothstep(0.0, 0.3, s.fbm(q.p + Vec3::Z * r(thin, 4) * 300.0, b * 6.0, 2, 0.8, 326) - 0.05);
         shade += 0.55 * live * self.cracks * smoothstep(0.045 * b, 0.0, lean + 0.25 * b * s.fbm(q.p, b * 2.0, 3, 0.9, 325) * 0.4 - c0) * ((c1 - c0) > b) as u32 as f32;
         // Old and young rock lie in large ragged patches, a little taller than wide.
-        let wide = s.fbm3(q.p, Vec3::new(b * 5.0, b * 8.0, b * 5.0), 6, 0.6, 327);
+        let wide = s.fbm3(q.p, Vec3::new(b * 6.0, b * 7.0, b * 6.0), 6, 0.6, 327);
         let where_ = s.fbm(q.p, b * 9.0, 3, 0.9, 329);
         let mut c = Vec3::ONE * (1.0 + 0.10 * where_);
-        c = c.lerp(k.warm / k.base.max(Vec3::splat(0.02)), 0.30 * smoothstep(-0.05, 0.5, wide - 0.4 * where_));
-        c = c.lerp(pale, 0.45 * smoothstep(0.08, 0.45, -wide));
+        c = c.lerp(k.warm / k.base.max(Vec3::splat(0.02)), 0.20 * smoothstep(0.10, 0.28, wide - 0.4 * where_));
+        c = c.lerp(pale, 0.30 * smoothstep(0.13, 0.27, -wide));
         // Water comes out at some place, in groups, spreads, and dries on its way down.
         let comb = s.fbm3(q.p, Vec3::new(b * 0.30, b * 5.0, b * 0.30), 4, 0.5, 328);
         let mut wet = 0f32;
         for (len, salt) in [(b * 2.2, 0x183), (b * 1.0, 0x184)] {
             let x = q.p.x + 0.35 * b * s.fbm(q.p, b * 3.0, 3, 0.8, 331) + 0.4 * b * salt as f32;
             let (lane, a, z) = s.stretch(x, len, 0.95, 0.0, 0, salt, true, true);
-            // Each lane has springs of its own. Its water may reach past the next one below.
+            // Few lanes have springs, and those stand in groups. Its water may reach past the next one below.
             let tall = b * 11.0;
             let (mut spring, _, mut top) = s.stretch(q.p.y, tall, 0.95, 0.0, lane, salt ^ 0x40, false, true);
             for _ in 0..2 {
                 let down = top - q.p.y;
-                let live = smoothstep(0.40, 0.75, r(spring, 1) + 0.9 * s.fbm(Vec3::new(q.p.x, top, 0.0), b * 7.0, 2, 0.8, 332));
+                let live = smoothstep(0.72, 1.05, r(spring, 1) + 1.1 * s.fbm(Vec3::new(q.p.x, top, 0.0), b * 7.0, 2, 0.8, 332));
                 let half = 0.5 * (z - a) * lerp(0.35, 1.0, smoothstep(0.0, b * 4.0, down)) * lerp(0.5, 1.0, r(spring, 2));
                 let off = ((x - (a + z) * 0.5) / half).abs();
                 let run = live * smoothstep(-0.1 * b, 0.8 * b, down + 0.5 * b * comb) * (-down.max(0.0) / (b * lerp(1.5, 8.0, r(spring, 3).powi(2)))).exp();
