@@ -330,6 +330,7 @@ fn thing(ui: &mut egui::Ui, s: &mut Spec) {
             knob!(ui, p.metres.x, "tile width", 0.5..=20.0, "Metres");
             knob!(ui, p.metres.y, "tile height", 0.5..=20.0, "Metres");
             knob!(ui, p.variant, "variant", 0..=7, "Variants fit each other on every side");
+            knob!(ui, p.relief, "relief", 0.0..=2.0, "How strong the bumps are. 1 is natural");
             ui.checkbox(&mut p.far, "far version").on_hover_text("Only broad shapes, for beyond a hundred metres");
             match &mut p.material {
                 Material::Masonry(m) => stones(ui, m),

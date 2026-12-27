@@ -16,6 +16,8 @@ pub struct SheetParams {
     /// Tiles with the same seed and another variant fit each other on every side, in any order.
     pub variant: u32,
     pub growth: Growth,
+    /// How strong the relief is: 1 natural, 0 flat. Height, normals and occlusion follow it together.
+    pub relief: f32,
     /// Only broad shapes and patches, for beyond a hundred metres.
     pub far: bool,
     /// Pixels across. The height follows from `metres`, and is a power of two as well.
@@ -23,7 +25,7 @@ pub struct SheetParams {
 }
 impl Default for SheetParams {
     fn default() -> Self {
-        SheetParams { material: Material::Masonry(Masonry::default()), metres: Vec2::splat(4.0), seed: 1, variant: 0, growth: Growth::default(), far: false, texture_size: 2048 }
+        SheetParams { material: Material::Masonry(Masonry::default()), metres: Vec2::splat(4.0), seed: 1, variant: 0, growth: Growth::default(), relief: 1.0, far: false, texture_size: 2048 }
     }
 }
 /// Height in real metres, sixteen bits a pixel.
@@ -188,6 +190,9 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
             });
         }
     }
+    // Before the light is measured, so occlusion and dirt follow.
+    let deep = p.relief.max(0.0);
+    if deep != 1.0 { looks.iter_mut().zip(&mut high).for_each(|(l, h)| { *h *= deep; l.height = *h; }) }
     // What grows on it is finer than the broad shapes.
     let fine = Space { least: if once { px.max_element() * 2.0 } else { s.least }, ..s.clone() };
     let open = openness(&high, w, h, px, once);

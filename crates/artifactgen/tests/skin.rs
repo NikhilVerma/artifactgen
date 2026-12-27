@@ -302,3 +302,19 @@ fn stones_differ_as_much_as_asked() {
         assert!(none.height.data == full.height.data && usual.tex.normal.mips[0] == full.tex.normal.mips[0]);
     }
 }
+/// One strength for the relief: height, slopes and shade all follow it, the pattern stays.
+#[test]
+fn relief_has_a_strength() {
+    for material in [Material::Masonry(Masonry::default()), Material::Cliff(Cliff::of(RockKind::Granite))] {
+        let with = |relief| generate_sheet(&SheetParams { material: material.clone(), relief, metres: Vec2::splat(6.0), texture_size: 512, growth: Growth::NONE, ..Default::default() });
+        let (full, calm, flat) = (with(1.0), with(0.6), with(-1.0));
+        let deep = |s: &Sheet| s.height.high - s.height.low;
+        assert!((deep(&calm) / deep(&full) - 0.6).abs() < 0.01 && deep(&flat) < 1e-4);
+        // Mean slope from the normal map, away from the steepest places.
+        let slope = |s: &Sheet| s.tex.normal.mips[0].chunks_exact(4).map(|c| { let n = Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32) / 127.5 - 1.0; (n.x / n.z.max(0.05)).abs().min(2.0) }).sum::<f32>();
+        let ratio = slope(&calm) / slope(&full);
+        assert!((0.5..0.75).contains(&ratio), "{material:?}: slopes {ratio}");
+        let shut = |s: &Sheet| s.tex.orm.mips[0].chunks_exact(4).map(|c| 255.0 - c[0] as f32).sum::<f32>();
+        assert!(shut(&calm) < shut(&full) * 0.8 && shut(&flat) < 1.0, "{material:?}: shade {} of {}", shut(&calm), shut(&full));
+    }
+}
