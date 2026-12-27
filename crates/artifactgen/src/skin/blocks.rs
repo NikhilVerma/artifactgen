@@ -259,10 +259,18 @@ impl Bed {
     fn edge(&self, r: f32, least: f32, most: f32) -> f32 {
         self.lip * if self.soft { lerp(0.3, most, r) } else { lerp(least, most, r.powi(2)) }
     }
+    /// Whether a block breaks at all. Whole ones lie beside heaps of small ones.
+    fn breaks(&self, id: u32, k: u32, broken: Option<f32>) -> bool {
+        r(id, 11 + k) < if k == 0 { self.split } else { self.again } * broken.map_or(1.0, |v| lerp(1.0, lerp(0.45, 1.0 + self.crush, v), self.zone))
+    }
+    /// A side `d` metres away, and `free` more, that can't touch what is left of a block, however worn it is.
+    fn beyond(&self, d: f32, free: f32, side: f32) -> bool {
+        d > 0.0 && d * SLOPE + free > side + WIDEST * (self.roll + 2.0 * self.sink)
+    }
     /// The furthest a block can stand over `depth`: by itself, as a part of a part, between its joints, and with its face tilted.
     fn most(&self, joints: &[Joints; 3]) -> f32 {
         if !self.soft { return 6.0 * self.stray }
-        self.stray * (1.0 + self.lift + PARTS * self.part) + joints.iter().map(|j| j.step).sum::<f32>() + self.tilt * 2.2 * 1.6 * 0.5 * self.cell.truncate().length()
+        self.stray * (1.0 + self.lift + if self.split > 0.0 { PARTS * self.part } else { 0.0 }) + joints.iter().map(|j| j.step).sum::<f32>() + self.tilt * 2.2 * 1.6 * 0.5 * self.cell.truncate().length()
     }
     /// The worn shoulder of a side `d` metres away: how high it leaves the block, and how round it is. None for a sharp one.
     /// It widens and steepens along its way, so no edge looks planed.
@@ -304,7 +312,7 @@ impl Bed {
         // It ends well before the search loses it.
         let mut side = (if s.wrap.is_some() { 1.58 } else { 1.0 } - far.sqrt()) * 4.5 * self.size;
         // Parts of a split block may stand higher than the block did.
-        let lost = beat.max(self.floor) - if self.soft { PARTS * self.part * self.stray } else { 0.0 };
+        let lost = beat.max(self.floor) - if self.soft && self.breaks(id, 0, if proud { None } else { Some(broken) }) { PARTS * self.part * self.stray } else { 0.0 };
         let mut bend = 0.0;
         for (k, j) in joints.iter().enumerate() { depth += j.stand(s, homes[i][k]) }
         for (k, j) in joints.iter().enumerate() {
@@ -316,6 +324,7 @@ impl Bed {
                 let d = l.d * sign - apart * 0.5;
                 let free = (1.0 - l.live) * FREE * self.size;
                 near.add(d + free, j.across * sign, self.thin);
+                if self.soft && d * 2.0 + free > side + 2.0 * self.lip && self.beyond(d, free, side) { continue }
                 let own = hash_u32(id ^ (gap as u32).wrapping_mul(0x51f1) ^ k as u32);
                 let worn = self.shoulder(own, d, air, 1e3).map(|(z, k)| (z + free, k));
                 // Too far away to touch it, or already lost.
@@ -323,6 +332,7 @@ impl Bed {
                 if d < 0.0 && depth + d * if self.soft { SLOPE } else { 2.0 } + free < lost { return NOTHING }
                 let (z, k) = worn.unwrap_or_else(|| (d * lerp(2.0, if self.soft { 4.0 } else { 6.0 }, r(own, 51)) + free, self.edge(r(own, 61), 0.15, 2.0)));
                 (side, bend) = (low(side, z, k), bent(bend, side, z, k));
+                if depth + side < lost { return NOTHING }
             }
         }
         if depth + side < lost { return NOTHING }
@@ -335,7 +345,7 @@ impl Bed {
             let to = o.off - q.off;
             let d = (o.off.length_squared() - far) / (2.0 * (to / size).length());
             // Most neighbours are too far off to touch it.
-            if d + out > self.thin && (d + out) * 1.2 > side + 2.0 * self.lip.max(self.roll) && (!self.soft || (d + out) * SLOPE > side + WIDEST * (self.roll + 2.0 * self.sink)) { continue }
+            if d + out > self.thin && (d + out) * 1.2 > side + 2.0 * self.lip.max(self.roll) && (!self.soft || self.beyond(d + out, 0.0, side)) { continue }
             // A neighbour behind a live joint is no concern: the joint keeps the two apart.
             let mut behind = 0f32;
             for (k, j) in joints.iter().enumerate() {
@@ -348,12 +358,15 @@ impl Bed {
             if turn > 0 { near.add(d + free, -(to / size).truncate().normalize_or_zero(), self.thin) }
             if depth + d * if d > 0.0 { 6.9 } else if self.soft { SLOPE } else { 1.2 } + free < lost { return NOTHING }
             if turn == 0 { continue }
+            if self.soft && d * 1.2 + free > side + 2.0 * self.lip && self.beyond(d, free, side) { continue }
             let name = hash_u32(id ^ o.id.rotate_left(9));
             // Seen from the block, the neighbour lies against `to`. Undersides are steep, upper sides lie back.
             let steep = lerp(1.5, if self.soft { 3.5 } else { 5.5 }, r(name, 5)) * if to.y > 0.0 { 1.25 } else { 0.8 };
             // Some shoulders are worn right round, and then no upright side is left.
             let (z, k) = self.shoulder(name, d, air, 1e3).unwrap_or_else(|| (d * steep, self.edge(r(name, 4), 0.12, 2.0)));
             (side, bend) = (low(side, z + free, k), bent(bend, side, z + free, k));
+            // It only gets lower from here.
+            if depth + side < lost { return NOTHING }
             if !self.soft && self.roll > 0.0 && r(name, 8) < self.worn { side = low(side, d * 0.9 + free - self.sink, self.roll) }
         }
         side -= near.sliver(self.thin) * 4.0 * self.thin;
@@ -363,7 +376,7 @@ impl Bed {
     }
     fn piece(&self, id: u32, v: Vec2, mid: Vec2, half: Vec2, depth: f32, (side, bend): (f32, f32), k: u32, lean: f32, broken: Option<f32>, air: Air, near: Near) -> Hit {
         // Once a block breaks, it breaks again: so whole ones lie beside heaps of small ones.
-        if k < 4 && half.min_element() > 0.12 * self.cell.min_element() && r(id, 11 + k) < if k == 0 { self.split } else { self.again } * broken.map_or(1.0, |v| lerp(1.0, lerp(0.45, 1.0 + self.crush, v), self.zone)) {
+        if k < 4 && half.min_element() > 0.12 * self.cell.min_element() && self.breaks(id, k, broken) {
             let level = half.x < half.y * self.wide;
             let n = Vec2::from_angle((r(id, 21) - 0.5) * lerp(0.55, 1.1, (self.crush * 2.5).min(1.0) * broken.unwrap_or(0.0)) + if level { std::f32::consts::FRAC_PI_2 } else { 0.0 });
             let long = if level { half.y } else { half.x };
