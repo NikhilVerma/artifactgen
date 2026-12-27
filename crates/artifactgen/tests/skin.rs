@@ -398,7 +398,8 @@ fn cliff_height(kind: RockKind, seed: u32, variant: u32, metres: Vec2, x: f32, y
     let s = Space { wrap: Some(metres), seed, variant, least: 0.01 };
     Material::Cliff(Cliff::of(kind)).at(&s, &Spot::flat(x, y)).height
 }
-/// A step of half a millimetre may climb a steep joint, but the height never jumps, least of all where a grid cell ends.
+/// Sides of blocks are steep, so half a millimetre may climb a lot. But seen 64 times closer a side climbs 64 times less,
+/// and a tear stays as high as it was. The height never tears, least of all where a grid cell ends.
 #[test]
 fn a_cliff_has_no_torn_faces() {
     use rayon::prelude::*;
@@ -409,11 +410,23 @@ fn a_cliff_has_no_torn_faces() {
                 let upright = line % 8 >= 4;
                 let (long, wide) = if upright { (metres.y, metres.x) } else { (metres.x, metres.y) };
                 let off = (line as f32 + 0.37) / 64.0 * wide;
-                let at = |i: u32| { let t = i as f32 * 0.0005; let (x, y) = if upright { (off, t) } else { (t, off) }; cliff_height(kind, seed, 7, metres, x, y) };
-                let mut last = at(0);
-                (1..(long / 0.0005) as u32).map(|i| { let h = at(i); let d = (h - last).abs(); last = h; (d, i as f32 * 0.0005, off, seed) }).fold((0.0, 0.0, 0.0, 0), |a, b| if b.0 > a.0 { b } else { a })
+                let at = |t: f32| { let (x, y) = if upright { (off, t) } else { (t, off) }; cliff_height(kind, seed, 7, metres, x, y) };
+                let mut last = at(0.0);
+                (1..(long / 0.0005) as u32).map(|i| { 
+                    let t = i as f32 * 0.0005;
+                    let h = at(t);
+                    let mut d = (h - last).abs();
+                    last = h;
+                    if d > 0.0015 {
+                        let near: Vec<f32> = (0..=64).map(|k| at(t - 0.0005 + k as f32 * 0.0000078125)).collect();
+                        d = near.windows(2).map(|h| (h[1] - h[0]).abs()).fold(0.0, f32::max);
+                    } else {
+                        d = 0.0;
+                    }
+                    (d, t, off, seed)
+                }).fold((0.0, 0.0, 0.0, 0), |a, b| if b.0 > a.0 { b } else { a })
             }).reduce(|| (0.0, 0.0, 0.0, 0), |a, b| if b.0 > a.0 { b } else { a });
-            assert!(worst.0 < 0.006, "{kind:?} {metres}: height jumps by {} m at {} on line {} of seed {}", worst.0, worst.1, worst.2, worst.3);
+            assert!(worst.0 < 0.0005, "{kind:?} {metres}: height jumps by {} m at {} on line {} of seed {}", worst.0, worst.1, worst.2, worst.3);
         }
     }
 }

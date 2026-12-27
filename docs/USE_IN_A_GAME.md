@@ -223,7 +223,7 @@ let old = weather(&mine, &WeatherParams { material: Material::Masonry(Masonry::o
 let near = generate_sheet(&SheetParams { material: Material::Cliff(Cliff::of(RockKind::Limestone)), metres: Vec2::splat(16.0), ..Default::default() });
 ```
 
-- **Room for one layer only?** Limestone and granite cliffs are made for that as well: 16 m a tile, plain repeating UVs. `cargo run --release --example one_tile -- FOLDER limestone` shows a wall and a hill that way. For a still calmer one lower `relief`, or `cracks` and `ledges` of the `Cliff`.
+- **Room for one layer only?** Lay one 16 m tile of limestone or granite with `laying()` and `LAY_WGSL`. Their blocks are deep, so plain repeating UVs show the tile from afar. `cargo run --release --example one_tile -- FOLDER limestone` shows a wall and a hill both ways. For a calmer one lower `relief`, or `cracks` and `ledges` of the `Cliff`.
 - Materials: `Cliff`, `Masonry` (rubble, slates, cut, ashlar, brick), `Plaster`, `Metal`, `Bark` (pine, oak, beech, birch), `Roof` (slate, shingle, thatch), `Road`, `Ice`, `Powder` (snow).
 - **Normal maps:** red points to the right of the picture and green points **up** it, as in OpenGL, glTF, Bevy, Unity, Godot and Blender. For Unreal and other DirectX-style engines turn the green round: `g = 1 - g`. This holds for every normal map that artifactgen makes.
 - `relief` is one strength for height, normals and occlusion together: 1 is natural, 0.6 makes a calm wall, 0 is flat.

@@ -15,12 +15,13 @@ pub struct Space {
 /// One seed of a grid of cells.
 pub(super) struct Seed {
     pub id: u32,
-    /// Differs from variant to variant where that can't reach the rim of the tile.
-    pub own: u32,
+    /// Where it lies, in cells from the corner of the cell that was asked for.
+    pub at: Vec3,
     /// From the seed to the place that was asked for, in cells.
     pub off: Vec3,
-    /// Where it lies, in metres on the tile.
+    /// Where it lies, in metres on the tile, and how many tiles further on this copy is.
     pub seat: Vec3,
+    pub turn: [i32; 2],
 }
 struct Grid {
     cell: Vec3,
@@ -101,13 +102,18 @@ impl Space {
         }
         g
     }
-    /// The seeds round a place, and the size of a cell in metres after it was fitted to the tile. All variants have the same ones.
+    /// The size of a cell in metres after it was fitted to the tile.
+    pub(super) fn fitted(&self, cell: Vec3) -> Vec3 {
+        self.grid(cell).cell
+    }
+    /// The seeds round a place, and the size of a cell in metres after it was fitted to the tile.
     /// On a tile they lie in one plane, and every seed nearer than two cells is among them. On a real shape it is one cell.
     pub(super) fn seeds(&self, p: Vec3, cell: Vec3, salt: u32) -> (Vec3, Vec<Seed>) {
         let g = self.grid(cell);
         let q = p / g.cell;
         let f = q.floor();
-        let same = Space { variant: 0, ..self.clone() };
+        // Every variant has its own seeds everywhere. Whoever asks takes care of the rim.
+        let base = self.seed.wrapping_mul(0x9e37_79b1) ^ salt.wrapping_mul(0x85eb_ca6b) ^ if self.variant == 0 { 0 } else { hash_u32(self.variant) };
         let (deep, wide) = if self.wrap.is_some() { (0, 2) } else { (1, 1) };
         let mut all = Vec::with_capacity(27);
         for k in -deep..=deep {
@@ -115,18 +121,17 @@ impl Space {
                 for i in -wide..=wide {
                     let c = f + Vec3::new(i as f32, j as f32, k as f32);
                     let mut n = [c.x as i32, c.y as i32, c.z as i32];
-                    let h = same.hash(&g, n, salt);
+                    let mut turn = [0, 0];
+                    if deep == 0 {
+                        turn = [n[0].div_euclid(g.n[0]), n[1].div_euclid(g.n[1])];
+                        (n[0], n[1]) = (n[0].rem_euclid(g.n[0]), n[1].rem_euclid(g.n[1]));
+                    }
+                    let h = hash3(n[0], n[1], n[2], base);
                     // Away from the corners of its cell, so no two seeds touch.
                     let r = |k: u32| lerp(0.18, 0.82, unit(hash_u32(h ^ k)));
-                    let at = Vec3::new(r(0x51), r(0x55), if deep == 0 { q.z - c.z } else { r(0xaa1) });
-                    let mut own = 0;
-                    if deep == 0 {
-                        (n[0], n[1]) = (n[0].rem_euclid(g.n[0]), n[1].rem_euclid(g.n[1]));
-                        // A cell inside the tile never owns a spot on its rim.
-                        if n[0] > 0 && n[0] < g.n[0] - 1 && n[1] > 0 && n[1] < g.n[1] - 1 { own = hash_u32(self.variant) }
-                    }
-                    let seat = (Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) + at) * g.cell;
-                    all.push(Seed { id: h, own: hash_u32(h ^ own), off: q - c - at, seat });
+                    let at = Vec3::new(r(0x51), r(0x55), if deep == 0 { q.z - f.z } else { r(0xaa1) });
+                    let seat = (Vec3::new(n[0] as f32, n[1] as f32, if deep == 0 { 0.0 } else { n[2] as f32 }) + if deep == 0 { at.with_z(0.0) } else { at }) * g.cell;
+                    all.push(Seed { id: h, at: c - f + at, off: q - c - at, seat, turn });
                 }
             }
         }

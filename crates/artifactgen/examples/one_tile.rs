@@ -30,12 +30,21 @@ enum Light {
     Cloud,
 }
 /// The colour of one spot. `at`: metres along the surface and down it. `px`: metres a pixel covers. `frame`: along, up, out.
-fn shade(s: &Sheet, at: Vec2, px: f32, frame: [Vec3; 3], light: Light) -> Vec3 {
-    let uv = at / s.params.metres;
+/// `lay`: how to lay the tile without a grid, or none to repeat it.
+fn shade(s: &Sheet, lay: Option<&Laying>, at: Vec2, px: f32, frame: [Vec3; 3], light: Light) -> Vec3 {
     let l = (px * s.tex.albedo.size as f32 / s.params.metres.x).log2();
-    let c = Vec3::from(soft(&s.tex.albedo, uv, l).to_array().map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }));
-    let n = soft(&s.tex.normal, uv, l) * 2.0 - 1.0;
-    let open = soft(&s.tex.orm, uv, l).x;
+    let look = |uv: Vec2| {
+        let c = Vec3::from(soft(&s.tex.albedo, uv, l).to_array().map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }));
+        (c, soft(&s.tex.normal, uv, l) * 2.0 - 1.0, soft(&s.tex.orm, uv, l).x)
+    };
+    let (c, n, open) = match lay {
+        None => look(at / s.params.metres),
+        Some(lay) => {
+            let taps = lay.taps(at);
+            let got = taps.map(|t| if t.weight > 0.0 { look(t.uv) } else { (Vec3::ZERO, Vec3::ZERO, 0.0) });
+            got.iter().zip(meet(taps.map(|t| t.weight), got.map(|g| g.2))).fold((Vec3::ZERO, Vec3::ZERO, 0.0), |a, (g, w)| (a.0 + g.0 * w, a.1 + g.1 * w, a.2 + g.2 * w))
+        }
+    };
     let n = (frame[0] * n.x + frame[1] * n.y + frame[2] * n.z).normalize();
     let sky = lerp(0.45, 1.0, 0.5 + 0.5 * n.y) * open;
     let l = match light {
@@ -69,16 +78,17 @@ fn main() {
         let p = SheetParams { material: Material::Cliff(Cliff::of(kind)), metres: Vec2::splat(metres), seed, texture_size, growth: Growth::NONE, ..Default::default() };
         let s = generate_sheet(&p);
         println!("{name}: {:.2} s, {:.2} m deep", s.ms / 1e3, s.height.high - s.height.low);
+        for (way, lay) in [("", None), ("_laid", p.laying())] {
         for (sky, light) in [("sun", Light::Sun(Vec3::new(-0.80, 0.38, 0.46).normalize())), ("cloud", Light::Cloud)] {
             let (w, h) = (1500usize, 900usize);
             let flat = [Vec3::X, Vec3::Y, Vec3::Z];
             // The game's camera: 50 degrees tall.
             let tan = 25f32.to_radians().tan();
             let near = 8.0 * 2.0 * tan / h as f32;
-            save(&format!("{dir}/{name}_8m_{sky}.ppm"), w, h, |x, y| shade(&s, Vec2::new(x, y) * near + metres * 0.2, near * 0.5, flat, light));
+            save(&format!("{dir}/{name}_8m_{sky}{way}.ppm"), w, h, |x, y| shade(&s, lay.as_ref(), Vec2::new(x, y) * near + metres * 0.2, near * 0.5, flat, light));
             // The size of picture that `repeats.py` wants: 70 m across.
             let px = 70.0 / 1500.0;
-            save(&format!("{dir}/{name}_70m_{sky}.ppm"), w, h, |x, y| shade(&s, Vec2::new(x, y) * px, px * 0.5, flat, light));
+            save(&format!("{dir}/{name}_70m_{sky}{way}.ppm"), w, h, |x, y| shade(&s, lay.as_ref(), Vec2::new(x, y) * px, px * 0.5, flat, light));
             // A round hill: 20 m high, 24 m across, steep at its foot. UVs run round it and down it in metres.
             for far in [50.0, 120.0] {
                 let eye = Vec3::new(0.0, 6.0, far);
@@ -88,7 +98,7 @@ fn main() {
                 let game = far * 2.0 * tan / 1080.0;
                 let (tall, wide) = (20.0f32, 12.0f32);
                 let round = |y: f32| wide * (1.0 - (y / tall).max(0.0).powf(2.6)).max(0.0).powf(0.5);
-                save(&format!("{dir}/{name}_hill{far}_{sky}.ppm"), w, h, |x, y| {
+                save(&format!("{dir}/{name}_hill{far}_{sky}{way}.ppm"), w, h, |x, y| {
                     let d = Vec3::new((x - w as f32 / 2.0) / (h as f32 / 2.0) * zoom, -(y - h as f32 / 2.0) / (h as f32 / 2.0) * zoom + 4.0 / far, -1.0).normalize();
                     let inside = |t: f32| { let q = eye + d * t; q.y < 0.0 || (q.y < tall && q.x.hypot(q.z) < round(q.y)) };
                     // Long strides until something is near, then short ones.
@@ -105,13 +115,14 @@ fn main() {
                             let around = q.x.atan2(q.z) * wide;
                             let up = out.cross(along);
                             let lean = out.dot(-d).max(0.25).sqrt();
-                            return shade(&s, Vec2::new(around, tall - q.y), game * 0.5 / lean, [along, up, out], light);
+                            return shade(&s, lay.as_ref(), Vec2::new(around, tall - q.y), game * 0.5 / lean, [along, up, out], light);
                         }
                         t += 0.04;
                     }
                     Vec3::new(0.45, 0.50, 0.55)
                 });
             }
+        }
         }
     }
 }

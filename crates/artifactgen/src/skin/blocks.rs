@@ -1,8 +1,98 @@
 //! A cliff as a heap of broken blocks. Each block is a small hull: a few tilted planes in front and steep sides towards its
 //! neighbours. The wall is the highest hull at every spot, so joints are where blocks meet, and nothing is drawn on a plane.
+//! Long joints run through the wall. Blocks line up along them, and a block on one side never reaches the other.
 use super::space::{Seed, Space};
 use crate::util::*;
 use glam::{Vec2, Vec3};
+
+fn r(id: u32, k: u32) -> f32 {
+    unit(hash_u32(id ^ k.wrapping_mul(0x9e37)))
+}
+/// The lower of two, with a rounded edge `k` metres deep.
+fn low(a: f32, b: f32, k: f32) -> f32 {
+    let h = (k - (a - b).abs()).max(0.0) / k.max(1e-6);
+    a.min(b) - h * h * k * 0.25
+}
+/// One family of long joints, all with nearly the same direction.
+#[derive(Clone, Copy)]
+pub(super) struct Joints {
+    /// How many times a joint crosses the tile before it meets itself, along and up. (0, 1) runs level, (1, 0) upright.
+    pub way: [i32; 2],
+    /// Metres from one to the next.
+    pub far: f32,
+    /// How many of them live, 0..1, and for how many metres.
+    pub live: f32,
+    pub long: f32,
+    /// Metres that rock between two joints stands forward or back as a whole.
+    pub step: f32,
+    pub salt: u32,
+}
+/// A joint near a spot.
+#[derive(Clone, Copy)]
+struct Line {
+    name: i32,
+    /// Metres to it. Above zero on the side with higher numbers.
+    d: f32,
+    live: f32,
+}
+/// The joints of one family round a spot, counted from `first`.
+struct Lines {
+    lines: [Line; 6],
+    count: i32,
+    of: Joints,
+}
+impl Joints {
+    /// Metres across the family are `at / scale`. Numbers go round after `count`.
+    fn frame(&self, s: &Space) -> (Vec2, i32) {
+        let way = Vec2::new(self.way[0] as f32, self.way[1] as f32);
+        match s.wrap {
+            Some(w) => (way / w, (1.0 / (way / w).length() / self.far).round().max(1.0) as i32),
+            None => (way.normalize() / self.far, 0),
+        }
+    }
+    fn edge(&self, s: &Space, i: i32, count: i32) -> f32 {
+        let k = if count > 0 { i.rem_euclid(count) } else { i };
+        (i as f32 + 0.7 * (unit(hash3(k, 7, 0, s.seed ^ self.salt)) - 0.5)) / count.max(1) as f32
+    }
+    fn between(&self, s: &Space, at: f32, count: i32) -> i32 {
+        let i = (at * count.max(1) as f32).floor() as i32;
+        if at < self.edge(s, i, count) { i - 1 } else if at >= self.edge(s, i + 1, count) { i + 1 } else { i }
+    }
+    /// Between which two joints a seed lies. Worked out from its own place, so every spot gets the same answer.
+    fn home(&self, s: &Space, q: &Seed) -> i32 {
+        let (way, count) = self.frame(s);
+        self.between(s, flat(s, q.seat).dot(way), count) + count * (q.turn[0] * self.way[0] + q.turn[1] * self.way[1])
+    }
+    fn round(&self, s: &Space, p: Vec3, open: f32, b: f32) -> Lines {
+        let (way, count) = self.frame(s);
+        let at = flat(s, p).dot(way);
+        let first = self.between(s, at, count) - 2;
+        let lines = std::array::from_fn(|k| {
+            let name = first + k as i32;
+            let d = (at - self.edge(s, name, count)) / way.length();
+            // Far off, a joint can't change what stands here.
+            let near = smoothstep(0.95 * b, 0.75 * b, d.abs());
+            if near <= 0.0 { return Line { name, d, live: 0.0 } }
+            let id = hash3(if count > 0 { name.rem_euclid(count) } else { name }, 9, 0, s.seed ^ self.salt);
+            let along = s.fbm3(p + Vec3::Z * (r(id, 1) * 300.0), Vec3::splat(self.long), 2, 0.9, self.salt);
+            // Some run right through, most live for a while.
+            let live = smoothstep(-0.12, 0.12, along + 0.75 * (r(id, 2) - 0.5) + self.live - 0.5 + open);
+            Line { name, d, live: live * near }
+        });
+        Lines { lines, count, of: *self }
+    }
+}
+/// A spot on the wall as the joints count it. On a real shape they have to cross faces of every direction.
+fn flat(s: &Space, p: Vec3) -> Vec2 {
+    if s.wrap.is_some() { p.truncate() } else { Vec2::new(p.x + 0.8 * p.z, p.y) }
+}
+impl Lines {
+    /// How far rock between two joints stands out.
+    fn stand(&self, s: &Space, home: i32) -> f32 {
+        let k = if self.count > 0 { home.rem_euclid(self.count) } else { home };
+        self.of.step * (2.0 * unit(hash3(k, 11, 0, s.seed ^ self.of.salt)) - 1.0)
+    }
+}
 
 /// How one size of block lies in the wall. All in metres.
 pub(super) struct Bed {
@@ -13,19 +103,23 @@ pub(super) struct Bed {
     pub stray: f32,
     /// How far faces tilt, as a slope.
     pub tilt: f32,
-    /// How round the front is, and the lips.
+    /// How much a face bulges, and how round the lips are worn.
     pub round: f32,
     pub lip: f32,
-    /// Share of blocks that fell out.
+    /// Share of blocks that fell out, and of those that lean out of the wall.
     pub gone: f32,
-    /// How often a block is split again, 0..1.
+    pub proud: f32,
+    /// How often a block is split, and how often its parts are split again, 0..1.
     pub split: f32,
+    pub again: f32,
     /// A cut runs up and down when the block is wider than this many heights.
     pub wide: f32,
-    /// Which way the joints run, in radians from level.
-    pub grain: f32,
-    /// How far blocks stand apart, against how far they press into each other.
+    /// Metres that blocks stand apart.
     pub apart: f32,
+    /// Metres of depth where hulls end. Below that something else shows.
+    pub floor: f32,
+    /// Metres of a common large block: what everything is measured against.
+    pub size: f32,
 }
 #[derive(Clone, Copy)]
 pub(super) struct Hit {
@@ -33,86 +127,196 @@ pub(super) struct Hit {
     pub id: u32,
     /// Metres down to the next hull below, small where two of them meet.
     pub over: f32,
+    /// 1 where a corner broke off not long ago.
+    pub fresh: f32,
 }
+const NOTHING: Hit = Hit { high: -1e3, id: 0, over: 1e3, fresh: 0.0 };
 impl Hit {
-    fn top(self, o: Hit) -> Hit {
+    pub fn top(self, o: Hit) -> Hit {
         let (a, b) = if self.high >= o.high { (self, o) } else { (o, self) };
-        Hit { high: a.high, id: a.id, over: a.over.min(a.high - b.high) }
+        Hit { over: a.over.min(a.high - b.high), ..a }
+    }
+    pub fn sunk(self, by: f32) -> Hit {
+        Hit { high: self.high - by, ..self }
     }
 }
-fn r(id: u32, k: u32) -> f32 {
-    unit(hash_u32(id ^ k.wrapping_mul(0x9e37)))
+/// How far a dead joint gives way, in common blocks.
+const FREE: f32 = 1.05;
+/// How far below the top a hull still counts, in common blocks. Lips are worn where another hull comes close.
+const CLOSE: f32 = 0.15;
+/// The seeds round one cell, and between which joints each lies.
+struct Patch {
+    key: (u64, [i32; 3]),
+    size: Vec3,
+    seeds: Vec<Seed>,
+    homes: Vec<[i32; 3]>,
 }
-/// The lower of two, with a rounded edge `k` metres deep.
-fn low(a: f32, b: f32, k: f32) -> f32 {
-    let h = (k - (a - b).abs()).max(0.0) / k.max(1e-6);
-    a.min(b) - h * h * k * 0.25
+thread_local! {
+    /// Neighbouring spots ask for the same cells. Each thread keeps the last few.
+    static PATCHES: std::cell::RefCell<Vec<Option<Patch>>> = std::cell::RefCell::new((0..512).map(|_| None).collect());
+}
+/// Hands over the seeds round a place. `name` stands for everything they depend on, apart from the cell.
+fn patch<T>(s: &Space, p: Vec3, cell: Vec3, salt: u32, name: u64, home: impl Fn(&Seed) -> [i32; 3], then: impl FnOnce(&Patch) -> T) -> T {
+    let q = p / s.fitted(cell);
+    let f = q.floor();
+    let key = (name, [f.x as i32, f.y as i32, if s.wrap.is_some() { 0 } else { f.z as i32 }]);
+    let slot = (hash3(key.1[0], key.1[1], key.1[2], name as u32) % 512) as usize;
+    PATCHES.with_borrow_mut(|all| {
+        if all[slot].as_ref().is_none_or(|o| o.key != key) {
+            let (size, seeds) = s.seeds(p, cell, salt);
+            let homes = seeds.iter().map(home).collect();
+            all[slot] = Some(Patch { key, size, seeds, homes });
+        }
+        let patch = all[slot].as_mut().unwrap();
+        for o in &mut patch.seeds { o.off = q - f - o.at }
+        then(patch)
+    })
+}
+/// Small flat planes that break a face, about -0.5 to 0.5. `Space::facets` drops seeds that still count, and then a face tears.
+pub(super) fn plates(s: &Space, p: Vec3, cell: Vec3, soft: f32, salt: u32) -> f32 {
+    let wrap = s.wrap.unwrap_or(Vec2::ZERO);
+    let name = tag(&[s.seed, s.variant, wrap.x.to_bits(), wrap.y.to_bits(), cell.x.to_bits(), cell.y.to_bits(), cell.z.to_bits(), salt, 0xface]);
+    patch(s, p, cell, salt, name, |_| [0; 3], |patch| {
+        let best = patch.seeds.iter().map(|q| q.off.length_squared()).fold(9.0, f32::min);
+        let (sum, all) = patch.seeds.iter().fold((0.0, 0.0), |(sum, all), q| {
+            let g = (-(q.off.length_squared() - best) / soft).exp();
+            if g < 1e-7 { return (sum, all) }
+            let t = Vec3::new(r(q.id, 3), r(q.id, 4), if s.wrap.is_some() { 0.5 } else { r(q.id, 5) }) - 0.5;
+            (sum + g * (q.off.dot(t) * 1.3 + (r(q.id, 6) - 0.5) * 0.55), all + g)
+        });
+        sum / all
+    })
+}
+fn tag(parts: &[u32]) -> u64 {
+    parts.iter().fold(0xcbf2_9ce4_8422_2325, |h, p| (h ^ *p as u64).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23))
 }
 impl Bed {
-    pub fn wall(&self, s: &Space, p: Vec3) -> Hit {
-        let (size, seeds) = s.seeds(p, self.cell, self.salt);
-        let best = seeds.iter().map(|q| q.off.length_squared()).fold(9.0, f32::min);
-        let mut top = Hit { high: -1e3, id: 0, over: 1e3 };
-        for q in &seeds {
-            let far = q.off.length_squared();
-            if far > best + 0.9 { continue }
-            top = top.top(self.block(s, q, &seeds, far, size));
-        }
-        top
+    fn wall(&self, s: &Space, p: Vec3, joints: &[Lines; 3], name: u64, beat: f32) -> Hit {
+        patch(s, p, self.cell, self.salt, name, |q| std::array::from_fn(|k| joints[k].of.home(s, q)), |patch| {
+            let mut top = Hit { high: beat, ..NOTHING };
+            let mut real = NOTHING;
+            // The nearest first: it mostly wins, and then the others drop out early.
+            let first = (0..patch.seeds.len()).min_by(|a, b| patch.seeds[*a].off.length_squared().total_cmp(&patch.seeds[*b].off.length_squared())).unwrap();
+            for i in std::iter::once(first).chain((0..patch.seeds.len()).filter(|i| *i != first)) {
+                if patch.seeds[i].off.length_squared() > if s.wrap.is_some() { 3.1 } else { 1.39 } { continue }
+                let hit = self.block(s, i, first, &patch.seeds, &patch.homes, joints, patch.size, top.high - CLOSE * self.size);
+                top.high = top.high.max(hit.high);
+                real = real.top(hit);
+            }
+            real
+        })
     }
-    fn block(&self, s: &Space, q: &Seed, seeds: &[Seed], far: f32, size: Vec3) -> Hit {
-        let id = q.own;
-        let v = (q.off * size).truncate() + if s.wrap.is_none() { Vec2::splat(q.off.z * size.z * 0.8) } else { Vec2::ZERO };
-        let depth = self.depth + self.stray * (2.0 * r(id, 1) - 1.0) - if r(id, 2) < self.gone { self.stray * 3.0 } else { 0.0 };
-        // Sides: halfway to each neighbour, a little more where this block presses in and a little less where it stands apart.
-        let out = self.cell.min_element() * lerp(-0.035 * self.apart, 0.075, r(id, 3));
-        let lip = self.lip * lerp(0.15, 1.6, r(id, 4).powi(2));
-        let mut side = 9f32;
-        for o in seeds {
-            let to = o.off - q.off;
-            if to.length_squared() < 1e-9 { continue }
-            let d = (o.off.length_squared() - far) / (2.0 * (to / size).length());
-            // Seen from the block, the neighbour lies against `to`. Undersides are steep, upper sides lie back.
-            let steep = lerp(1.6, 5.5, r(id ^ o.id, 5)) * if to.y > 0.0 { 1.3 } else { 0.8 };
-            side = low(side, (d + out) * steep, lip);
-        }
-        if side < -1.5 { return Hit { high: depth + side, id, over: 1e3 } }
-        self.piece(id, v, Vec2::ZERO, size.truncate() * 0.5, depth, side, 0, lip)
-    }
-    fn piece(&self, id: u32, v: Vec2, mid: Vec2, half: Vec2, depth: f32, side: f32, k: u32, lip: f32) -> Hit {
-        if k < 3 && r(id, 11 + k) < self.split * [1.0, 0.8, 0.6][k as usize] {
-            let level = half.x < half.y * self.wide;
-            let n = Vec2::from_angle(self.grain + (r(id, 21) - 0.5) * 0.7 + if level { std::f32::consts::FRAC_PI_2 } else { 0.0 });
-            let long = if level { half.y } else { half.x };
-            let cut = (r(id, 22) - 0.5) * 0.9 * long;
-            let x = (v - mid).dot(n) - cut;
-            let (gap, steep) = (self.cell.min_element() * lerp(-0.02, 0.012, r(id, 23)) * self.apart, lerp(1.8, 5.5, r(id, 24)));
-            let lip = lip * lerp(0.3, 1.0, r(id, 25));
-            let halves = [1.0f32, -1.0].map(|w| {
-                // Close to nothing of the other half shows. Skip it.
-                let wall = low(side, (x * w + gap) * steep, lip);
-                let name = hash_u32(id ^ if w > 0.0 { 0x51 } else { 0xa3 });
-                let rest = 0.5 * (long - cut * w);
-                let z = depth + self.stray * 0.55 * (2.0 * r(name, 1) - 1.0) * [1.0, 0.7, 0.5][k as usize];
-                self.piece(name, v, mid + n * w * (cut * w + rest), if level { half.with_y(rest) } else { half.with_x(rest) }, z, wall, k + 1, lip)
-            });
-            return halves[0].top(halves[1]);
-        }
-        // The front: one main face, and one or two that broke off at an angle.
-        let d = v - mid;
-        let lean = |a: u32| (Vec2::new(r(id, a), r(id, a + 1)) - 0.5) * 2.0;
-        let mut front = d.dot(lean(31) * self.tilt) - self.round * d.length_squared() / (half.length() + 0.05);
-        for f in 0..2 {
-            if r(id, 41 + f) < 0.65 {
-                let n = Vec2::from_angle(r(id, 43 + f) * std::f32::consts::TAU);
-                let slope = lerp(0.25, 1.1, r(id, 45 + f));
-                front = low(front, (half.min_element() * lerp(0.15, 0.95, r(id, 47 + f)) - d.dot(n)) * slope + d.dot(lean(31) * self.tilt), lip * 0.6);
+    fn block(&self, s: &Space, i: usize, first: usize, seeds: &[Seed], homes: &[[i32; 3]], joints: &[Lines; 3], size: Vec3, beat: f32) -> Hit {
+        let q = &seeds[i];
+        let id = q.id;
+        let far = q.off.length_squared();
+        let proud = r(id, 6) < self.proud;
+        let mut depth = self.depth + self.stray * (2.0 * r(id, 1) - 1.0) - if r(id, 2) < self.gone { self.stray * 2.5 } else if proud { -1.2 * self.stray } else { 0.0 };
+        // It ends well before the search loses it.
+        let mut side = (if s.wrap.is_some() { 1.58 } else { 1.0 } - far.sqrt()) * 4.5 * self.size;
+        let lost = beat.max(self.floor);
+        for (k, j) in joints.iter().enumerate() { depth += j.stand(s, homes[i][k]) }
+        for (k, j) in joints.iter().enumerate() {
+            let home = homes[i][k];
+            // Every joint between here and the block holds it back, not only the two next to it.
+            for l in &j.lines {
+                let gap = l.name - home;
+                let sign = if gap <= 0 { 1.0 } else { -1.0 };
+                let d = l.d * sign - self.apart * 0.5;
+                let free = (1.0 - l.live) * FREE * self.size;
+                // Too far away to touch it, or already lost.
+                if d > 0.0 && d * 2.0 + free > side + 2.0 * self.lip { continue }
+                if d < 0.0 && depth + d * 2.0 + free < lost { return NOTHING }
+                let own = hash_u32(id ^ (gap as u32).wrapping_mul(0x51f1) ^ k as u32);
+                side = low(side, d * lerp(2.0, 6.0, r(own, 51)) + free, self.lip * lerp(0.15, 2.0, r(own, 61).powi(2)));
             }
         }
-        Hit { high: depth + low(front, side, lip), id, over: 1e3 }
+        if depth + side < lost { return NOTHING }
+        // Sides: halfway to each neighbour, a little more where this block presses in and a little less where it stands apart.
+        let out = self.cell.min_element() * 0.055 * r(id, 3) - self.apart * r(id, 7);
+        // The nearest is asked first, but only whether this block is lost. Rounded edges depend on their order, so that stays the same.
+        for (turn, n) in std::iter::once(first).chain(0..seeds.len()).enumerate() {
+            if n == i { continue }
+            let o = &seeds[n];
+            let to = o.off - q.off;
+            let d = (o.off.length_squared() - far) / (2.0 * (to / size).length());
+            // A neighbour behind a live joint is no concern: the joint keeps the two apart.
+            let mut behind = 0f32;
+            for (k, j) in joints.iter().enumerate() {
+                let (a, b) = (homes[i][k], homes[n][k]);
+                for l in &j.lines { if l.name > a.min(b) && l.name <= a.max(b) { behind = behind.max(l.live) } }
+            }
+            let free = FREE * self.size * behind / (1.02 - behind);
+            let d = d + out;
+            if d > 0.0 && d * 1.2 + free > side + 2.0 * self.lip { continue }
+            if depth + d * if d > 0.0 { 6.9 } else { 1.2 } + free < lost { return NOTHING }
+            if turn == 0 { continue }
+            let name = hash_u32(id ^ o.id.rotate_left(9));
+            // Seen from the block, the neighbour lies against `to`. Undersides are steep, upper sides lie back.
+            let steep = lerp(1.5, 5.5, r(name, 5)) * if to.y > 0.0 { 1.25 } else { 0.8 };
+            side = low(side, d * steep + free, self.lip * lerp(0.12, 2.0, r(name, 4).powi(2)));
+        }
+        if depth + side < lost { return NOTHING }
+        let v = (q.off * size).truncate() + if s.wrap.is_none() { Vec2::new(q.off.z * size.z * 0.8, 0.0) } else { Vec2::ZERO };
+        self.piece(id, v, Vec2::ZERO, size.truncate() * 0.5, depth, side, 0, if proud { 1.6 } else { 1.0 })
+    }
+    fn piece(&self, id: u32, v: Vec2, mid: Vec2, half: Vec2, depth: f32, side: f32, k: u32, lean: f32) -> Hit {
+        // Once a block breaks, it breaks again: so whole ones lie beside heaps of small ones.
+        if k < 4 && half.min_element() > 0.12 * self.cell.min_element() && r(id, 11 + k) < if k == 0 { self.split } else { self.again } {
+            let level = half.x < half.y * self.wide;
+            let n = Vec2::from_angle((r(id, 21) - 0.5) * 0.55 + if level { std::f32::consts::FRAC_PI_2 } else { 0.0 });
+            let long = if level { half.y } else { half.x };
+            let cut = (r(id, 22) - 0.5) * 1.1 * long;
+            let x = (v - mid).dot(n) - cut;
+            let (gap, steep) = (self.cell.min_element() * 0.010 * r(id, 26) - self.apart * 0.35 * r(id, 23), lerp(1.8, 5.5, r(id, 24)));
+            let mut top = NOTHING;
+            for w in [1.0f32, -1.0] {
+                let name = hash_u32(id ^ if w > 0.0 { 0x51 } else { 0xa3 });
+                let wall = low(side, (x * w + gap) * steep, self.lip * lerp(0.1, 1.5, r(name, 25).powi(2)));
+                let rest = 0.5 * (long - cut * w);
+                let z = depth + self.stray * 0.6 * (2.0 * r(name, 1) - 1.0) * 0.75f32.powi(k as i32);
+                top = top.top(self.piece(name, v, mid + n * w * (cut * w + rest), if level { half.with_y(rest) } else { half.with_x(rest) }, z, wall, k + 1, lean));
+            }
+            return top;
+        }
+        // The front bulges and leans: most a little, some a lot. One or two corners broke off at an angle.
+        let d = v - mid;
+        let way = |a: u32| Vec2::from_angle(r(id, a) * std::f32::consts::TAU);
+        let tilt = way(31) * self.tilt * lean * lerp(0.25, 2.2, r(id, 32).powf(1.6));
+        let bulge = self.round * lerp(0.4, 1.8, r(id, 33)) / (half.length() + 0.05);
+        let main = d.dot(tilt) - bulge * d.length_squared();
+        let (mut front, mut fresh) = (main, 0f32);
+        for f in 0..2 {
+            if r(id, 41 + f) < 0.62 {
+                let chop = (half.min_element() * lerp(0.15, 0.95, r(id, 47 + f)) - d.dot(way(43 + f))) * lerp(0.25, 1.1, r(id, 45 + f)) + main;
+                if r(id, 49 + f) < 0.5 { fresh = fresh.max(smoothstep(0.0, 0.02, front - chop)) }
+                front = low(front, chop, self.lip * lerp(0.1, 1.2, r(id, 53 + f)));
+            }
+        }
+        Hit { high: depth + low(front, side, self.lip * lerp(0.3, 1.4, r(id, 34))), id, over: 1e3, fresh: fresh * smoothstep(0.0, 0.04, side - front) }
     }
 }
-/// Several sizes in one wall: the highest of all.
-pub(super) fn heap(s: &Space, p: Vec3, beds: &[Bed]) -> Hit {
-    beds.iter().map(|b| b.wall(s, p)).reduce(Hit::top).unwrap()
+/// Several sizes in one wall: the highest of all. What stays well below `beat` is left out.
+pub(super) fn heap(s: &Space, p: Vec3, beds: &[Bed], joints: &[Joints; 3], open: f32, beat: f32) -> Hit {
+    // Joints are the same in all variants, or they would end where two tiles meet.
+    let same = Space { variant: 0, ..s.clone() };
+    let size = beds[0].size;
+    let lines: [Lines; 3] = std::array::from_fn(|k| joints[k].round(&same, p, open, size));
+    let wrap = s.wrap.unwrap_or(Vec2::ZERO);
+    let mut parts = vec_of(joints);
+    parts[..4].copy_from_slice(&[s.seed, s.variant, wrap.x.to_bits(), wrap.y.to_bits()]);
+    let hit = beds.iter().fold(NOTHING, |top, b| {
+        // A small block never stands this far over its bed.
+        let high = top.high.max(beat);
+        if high > b.depth + 6.0 * b.stray + CLOSE * size { return top }
+        [parts[16], parts[17], parts[18], parts[19]] = [b.cell.x.to_bits(), b.cell.y.to_bits(), b.cell.z.to_bits(), b.salt];
+        top.top(b.wall(s, p, &lines, tag(&parts), high))
+    });
+    // Dirt fills the deepest gaps, so there is a ground everywhere.
+    Hit { high: -low(-hit.high, 0.38 * size, 0.12 * size), ..hit }
+}
+fn vec_of(joints: &[Joints; 3]) -> [u32; 20] {
+    let mut out = [0; 20];
+    for (k, j) in joints.iter().enumerate() { out[4 + 4 * k..8 + 4 * k].copy_from_slice(&[j.way[0] as u32, j.way[1] as u32, j.far.to_bits(), j.salt]) }
+    out
 }
