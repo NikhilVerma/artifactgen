@@ -16,7 +16,7 @@ fn kinds() -> Vec<CoverParams> {
 /// A thousand plants, each with its own u, together lose just as many pieces as the rule says, even if each has only one.
 #[test]
 fn a_thousand_plants_keep_the_rule() {
-    let laws = singles(&SingleParams::default(), &[]).laws;
+    let laws = bake(&SingleParams::default(), &[plant(Species::Meadow, 3)]).1.kinds[0][0].laws;
     for n in [1, 5, 50] { for d in [2.0f32, 3.5, 5.0, 8.0, 13.0, 21.0, 34.0, 55.0] {
         let standing: usize = (0..1000).map(|k| { let u = unit(hash3(k, n, 5, 9)); (0..n).filter(|i| (*i as f32 + u) / (n as f32) < laws.share(d)).count() }).sum();
         let share = standing as f32 / (1000 * n) as f32;
@@ -33,7 +33,7 @@ fn no_level_lacks_a_piece_that_stands() {
             let mesh = &v.levels.iter().rev().find(|l| l.0 <= d).unwrap().1;
             let held = mesh.rank.iter().map(|r| (r.x * v.pieces as f32).round() as u32 + 1).max().unwrap_or(0);
             // With u = 0 the most pieces stand.
-            let stand = (0..v.pieces).filter(|i| *i as f32 / (v.pieces as f32) < s.laws.share(d)).count() as u32;
+            let stand = (0..v.pieces).filter(|i| *i as f32 / (v.pieces as f32) < v.laws.share(d)).count() as u32;
             assert!(held >= stand, "at {d} m {stand} pieces stand, the mesh has {held}");
             d *= 1.03;
         }
@@ -48,6 +48,8 @@ fn each_level_is_the_beginning_of_the_one_before() {
         for w in v.levels.windows(2) {
             let (a, b) = (&w[0].1, &w[1].1);
             assert!(w[0].0 < w[1].0 && b.tris() < a.tris());
+            // Far off the simplest shapes take over, in the same order.
+            if w[0].0 < v.laws.full * 2.0 && w[1].0 >= v.laws.full * 2.0 { continue }
             assert!(a.pos.starts_with(&b.pos) && a.spread.starts_with(&b.spread) && a.rank.starts_with(&b.rank) && a.idx.starts_with(&b.idx));
         }
     }
@@ -70,7 +72,7 @@ fn odd_settings_work() {
             assert!(b.tris() as f32 <= triangles * p.fronds);
             assert!(b.idx.iter().all(|i| (*i as usize) < b.pos.len()));
             assert!(b.pos.iter().chain(&b.spread).chain(&b.nrm).all(|p| p.is_finite()) && b.uv.iter().all(|u| u.is_finite()) && b.aux.iter().all(|a| a.is_finite() && a.y >= 0.0));
-            assert!(v.tint.is_finite() && v.tint.min_element() > 0.0 && v.lost.0.is_finite() && v.lost.1.is_finite());
+            assert!(v.tint.is_finite() && v.tint.min_element() > 0.0 && v.laws.lost.0.is_finite() && v.laws.lost.1.is_finite() && v.laws.near >= p.near);
         }
     }
     assert!(singles(&SingleParams::default(), &[]).kinds.is_empty());
@@ -80,7 +82,7 @@ fn the_same_plants_give_the_same_blades() {
     let plants = [plant(Species::Meadow, 3), plant(Species::Fern, 8)];
     let (a, b) = (bake(&SingleParams::default(), &plants).1, bake(&SingleParams::default(), &plants).1);
     for (a, b) in a.kinds.iter().flatten().zip(b.kinds.iter().flatten()) {
-        assert!(a.tint == b.tint && a.lost == b.lost && a.levels.len() == b.levels.len());
+        assert!(a.tint == b.tint && a.laws == b.laws && a.levels.len() == b.levels.len());
         for (x, y) in a.levels.iter().zip(&b.levels) { assert!(x.0 == y.0 && x.1.pos == y.1.pos && x.1.spread == y.1.spread && x.1.uv == y.1.uv && x.1.idx == y.1.idx) }
     }
 }

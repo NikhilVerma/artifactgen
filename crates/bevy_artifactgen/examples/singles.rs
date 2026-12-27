@@ -5,10 +5,12 @@
 //! - `kind=meadow,rough,dry,clover,plantain,dandelion,fern,litter`, `variant=0`
 //! - `light=day,grey`
 //! - `patch=meadow|forest`  10 x 10 m with a mix of them; draws the plants first, then the blades
-//! - `seam`  no pictures: draws each variant alone at 2, 3 and 4 m from four sides, by day and overcast, and counts pixels
+//! - `seam`  no pictures: draws each variant alone at `far` metres (2, 3, 4) from four sides, by day and overcast, a millimetre a pixel, and counts
+//! - `fine`  each kind alone, 4 times as large as on a screen, for averaging down: plant and blades side by side
 //! - `triangles=120`  for each plant
+//! - `time`  no pictures: the meadow's mix on every 100 square metres to 27 m, as nothing, as plants and as blades in turn, in ms a frame
 //! - `table`  only numbers: triangles for each level, and how well the outline and the colour match
-use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, mesh::MeshTag, prelude::*, render::{render_resource::{TextureFormat, TextureUsages}, view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk}}};
+use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, mesh::MeshTag, prelude::*, render::{Render, RenderApp, RenderSystems, renderer::RenderDevice, render_resource::{PollType, TextureFormat, TextureUsages}, view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk}}};
 use bevy_artifactgen::artifactgen::{cover::{CoverAsset, CoverParams, GroundParams, Species, generate_cover, generate_ground, single::*}, util::{hash3, unit}};
 use bevy_artifactgen::*;
 use std::sync::Arc;
@@ -37,6 +39,8 @@ fn plants() -> Vec<(&'static str, CoverParams, [f32; 2])> {
 struct Plan { out: String, shots: Vec<Shot>, at: usize, frame: usize, target: Handle<Image> }
 #[derive(Clone)]
 struct Shot { name: String, light: String, kind: usize, far: f32, blades: bool, variant: usize, side: usize }
+/// Pixels on a side for the seam, a millimetre each.
+const LOOK: i32 = 960;
 /// Of each shot of the seam: pixels of the plant, their colour, and which.
 #[derive(Resource, Default)]
 struct Counted(std::collections::BTreeMap<usize, (Vec<bool>, Vec3)>);
@@ -61,26 +65,27 @@ fn main() {
         let raw = |v: &PlantBlades| ((v.seam.blades - v.seam.plant).abs() / v.seam.plant).y;
         let most = |f: &dyn Fn(&PlantBlades) -> f32| k.iter().map(f).fold(f32::MIN, f32::max);
         let mean = |f: &dyn Fn(&PlantBlades) -> f32| k.iter().map(f).sum::<f32>() / k.len() as f32;
-        println!("{:9} triangles at 2, 5, 10, 20, 40 m: {:3.0} {:3.0} {:3.0} {:3.0} {:3.0} | covers {:.2} (worst side {:.2}) | fills {:.2} (worst {:.2}) | green off {:.2} (worst {:.2}), after tint {:.2}", p.0, tris(2.0), tris(5.0), tris(10.0), tris(20.0), tris(40.0), mean(&|v| v.seam.area), k.iter().map(|v| v.seam.worst_area).max_by(|a, b| a.max(1.0 / a).total_cmp(&b.max(1.0 / b))).unwrap(), mean(&|v| v.seam.filled), -most(&|v| -v.seam.filled), mean(&raw), most(&raw), most(&off));
+        println!("{:9} from {:4.1} m, all to {:4.1} m, triangles at 2, 5, 10, 20, 40 m: {:3.0} {:3.0} {:3.0} {:3.0} {:3.0} | covers {:.2} (worst side {:.2}) | fills {:.2} (worst {:.2}) | green off {:.2} (worst {:.2}), after tint {:.2}", p.0, mean(&|v| v.laws.near), mean(&|v| v.laws.full), tris(2.0), tris(5.0), tris(10.0), tris(20.0), tris(40.0), mean(&|v| v.seam.area), k.iter().map(|v| v.seam.worst_area).max_by(|a, b| a.max(1.0 / a).total_cmp(&b.max(1.0 / b))).unwrap(), mean(&|v| v.seam.filled), -most(&|v| -v.seam.filled), mean(&raw), most(&raw), most(&off));
     }
     if asked("table") { return }
-    App::new()
+    let mut app = App::new();
+    app
         .add_plugins((DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>(), ScheduleRunnerPlugin::run_loop(std::time::Duration::from_millis(1)), CoverPlugin, MeadowPlugin))
         .insert_resource(Wind { strength: 0.0, ..default() })
         .add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut blades: ResMut<Assets<BladeMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
             let soil = generate_ground(&GroundParams { texture_size: 1024, ..default() });
             if !asked("seam") { cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0).build().with_generated_tangents().unwrap())), MeshMaterial3d(plain.add(StandardMaterial { uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(80.0)), ..to_material(&soil.tex, &mut images, true) })))); }
             cmd.insert_resource(Made { covers: covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect(), singles: upload_singles(&s, &mut meshes, &mut blades, &mut images), pieces: s.kinds.iter().map(|k| k.iter().map(|v| v.pieces).collect()).collect() });
-            let (w, h) = if asked("seam") { (480, 480) } else { (1920, 1080) };
+            let (w, h) = if asked("seam") { (LOOK as u32, LOOK as u32) } else if asked("fine") { (2560, 1440) } else { (1920, 1080) };
             let mut picture = Image::new_target_texture(w, h, TextureFormat::Rgba8UnormSrgb, None);
             picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
             let target = images.add(picture);
-            cmd.spawn((Camera3d::default(), Camera { clear_color: if asked("seam") { Color::linear_rgb(60.0, 0.0, 60.0).into() } else { default() }, ..default() }, (Hdr, Msaa::Off, DepthPrepass, Tonemapping::AcesFitted, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: if asked("seam") { 0.9 * 480.0 / 1080.0 } else { 0.9 }, near: 0.05, ..default() })));
+            cmd.spawn((Camera3d::default(), Camera { clear_color: if asked("seam") { Color::linear_rgb(60.0, 0.0, 60.0).into() } else { default() }, ..default() }, (Hdr, Msaa::Off, DepthPrepass, Tonemapping::AcesFitted, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.9, near: 0.05, ..default() })));
             cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: 60.0, first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
             let mut shots = vec![];
             let seam = asked("seam");
             for light in ["day", "grey"].into_iter().filter(|l| seam && word("light").is_none_or(|w| w == *l)) {
-                for (kind, p) in plants().iter().enumerate().filter(|p| word("kind").is_none_or(|k| k.split(',').any(|k| k == p.1.0))) { for variant in 0..p.1.variants as usize { for far in [2.0, 3.0, 4.0] { for side in 0..4 { for blades in [false, true] {
+                for (kind, p) in plants().iter().enumerate().filter(|p| word("kind").is_none_or(|k| k.split(',').any(|k| k == p.1.0))) { for variant in 0..p.1.variants as usize { for far in word("far").unwrap_or("2,3,4".into()).split(',').map(|f| f.parse::<f32>().unwrap()) { for side in 0..4 { for blades in [false, true] {
                     shots.push(Shot { name: p.0.into(), light: light.into(), kind, far, blades, variant, side });
                 } } } } }
             }
@@ -98,8 +103,10 @@ fn main() {
             cmd.insert_resource(Plan { out, shots, at: 0, frame: 0, target });
         })
         .init_resource::<Counted>()
-        .add_systems(Update, shoot)
-        .run();
+        .add_systems(Update, if asked("time") { clock.into_configs() } else { shoot.into_configs() });
+    // Without a window nothing else waits for the card, and frames pile up.
+    app.sub_app_mut(RenderApp).add_systems(Render, (|gpu: Res<RenderDevice>| { gpu.poll(PollType::wait_indefinitely()).expect("the graphics card stopped answering"); }).in_set(RenderSystems::Cleanup));
+    app.run();
 }
 /// For each kind and distance: how much the blades cover against the plant, how much of its outline they fill (within a pixel), and how
 /// bright they are against it. Mean, and the worst of all variants and sides.
@@ -109,7 +116,7 @@ fn report(p: &Plan, all: &Counted) {
         let (Some(a), Some(b)) = (all.0.get(&i), all.0.get(&(i + 1))) else { println!("shot {i} is missing"); continue };
         if a.0.iter().all(|x| !x) || a.0.iter().all(|x| *x) { println!("shot {i} shows no plant"); continue }
         let count = |m: &[bool]| m.iter().filter(|x| **x).count() as f32;
-        let near = |m: &[bool], k: usize| [0i32, -1, 1, -480, 480, -481, -479, 479, 481].iter().any(|o| m.get((k as i32 + o) as usize).copied().unwrap_or(false));
+        let near = |m: &[bool], k: usize| [0i32, -1, 1, -2, 2, -LOOK, LOOK, -2 * LOOK, 2 * LOOK, -LOOK - 1, -LOOK + 1, LOOK - 1, LOOK + 1].iter().any(|o| m.get((k as i32 + o) as usize).copied().unwrap_or(false));
         let (na, nb) = (count(&a.0), count(&b.0));
         let filled = (0..a.0.len()).filter(|k| a.0[*k] && near(&b.0, *k)).count() as f32 / na;
         let (ca, cb) = (a.1 / na, b.1 / nb.max(1.0));
@@ -124,6 +131,33 @@ fn report(p: &Plan, all: &Counted) {
         println!("{light:5} {:9} {far} | {:.2} {:.2} | {:.2} {:.2} | {:.2} {:.2} ({}, {:.0} % of looks over 25 off) | {:.3} {:.3}", plants()[kind].0, mean(0), ratio(0).0, mean(1), v.iter().map(|r| r.0[1]).fold(1.0, f32::min), mean(2), ratio(2).0, ratio(2).1, ratio(2).2, mean(3), v.iter().map(|r| r.0[3]).fold(0.0, f32::max));
     }
 }
+/// Three ways in turn, each again and again, so that whatever else the machine does falls on all of them.
+fn clock(mut cmd: Commands, made: Res<Made>, cam: Single<&mut Transform, With<Camera3d>>, old: Query<Entity, With<Stood>>, mut exit: MessageWriter<AppExit>, mut frame: Local<usize>, mut last: Local<Option<std::time::Instant>>, mut took: Local<[Vec<f32>; 3]>) {
+    const TURN: usize = 60;
+    let (way, step) = (*frame / TURN % 3, *frame % TURN);
+    let now = std::time::Instant::now();
+    if let Some(last) = *last && step > 15 { took[way].push((now - last).as_secs_f32() * 1000.0) }
+    *last = Some(now);
+    if step == 0 {
+        old.iter().for_each(|e| cmd.entity(e).despawn());
+        let eye = Vec3::new(0.0, 1.5, 0.0);
+        *cam.into_inner() = Transform::from_translation(eye).looking_at(Vec3::new(0.0, 0.0, -8.0), Vec3::Y);
+        const HALF: f32 = 27.0;
+        if way > 0 { for (kind, p) in plants().iter().enumerate() { for i in 0..(p.2[0] * HALF * HALF * 4.0 / 100.0) as i32 {
+            let r = |k: i32| unit(hash3(i, kind as i32, k, 78));
+            let at = Vec3::new((r(0) * 2.0 - 1.0) * HALF, 0.0, (r(1) * 2.0 - 1.0) * HALF);
+            if at.length() > HALF { continue }
+            stand(&mut cmd, &made, kind, i as usize, Transform::from_translation(at).with_rotation(Quat::from_rotation_y(r(2) * 6.3)).with_scale(Vec3::splat(0.8 + 0.4 * r(3))), eye, way == 2 && at.distance(eye) > 3.0, r(4));
+        } } }
+    }
+    *frame += 1;
+    if *frame == TURN * 3 * 5 {
+        let middle = |v: &Vec<f32>| { let mut v = v.clone(); v.sort_by(f32::total_cmp); (v[v.len() / 4], v[v.len() / 2]) };
+        let (none, real, ours) = (middle(&took[0]), middle(&took[1]), middle(&took[2]));
+        println!("ms a frame, quick quarter and middle: nothing {none:.2?}, plants {real:.2?}, blades {ours:.2?}");
+        exit.write(AppExit::Success);
+    }
+}
 /// One plant: real, with the level a game would show there, or as blades.
 fn stand(cmd: &mut Commands, made: &Made, kind: usize, variant: usize, at: Transform, eye: Vec3, blades: bool, u: f32) {
     let d = at.translation.distance(eye);
@@ -135,12 +169,12 @@ fn stand(cmd: &mut Commands, made: &Made, kind: usize, variant: usize, at: Trans
     } else {
         let c = &made.covers[kind];
         let v = variant % c.variants.len();
-        cmd.spawn((Stood, Mesh3d(c.variants[v][if d < 3.1 { 0 } else if d < 7.6 { 1 } else { 3 }].clone()), MeshMaterial3d(c.material.clone()), at));
+        cmd.spawn((Stood, Mesh3d(c.variants[v][if d < 3.1 { 0 } else if d < 7.6 || asked("seam") || asked("fine") { 1 } else { 3 }].clone()), MeshMaterial3d(c.material.clone()), at));
     }
 }
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(Entity, &mut Transform), (With<Camera3d>, Without<Sun>)>, sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>, old: Query<Entity, With<Stood>>, counted: Res<Counted>, mut blades: ResMut<Assets<BladeMaterial>>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>, mut lit: Local<String>) {
-    let (e, mut t) = cam.into_inner();
+fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(Entity, &mut Transform, &mut Projection), (With<Camera3d>, Without<Sun>)>, sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>, old: Query<Entity, With<Stood>>, counted: Res<Counted>, mut blades: ResMut<Assets<BladeMaterial>>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>, mut lit: Local<String>) {
+    let (e, mut t, mut lens) = cam.into_inner();
     p.frame += 1;
     if p.at == p.shots.len() { if p.frame == 199 && asked("seam") { report(&p, &counted) } if p.frame > 200 { exit.write(AppExit::Success); } return }
     let s = p.shots[p.at].clone();
@@ -149,16 +183,22 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, made: Res<Made>, cam: Single<(E
         // Blades from the first metre on, so that the pictures show them and not the seam's fade.
         for (_, m) in blades.iter_mut() { m.extension.laws.a.x = 0.5 }
         let variant = s.variant;
+        if let Projection::Perspective(l) = &mut *lens {
+            if asked("seam") { l.fov = 2.0 * (LOOK as f32 * 0.0005 / s.far).atan() }
+            // Four pixels for each of a screen 1080 high.
+            if asked("fine") { l.fov = 2.0 * (0.45f32.tan() * 1440.0 / 4.0 / 1080.0).atan() }
+        }
         if asked("seam") {
             // Alone before one colour that no plant has.
             let a = s.side as f32 * std::f32::consts::FRAC_PI_2 + 0.4;
             let eye = Vec3::new(0.0, 1.5, (s.far * s.far - 1.69f32).max(0.5).sqrt());
-            *t = Transform::from_translation(eye).looking_at(Vec3::Y * 0.12, Vec3::Y);
+            *t = Transform::from_translation(eye).looking_at(Vec3::Y * 0.2, Vec3::Y);
             stand(&mut cmd, &made, s.kind, variant, Transform::from_rotation(Quat::from_rotation_y(a)), eye, s.blades, 0.0);
         } else if s.far > 0.0 {
             let eye = Vec3::new(0.0, 1.5, (s.far * s.far - 1.69f32).max(0.5).sqrt());
             *t = Transform::from_translation(eye).looking_at(Vec3::Y * 0.12, Vec3::Y);
-            for (x, b) in [(-0.4, false), (0.4, true)] { stand(&mut cmd, &made, s.kind, variant, Transform::from_xyz(x, 0.0, 0.0), eye, b, 0.5) }
+            let apart = if asked("fine") { 0.33 } else { 0.4 };
+            for (x, b) in [(-apart, false), (apart, true)] { stand(&mut cmd, &made, s.kind, variant, Transform::from_xyz(x, 0.0, 0.0), eye, b, 0.5) }
         } else {
             let eye = Vec3::new(0.0, 1.5, 7.5);
             *t = Transform::from_translation(eye).looking_at(Vec3::new(0.0, 0.0, 1.0), Vec3::Y);

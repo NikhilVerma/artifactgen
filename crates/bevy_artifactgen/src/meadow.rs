@@ -143,13 +143,13 @@ pub struct SingleHandles {
     pub kinds: Vec<Vec<(Vec<(f32, Handle<Mesh>)>, Handle<BladeMaterial>)>>,
 }
 pub fn upload_singles(s: &Singles, meshes: &mut Assets<Mesh>, mats: &mut Assets<BladeMaterial>, images: &mut Assets<Image>) -> SingleHandles {
-    let l = s.laws;
     let full = images.add(Image::new(Extent3d::default(), TextureDimension::D2, vec![255], TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD));
-    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, 0.0), c: Vec4::new(l.lost.0, l.lost.1, 0.0, 0.0), area: Vec4::new(0.0, 0.0, 1.0, 1.0) };
     let base = blade_base(&s.tex, images);
     SingleHandles { kinds: s.kinds.iter().map(|k| k.iter().map(|v| {
+        let l = v.laws;
+        let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, 0.0), c: Vec4::new(l.lost.0, l.lost.1, 1.0, 0.0), area: Vec4::new(0.0, 0.0, 1.0, 1.0) };
         let base = StandardMaterial { base_color: Color::linear_rgb(v.tint.x, v.tint.y, v.tint.z), ..base.clone() };
-        (v.levels.iter().map(|(from, b)| (*from, meshes.add(blades_mesh(b)))).collect(), mats.add(BladeMaterial { base, extension: Bladed { wind: default(), laws: LawsUniform { c: Vec4::new(v.lost.0, v.lost.1, 1.0, 0.0), ..laws.clone() }, density: Some(full.clone()) } }))
+        (v.levels.iter().map(|(from, b)| (*from, meshes.add(blades_mesh(b)))).collect(), mats.add(BladeMaterial { base, extension: Bladed { wind: default(), laws, density: Some(full.clone()) } }))
     }).collect()).collect() }
 }
 fn blade_base(tex: &PbrTextures, images: &mut Assets<Image>) -> StandardMaterial {
