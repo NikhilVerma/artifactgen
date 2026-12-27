@@ -209,7 +209,9 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
     let up = |o: usize| { let (x, y) = (o % w, (o / w) as i64); (high[around(y + 1, h, once) * w + x] - high[around(y - 1, h, once) * w + x]) / (2.0 * px.y) };
     // What grows on it is finer than the broad shapes.
     let fine = Space { least: if once { px.max_element() * 2.0 } else { s.least }, ..s.clone() };
-    let open = openness(&high, w, h, px, once);
+    // A block that stands half a metre out hides the sky from a metre away, however fine the picture is.
+    let reach = if let Material::Cliff(c) = &p.material && c.kind == crate::rock::RockKind::Limestone && !p.far { 1.05 } else { 0.0 };
+    let open = openness(&high, w, h, px, once, reach);
     // A surface that is there once knows its foot and its top. Only moss asks: stains stay as they are on the tile.
     let place = Space { wrap: if once { None } else { s.wrap }, ..fine.clone() };
     let grown: Vec<([f32; 4], f32)> = looks
@@ -236,7 +238,7 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
         .collect();
     let high: Vec<f32> = grown.iter().map(|g| g.1).collect();
     // Growth sees bare stone. The exported sky mask sees the final cushions as well.
-    let open = if deep > 0.0 && grown.iter().any(|g| g.0[3] > 0.0) { openness(&high, w, h, px, once) } else { open };
+    let open = if deep > 0.0 && grown.iter().any(|g| g.0[3] > 0.0) { openness(&high, w, h, px, once, reach) } else { open };
     let at = |x: i64, y: i64| high[around(y, h, once) * w + around(x, w, once)];
     let (mut al, mut no, mut or, mut ma) = (vec![0u8; w * h * 4], vec![0u8; w * h * 4], vec![0u8; w * h * 4], vec![0u8; w * h * 4]);
     al.par_chunks_mut(4).zip(no.par_chunks_mut(4)).zip(or.par_chunks_mut(4)).zip(ma.par_chunks_mut(4)).enumerate().for_each(|(o, (((al, no), or), ma))| {
@@ -291,9 +293,9 @@ fn smooth_steps(high: &mut Vec<f32>, w: usize, h: usize, px: Vec2, once: bool) {
 pub(super) fn around(i: i64, n: usize, once: bool) -> usize {
     if once { i.clamp(0, n as i64 - 1) as usize } else { i.rem_euclid(n as i64) as usize }
 }
-/// How much of the sky each spot sees: looks for the horizon in eight directions.
-fn openness(high: &[f32], w: usize, h: usize, px: Vec2, once: bool) -> Vec<f32> {
-    const FAR: [f32; 7] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+/// How much of the sky each spot sees: looks for the horizon in eight directions, 64 pixels out, or `reach` metres if that is more.
+fn openness(high: &[f32], w: usize, h: usize, px: Vec2, once: bool, reach: f32) -> Vec<f32> {
+    let far: Vec<f32> = (0..12).map(|k| (k as f32).exp2()).filter(|f| *f <= 64.0 || f * px.min_element() <= reach && *f * 2.0 < w.min(h) as f32).collect();
     (0..w * h)
         .into_par_iter()
         .map(|o| {
@@ -302,7 +304,7 @@ fn openness(high: &[f32], w: usize, h: usize, px: Vec2, once: bool) -> Vec<f32> 
             for k in 0..8 {
                 let d = Vec2::from_angle((k as f32 + 0.5 * ((x + y) & 1) as f32) * std::f32::consts::FRAC_PI_4);
                 let mut up = 0f32;
-                for f in FAR {
+                for &f in &far {
                     let (i, j) = ((d.x * f).round() as i64, (d.y * f).round() as i64);
                     if i == 0 && j == 0 { continue }
                     let q = high[around(y + j, h, once) * w + around(x + i, w, once)];
@@ -324,7 +326,7 @@ fn pigment_sky_mask_follows_grown_height() {
     let red = |s: &Sheet| s.tex.orm.mips[0].iter().step_by(4).copied().collect::<Vec<_>>();
     assert!(red(&sheet) != red(&bare));
     let heights: Vec<_> = (0..128*128).map(|i| sheet.height.metres(i%128, i/128)).collect();
-    for (a, b) in red(&sheet).into_iter().zip(openness(&heights, 128, 128, p.metres / 128.0, false)) {
+    for (a, b) in red(&sheet).into_iter().zip(openness(&heights, 128, 128, p.metres / 128.0, false, 0.0)) {
         assert!(a.abs_diff(to_u8(b)) <= 1);
     }
 }
