@@ -70,7 +70,7 @@ fn cut_once(d: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
 /// Trees in the distance, and the shadows of trees that are not close by. See `artifactgen::tree::Turning`.
 ///
 /// Its limits: scale trees evenly, since a stretched one gets the wrong view. Something that stands inside a far crown cuts it
-/// along a flat plane, and lamps see that plane too; only the sun sees the real depth. From below it shows its side.
+/// along a flat plane, and lamps see that plane too; only the sun sees the real depth. From far below it has no trunk.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
 pub struct Turn {
     #[uniform(100)]

@@ -41,7 +41,7 @@ pub struct Shots {
     /// Print how long frames take instead of saving pictures.
     time: bool,
     from: bevy::platform::time::Instant,
-    /// Milliseconds of each frame, and the part of it spent waiting for the GPU.
+    /// Milliseconds of each frame, and how long the processor stood waiting for the graphics card at its end. That is not the card's own time.
     took: Vec<(f32, f32)>,
     /// Save this many frames of every scene, a thirtieth of a second apart, with the wind blowing.
     pub film: u32,
@@ -196,7 +196,7 @@ pub struct MainCam;
 struct Sun;
 
 pub struct StagePlugin;
-/// How long the last frame waited for the GPU, in microseconds.
+/// How long the processor waited for the graphics card after the last frame, in microseconds. Work the card did earlier is not in it.
 static GPU: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Waits until the GPU is done with each frame, so times are true.
 fn finish_frame(dev: Res<bevy::render::renderer::RenderDevice>) {
@@ -338,7 +338,7 @@ fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge
         if s.frame > 30 { s.took.push((ms, GPU.load(Ordering::Relaxed) as f32 / 1e3)) }
         if s.frame == 90 {
             let (mut a, mut b): (Vec<f32>, Vec<f32>) = s.took.drain(..).unzip();
-            println!("{}: {:.1} ms a frame, {:.1} of it waiting for the GPU; {}", s.list[s.at].0, median(&mut a), median(&mut b), info.0);
+            println!("{}: {:.1} ms a frame, the processor waited {:.1} of it for the graphics card; {}", s.list[s.at].0, median(&mut a), median(&mut b), info.0);
             s.at += 1;
             s.frame = 0;
         }

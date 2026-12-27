@@ -10,7 +10,7 @@ import bevy_artifactgen::crown::{VIEWS, RIM, right_of, grid_of, eye_of, half_hei
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> shape: vec4<f32>;
 
 // How much of the way from one picture to the next they share.
-const BLEND = 0.25;
+const BLEND = 0.6;
 
 struct Card {
     // In the tree's own space, without its middle.
@@ -59,6 +59,8 @@ struct Spot {
     r: vec3<f32>,
     u: vec3<f32>,
     e: vec3<f32>,
+    // -1 when the picture is seen from behind.
+    face: f32,
     deep: f32,
     slant: f32,
     // How far the card itself lies in front of the middle, along `e`.
@@ -72,7 +74,7 @@ fn find(at: vec2<f32>, eye: vec3<f32>, pixel: vec2<f32>) -> Spot {
     // Below eight texels a view would run into its neighbours.
     s.level = clamp(log2(step * texels) + view.mip_bias, 0.0, log2(texels / 8.0));
     // Nobody drew the tree from below. A little below, as from the ground to a crown, its side will do. From far below, the outline
-    // is the one from the opposite side above, mirrored, so that picture serves, turned inside out.
+    // is the one from the opposite side above, mirrored, so that picture serves, turned inside out. It shows no trunk.
     let below = eye.y < -0.35 - 0.1 * fract(dot(floor(pixel), vec2<f32>(0.754877, 0.569840)));
     let side = normalize(vec3<f32>(eye.x, max(eye.y, 0.0) + 1e-4, eye.z));
     let cell = pick(select(side, -eye, below), pixel);
@@ -81,6 +83,7 @@ fn find(at: vec2<f32>, eye: vec3<f32>, pixel: vec2<f32>) -> Spot {
     s.u = cross(s.e, s.r);
     // From here on `e` points to the one who looks, right and up stay with the picture.
     s.e = select(s.e, -s.e, below);
+    s.face = select(1.0, -1.0, below);
     let right = right_of(eye);
     let q = right * at.x + cross(eye, right) * at.y;
     let size = vec2<f32>(shape.y, -half_height(shape, s.e)) / (0.5 - RIM);
@@ -108,7 +111,8 @@ fn color_at(s: Spot) -> vec3<f32> {
 // In the tree's own space.
 fn normal_at(s: Spot) -> vec3<f32> {
     let n = textureSampleLevel(normal_map_texture, base_color_sampler, s.uv, s.level).xyz * 2.0 - 1.0;
-    return normalize(s.r * n.x + s.u * n.y + s.e * n.z);
+    // The back of a leaf looks the other way in all three directions, and `e` is turned round already.
+    return normalize((s.r * n.x + s.u * n.y) * s.face + s.e * n.z);
 }
 // Sky light, roughness, how far the leaf stands in front of the card towards the eye, and light let through.
 fn surface_at(s: Spot) -> vec4<f32> {

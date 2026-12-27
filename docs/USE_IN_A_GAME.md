@@ -284,8 +284,11 @@ spawn_thing(&mut commands, &handles, transform, 1.0);                           
 
 **Trees in your own engine.** Two things save most of the time:
 
-- **Draw a depth prepass, then light only where the depth is equal**, with no alpha test in that second pass. Otherwise you light every hole in every leaf card.
-- **Use `Baked::turning` from `turning.from` metres on**, in place of the part named `far`. It is one card that turns to the camera, with 64 pictures of the tree from the upper half of the sky. It holds colour, normals and depth, and no light. From the end of the first level on, let the same card face the sun and cast the shadow, and write its depth. The notes on `Turning` say where each picture lies, and `turn.wesl` in `bevy_artifactgen` shows the sums. It takes 50 MB, or about 13 MB after `turning.compress()`.
+- **Draw a depth prepass, then light only where the depth is equal.** Write no depth in that second pass, and keep the alpha test, for two cards at the very same depth. Mark the position `@invariant` in both passes. Otherwise you light every hole in every leaf card.
+- **Use `Baked::turning` from `turning.from` metres on**, in place of the part named `far`. It is one card that turns to the camera, with 64 pictures of the tree from the upper half of the sky. It holds colour, normals and depth, and no light. From the end of the first level on, let the same card face the sun and cast the shadow, and write its depth. The notes on `Turning` say where each picture lies, and `turn.wesl` in `bevy_artifactgen` shows the sums. It comes packed as BC7, with all three numbers of the normal. For a device without BC7, `Tex::unpack` gives plain colours at four times the size; `bevy_artifactgen` does that by itself.
+- **Give far trees their own shade.** Past the range of your shadow maps every crown lights up at once. `crown.wesl` reads the depth pictures from the sun's direction instead.
+
+**Limits of far trees.** Scale trees evenly. A fence inside a far crown cuts it along a flat plane. Lamps also see that plane, only the sun sees the real depth. In Bevy, leaves and wood always draw forward, also on a deferred camera.
 
 ### Fitting roots and snapped limbs
 
@@ -421,7 +424,7 @@ Please do not spend time finding these again.
 - Thin parts of a broken shape, such as a rabbit's ear, can stand where a real one would have snapped.
 - **Big cliffs can show their tile at middle distance.** The wide layer hides the repeat from 10 m and from 300 m. At about 50 m a careful eye still finds it.
 - **Thatch edges have a few small dents** where two rows overlap.
-- **Far trees are three crossed cards.** From closer than their switch distance you see the cards.
+- **Far trees in exported files are three crossed cards.** From closer than their switch distance you see the cards. Bevy uses `Turning` instead.
 
 ## 8. Your task
 
