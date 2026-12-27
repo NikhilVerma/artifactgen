@@ -1,5 +1,6 @@
-// The blades of a meadow. Bevy lights them like the plants they stand in for. They cast no shadow, so the sun they take from each
-// other is worked out here, from how deep a spot lies in the canopy and how high the sun stands.
+// The blades of a meadow. Bevy lights them like the plants they stand in for, and they cast and catch ordinary shadows. Only the blades
+// of plants that stand alone cast none: the sun they take from each other is worked out here, from how deep a spot lies in the plant and
+// how high the sun stands.
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_functions,
@@ -64,9 +65,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let sky = 1.0 - (1.0 - in.uv_b.y) * max(min(laws.a.w / distance(in.world_position.xyz, view.world_position), 1.0), laws.c.z);
     pbr.diffuse_occlusion *= sky;
     pbr.specular_occlusion *= sky;
-    let lit = pow(sky, laws.c.x * pow(max(sun_height(), 0.08), -laws.c.y));
-    // Among others a blade is lit or it is not, with little between. On average it gets as much.
-    pbr.directional_shadow_factor = select(mix(lit, smoothstep(0.1, 0.9, lit), 0.6), lit, laws.c.z > 0.5);
+    if laws.c.z > 0.5 { pbr.directional_shadow_factor = pow(sky, laws.c.x * pow(max(sun_height(), 0.08), -laws.c.y)); }
     var out: FragmentOutput;
     var color = apply_pbr_lighting(pbr);
 @if(ENVIRONMENT_MAP)

@@ -127,6 +127,26 @@ impl Blades {
             if (q - p).cross(r - p).dot(self.nrm[t[0] as usize] + self.nrm[t[1] as usize] + self.nrm[t[2] as usize]) < 0.0 { t.swap(1, 2) }
         }
     }
+    /// The blades as they stand `d` metres from the eye, as an ordinary mesh for an ordinary two-sided material: no shader needs to open
+    /// them, and shadows work by themselves. Blades without width are left out. `density` as in `Laws::grown`.
+    pub fn open(&self, laws: &Laws, d: f32, density: f32) -> MeshData {
+        let mut m = MeshData::default();
+        let mut new = vec![u32::MAX; self.pos.len()];
+        for t in self.idx.chunks_exact(3) {
+            let r = self.rank[t[0] as usize];
+            if laws.width(d, r.x) * laws.grown(d, density, r.y) <= 0.0 { continue }
+            for i in t.iter().map(|i| *i as usize) {
+                if new[i] == u32::MAX {
+                    let (r, n) = (self.rank[i], self.nrm[i]);
+                    let up = laws.grown(d, density, r.y);
+                    let low = self.pos[i] * Vec3::new(1.0, 0.4 + 0.6 * up, 1.0);
+                    new[i] = m.push(low + self.spread[i] * laws.width(d, r.x).powf(r.w) * up, n, self.uv[i], n.any_orthonormal_vector().extend(1.0), self.aux[i]);
+                }
+                m.idx.push(new[i]);
+            }
+        }
+        m
+    }
     pub fn bytes(&self) -> usize {
         self.pos.len() * 76 + self.idx.len() * 4
     }

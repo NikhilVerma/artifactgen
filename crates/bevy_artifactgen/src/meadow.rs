@@ -423,7 +423,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
         let rise = Vec2::new(normal.x, normal.z).abs().element_sum() / normal.y * TILE * 0.5;
         let l = level(y, rise, tile);
         let (outer, inner) = on_slope(Vec3::new(p.x, y, p.y), normal, turns);
-        let blades = (Patch, Mesh3d(f.handles.tiles[tile][l].1.clone()), MeshMaterial3d(f.handles.material.clone()), NotShadowCaster);
+        let blades = (Patch, Mesh3d(f.handles.tiles[tile][l].1.clone()), MeshMaterial3d(f.handles.material.clone()));
         // Level ground needs no second entity.
         let (root, blades) = if inner == Transform::IDENTITY { let id = cmd.spawn((Root, blades, outer)).id(); (id, id) } else {
             let up = cmd.spawn((Root, outer, Visibility::default())).id();

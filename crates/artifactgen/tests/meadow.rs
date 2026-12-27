@@ -204,3 +204,17 @@ fn covered_leaves_do_not_show() {
     println!("fallen leaves that show, and plants: {tall:?} under grass, {alone:?} alone");
     assert!(alone.0 as f32 / alone.1 as f32 > 4.0 * tall.0 as f32 / tall.1.max(1) as f32);
 }
+/// Blades as an ordinary mesh: open, as wide as the shader draws them, and with fewer triangles further off.
+#[test]
+fn opened_blades_are_an_ordinary_mesh() {
+    let m = &made().meadow;
+    let b = &m.tiles[0].levels[0].1;
+    let area = |g: &artifactgen::MeshData| g.idx.chunks_exact(3).map(|t| { let [p, q, r] = [0, 1, 2].map(|k| g.pos[t[k] as usize]); (q - p).cross(r - p).length() * 0.5 }).sum::<f32>();
+    // What a plain material would draw from the stored places alone.
+    let closed = b.idx.chunks_exact(3).map(|t| { let [p, q, r] = [0, 1, 2].map(|k| b.pos[t[k] as usize]); (q - p).cross(r - p).length() * 0.5 }).sum::<f32>();
+    let (near, far) = (b.open(&m.laws, 3.0, 1.0), b.open(&m.laws, 25.0, 1.0));
+    println!("square metres: {closed:.3} closed, {:.3} open at 3 m with {} triangles, {:.3} at 25 m with {}", area(&near), near.tris(), area(&far), far.tris());
+    assert!(area(&near) > 20.0 * closed.max(1e-3) && far.tris() * 3 < near.tris() && far.tris() > 0);
+    assert!(b.open(&m.laws, 3.0, 0.0).tris() == 0 && b.open(&m.laws, m.laws.fade.1 + 1.0, 1.0).tris() == 0);
+    assert!(near.pos.iter().all(|p| p.is_finite()) && near.idx.iter().all(|i| (*i as usize) < near.pos.len()));
+}

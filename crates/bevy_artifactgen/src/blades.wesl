@@ -49,7 +49,9 @@ fn root_of(v: Blade, m: mat4x4<f32>) -> vec3<f32> {
 fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
     let foot = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.position, 1.0)).xyz;
     let root = root_of(v, m);
-    let away = distance(root, view.world_position);
+    // The camera, also while a sun's shadow map is drawn: so a blade is as wide in its shadow as it is in the picture.
+    let eye = view.lod_view_world_position;
+    let away = distance(root, eye);
     var up = 0.0;
     var tall = 1.0;
     if laws.b.w > 0.0 {
@@ -62,7 +64,7 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
         up = grown(away, density_at(root.xz), v.rank.y);
     }
     // In a meadow each blade counts for itself.
-    var d = distance(foot, view.world_position);
+    var d = distance(foot, eye);
     var rank = v.rank.x;
     // A plant that stands alone counts as one, from its root and over its size: so whoever picks its mesh knows which blades stand. Its
     // tag brings its own share of a rank, so that not all of a kind lose the same blade at once.
