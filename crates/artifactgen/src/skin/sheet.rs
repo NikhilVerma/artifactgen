@@ -209,8 +209,7 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
     let up = |o: usize| { let (x, y) = (o % w, (o / w) as i64); (high[around(y + 1, h, once) * w + x] - high[around(y - 1, h, once) * w + x]) / (2.0 * px.y) };
     // What grows on it is finer than the broad shapes.
     let fine = Space { least: if once { px.max_element() * 2.0 } else { s.least }, ..s.clone() };
-    let mut open = openness(&high, w, h, px, once);
-    open.iter_mut().zip(&looks).for_each(|(o, l)| if l.slit > 0.0 { *o *= 1.0 - l.slit });
+    let open = openness(&high, w, h, px, once);
     // A surface that is there once knows its foot and its top. Only moss asks: stains stay as they are on the tile.
     let place = Space { wrap: if once { None } else { s.wrap }, ..fine.clone() };
     let grown: Vec<([f32; 4], f32)> = looks

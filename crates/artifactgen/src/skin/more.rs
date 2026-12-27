@@ -140,12 +140,12 @@ impl Roof {
             let old = (self.age + 0.35 * broad).clamp(0.0, 1.0);
             let c = hex(0x9a8257).lerp(hex(0x7b7060), smoothstep(0.1, 0.8, old)).lerp(hex(0x4b443a), smoothstep(0.65, 1.1, old));
             let c = c * (1.0 + 0.38 * straw + 0.18 * bunch) * lerp(0.62, 1.0, smoothstep(0.0, 0.16, up));
-            return Look { color: c * self.tint, height: base + 0.004 * straw, rough: 0.95, metal: 0.0, grip: smoothstep(0.85, 1.0, up) * 0.6, ..Look::default() };
+            return Look { color: c * self.tint, height: base + 0.004 * straw, rough: 0.95, metal: 0.0, grip: smoothstep(0.85, 1.0, up) * 0.6 };
         }
         let (id, up, side, thick) = self.tile(s, q.uv);
         if thick == 0.0 {
             // A lost tile: battens and dark.
-            return Look { color: hex(0x1c1814), height: -0.012, rough: 0.95, metal: 0.0, grip: 0.4, ..Look::default() };
+            return Look { color: hex(0x1c1814), height: -0.012, rough: 0.95, metal: 0.0, grip: 0.4 };
         }
         let r = |k: u32| unit(hash_u32(id ^ k));
         let own = g + Vec3::Z * ((id % 613) as f32 * 0.37);
@@ -172,7 +172,7 @@ impl Roof {
         // The lower end lies on two rows below, so every tile stands up a little towards its edge.
         let height = thickness * thick * (1.0 + 1.0 * (1.0 - up / (self.tile.y * 1.4)).clamp(0.0, 1.0)) + relief - 0.003 * smoothstep(0.004, 0.0, side);
         let wet = smoothstep(0.05, 0.0, up) * 0.30;
-        Look { color: c * (1.0 - wet) * (1.0 + 0.14 * (r(12) - 0.5)) * self.tint, height, rough, metal: 0.0, grip: smoothstep(0.006, 0.0, side.min(up)), ..Look::default() }
+        Look { color: c * (1.0 - wet) * (1.0 + 0.14 * (r(12) - 0.5)) * self.tint, height, rough, metal: 0.0, grip: smoothstep(0.006, 0.0, side.min(up)) }
     }
 }
 
@@ -256,7 +256,7 @@ impl Road {
             h = lerp(h, level, w);
             rough = lerp(rough, 0.04, w);
         }
-        Look { color: c, height: h, rough, metal: 0.0, grip: damp * 0.5, ..Look::default() }
+        Look { color: c, height: h, rough, metal: 0.0, grip: damp * 0.5 }
     }
 }
 
@@ -286,7 +286,7 @@ impl Ice {
         let crack = smoothstep(0.012, 0.0, gap) * smoothstep(0.4, 0.9, unit(id));
         let milk = (1.0 - self.clear + 0.55 * s.fbm(g, 0.9, 4, 0.9, 327) + 0.30 * smoothstep(0.6, 1.0, col)).clamp(0.0, 1.0);
         let deep = hex(0x2f6f8e).lerp(hex(0x7fb3c4), smoothstep(-0.4, 0.6, lump));
-        let mut l = Look { color: deep.lerp(hex(0xcfdde0), milk * 0.85).lerp(hex(0xe6eef0), crack * 0.6), height: self.flutes * (0.8 * smoothstep(0.1, 1.0, ridge(0.55, 322)) + 0.16 * ridge(0.2, 323)) * 0.16 + lump * 0.03, rough: lerp(0.09, 0.35, milk) + 0.2 * crack, metal: 0.0, grip: 0.0, ..Look::default() };
+        let mut l = Look { color: deep.lerp(hex(0xcfdde0), milk * 0.85).lerp(hex(0xe6eef0), crack * 0.6), height: self.flutes * (0.8 * smoothstep(0.1, 1.0, ridge(0.55, 322)) + 0.16 * ridge(0.2, 323)) * 0.16 + lump * 0.03, rough: lerp(0.09, 0.35, milk) + 0.2 * crack, metal: 0.0, grip: 0.0 };
         let snow = self.snow * smoothstep(0.35, 0.75, q.n.y + 0.55 * smoothstep(0.1, 0.6, s.fbm(g, 0.25, 5, 0.6, 328) - 0.4 * col));
         l.color = l.color.lerp(hex(0xeef1f3), snow);
         l.rough = lerp(l.rough, 0.9, snow);
@@ -318,6 +318,6 @@ impl Powder {
         let clump = s.fbm(g, 0.045, 4, 0.55, 334);
         let speck = smoothstep(0.62, 0.70, s.noise(g, 0.012, 335)) * self.dirt;
         let c = hex(0xe9edf1).lerp(hex(0xd5dde6), smoothstep(-0.2, 0.7, -clump) * 0.5);
-        Look { color: c.lerp(hex(0x6b5d4c), speck) * (1.0 + 0.02 * grain), height: broad * 0.012 + wave * 0.008 * self.ripples + clump * 0.003 + grain * 0.0006, rough: 0.82 + 0.1 * grain, metal: 0.0, grip: 0.0, ..Look::default() }
+        Look { color: c.lerp(hex(0x6b5d4c), speck) * (1.0 + 0.02 * grain), height: broad * 0.012 + wave * 0.008 * self.ripples + clump * 0.003 + grain * 0.0006, rough: 0.82 + 0.1 * grain, metal: 0.0, grip: 0.0 }
     }
 }

@@ -202,9 +202,9 @@ fn bent(bend: f32, side: f32, new: f32, k: f32) -> f32 {
 #[cfg(test)]
 thread_local! { pub(super) static WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 #[cfg(test)]
-fn whole() -> bool { WHOLE.get() }
+pub(super) fn whole() -> bool { WHOLE.get() }
 #[cfg(not(test))]
-const fn whole() -> bool { false }
+pub(super) const fn whole() -> bool { false }
 /// How deep dirt fills the gaps of worn rock, in common blocks.
 pub(super) const FILL: f32 = 0.29;
 /// How far a dead joint gives way, in common blocks.

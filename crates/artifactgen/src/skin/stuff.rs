@@ -43,13 +43,10 @@ pub struct Look {
     pub metal: f32,
     /// How well things grow or gather here: 1 in joints and furrows, 0 on smooth faces.
     pub grip: f32,
-    /// How much of the sky a narrow joint shuts out by itself, 0..1. Goes into occlusion, never into colour. The height only shows
-    /// the first centimetres of such a joint.
-    pub slit: f32,
 }
 impl Look {
     fn over(self, top: Look, t: f32) -> Look {
-        Look { color: self.color.lerp(top.color, t), height: lerp(self.height, top.height, t), rough: lerp(self.rough, top.rough, t), metal: lerp(self.metal, top.metal, t), grip: lerp(self.grip, top.grip, t), slit: lerp(self.slit, top.slit, t) }
+        Look { color: self.color.lerp(top.color, t), height: lerp(self.height, top.height, t), rough: lerp(self.rough, top.rough, t), metal: lerp(self.metal, top.metal, t), grip: lerp(self.grip, top.grip, t) }
     }
 }
 
@@ -219,7 +216,7 @@ impl Cliff {
         let low = -(two + three) / (b * 0.05);
         c *= lerp(1.0, 0.80, smoothstep(0.2, 1.0, low) * self.age);
         c = c.lerp(hex(0x2a231b), crack.min(1.0) * 0.75);
-        Look { color: c * self.tint, height: (one + two + three + ledge + hand + grain - crack * (0.05 * b)) * self.relief, rough: lerp(rough, 0.95, crack), metal: 0.0, grip: crack.max(smoothstep(0.3, 1.2, low) * 0.6).max(n1 * self.ledges), ..Look::default() }
+        Look { color: c * self.tint, height: (one + two + three + ledge + hand + grain - crack * (0.05 * b)) * self.relief, rough: lerp(rough, 0.95, crack), metal: 0.0, grip: crack.max(smoothstep(0.3, 1.2, low) * 0.6).max(n1 * self.ledges) }
     }
 }
 
@@ -264,17 +261,9 @@ impl Cliff {
         let same = Space { variant: 0, ..s.clone() };
         let beds = beds.map(|b| Bed { lip: b.lip * worn_lip, roll: b.roll * worn_lip, ..b });
         let net = net(&same, p, joints, open, b, !granite);
-        // Tiles of every variant end with the same blocks. Further in, others rise through those, and only then those sink away.
-        let rim = s.wrap.map_or(0.0, |w| q.p.x.min(w.x - q.p.x).min(q.p.y).min(w.y - q.p.y));
-        // Smoothing looks a few pixels further.
-        let edge = 0.06 * b + 3.0 * s.least;
-        let (rise, sink) = (smoothstep(edge + 0.8 * b, edge, rim) * 1.1 * b, smoothstep(edge + 0.7 * b, edge + 1.5 * b, rim) * 1.1 * b);
-        let hit = if s.wrap.is_none() || s.variant == 0 { heap(&same, p, &beds, &net, -1e3) }
-            else if sink >= 1.1 * b { heap(s, p, &beds, &net, -1e3) }
-            else {
-                let old = heap(&same, p, &beds, &net, -1e3).sunk(sink);
-                if rise >= 1.1 * b { old } else { old.top(heap(s, p, &beds, &net, old.high + rise).sunk(rise)) }
-            };
+        let hit = Self::hit(s, &same, q, p, b, &beds, &net);
+        #[cfg(test)]
+        tests::FOUND.set((hit.id, hit.high, hit.over));
         // Dirt fills the deepest gaps, so nothing shows of the blocks down there.
         let dry = if granite { 1.0 } else { smoothstep(-(FILL - 0.005) * b, -(FILL - 0.05) * b, hit.high) };
         // Lips crumble in some places, in no pattern.
@@ -336,7 +325,25 @@ impl Cliff {
         let (soil, most) = if granite { (hex(0x3a3024), 0.55) } else { (Vec3::new(0.120, 0.093, 0.064), 0.70) };
         c = c.lerp(soil, (gap * most * age.sqrt()).min(0.9));
         let c = c.max(Vec3::splat(0.004));
-        Look { color: c * self.tint, height: (hit.high + skin) * self.relief, rough: lerp(rough, 0.95, deep), metal: 0.0, grip: deep.max(worn * 0.4).max(crack).max(parting * 0.5), slit: 0.30 * crack.powi(3) }
+        Look { color: c * self.tint, height: (hit.high + skin) * self.relief, rough: lerp(rough, 0.95, deep), metal: 0.0, grip: deep.max(worn * 0.4).max(crack).max(parting * 0.5) }
+    }
+    /// Which block shows at `p`, how high it stands and how far the next one lies below. Before any colour. `p` is `q.p`, warped a little.
+    fn hit(s: &Space, same: &Space, q: &Spot, p: Vec3, b: f32, beds: &[Bed], net: &Net) -> Hit {
+        // Tiles of every variant end with the same blocks. Further in, others rise through those, and only then those sink away.
+        let rim = s.wrap.map_or(0.0, |w| q.p.x.min(w.x - q.p.x).min(q.p.y).min(w.y - q.p.y));
+        // Smoothing looks a few pixels further.
+        let edge = 0.06 * b + 3.0 * s.least;
+        let (rise, sink) = (smoothstep(edge + 0.8 * b, edge, rim) * 1.1 * b, smoothstep(edge + 0.7 * b, edge + 1.5 * b, rim) * 1.1 * b);
+        if s.wrap.is_none() || s.variant == 0 { heap(same, p, beds, net, -1e3) }
+            else if sink >= 1.1 * b && !whole() { heap(s, p, beds, net, -1e3) }
+            else {
+                let old = heap(same, p, beds, net, -1e3).sunk(sink);
+                if whole() { return old.top(heap(s, p, beds, net, -1e3).sunk(rise)) }
+                // Dirt lifts what lies deep, so down there a block may count that looks lost.
+                let beat = old.high + rise;
+                let beat = if !beds[0].soft { beat } else if beat < -0.10 * b { -1e3 } else { beat - 0.03 * b };
+                if rise >= 1.1 * b { old } else { old.top(heap(s, p, beds, net, beat).sunk(rise)) }
+            }
     }
     /// Made of blocks, see `blocks.rs`.
     pub(super) fn blocky(&self) -> bool {
@@ -622,7 +629,7 @@ impl Masonry {
         // Dry stone shows dark gaps. Mortar shows itself.
         let cover = smoothstep(0.0, 0.004 + s.least, lerp(fill, top, t) - fill);
         rough = lerp(0.95, rough, cover);
-        Look { color: m.lerp(c, cover), height: lerp(fill, top, t).max(fill), rough, metal: 0.0, grip: 1.0 - cover * 0.9, ..Look::default() }
+        Look { color: m.lerp(c, cover), height: lerp(fill, top, t).max(fill), rough, metal: 0.0, grip: 1.0 - cover * 0.9 }
     }
 }
 
@@ -672,8 +679,8 @@ impl Plaster {
         c = c.lerp(hex(0x3a332a), hair * 0.7);
         let rough_coat = hex(0x8c7c66) * (1.0 + 0.18 * s.fbm(q.p, 0.02, 3, 0.5, 65) + 0.08 * broad);
         let face = wall.height.max(-0.004);
-        let base = Look { color: rough_coat, height: face * 0.35 + self.thick * 0.62 + lumps + s.fbm(q.p, 0.012, 3, 0.6, 66) * 0.0012, rough: 0.96, metal: 0.0, grip: 0.5, ..Look::default() };
-        let top = Look { color: c, height: face * 0.15 + self.thick + lumps + trowel + sand * 0.00018 - hair * 0.0015, rough: 0.88, metal: 0.0, grip: hair * 0.6, ..Look::default() };
+        let base = Look { color: rough_coat, height: face * 0.35 + self.thick * 0.62 + lumps + s.fbm(q.p, 0.012, 3, 0.6, 66) * 0.0012, rough: 0.96, metal: 0.0, grip: 0.5 };
+        let top = Look { color: c, height: face * 0.15 + self.thick + lumps + trowel + sand * 0.00018 - hair * 0.0015, rough: 0.88, metal: 0.0, grip: hair * 0.6 };
         // Plaster dust stays on bricks that were covered.
         let dusty = smoothstep(-0.30, 0.0, rim) * smoothstep(-0.2, 0.5, s.fbm(q.p, 0.07, 4, 0.6, 67) + 0.25);
         let wall = Look { color: wall.color.lerp(rough_coat, dusty * 0.6), grip: 0.6 + 0.4 * wall.grip, ..wall };
@@ -750,7 +757,7 @@ impl Metal {
         let head = (1.0 - (rivet / 0.0095).powi(2)).max(0.0).sqrt() * 0.0045;
         let height = dent * dent.abs() * 0.010 * self.dents - lap * 0.0025 + head - bare * 0.00035 + bare * speck * 0.00025;
         let c = paint.lerp(rust, bare).lerp(hex(0x1c1512), lap * 0.8);
-        Look { color: c, height, rough: lerp(0.48 + 0.12 * chalk + 0.25 * run, 0.90, bare), metal: 0.0, grip: lap.max(bare), ..Look::default() }
+        Look { color: c, height, rough: lerp(0.48 + 0.12 * chalk + 0.25 * run, 0.90, bare), metal: 0.0, grip: lap.max(bare) }
     }
 }
 
@@ -802,7 +809,7 @@ impl Bark {
                 let c = hex(0x75604f).lerp(hex(0x94694f), r * r).lerp(hex(0x8d857a), smoothstep(-0.45, 0.5, broad + 0.7 * (unit(id) - 0.5)) * 0.85);
                 let c = c * (1.0 + 0.10 * fine(97)) * lerp(0.80, 1.0, smoothstep(0.0, 0.25, lip));
                 let furrow = hex(0x352419) * (1.0 + 0.3 * s.fbm(g, 0.02, 3, 0.6, 98));
-                Look { color: furrow.lerp(c, plate), height: plate * deep + plate * (step * 0.0045 + lip * 0.0006) + fine(99) * 0.0005 - deep * 0.6, rough: 0.9, metal: 0.0, grip: 1.0 - plate, ..Look::default() }
+                Look { color: furrow.lerp(c, plate), height: plate * deep + plate * (step * 0.0045 + lip * 0.0006) + fine(99) * 0.0005 - deep * 0.6, rough: 0.9, metal: 0.0, grip: 1.0 - plate }
             }
             TreeKind::Oak => {
                 // Ridges that split and join. A furrow opens because the trunk outgrows its skin.
@@ -819,7 +826,7 @@ impl Bark {
                 let rough = s.fbm3(g, Vec3::new(0.014, 0.040, 1.0), 4, 0.65, 104);
                 let c = hex(0x6e6357).lerp(hex(0x9a9184), smoothstep(-0.3, 0.7, broad + 0.5 * rough)) * (1.0 + 0.16 * rough + 0.12 * (unit(id) - 0.5));
                 let floor = hex(0x33271d).lerp(hex(0x5a4130), smoothstep(-0.2, 0.6, rough));
-                Look { color: floor.lerp(c, smoothstep(0.15, 0.75, ridge)) * (1.0 - 0.35 * cross), height: deep * (ridge - 0.6) - deep * 0.22 * cross + rough * 0.0022, rough: 0.93, metal: 0.0, grip: 1.0 - ridge, ..Look::default() }
+                Look { color: floor.lerp(c, smoothstep(0.15, 0.75, ridge)) * (1.0 - 0.35 * cross), height: deep * (ridge - 0.6) - deep * 0.22 * cross + rough * 0.0022, rough: 0.93, metal: 0.0, grip: 1.0 - ridge }
             }
             TreeKind::Beech => {
                 // Smooth grey skin that keeps every scar, and wrinkles round the trunk.
@@ -829,7 +836,7 @@ impl Bark {
                 let wart = if unit(id) < 0.22 { smoothstep(0.22, 0.05, at.truncate().length()) } else { 0.0 };
                 let patch = 0.55 * smoothstep(-0.5, 0.8, s.fbm(g, 0.35, 5, 0.75, 108)) + 0.45 * smoothstep(-0.1, 0.7, s.fbm(g, 0.09, 5, 0.6, 116));
                 let c = hex(0x7f7f78).lerp(hex(0xa9aaa3), patch * 0.75).lerp(hex(0x6a7258), smoothstep(0.1, 0.7, broad) * 0.45) * (1.0 + 0.10 * ring + 0.06 * fine(109));
-                Look { color: c * (1.0 - 0.25 * wart), height: lump * 0.005 * (0.4 + old) + ring * 0.0010 * (0.4 + old) + wart * 0.0009 + fine(110) * 0.0002, rough: 0.78, metal: 0.0, grip: 0.15, ..Look::default() }
+                Look { color: c * (1.0 - 0.25 * wart), height: lump * 0.005 * (0.4 + old) + ring * 0.0010 * (0.4 + old) + wart * 0.0009 + fine(110) * 0.0002, rough: 0.78, metal: 0.0, grip: 0.15 }
             }
             TreeKind::Birch => {
                 // White paper with dark breathing slits, and black rough diamonds low on old trunks.
@@ -840,7 +847,7 @@ impl Bark {
                 let black = smoothstep(0.0, 0.16, split - lerp(1.1, 0.62, old));
                 let c = hex(0xc4beb2).lerp(hex(0xa08c78), smoothstep(-0.1, 0.8, band) * 0.6).lerp(hex(0x9aa09a), smoothstep(0.1, 0.8, broad) * 0.4);
                 let c = c.lerp(hex(0x2e2a27), mark * 0.85).lerp(hex(0x27221f) * (1.0 + 0.4 * split), black);
-                Look { color: c, height: band * 0.0010 + mark * 0.0008 + black * s.fbm(g, 0.03, 4, 0.7, 115) * 0.010 * old, rough: lerp(0.62, 0.95, black), metal: 0.0, grip: black, ..Look::default() }
+                Look { color: c, height: band * 0.0010 + mark * 0.0008 + black * s.fbm(g, 0.03, 4, 0.7, 115) * 0.010 * old, rough: lerp(0.62, 0.95, black), metal: 0.0, grip: black }
             }
         };
         let grey = l.color.dot(Vec3::new(0.21, 0.72, 0.07));
@@ -852,8 +859,9 @@ impl Bark {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// The search leaves out blocks and sides that can't matter. Compares it with one that leaves out nothing: the same height and
-    /// the same colour, so the same block won and the next one lies as far below.
+    thread_local! { pub(super) static FOUND: std::cell::Cell<(u32, f32, f32)> = const { std::cell::Cell::new((0, 0.0, 0.0)) }; }
+    /// The search leaves out blocks and sides that can't matter. Compares it with one that leaves out nothing, in both heaps: the
+    /// same block has to win, as high, and the next one has to lie as far below, as far as that is ever looked at.
     #[test]
     fn no_block_is_lost_in_the_search() {
         let mut cases = vec![];
@@ -862,22 +870,36 @@ mod tests {
                 cases.push((wrap, Cliff { age, cracks, ledges, block, ..Cliff::of(RockKind::Limestone) }));
             } } } }
         }
+        let spots = 1600u32;
         let wrong: Vec<String> = cases.par_iter().enumerate().flat_map_iter(|(n, (wrap, cliff))| {
             let s = Space { wrap: *wrap, seed: n as u32 % 7 + 1, variant: if n % 2 == 0 { 0 } else { 7 }, least: 0.01 };
             let w = wrap.unwrap_or(Vec2::splat(20.0));
-            (0..1500u32).filter_map(move |k| {
-                let r = |a: u32| unit(hash3(k as i32, n as i32, a as i32, 5));
+            (0..spots).filter_map(move |k| {
+                let r = |a: u32| unit(hash3((k / 2) as i32, n as i32, a as i32, 5));
                 let mut q = Spot::flat(r(1) * w.x, r(2) * w.y);
-                // One in three lies near the rim, where two variants meet.
-                if k % 3 == 0 { q.p.x *= 0.15 }
+                // Half of them lie along the four rims and as deep as the two variants meet.
+                if k % 4 >= 2 {
+                    let deep = r(4) * 1.7 * cliff.block;
+                    match k / 4 % 4 { 0 => q.p.x = deep, 1 => q.p.x = w.x - deep, 2 => q.p.y = deep, _ => q.p.y = w.y - deep }
+                    q.p = q.p.clamp(Vec3::ZERO, w.extend(0.0));
+                }
                 if wrap.is_none() { q.p.z = r(3) * 20.0 - 10.0 }
-                let fast = cliff.at(&s, &q);
-                WHOLE.set(true);
-                let all = cliff.at(&s, &q);
-                WHOLE.set(false);
-                ((fast.height - all.height).abs() > 1e-5 || (fast.color - all.color).abs().max_element() > 1e-4).then(|| format!("{:?} {:?} {:?} variant {}: {} for {}", wrap, (cliff.age, cliff.cracks, cliff.ledges, cliff.block), q.p, s.variant, fast.height, all.height))
+                // Every other spot is the last one's neighbour across the side of a cell.
+                if k % 2 == 1 {
+                    let cell = s.fitted(Vec3::new(0.52, 0.24, 0.52) * cliff.block);
+                    q.p.x = ((q.p.x / cell.x).round() * cell.x + 1e-4 * if r(5) < 0.5 { 1.0 } else { -1.0 }).clamp(0.0, w.x);
+                }
+                let look = |all: bool| { WHOLE.set(all); let l = cliff.at(&s, &q); WHOLE.set(false); (l, FOUND.get()) };
+                let ((fast, f), (all, a)) = (look(false), look(true));
+                let far = |over: f32| over.min(0.14 * cliff.block);
+                let sound = [f.1, f.2, a.1, a.2, fast.height, all.height, fast.rough, fast.grip].iter().all(|v| v.is_finite()) && fast.color.is_finite();
+                // Two blocks may tie, and then either may win.
+                let same = (f.0 == a.0 || far(a.2) < 1e-5) && (f.1 - a.1).abs() < 1e-5 && (far(f.2) - far(a.2)).abs() < 1e-5;
+                // Below the dirt nobody sees which block it is.
+                let buried = a.1 < -(FILL - 0.005) * cliff.block;
+                (!sound || !(same || buried) || (fast.height - all.height).abs() > 1e-5 || (fast.color - all.color).abs().max_element() > 1e-4).then(|| format!("{:?} {:?} {:?} variant {}: {:?} for {:?}", wrap, (cliff.age, cliff.cracks, cliff.ledges, cliff.block), q.p, s.variant, f, a))
             })
         }).collect();
-        assert!(wrong.is_empty(), "{} of {} spots differ, such as\n{}", wrong.len(), cases.len() * 1500, wrong[..wrong.len().min(12)].join("\n"));
+        assert!(wrong.is_empty(), "{} of {} spots differ, such as\n{}", wrong.len(), cases.len() * spots as usize, wrong[..wrong.len().min(12)].join("\n"));
     }
 }

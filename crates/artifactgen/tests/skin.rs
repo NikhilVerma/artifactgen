@@ -565,3 +565,20 @@ fn a_cliff_has_one_height_for_everything() {
         assert!(height < 1e-4 && normal <= 1, "{kind:?}: heights differ by {height} m and normals by {normal} of 255");
     }
 }
+/// Occlusion comes from the height and from nothing else: what is flat sees the whole sky.
+#[test]
+fn a_flat_cliff_has_no_shade() {
+    let base = SheetParams { metres: Vec2::splat(8.0), texture_size: 256, seed: 2, ..Default::default() };
+    for kind in RockKind::ALL {
+        for (sheet, cliff) in [(0.0, 1.0), (1.0, 0.0)] {
+            let s = generate_sheet(&SheetParams { relief: sheet, material: Material::Cliff(Cliff { relief: cliff, ..Cliff::of(kind) }), ..base.clone() });
+            assert!(s.tex.orm.mips[0].chunks_exact(4).all(|c| c[0] == 255), "{kind:?} keeps shade without relief");
+        }
+    }
+}
+/// Others build a `Look` by hand, field by field. A new field would break them.
+#[test]
+fn a_look_keeps_its_fields() {
+    let Look { color, height, rough, metal, grip } = Look { color: Vec3::ONE, height: 0.0, rough: 0.5, metal: 0.0, grip: 0.0 };
+    assert!(color == Vec3::ONE && height + metal + grip == 0.0 && rough == 0.5);
+}
