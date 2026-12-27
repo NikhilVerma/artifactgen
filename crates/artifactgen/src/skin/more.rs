@@ -206,9 +206,9 @@ impl Road {
         for side in [-0.5, 0.5] {
             // Wheels never take quite the same line, so a rut is a bundle of smaller ones.
             for (k, w, deep) in [(0.0, 0.10, 0.055), (0.07, 0.045, 0.020), (-0.09, 0.04, 0.016)] {
-                let off = x - side * self.track - k + s.noise3(g, Vec3::new(9.0, 1.1, 1.0), 304 + (k * 100.0) as i32 as u32 + (side > 0.0) as u32) * 0.05;
+                let off = x - side * self.track - k + s.noise3(g, Vec3::new(9.0, 1.1, 1.0), 304u32.wrapping_add_signed((k * 100.0) as i32) + (side > 0.0) as u32) * 0.05;
                 let d = (off / w).abs();
-                let live = 0.7 + 0.5 * s.noise3(g, Vec3::new(9.0, 1.7, 1.0), 309 + (k * 100.0) as i32 as u32);
+                let live = 0.7 + 0.5 * s.noise3(g, Vec3::new(9.0, 1.7, 1.0), 309u32.wrapping_add_signed((k * 100.0) as i32));
                 h += self.ruts * live * deep * (-(1.0 - smoothstep(0.75, 1.15, d)) + 0.45 * smoothstep(0.9, 1.2, d) * smoothstep(2.0, 1.3, d));
                 packed = packed.max((1.0 - smoothstep(0.7, 1.1, d)) * live * self.ruts);
             }
