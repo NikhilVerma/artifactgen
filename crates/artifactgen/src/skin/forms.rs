@@ -109,23 +109,45 @@ impl Cliff {
         let mut shade = 0.0;
         // Flakes with curved rims, here and there.
         let curl = q.p + Vec3::new(s.fbm(q.p, b * 7.0, 2, 1.2, 322), s.fbm(q.p, b * 8.0, 2, 1.2, 323), 0.0) * b * 2.4;
-        let (gap, flake, _) = s.cells(curl, Vec3::new(b * 3.4, b * 8.0, b * 3.4), 324);
+        let (gap, flake, from) = s.cells(curl, Vec3::new(b * 3.4, b * 8.0, b * 3.4), 324);
         if unit(flake) < 0.22 {
-            h += b * 0.20 * smoothstep(0.0, 0.05, gap) * lerp(0.4, 1.0, r(flake, 3));
-            shade += 0.22 * smoothstep(0.035, 0.0, gap);
+            // It grew out of the wall on one side and stands off on the other, so its rim is never drawn all round.
+            let off = smoothstep(-0.25, 0.35, from.truncate().dot(Vec2::from_angle(r(flake, 5) * std::f32::consts::TAU)));
+            h += b * 0.24 * smoothstep(0.0, lerp(0.30, 0.05, off), gap) * lerp(0.4, 1.0, r(flake, 3));
+            shade += 0.22 * off * smoothstep(0.035, 0.0, gap);
         }
         // One long crack in a while, and hardly a ledge.
         let (thin, c0, c1) = s.stretch(lean + 0.25 * b * s.fbm(q.p, b * 2.0, 3, 0.9, 325) * 0.4, b * 4.3, 0.95, 0.0, 7, 0x182, true, true);
         let live = smoothstep(0.0, 0.3, s.fbm(q.p + Vec3::Z * r(thin, 4) * 300.0, b * 6.0, 2, 0.8, 326) - 0.05);
         shade += 0.55 * live * self.cracks * smoothstep(0.045 * b, 0.0, lean + 0.25 * b * s.fbm(q.p, b * 2.0, 3, 0.9, 325) * 0.4 - c0) * ((c1 - c0) > b) as u32 as f32;
-        // Water has drawn long streaks from the top.
-        let wide = s.fbm3(q.p, Vec3::new(b * 2.6, b * 22.0, b * 2.6), 3, 0.7, 327);
-        let fine = s.fbm3(q.p, Vec3::new(b * 0.42, b * 11.0, b * 0.42), 3, 0.5, 328);
+        // Old and young rock lie in large ragged patches, a little taller than wide.
+        let wide = s.fbm3(q.p, Vec3::new(b * 5.0, b * 8.0, b * 5.0), 6, 0.6, 327);
         let where_ = s.fbm(q.p, b * 9.0, 3, 0.9, 329);
         let mut c = Vec3::ONE * (1.0 + 0.10 * where_);
         c = c.lerp(k.warm / k.base.max(Vec3::splat(0.02)), 0.30 * smoothstep(-0.05, 0.5, wide - 0.4 * where_));
-        c = c.lerp(pale, 0.50 * smoothstep(0.05, 0.5, -wide + 0.25 * fine));
-        c = c.lerp(dark, 0.70 * self.age.sqrt() * smoothstep(0.02, 0.62, fine + 0.7 * where_ + 0.35 * wide - 0.10));
+        c = c.lerp(pale, 0.45 * smoothstep(0.08, 0.45, -wide));
+        // Water comes out at some place, in groups, spreads, and dries on its way down.
+        let comb = s.fbm3(q.p, Vec3::new(b * 0.30, b * 5.0, b * 0.30), 4, 0.5, 328);
+        let mut wet = 0f32;
+        for (len, salt) in [(b * 2.2, 0x183), (b * 1.0, 0x184)] {
+            let x = q.p.x + 0.35 * b * s.fbm(q.p, b * 3.0, 3, 0.8, 331) + 0.4 * b * salt as f32;
+            let (lane, a, z) = s.stretch(x, len, 0.95, 0.0, 0, salt, true, true);
+            // Each lane has springs of its own. Its water may reach past the next one below.
+            let tall = b * 11.0;
+            let (mut spring, _, mut top) = s.stretch(q.p.y, tall, 0.95, 0.0, lane, salt ^ 0x40, false, true);
+            for _ in 0..2 {
+                let down = top - q.p.y;
+                let live = smoothstep(0.40, 0.75, r(spring, 1) + 0.9 * s.fbm(Vec3::new(q.p.x, top, 0.0), b * 7.0, 2, 0.8, 332));
+                let half = 0.5 * (z - a) * lerp(0.35, 1.0, smoothstep(0.0, b * 4.0, down)) * lerp(0.5, 1.0, r(spring, 2));
+                let off = ((x - (a + z) * 0.5) / half).abs();
+                let run = live * smoothstep(-0.1 * b, 0.8 * b, down + 0.5 * b * comb) * (-down.max(0.0) / (b * lerp(1.5, 8.0, r(spring, 3).powi(2)))).exp();
+                wet = wet.max(run * smoothstep(1.0, 0.35, off + 0.5 * comb));
+                let up = s.stretch(top + b * 0.01, tall, 0.95, 0.0, lane, salt ^ 0x40, false, true);
+                (spring, top) = (up.0, up.2);
+            }
+        }
+        c = c.lerp(dark, 0.70 * self.age.sqrt() * smoothstep(0.15, 0.75, 0.7 * where_ + 0.5 * wide + 0.25 * comb));
+        c *= Vec3::ONE.lerp(Vec3::new(0.30, 0.29, 0.29), (wet * (0.6 + 0.6 * self.age)).min(0.9));
         (h, c * (1.0 - shade.min(0.7)))
     }
     fn slabs(&self, s: &Space, q: &Spot, bent: Vec3) -> (f32, Vec3) {
