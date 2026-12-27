@@ -96,3 +96,20 @@ fn blades_look_like_their_plant() {
         assert!(off < 0.15, "kind {k}: colour off by {off}");
     }
 }
+/// A plantain has few leaves, and is done with them early. Its seed head must come all the same.
+#[test]
+fn stalks_come_even_where_leaves_are_few() {
+    let (covers, s) = bake(&SingleParams::default(), &[CoverParams { variants: 6, ..plant(Species::Plantain, 4) }]);
+    let mut seen = 0;
+    for (i, v) in s.kinds[0].iter().enumerate() {
+        let real = covers[0].variants[i][1].pos.iter().map(|p| p.y).fold(0.0, f32::max);
+        // Some have leaves only.
+        if real < 0.2 { continue }
+        seen += 1;
+        let b = &v.levels[0].1;
+        // Not only the head in the air: one triangle reaches from the leaves up to it.
+        let stem = b.idx.chunks_exact(3).any(|t| { let y = [0, 1, 2].map(|k| { let i = t[k] as usize; b.pos[i].y + b.spread[i].y }); y.iter().any(|y| *y < real * 0.45) && y.iter().any(|y| *y > real * 0.8) });
+        assert!(stem, "variant {i} is {real} m high and has no stem");
+    }
+    assert!(seen > 0, "no variant has a stalk");
+}

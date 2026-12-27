@@ -246,28 +246,30 @@ fn grown(d: f32, density: f32, plant: f32) -> f32 {
 
 ```rust
 let s = singles(&SingleParams::default(), &covers);        // the `CoverAsset`s you have; about 1 s for 46 plants
-let blades = &s.kinds[kind][variant];                      // levels, pieces, tint, lost
+let blades = &s.kinds[kind][variant];                      // levels, pieces, tint, laws
 // Bevy: `upload_singles`, then give each plant `MeshTag::new((u / pieces as f32).to_bits())`, with its own fixed u from 0 to 1.
 ```
 
-- `triangles` is for each plant (120), and ferns get `fronds` times as many. `near` is where the real plant hands over (3 m), but the finest blades look right from 2 m, so move it as you like. `fade` says where the plants shrink away.
+- `triangles` is for each plant (120), and ferns get `fronds` times as many. `fade` says where the plants shrink away.
+- **Each plant has its own `laws`.** `laws.near` is where its blades may begin: 3 m, or what you set as `near`. The finest blades hold from 2 m, so move it by eye. A fern begins further off, about 15 m, because its leaflets are finer than any blade: draw its lightest real mesh until there. That distance is for a screen 1080 high. On a sharper screen, or with a narrow view, take it further.
 - Everything comes from the plants themselves: any settings, any number of variants, any size of texture. All kinds share one small picture.
-- Draw the real plant up to `near * 1.15` and the blades from `near * 0.85`. The blades narrow to nothing in between.
+- Draw the real plant up to `laws.near * 1.15` and the blades from `laws.near * 0.85`. The blades narrow to nothing in between.
 - The blades cast no shadow. Near the eye a plant without one seems to float, so go on casting the plant's light mesh from `CoverAsset::shadows` for as far as you see its shadow.
 - `seam` says how well the blades stand in for each plant, seen from all sides: what they cover, and their mean colour.
 
-*In your own renderer*, take the same shader lines as for a meadow, with four changes:
+*In your own renderer*, take the same shader lines as for a meadow, with these changes:
 
 1. **Rank.** The mesh holds `i / n`, the order of a piece among the `n` of its plant. Add `u / n`, with a fixed `u` from 0 to 1 in the plant's record. Never wrap it round. Without `u` all plants of a kind lose the same blade at the same step.
-2. **Scale.** Use `d / scale` in place of `d`, both to pick the level and in `width()`. A plant at half its size looks from 5 m as a full one does from 10 m, so it may have as few blades. The seam moves with it: real plants hand over at `near * scale`. The fade at the far end uses plain `d`.
-3. **Shade.** Take `lost` from the plant, not from `Laws`: a plant alone takes less sun from itself than a full stand does. `aux.y` is its sky light as it is. Don't flatten it with distance.
+2. **Scale.** Use `d / scale` in place of `d`, both to pick the level and in `width()`. A plant at half its size looks from 5 m as a full one does from 10 m, so it may have as few blades. The seam moves with it: real plants hand over at `laws.near * scale`. The fade at the far end uses plain `d`.
+3. **Laws.** Take all numbers from the plant's own `laws`. Large leaves stay longer than thin blades, and `lost` is measured on this plant: alone it takes less sun from itself than a full stand does. `aux.y` is its sky light as it is. Don't flatten it with distance.
 4. **Colour.** Multiply by `tint`. Few blades cannot carry every shade of the plant, and this brings the mean back.
+5. **Textures.** Some blades sit on one single spot of the picture, for the plant's mean colour. That is meant so.
 
 ```wgsl
 let k = d / scale;
-let w = width(k, rank.x + u / n);                          // the function above, with the numbers in `Singles::laws`
+let w = width(k, rank.x + u / n);                          // the function above, with the numbers in this plant's `laws`
 let corner = model * vec4(pos + spread * pow(w, rank.w), 1.0);
-let sun = pow(sky, lost.x * pow(max(sun_height, 0.08), -lost.y));
+let sun = pow(sky, laws.lost.x * pow(max(sun_height, 0.08), -laws.lost.y));
 ```
 
 Gravel and twigs have no blades worth making: their lightest mesh has 60 and 84 to 114 triangles already.

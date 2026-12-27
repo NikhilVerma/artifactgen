@@ -50,7 +50,7 @@ struct Sun;
 #[derive(Component)]
 struct Stood;
 #[derive(Resource)]
-struct Made { covers: Vec<CoverHandles<CoverMaterial>>, singles: SingleHandles, pieces: Vec<Vec<u32>> }
+struct Made { covers: Vec<CoverHandles<CoverMaterial>>, singles: SingleHandles, pieces: Vec<Vec<u32>>, near: Vec<Vec<f32>> }
 
 fn main() {
     let all = plants();
@@ -76,7 +76,7 @@ fn main() {
         .add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut blades: ResMut<Assets<BladeMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
             let soil = generate_ground(&GroundParams { texture_size: 1024, ..default() });
             if !asked("seam") { cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0).build().with_generated_tangents().unwrap())), MeshMaterial3d(plain.add(if asked("plain") { StandardMaterial { base_color: Color::srgb(0.75, 0.75, 0.72), perceptual_roughness: 1.0, ..default() } } else { StandardMaterial { uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(80.0)), ..to_material(&soil.tex, &mut images, true) } })))); }
-            cmd.insert_resource(Made { covers: covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect(), singles: upload_singles(&s, &mut meshes, &mut blades, &mut images), pieces: s.kinds.iter().map(|k| k.iter().map(|v| v.pieces).collect()).collect() });
+            cmd.insert_resource(Made { covers: covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect(), singles: upload_singles(&s, &mut meshes, &mut blades, &mut images), pieces: s.kinds.iter().map(|k| k.iter().map(|v| v.pieces).collect()).collect(), near: s.kinds.iter().map(|k| k.iter().map(|v| v.laws.near).collect()).collect() });
             let (w, h) = if asked("seam") { (LOOK as u32, LOOK as u32) } else if asked("fine") { (2560, 1440) } else { (1920, 1080) };
             let mut picture = Image::new_target_texture(w, h, TextureFormat::Rgba8UnormSrgb, None);
             picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
@@ -150,7 +150,7 @@ fn clock(mut cmd: Commands, made: Res<Made>, cam: Single<&mut Transform, With<Ca
             let r = |k: i32| unit(hash3(i, kind as i32, k, 78));
             let at = Vec3::new((r(0) * 2.0 - 1.0) * HALF, 0.0, (r(1) * 2.0 - 1.0) * HALF);
             if at.length() > HALF { continue }
-            stand(&mut cmd, &made, kind, i as usize, Transform::from_translation(at).with_rotation(Quat::from_rotation_y(r(2) * 6.3)).with_scale(Vec3::splat(0.8 + 0.4 * r(3))), eye, way == 2 && at.distance(eye) > 3.0, r(4));
+            stand(&mut cmd, &made, kind, i as usize, Transform::from_translation(at).with_rotation(Quat::from_rotation_y(r(2) * 6.3)).with_scale(Vec3::splat(0.8 + 0.4 * r(3))), eye, way == 2, r(4));
         } } }
     }
     *frame += 1;
@@ -164,7 +164,9 @@ fn clock(mut cmd: Commands, made: Res<Made>, cam: Single<&mut Transform, With<Ca
 /// One plant: real, with the level a game would show there, or as blades.
 fn stand(cmd: &mut Commands, made: &Made, kind: usize, variant: usize, at: Transform, eye: Vec3, blades: bool, u: f32) {
     let d = at.translation.distance(eye);
-    if blades {
+    // Where many stand, each kind begins where its data says. Alone, one wants to see its blades at any distance.
+    let far_enough = (word("patch").is_none() && !asked("time")) || d / at.scale.x >= made.near[kind][variant % made.near[kind].len()];
+    if blades && far_enough {
         let v = variant % made.pieces[kind].len();
         let (levels, mat) = &made.singles.kinds[kind][v];
         let mesh = levels.iter().rev().find(|l| l.0 <= d / at.scale.x).unwrap().1.clone();

@@ -570,13 +570,13 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
     let mut open = vec![true; real.iter().map(|r| r.len()).sum()];
     let mut free = vec![true; choices.len()];
     let most = p.triangles * if fronds { p.fronds } else { 1.0 };
-    let (mut order, mut used) = (vec![], 0usize);
+    let (mut order, mut used, mut late) = (vec![], 0usize, false);
     loop {
         // The first pieces are all that is left far off, and there only the body of the plant shows. The later ones draw its outline.
         let outline = used as f32 > most * BODY;
         // Ties go to the first, so the same plant always gives the same blades.
         let best = (0..choices.len()).into_par_iter()
-            .filter(|c| used as f32 > most * STALKS || !stalks.contains(&choices[*c].piece) || odd(choices[*c].color) > 1.8)
+            .filter(|c| late || used as f32 > most * STALKS || !stalks.contains(&choices[*c].piece) || odd(choices[*c].color) > 1.8)
             .filter(|c| free[*c] && used + choices[*c].form.idx.len() / 3 <= most as usize).map(|c| {
             let gain: f32 = covers[c].iter().map(|(i, w)| if !open[*i as usize] { 0.0 } else if outline && *w > 0.0 { *w * alone[*i as usize] } else { *w }).sum();
             // What stays far off gives the plant its colour there. A flower may differ.
@@ -586,8 +586,12 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
             let fits = if outline || flower || gain < 0.0 { 1.0 } else { 1.0 / (1.0 + 3.0 * off) };
             (gain * fits / (choices[c].form.idx.len() / 3) as f32, c)
         }).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
-        let Some((gain, c)) = best else { break };
-        if gain <= 0.0 { break }
+        let Some((_, c)) = best.filter(|b| b.0 > 0.0) else {
+            // A plant of few leaves is done early. Then its stalks may come.
+            if late { break }
+            late = true;
+            continue;
+        };
         for (i, _) in &covers[c] { open[*i as usize] = false }
         for (k, f) in free.iter_mut().enumerate() { if choices[k].piece == choices[c].piece { *f = false } }
         used += choices[c].form.idx.len() / 3;
