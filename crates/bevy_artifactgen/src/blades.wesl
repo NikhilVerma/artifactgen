@@ -5,8 +5,10 @@ import bevy_artifactgen::wind::bend_at;
 struct Laws {
     // near, fall, thin, full. A negative `near` draws blades right up to the eye
     a: vec4<f32>,
-    // fade from, fade to, up to where all ranks stand, sun lost in the canopy
+    // fade from, fade to, up to where all ranks stand
     b: vec4<f32>,
+    // sun lost in the canopy: factor and power
+    c: vec4<f32>,
     // The rectangle of the density picture: corner, size.
     area: vec4<f32>,
 }

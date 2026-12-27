@@ -264,7 +264,7 @@ impl Builder {
     pub fn leaflet(&mut self, base: Vec3, along: Vec3, up: Vec3, len: f32, width: f32, f: &Leaflet, slot: usize, seed: u32, outline: &dyn Fn(f32) -> f32) {
         let (fine, mid) = (self.detail > 0.9, self.detail > 0.5);
         // Stations crowd towards the round end, so the margin is sampled evenly.
-        let (a, b) = if f.lobed { if fine { (0, 40) } else if mid { (0, 24) } else if self.detail > 0.2 { (0, 14) } else { (0, 5) } } else if fine { (12, 22) } else if mid { (5, 8) } else if self.detail > 0.2 { (3, 5) } else { (2, 2) };
+        let (a, b) = if f.lobed { if fine { (0, 40) } else if mid { (0, 24) } else if self.detail > 0.2 { (0, 14) } else { (0, 9) } } else if fine { (12, 22) } else if mid { (5, 8) } else if self.detail > 0.2 { (3, 5) } else { (2, 2) };
         let n = a + b;
         let us: &[f32] = if fine { &[-1.0, -0.95, -0.55, 0.0, 0.55, 0.95, 1.0] } else if mid { &[-1.0, -0.5, 0.0, 0.5, 1.0] } else { &[-1.0, 0.0, 1.0] };
         let peak = 0.58;

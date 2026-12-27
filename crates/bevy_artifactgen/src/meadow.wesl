@@ -33,7 +33,7 @@ fn vertex(v: Blade) -> Placed {
     out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, v.instance_index);
     out.uv = v.uv;
     // Where few plants stand, they take little light from each other.
-    out.uv_b = vec2<f32>(v.aux.x, 1.0 - (1.0 - v.aux.y) * density_at(root_of(v, m).xz));
+    out.uv_b = vec2<f32>(v.aux.x, pow(v.aux.y, density_at(root_of(v, m).xz)));
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = v.instance_index;
     return out;
@@ -57,7 +57,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let sky = 1.0 - (1.0 - in.uv_b.y) * min(laws.a.w / distance(in.world_position.xyz, view.world_position), 1.0);
     pbr.diffuse_occlusion *= sky;
     pbr.specular_occlusion *= sky;
-    pbr.directional_shadow_factor = pow(sky, laws.b.w / max(sun_height(), 0.08));
+    pbr.directional_shadow_factor = pow(sky, laws.c.x * pow(max(sun_height(), 0.08), -laws.c.y));
     var out: FragmentOutput;
     var color = apply_pbr_lighting(pbr);
 @if(ENVIRONMENT_MAP)

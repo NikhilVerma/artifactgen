@@ -1,6 +1,6 @@
 //! What a meadow promises: the same seed gives the same tiles, nothing pops, cover stays the same, and the budget holds.
 use artifactgen::cover::{CoverAsset, CoverParams, Ground, GroundParams, Species, ecology::{Layer, Site}, generate_cover, generate_ground, meadow::*};
-use artifactgen::glam::Vec2;
+use artifactgen::glam::{Vec2, Vec3};
 use std::sync::{Arc, OnceLock};
 
 struct Made { layers: Vec<Layer>, covers: Vec<Arc<CoverAsset>>, soil: Ground, meadow: Meadow }
@@ -36,7 +36,7 @@ fn meshes_change_only_after_the_blades_are_gone() {
         let all: Vec<f32> = t.levels[0].1.rank.iter().map(|r| r.x).collect();
         for (from, b) in &t.levels[1..] {
             let kept = b.rank.iter().map(|r| r.x).fold(0.0, f32::max);
-            for r in all.iter().filter(|r| **r > kept) { assert_eq!(m.laws.width(from - TILE * 0.7072, *r), 0.0, "a blade of rank {r} pops at {from} m") }
+            for r in all.iter().filter(|r| **r > kept) { assert_eq!(m.laws.width(from - 0.25, *r), 0.0, "a blade of rank {r} pops at {from} m") }
         }
     }
 }
@@ -58,13 +58,20 @@ fn a_look_meets_as_many_blades_far_off() {
 #[test]
 fn the_budget_holds() {
     let m = &made().meadow;
-    let most = |d: f32| m.tiles.iter().map(|t| t.levels.iter().rev().find(|l| l.0 <= d).unwrap().1.tris()).sum::<usize>() as f32 / m.tiles.len() as f32 / (TILE * TILE);
-    let rings = 400;
     let edge = (100.0 / std::f32::consts::PI).sqrt();
-    let sum: f32 = (0..rings).map(|i| { let (a, b) = (i as f32 / rings as f32 * edge, (i + 1) as f32 / rings as f32 * edge); most((a + b) * 0.5) * std::f32::consts::PI * (b * b - a * a) }).sum();
+    let tris = |d: f32| m.tiles.iter().map(|t| t.levels.iter().rev().find(|l| l.0 <= d).unwrap().1.tris()).sum::<usize>() as f32 / m.tiles.len() as f32;
+    // One who stands somewhere on a tile, and all tiles round them.
+    let round = |eye: Vec2| -> f32 {
+        (0..144).map(|c| {
+            let mid = Vec2::new((c % 12) as f32 - 5.5, (c / 12) as f32 - 5.5) * TILE;
+            let inside = (0..400).filter(|k| (mid + (Vec2::new((k % 20) as f32, (k / 20) as f32) / 20.0 - 0.475) * TILE - eye).length() < edge).count() as f32 / 400.0;
+            inside * tris(apart(Vec3::new(eye.x, EYE, eye.y), Vec3::new(mid.x, 0.0, mid.y), 0.0))
+        }).sum()
+    };
+    let sum = (0..25).map(|i| round(Vec2::new((i % 5) as f32, (i / 5) as f32) * 0.4 + 0.2)).sum::<f32>() / 25.0;
     assert!(sum < 1.03 * m.params.per_100m2, "{sum} triangles in the meshes round the eye");
     assert!(sum > 0.8 * m.params.per_100m2, "only {sum} triangles used");
-    assert!(most(30.0) < 0.2 * most(0.0));
+    assert!(tris(30.0) < 0.2 * tris(0.0));
 }
 #[test]
 fn blades_are_whole() {
@@ -149,5 +156,15 @@ fn blades_know_the_root_of_their_plant() {
         for (r, rank) in b.root.iter().zip(&b.rank) {
             assert!(t.plants.iter().enumerate().any(|(i, p)| t.rank(i) == rank.y && p.pos.x == r.x && p.pos.z == r.y));
         }
+    } }
+}
+/// A blade that stays looks the same in every mesh: each mesh is the beginning of the one before.
+#[test]
+fn blades_keep_their_shape_from_mesh_to_mesh() {
+    for t in &made().meadow.tiles { for l in t.levels.windows(2) {
+        let (fine, rough) = (&l[0].1, &l[1].1);
+        let n = rough.pos.len();
+        assert!(rough.pos == fine.pos[..n] && rough.spread == fine.spread[..n] && rough.nrm == fine.nrm[..n] && rough.rank == fine.rank[..n] && rough.uv == fine.uv[..n]);
+        assert!(rough.idx == fine.idx[..rough.idx.len()]);
     } }
 }

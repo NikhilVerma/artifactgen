@@ -73,9 +73,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let grows = clamp((textureSampleLevel(density_map, density_way, (p.xz - turf.area.xy) / turf.area.zw, 0.0).r - 0.4) / 0.6, 0.0, 1.0);
     let dense = mix(clamp((grows * 1.15 - above.a) / 0.15, 0.0, 1.0), grows, smoothstep(6.0, 25.0, d));
     // How this spot differs from the average. Between the blades one looks deeper down.
-    let tint = mix(above.rgb / max(turf.mean.rgb, vec3<f32>(1e-3)), vec3<f32>(1.0), 0.6 * smoothstep(100.0, 300.0, d)) * mix(turf.b.w, 1.0, smoothstep(2.0, turf.b.y, d));
+    let tint = mix(above.rgb / max(turf.mean.rgb, vec3<f32>(1e-3)), vec3<f32>(1.0), 0.6 * smoothstep(100.0, 300.0, d)) * mix(turf.b.w, 1.0, smoothstep(2.0, 12.0, d));
     // This colour answers the sky and lamps only. Blades pass sky light on to each other, and their wax mirrors some of it.
-    pbr.material.base_color = vec4<f32>(mix(pbr.material.base_color.rgb, turf.color.rgb * tint * 1.2 + 0.03, dense), pbr.material.base_color.a);
+    pbr.material.base_color = vec4<f32>(mix(pbr.material.base_color.rgb, turf.color.rgb * tint * 1.35 + 0.03, dense), pbr.material.base_color.a);
     pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 1.0, dense);
     let up = normalize(pbr.world_normal);
     pbr.N = normalize(mix(pbr.N, up, dense));

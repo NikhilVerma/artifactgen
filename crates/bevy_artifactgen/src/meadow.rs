@@ -1,7 +1,7 @@
 //! Draws `artifactgen::cover::meadow`: blades from arm's length to where they are too small to see, plants close to the eye, and
 //! the meadow's average colour on the ground beyond.
 use crate::{cover::*, to_image, to_material, CoverHandles, cover_parts};
-use artifactgen::cover::meadow::{Blades, Density, Meadow, SUN_LOST, SUNS, TILE, TURNS, VIEWS};
+use artifactgen::cover::meadow::{apart, Blades, Density, Meadow, SUNS, TILE, TURNS, VIEWS};
 use bevy::asset::{RenderAssetUsages, embedded_asset, embedded_path};
 use bevy::camera::visibility::VisibilityRange;
 use bevy::image::ImageSampler;
@@ -22,8 +22,10 @@ const ROOT: MeshVertexAttribute = MeshVertexAttribute::new("Meadow_Root", 0x6d65
 pub struct LawsUniform {
     /// Near, fall, thin and full. A negative near draws blades right up to the eye.
     pub a: Vec4,
-    /// Fade from, fade to, up to where all ranks stand, sun lost in the canopy.
+    /// Fade from, fade to, up to where all ranks stand.
     pub b: Vec4,
+    /// Sun lost in the canopy: factor and power.
+    pub c: Vec4,
     pub area: Vec4,
 }
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
@@ -102,7 +104,7 @@ pub fn blades_mesh(b: &Blades) -> Mesh {
         .with_inserted_indices(Indices::U32(b.idx.clone()))
 }
 /// Light left on what one sees between the blades close by, against the meadow as a whole.
-const GAPS: f32 = 0.85;
+const GAPS: f32 = 0.95;
 /// A meadow on the graphics card.
 #[derive(Clone)]
 pub struct MeadowHandles {
@@ -121,7 +123,7 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
     map.sampler = ImageSampler::linear();
     let density_map = images.add(map);
     let l = m.laws;
-    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, SUN_LOST), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y) };
+    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, 0.0), c: Vec4::new(l.lost.0, l.lost.1, 0.0, 0.0), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y) };
     let base = StandardMaterial { normal_map_texture: None, occlusion_texture: None, diffuse_transmission: 1.0, double_sided: true, cull_mode: None, reflectance: 0.45, opaque_render_method: bevy::material::OpaqueRendererMethod::Forward, ..to_material(&m.tex, images, false) };
     // The picture's own average, so that it evens out from afar.
     let last = m.above.mips.last().unwrap();
@@ -179,7 +181,7 @@ struct Patch;
 struct Root;
 /// A tile that stands: its root, the entity with the mesh, which tile, its height and its level.
 #[derive(Clone, Copy)]
-struct Stand { root: Entity, blades: Entity, tile: usize, y: f32, level: usize }
+struct Stand { root: Entity, blades: Entity, tile: usize, y: f32, rise: f32, level: usize }
 #[derive(Default)]
 struct Standing {
     eye: Option<Vec3>,
@@ -219,9 +221,9 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
     let mut left = std::mem::take(&mut now.patches);
     for c in within(reach) {
         let p = middle(c);
-        let level = |y: f32, tile: usize| { let d = Vec3::new(p.x, y, p.y).distance(e); f.handles.tiles[tile].iter().rposition(|l| l.0 <= d).unwrap_or(0) };
+        let level = |y: f32, rise: f32, tile: usize| { let d = apart(e, Vec3::new(p.x, y, p.y), rise); f.handles.tiles[tile].iter().rposition(|l| l.0 <= d).unwrap_or(0) };
         if let Some(s) = left.remove(&c) {
-            let l = level(s.y, s.tile);
+            let l = level(s.y, s.rise, s.tile);
             if l != s.level && let Ok(mut mesh) = meshes.get_mut(s.blades) { mesh.0 = f.handles.tiles[s.tile][l].1.clone() }
             now.patches.insert(c, Stand { level: l, ..s });
             continue;
@@ -234,7 +236,8 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
         let normal = Vec3::new((h[2] - h[1]) / (2.0 * r), 1.0, (h[4] - h[3]) / (2.0 * r)).normalize();
         let y = h.iter().sum::<f32>() / 5.0;
         let (tile, turns) = m.at(c.x, c.y);
-        let l = level(y, tile);
+        let rise = Vec2::new(normal.x, normal.z).abs().element_sum() / normal.y * TILE * 0.5;
+        let l = level(y, rise, tile);
         let (outer, inner) = on_slope(Vec3::new(p.x, y, p.y), normal, turns);
         let blades = (Patch, Mesh3d(f.handles.tiles[tile][l].1.clone()), MeshMaterial3d(f.handles.material.clone()), NotShadowCaster);
         // Level ground needs no second entity.
@@ -242,7 +245,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
             let up = cmd.spawn((Root, outer, Visibility::default())).id();
             (up, cmd.spawn((blades, inner, ChildOf(up))).id())
         };
-        now.patches.insert(c, Stand { root, blades, tile, y, level: l });
+        now.patches.insert(c, Stand { root, blades, tile, y, rise, level: l });
     }
     for s in left.into_values() { cmd.entity(s.root).despawn() }
 

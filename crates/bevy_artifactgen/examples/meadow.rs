@@ -37,6 +37,12 @@ fn slope(p: Vec2) -> Vec3 {
     Vec3::new(hill(p - Vec2::X * e) - hill(p + Vec2::X * e), 2.0 * e, hill(p - Vec2::Y * e) - hill(p + Vec2::Y * e)).normalize()
 }
 fn thick(p: Vec2) -> f32 {
+    // Clumps on bare ground, so many that the mean is about this.
+    if let Some(mean) = word("clumps").and_then(|v| v.parse::<f32>().ok()) {
+        use bevy_artifactgen::artifactgen::{glam::Vec3 as V, util::noise};
+        let n = 0.5 + 0.5 * (noise(V::new(p.x * 1.1, p.y * 1.1, 0.5), 77) + 0.6 * noise(V::new(p.x * 3.1, p.y * 3.1, 4.5), 78)) / 0.55;
+        return ((n - (1.0 - mean)) / 0.35 + 0.5).clamp(0.0, 1.0);
+    }
     if !asked("mask") { return 1.0 }
     let path = ((p.x - 1.2 - 1.5 * (p.y * 0.12).sin()).abs() - 0.45) / 0.5;
     let spot = ((p - Vec2::new(-4.0, -9.0)).length() - 1.6) / 1.2;
@@ -95,7 +101,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
             // Where the meadow is thin, a tile of its own with only the plants that stand.
             let spin = Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
 
-            let thin = asked("mask") && (0..81).any(|k| thick(c + Vec2::new((k % 9) as f32 / 4.0 - 1.0, (k / 9) as f32 / 4.0 - 1.0)) < 1.0);
+            let thin = (asked("mask") || word("clumps").is_some()) && (0..81).any(|k| thick(c + Vec2::new((k % 9) as f32 / 4.0 - 1.0, (k / 9) as f32 / 4.0 - 1.0)) < 1.0);
             let own: Vec<(f32, f32, usize, Handle<Mesh>)> = if thin {
                 let mut all = vec![MeshData::default(); covers.len()];
                 for (n, p) in m.tiles[tile].plants.iter().enumerate() {
@@ -115,7 +121,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
         let c = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * TILE;
         let d = (c.length_squared() + 2.25).sqrt();
         if d > p.fade.1 + 1.4 { continue }
-        let n = m.tiles[m.at(x, z).0].levels.iter().rev().find(|l| l.0 <= d).unwrap().1.tris() as f32;
+        let n = m.tiles[m.at(x, z).0].levels.iter().rev().find(|l| l.0 <= apart(Vec3::Y * EYE, Vec3::new(c.x, 0.0, c.y), 0.0)).unwrap().1.tris() as f32;
         // How much of the tile lies within 5.64 m, a circle of 100 square metres.
         let part = (0..64).filter(|i| (c + (Vec2::new((i % 8) as f32, (i / 8) as f32) / 8.0 + 0.0625 - 0.5) * TILE).length() < 5.64).count() as f32 / 64.0;
         in_view[0] += n * part;
