@@ -1,6 +1,7 @@
 //! Shows one plain cliff tile the way a game draws it close by: on a wall that leans back and turns away from the world's axes,
 //! laid from those axes, 3 to 8 m from the eye. So blocks come out slanted and long. Three pictures for each light: normals only,
-//! then with relief that goes in by half of the real depth, and by all of it. The walk through the relief takes few steps, as games do.
+//! then with relief that is 0.58 m and 1.17 m from its lowest to its highest point, whatever the real range of the tile is. So all
+//! tiles can be compared. The real range is printed. The walk through the relief takes few steps, as games do.
 //! cargo run --release --example leaning -- FOLDER [SEED,SEED,...] [TEXTURE] [limestone|granite|...] [sun_half|cloud|...]
 use artifactgen::Tex;
 use artifactgen::glam::{Vec2, Vec3};
@@ -17,6 +18,8 @@ struct Maps {
     normal: Vec<Vec3>,
     open: Vec<f32>,
     high: Vec<f32>,
+    /// Joints and gaps, 0..1. Empty if unknown.
+    joint: Vec<f32>,
 }
 impl Maps {
     fn of(s: &Sheet) -> Maps {
@@ -30,6 +33,7 @@ impl Maps {
             normal: rgb(&s.tex.normal).iter().map(|n| *n * 2.0 - 1.0).collect(),
             open: rgb(&s.tex.orm).iter().map(|o| o.x).collect(),
             high: (0..n * n).map(|o| s.height.metres((o % n) as u32, (o / n) as u32) - mid).collect(),
+            joint: rgb(&s.mask).iter().map(|m| m.x).collect(),
         }
     }
     /// Smooth between pixels. `at`: metres along the world's x, and up.
@@ -83,7 +87,8 @@ fn walk(m: &Maps, pos: Vec3, n: Vec3, eye: Vec3, sun: Vec3, deep: f32, half: f32
     }
     (shift, 1.0 - smoothstep(0.04, 0.3, over / half))
 }
-fn view(m: &Maps, path: &str, deep: f32, cloud: bool) {
+/// `metres`: from the lowest to the highest point of the relief. 0: normals only.
+fn view(m: &Maps, path: &str, metres: f32, cloud: bool) {
     let (w, h) = (1280usize, 1080usize);
     let n = wall();
     // The eye stands 3.2 m from the wall and looks along it, so it sees 3 to 8 m of it at a slant.
@@ -94,7 +99,8 @@ fn view(m: &Maps, path: &str, deep: f32, cloud: bool) {
     let up = right.cross(front);
     let sun = (n * 0.52 + Vec3::Y * 0.42 - level * 0.72).normalize();
     let (low, top) = m.high.iter().fold((0f32, 0f32), |a, v| (a.0.min(*v), a.1.max(*v)));
-    let half = 0.5 * (top - low) * deep;
+    let deep = metres / (top - low);
+    let half = 0.5 * metres;
     let tan = 27f32.to_radians().tan();
     let all: Vec<[u8; 3]> = (0..w * h).into_par_iter().map(|o| {
         let mut sum = Vec3::ZERO;
@@ -132,6 +138,8 @@ fn numbers(m: &Maps) {
         let next = (0..half * half).map(|o| { let (x, y) = (o % half * 2, o / half * 2); (h[y * w + x] + h[y * w + x + 1] + h[(y + 1) * w + x] + h[(y + 1) * w + x + 1]) / 4.0 }).collect();
         levels.push((half, next));
     }
+    let (low, top) = m.high.iter().fold((f32::MAX, f32::MIN), |a, v| (a.0.min(*v), a.1.max(*v)));
+    println!("  range {:.2} m, a pixel is {:.1} mm", top - low, m.metres / n as f32 * 1000.0);
     let mut line = String::from("  uneven, cm:");
     for two in levels.windows(2) {
         let ((w, h), (half, broad)) = (&two[0], &two[1]);
@@ -143,21 +151,25 @@ fn numbers(m: &Maps) {
     // Slopes over about 2 cm.
     let far = ((0.02 / m.metres * n as f32) as usize).max(1);
     let px = m.metres / n as f32 * far as f32;
-    let steep = |least: f32| {
-        let all = (0..n * n).into_par_iter().filter(|o| { let (x, y) = (o % n, o / n); let h = m.high[*o]; Vec2::new(m.high[y * n + (x + far) % n] - h, m.high[(y + far) % n * n + x] - h).length() / px > least }).count();
+    let steep = |least: f32, joints: Option<bool>| {
+        let all = (0..n * n).into_par_iter().filter(|o| joints.is_none_or(|j| (m.joint[*o] > 0.25) == j)).filter(|o| { let (x, y) = (o % n, o / n); let h = m.high[*o]; Vec2::new(m.high[y * n + (x + far) % n] - h, m.high[(y + far) % n * n + x] - h).length() / px > least }).count();
         all as f32 / (n * n) as f32 * 100.0
     };
     let mean = m.color.iter().copied().sum::<Vec3>() / (n * n) as f32;
     let grey = |c: &Vec3| c.element_sum() / 3.0;
     let spread = (m.color.iter().map(|c| (grey(c) - grey(&mean)).powi(2)).sum::<f32>() / (n * n) as f32).sqrt() / grey(&mean);
     println!("  colour {:.3} {:.3} {:.3}, spread {spread:.2}", mean.x, mean.y, mean.z);
-    println!("{line} steeper than 0.5, 1, 2, 4: {:.1} {:.1} {:.1} {:.1} %", steep(0.5), steep(1.0), steep(2.0), steep(4.0));
+    println!("{line} steeper than 0.5, 1, 2, 4: {:.1} {:.1} {:.1} {:.1} %", steep(0.5, None), steep(1.0, None), steep(2.0, None), steep(4.0, None));
+    if !m.joint.is_empty() {
+        let share = m.joint.iter().filter(|j| **j > 0.25).count() as f32 / (n * n) as f32 * 100.0;
+        println!("  joints cover {share:.1} %. Steeper than 2 in them {:.1} %, elsewhere {:.1} %. Steeper than 4: {:.1}, {:.1} %", steep(2.0, Some(true)), steep(2.0, Some(false)), steep(4.0, Some(true)), steep(4.0, Some(false)));
+    }
 }
 fn show(m: &Maps, name: &str) {
     numbers(m);
     let only = std::env::args().nth(5).unwrap_or_default();
     for (light, cloud) in [("sun", false), ("cloud", true)] {
-        for (way, deep) in [("flat", 0.0), ("half", 0.5), ("full", 1.0)] {
+        for (way, deep) in [("flat", 0.0), ("half", 0.58), ("full", 1.17)] {
             if !format!("{light}_{way}").contains(&only) { continue }
             view(m, &format!("{name}_{light}_{way}.ppm"), deep, cloud)
         }
