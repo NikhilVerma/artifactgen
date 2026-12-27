@@ -77,8 +77,12 @@ fn split(x: f32, len: f32, blend: f32, salt: i32) -> (i32, i32, f32) {
     (i, if a < b { i - 1 } else { i + 1 }, if blend > 0.0 { 0.5 * (1.0 - a.min(b) / blend.max(1e-6)).max(0.0) } else { 0.0 })
 }
 impl Laying {
+    /// The slip that counts, here and in the shader. Below zero or without an end it means none.
+    fn slips(&self) -> f32 {
+        if self.slip.is_finite() { self.slip.max(0.0) } else { 0.0 }
+    }
     pub fn uniform(&self) -> [Vec4; 2] {
-        [Vec4::new(self.metres.x, self.metres.y, self.band, self.patch), Vec4::new(if self.patch > 0.0 { self.slip } else { self.step }, if self.patch > 0.0 { self.tilt } else { self.stone }, self.blend, self.fold)]
+        [Vec4::new(self.metres.x, self.metres.y, self.band, self.patch), Vec4::new(if self.patch > 0.0 { self.slips() } else { self.step }, if self.patch > 0.0 { self.tilt } else { self.stone }, self.blend, self.fold)]
     }
     fn along(&self, row: i32, piece: i32) -> f32 {
         let x = unit(hash3(row, piece, 3, 0)) * self.metres.x;
@@ -119,7 +123,7 @@ impl Laying {
                 let mut shift = Vec2::new(self.along(r, if free { c } else { 0 }), unit(hash3(r, 0, 4, 0)) * self.metres.y);
                 // Whoever moves along a steep bed moves down as well.
                 shift.y += tilt * shift.x;
-                if free && self.slip > 0.0 { shift.y += self.slip * unit(hash3(r, c, 6, 0)) }
+                if free { shift.y += self.slips() * unit(hash3(r, c, 6, 0)) }
                 if !free {
                     // Step by step through the bands, so a piece never follows itself.
                     let all = (self.metres.y / self.step).round() as i32;

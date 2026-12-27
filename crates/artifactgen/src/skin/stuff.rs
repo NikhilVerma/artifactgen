@@ -66,7 +66,11 @@ impl Material {
     /// Knobs below zero have no meaning, and no square root. Blocks without a size, or without an end, cannot be counted.
     pub(super) fn tidy(&self) -> Material {
         match self {
-            Self::Cliff(c) => Self::Cliff(Cliff { block: c.block.max(0.01).min(100.0), ledges: c.ledges.max(0.0), cracks: c.cracks.max(0.0), age: c.age.max(0.0), relief: c.relief.max(0.0).min(10.0), ..c.clone() }),
+            Self::Cliff(c) => {
+                // More than this does nothing for a wall of blocks. The other rocks keep theirs open.
+                let most = if c.blocky() { [4.0, 3.0, 1.0] } else { [f32::INFINITY; 3] };
+                Self::Cliff(Cliff { block: c.block.max(0.01).min(100.0), ledges: c.ledges.max(0.0).min(most[0]), cracks: c.cracks.max(0.0).min(most[1]), age: c.age.max(0.0).min(most[2]), relief: c.relief.max(0.0).min(10.0), ..c.clone() })
+            }
             Self::Masonry(m) => Self::Masonry(m.tidy()),
             Self::Plaster(p) => Self::Plaster(Plaster { under: p.under.tidy(), ..p.clone() }),
             m => m.clone(),

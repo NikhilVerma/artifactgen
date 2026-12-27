@@ -211,6 +211,44 @@ fn laying_knows_its_limits() {
     let odd = SheetParams { material: Material::Cliff(Cliff { cracks: -0.01, ledges: -1.0, age: -1.0, ..Default::default() }), texture_size: 128, ..Default::default() }.broad_over(Vec2::new(60.0, 30.0), 128);
     assert!(odd.mean().min_element() > 0.05 && odd.mean().is_finite() && odd.height.high.is_finite(), "{}", odd.mean());
 }
+/// The shader only sees `uniform()`. Whatever slip somebody sets, it must read the tile where Rust reads it.
+#[test]
+fn slip_is_the_same_for_the_shader() {
+    let lay = SheetParams { material: Material::Cliff(Cliff::of(RockKind::Limestone)), metres: Vec2::splat(16.0), ..Default::default() }.laying().unwrap();
+    let spots = |l: Laying| -> Vec<Vec2> { (0..400).flat_map(|i| l.taps(Vec2::new(i as f32 * 1.37, i as f32 * 0.73)).map(|t| t.uv)).collect() };
+    let still = spots(Laying { slip: 0.0, ..lay });
+    for slip in [-1.0, -0.0, 0.0, 1.0, 16.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let l = Laying { slip, ..lay };
+        let sent = l.uniform()[1].x;
+        assert!(sent.is_finite() && sent >= 0.0, "slip {slip} goes out as {sent}");
+        // Rust with the slip that was sent is what the shader does.
+        assert_eq!(spots(l), spots(Laying { slip: sent, ..lay }), "slip {slip}");
+        assert_eq!(spots(l) == still, !(slip.is_finite() && slip > 0.0), "slip {slip}");
+    }
+}
+/// More than a cliff can use does no more than the most it can use, in the wide layer as well as up close.
+#[test]
+fn cliff_limits_hold_in_the_wide_layer() {
+    for kind in [RockKind::Limestone, RockKind::Granite] {
+        let sheets = |ledges, cracks, age| {
+            let p = SheetParams { material: Material::Cliff(Cliff { ledges, cracks, age, ..Cliff::of(kind) }), metres: Vec2::splat(16.0), growth: Growth::NONE, texture_size: 128, ..Default::default() };
+            let s = p.spread(Vec2::new(60.0, 30.0), 128).unwrap();
+            [p.broad_over(Vec2::new(60.0, 30.0), 128), s.wide, s.near]
+        };
+        let most = sheets(4.0, 3.0, 1.0);
+        for (ledges, cracks, age) in [(1e9, 1e9, 1e9), (f32::INFINITY, f32::INFINITY, f32::INFINITY), (f32::INFINITY, 3.0, 1.0), (4.0, 1e9, 1.0), (4.0, 3.0, 1e9)] {
+            for (name, a, b) in sheets(ledges, cracks, age).iter().zip(&most).zip(["broad", "wide", "near"]).map(|((a, b), n)| (n, a, b)) {
+                let what = format!("{kind:?} {name} with ledges {ledges}, cracks {cracks}, age {age}");
+                assert!((a.height.low, a.height.high) == (b.height.low, b.height.high) && a.height.data == b.height.data, "{what}: {} to {} m, not {} to {} m", a.height.low, a.height.high, b.height.low, b.height.high);
+                assert!(a.tex.albedo.mips[0] == b.tex.albedo.mips[0] && a.tex.normal.mips[0] == b.tex.normal.mips[0], "{what}: colour or normals differ");
+                for n in a.tex.normal.mips[0].chunks_exact(4) {
+                    let long = Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) / 127.5 - 1.0;
+                    assert!((long.length() - 1.0).abs() < 0.02, "{what}: a normal is {} long", long.length());
+                }
+            }
+        }
+    }
+}
 /// Moss has causes: the foot of the wall, water from above, joints. No band can cut it, and it does not fade away with distance.
 #[test]
 fn moss_grows_where_it_is_damp() {
