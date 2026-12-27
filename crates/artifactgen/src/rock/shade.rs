@@ -1,5 +1,4 @@
-//! The shade a thing throws on the ground round its foot. Without it a rock looks pasted on, and grass hides it from
-//! screen-space effects.
+//! Optional sky visibility around the foot of a mesh. Use engine contact shadows by default.
 use super::hull::Hull;
 use crate::mesh::*;
 use crate::skin::Bvh;
@@ -7,8 +6,8 @@ use crate::util::*;
 use glam::{Vec2, Vec3};
 use rayon::prelude::*;
 
-/// Lay it flat on the ground, centred on `mid`, and multiply the ground and the lower part of any grass by it.
-/// It is white at the rim, so it needs no blending edge.
+/// Project over the ground centred on `mid` if the engine misses this sky occlusion.
+/// Use red only to attenuate sky light. Leave pigment and direct lighting unchanged.
 pub struct GroundShade {
     /// How much sky each spot sees, 255 for all of it. The same value in red, green, blue, and one minus it in alpha.
     pub tex: Tex,
