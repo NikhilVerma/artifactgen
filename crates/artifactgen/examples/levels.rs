@@ -189,11 +189,17 @@ fn asset(species: Species) -> CoverAsset {
 // Same plant either side of each crossing. Crop only the empty margin, keeping
 // the actual pixel footprint and a common baseline throughout the row.
 fn row(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
-    let meshes = &a.variants[1];
+    // Use a flowering variant on both sides of the rosette comparisons.
+    let variant = if matches!(a.params.species, Species::Daisy | Species::Plantain) {
+        0
+    } else {
+        1
+    };
+    let meshes = &a.variants[variant];
     let mut tiles = vec![];
     for d in [0.5, 0.88, 0.92, 1.6, 2.35, 2.45, 4., 5.9, 6.1, 8., 10.] {
         let level = LOD_METRES.iter().filter(|&&cut| d >= cut).count();
-        let v = View::new(&meshes[0], 1, d);
+        let v = View::new(&meshes[0], variant, d);
         let reference = v.draw(&meshes[0], &a.tex.albedo, false);
         let mut left = v.size;
         let mut right = 0;
@@ -394,6 +400,39 @@ mod tests {
                 Species::Dandelion,
                 [[2520, 1920, 272], [4010, 3080, 916], [4010, 3080, 916]],
             ),
+            // Round two, second batch. Original costs from 64e37dc.
+            (
+                Species::Plantain,
+                [[1384, 714, 244], [960, 384, 48], [1392, 706, 244]],
+            ),
+            (
+                Species::Daisy,
+                [[1578, 1002, 662], [832, 312, 36], [1578, 1002, 662]],
+            ),
+            (
+                Species::FeatherMoss,
+                [
+                    [16832, 10862, 5220],
+                    [16752, 10944, 5220],
+                    [16948, 10966, 5220],
+                ],
+            ),
+            (
+                Species::Twigs,
+                [[416, 312, 114], [376, 282, 84], [296, 222, 54]],
+            ),
+            (
+                Species::LeafLitter,
+                [[688, 236, 84], [536, 180, 44], [568, 188, 48]],
+            ),
+            (
+                Species::Heather,
+                [
+                    [21258, 10263, 5411],
+                    [23040, 10738, 5522],
+                    [22446, 10651, 5492],
+                ],
+            ),
         ] {
             for (v, levels) in asset(species).variants.iter().enumerate() {
                 for i in 1..LEVELS {
@@ -409,6 +448,33 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn fern_and_heather_keep_the_near_shape() {
+        for s in [Species::Fern, Species::Heather] {
+            check_cover(s, 1, [0.75, 0.70]);
+        }
+    }
+    #[test]
+    fn fern_halves_its_middle_cost() {
+        for (v, m) in asset(Species::Fern).variants.iter().enumerate() {
+            assert!(m[1].tris() * 2 <= [23584, 19220, 20524][v]);
+        }
+    }
+    #[test]
+    fn ground_cover_survives_the_handovers() {
+        for species in [
+            Species::Plantain,
+            Species::FeatherMoss,
+            Species::Twigs,
+            Species::LeafLitter,
+            Species::Daisy,
+        ] {
+            for level in 1..LEVELS {
+                check_cover(species, level, [0.65, 0.55]);
             }
         }
     }

@@ -273,6 +273,12 @@ impl Builder {
     pub fn leaf(&mut self, base: Vec3, along: Vec3, up: Vec3, len: f32, width: f32, droop: f32, fold: f32, wave: f32, slot: usize, stations: usize, half: usize, outline: &dyn Fn(f32) -> f32, seed: u32) {
         let n = if half == 0 { stations } else { ((stations as f32 * self.detail.sqrt()).round() as usize).max(3) };
         let half = if self.detail < 0.5 { half.min(1) } else { half };
+        let st = self.leaf_stations(base, along, up, len, width, droop, fold, wave, n, outline, seed);
+        // A ribbon tapering to a point only needs one vertex at its tip.
+        self.strip(&st, slot, half, half == 0 && outline(1.0) == 0.0);
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn leaf_stations(&self, base: Vec3, along: Vec3, up: Vec3, len: f32, width: f32, droop: f32, fold: f32, wave: f32, n: usize, outline: &dyn Fn(f32) -> f32, seed: u32) -> Vec<Station> {
         let mut d = along.normalize_or(Vec3::Y);
         let side = d.cross(up).normalize_or(d.cross(Vec3::X).normalize_or(Vec3::Z));
         let mut p = base;
@@ -292,7 +298,28 @@ impl Builder {
             d = (Quat::from_axis_angle(side, -droop / n as f32 * (0.5 + v)) * d).normalize();
             p += d * (len / n as f32);
         }
-        self.strip(&st, slot, half, false);
+        st
+    }
+    /// Keep the original bend and compensate the two chords for lost margin area.
+    pub fn short_rosette(&mut self, st: &[Station], slot: usize, shoulder: usize, pointed: bool) {
+        let n = st.len() - 1;
+        let mut short = [st[0], st[shoulder], st[n]];
+        // Blunt ends represent the first and last small bands of a broad leaf.
+        short[0].w = st[1].w;
+        short[0].u = st[1].u;
+        short[2].w = if pointed { 0.0 } else { st[n - 1].w };
+        short[2].u = st[n - 1].u;
+        let area = |samples: &[Station]| {
+            let width = |s: &Station| s.w * (s.edge.0 + s.edge.1);
+            samples.windows(2).map(|pair| (width(&pair[0]) + width(&pair[1])) * (pair[1].v - pair[0].v)).sum::<f32>()
+        };
+        // The triangular daisy tip also loses the convex sides of its spoon.
+        let gain = (area(st) / area(&short).max(1e-8)).clamp(0.7, 1.5) * if pointed { 1.10 } else { 1.0 };
+        for s in &mut short {
+            s.w *= gain;
+            s.fold *= 0.5;
+        }
+        self.strip(&short, slot, 0, pointed);
     }
     /// A whole leaflet as a curved skin: cupped, puckered, folded along the midrib, with a toothed and rolled margin.
     /// `x` runs across, `y` along, both in metres; the normals come from the finished surface.
@@ -301,11 +328,12 @@ impl Builder {
         let (fine, mid) = (self.detail > 0.9, self.detail > 0.5);
         // Stations crowd towards the round end, so the margin is sampled evenly.
         let (a, b) = if f.lobed { if fine { (0, 40) } else if mid { (0, 24) } else if self.detail > 0.2 { (0, 14) } else { (0, 5) } } else if fine { (12, 22) } else if mid { (5, 8) } else if self.detail > 0.2 { (3, 5) } else { (2, 2) };
+        let n = a + b;
         // Only the clover uses the unlobed leaflet at these levels.
         let clover = !f.lobed && self.detail <= super::LOD_DETAIL[2];
         let small = clover && self.detail < 0.2;
-        let (a, b) = if clover && !small { (2, 3) } else { (a, b) };
-        let n = a + b;
+        let litter = f.lobed && super::LOD_DETAIL[1..].contains(&self.detail);
+        let (a, b, n) = if litter { (0, 40, 40) } else if clover && !small { (2, 3, 5) } else { (a, b, n) };
         let us: &[f32] = if fine { &[-1.0, -0.95, -0.55, 0.0, 0.55, 0.95, 1.0] } else if mid { &[-1.0, -0.5, 0.0, 0.5, 1.0] } else { &[-1.0, 0.0, 1.0] };
         let peak = 0.58;
         let along = along.normalize_or(Vec3::X);
@@ -335,12 +363,39 @@ impl Builder {
             let z = half * (f.fold * ((w * w + 0.002).sqrt() - 0.045) + f.cup * w * w + rim) + len * (pucker - f.droop * 0.5 * r * r) + roll;
             (base + side * x + along * y + up * z, u * o, v)
         };
+        // Sample the surviving piece of each torn leaf on the same grid as
+        // the near mesh. A coarse grid over the whole leaf can skip a fragment.
+        let (start, end, spans) = if litter {
+            let alive = |i: &usize| outline(station(*i as f32)) >= 0.004;
+            let start = (0..=n).find(alive).unwrap_or(0).saturating_sub(1);
+            let end = ((0..=n).rfind(alive).unwrap_or(n) + 1).min(n);
+            let stride = if mid { 2 } else if self.detail > 0.2 { 4 } else { 10 };
+            (start, end, (end - start).div_ceil(stride).max(2))
+        } else { (0, n, n) };
+        let us = if litter && mid { &[-1.0, 0.0, 1.0][..] } else if litter { &[-1.0, 1.0][..] } else { us };
         let first = self.m.pos.len() as u32;
-        for i in 0..=n {
+        for step in 0..=spans {
+            let i = start + ((end - start) * step + spans / 2) / spans;
             let depth = if fine && i > 3 { if i % 2 == 0 { f.teeth * (0.6 + 0.8 * unit(hash_u32(seed ^ i as u32))) } else { 0.0 } } else { 0.0 };
             for &u in us {
                 if small && !matches!((i, u == 0.), (0 | 2 | 4, true) | (1 | 3, false)) { continue; }
-                let (p, tu, tv) = at(u, i as f32, depth);
+                let (mut p, mut tu, tv) = at(u, i as f32, depth);
+                if litter && !mid {
+                    // Average the ragged edges over the width of one sample.
+                    let radius = (end - start) / (2 * spans);
+                    let range = i.saturating_sub(radius).max(start)..=(i + radius).min(end);
+                    let mut sum = Vec3::ZERO;
+                    let mut tex = 0.0;
+                    let count = range.clone().count() as f32;
+                    for j in range {
+                        let (q, x, _) = at(u, j as f32, 0.0);
+                        sum += q;
+                        tex += x;
+                    }
+                    let delta = sum / count - p;
+                    p += delta - along * delta.dot(along);
+                    tu = tex / count;
+                }
                 let e = 0.35;
                 let (i0, i1) = ((i as f32 - e).max(0.02), (i as f32 + e).min(n as f32 - 0.02));
                 let dv = at(u, i1, 0.0).0 - at(u, i0, 0.0).0;
@@ -364,9 +419,9 @@ impl Builder {
             }
             return;
         }
-        for i in 0..n as u32 {
+        for i in 0..spans as u32 {
             // Where a piece has broken off there is nothing, not a thin strip.
-            if f.lobed && outline(station(i as f32)) < 0.004 && outline(station(i as f32 + 1.0)) < 0.004 {
+            if f.lobed && !litter && outline(station(i as f32)) < 0.004 && outline(station(i as f32 + 1.0)) < 0.004 {
                 continue;
             }
             for k in 0..row - 1 {
