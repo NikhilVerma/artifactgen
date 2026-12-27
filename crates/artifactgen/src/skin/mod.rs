@@ -95,15 +95,14 @@ impl Growth {
     fn cushions(&self, s: &Space, q: &Spot, l: &mut Look, grip: f32, up: f32, deep: f32) -> f32 {
         let moss = if self.moss > 0.0 { lay::amount(self.damp(s, q), Self::hold(s, q, grip, up), 0.0) } else { 0.0 };
         if moss > 0.0 {
-            // Cushions of shoots. Tips catch light, gaps stay dark, and thin moss at the rim dries out.
+            // Thin moss at the rim dries out. The light follows the raised shoots.
             let (gap, id, at) = s.cells(q.p, Vec3::splat(0.05), 204);
             let shoot = s.fbm(q.p, 0.0045f32.max(s.least * 1.5), 2, 0.5, 205);
             let dome = smoothstep(0.75, 0.0, at.length());
             let tone = 0.5 + 0.5 * s.fbm(q.p, 0.16, 4, 0.6, 206);
-            let c = hex(0x252b12).lerp(hex(0x66702f), (0.05 + 0.60 * tone + 0.45 * shoot + 0.20 * unit(id)).clamp(0.0, 1.0)) * lerp(0.55, 1.05, dome);
-            let c = c.lerp(hex(0x8a7436), 0.5 * (1.0 - moss) + 0.35 * smoothstep(0.62, 0.9, tone));
+            let (c, height) = cushion(tone, shoot, id, moss, dome, gap);
             l.color = l.color.lerp(c, smoothstep(0.15, 0.6, moss + 0.3 * shoot));
-            l.height += deep * moss * (0.006 + 0.012 * dome + 0.004 * smoothstep(0.0, 0.2, gap) + 0.0025 * shoot);
+            l.height += deep * moss * height;
             l.rough = lerp(l.rough, 0.97, moss);
         }
         moss
@@ -137,4 +136,18 @@ impl Growth {
         l.rough = lerp(l.rough, 0.96, mud.max(dirt));
         [grip, dirt.max(mud), run]
     }
+}
+
+fn cushion(tone: f32, shoot: f32, id: u32, moss: f32, dome: f32, gap: f32) -> (Vec3, f32) {
+    let c = hex(0x252b12).lerp(hex(0x66702f), (0.05 + 0.60 * tone + 0.20 * unit(id)).clamp(0.0, 1.0)) * 0.68;
+    let c = c.lerp(hex(0x8a7436), 0.5 * (1.0 - moss) + 0.35 * smoothstep(0.62, 0.9, tone));
+    let height = 0.006 + 0.012 * dome + 0.004 * smoothstep(0.0, 0.2, gap) + 0.0025 * shoot;
+    (c, height)
+}
+
+#[test]
+fn pigment_sheet_shoots_match_across_dome() {
+    let at = |dome| cushion(0.5, dome, 42, 1.0, dome, dome);
+    assert!(at(0.0).1 < at(1.0).1);
+    assert_eq!(at(0.0).0, at(1.0).0);
 }

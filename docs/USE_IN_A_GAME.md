@@ -174,7 +174,7 @@ Red belongs to the rock as baked. For a rock that rolls, fade the foot out when 
 
 **Big rocks up close.** `generate_detail(kind, seed, 1024)` makes a small repeating texture of the stone's grain. Multiply the rock's colour by twice this colour, and add its normal's x and y to the rock's, in the same tangent space. Scale the rock's UVs by `detail.uv_scale(lod.uv_metres)`. `Detail::strength(texel_mm)` says how much to use. In Bevy, pass `upload_detail(..)` to `upload_stone`.
 
-**Shade at the foot.** `ground_shade(&far_mesh, 128)` makes a small picture of how much sky the ground around something sees. Lay it on the ground over `metres`, centred on `mid`, and multiply. Multiply the lowest part of the grass by it too: grass is usually missing from screen-space occlusion. It works for walls and trunks as well.
+**Shade at the foot.** Start with engine contact shadows. If you need extra sky occlusion around a rock, wall or trunk, project the red channel of `ground_shade(&far_mesh, 128)` over `metres`, centred on `mid`. Apply it only to sky light. Leave base colour, sunlight and lamps alone. Skip it when the engine already accounts for that occlusion.
 
 **One texture less.** `rock.pack_moss()` copies the moss mask into the blue channel of `orm`, where metal would be. For your own shader only.
 

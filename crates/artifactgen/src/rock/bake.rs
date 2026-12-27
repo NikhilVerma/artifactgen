@@ -428,6 +428,10 @@ fn bake(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool) ->
             // How deep this texel sits below the smooth shape, plus what the whole rock blocks.
             let sunk = (f.eval(p + big * 0.018, texel) / 0.018).clamp(0.0, 1.0);
             let ao = open * lerp(0.35, 1.0, smoothstep(0.0, 0.8, sunk)) * (1.0 - 0.55 * li.cover * li.shut);
+            // Even a pit too small for the mesh can hide sky. Direct light belongs to the engine.
+            let ao = if f.p.kind == super::RockKind::Basalt && f.p.pitting > 0.0 {
+                ao * lerp(1.0, 0.08, smoothstep(0.10, 0.95, f.in_bubble(p, texel)))
+            } else { ao };
             let hollow = (smoothstep(0.50, 0.36, f.air(p)) + 0.8 * (1.0 - smoothstep(0.1, 0.75, sunk)) + sf.dirt).min(1.0);
             let high = (p.y - f.base) / (f.p.extent().y / f.scale);
             let climb = 1.0 - high / 0.6 + 0.16 * fbm(p * 3.1, 4, 0.7, f.p.seed ^ 181) + 0.22 * hollow;

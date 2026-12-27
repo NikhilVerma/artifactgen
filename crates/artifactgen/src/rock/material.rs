@@ -284,29 +284,16 @@ pub fn shade(f: &RockField, p: Vec3, n: Vec3, big: Vec3, texel: f32, li: &Lichen
         let t = moss_cover(f, p, texel);
         let shoot = worley(p / (3.2 * mm).max(texel * 1.8), k.seed ^ 136);
         let tone = 0.5 + 0.5 * fbm(p * 7.0, 3, 0.6, k.seed ^ 137);
-        let tip = smoothstep(0.65, 0.05, shoot.f1);
-        // Several mosses share a rock: a dark feather moss, a bright cushion moss, and patches that dried out.
         let cushion = worley(p * (f.scale / 0.075), k.seed ^ 142);
         let kind = unit(hash_u32(cushion.id ^ 3)) * 0.35 + 0.5 + 0.9 * noise(p * (f.scale / 0.45), k.seed ^ 147);
-        let (deep, young) = if kind < 0.55 { (hex(0x222d10), hex(0x567029)) } else { (hex(0x343d14), hex(0x838d36)) };
-        let mut m = deep.lerp(young, (0.25 + 0.55 * tone + 0.25 * unit(shoot.id)) * lerp(0.25, 1.15, tip));
-        // Shoots stand in tufts, with dark gaps between them.
         let tuft = worley(p / (15.0 * mm).max(texel * 2.0), k.seed ^ 138);
-        m *= lerp(0.38, 1.12, smoothstep(0.80, 0.22, tuft.f1)) * lerp(0.8, 1.2, unit(tuft.id));
-        // Domes catch the rain at the top and grow there; between them old shoots turn brown.
-        m *= lerp(0.62, 1.15, smoothstep(0.85, 0.25, cushion.f1));
         let dry = smoothstep(0.25, 0.75, noise(p * (f.scale / 0.16), k.seed ^ 148) + 0.35 * mid) + 0.5 * (1.0 - smoothstep(0.1, 0.6, moss));
-        m = m.lerp(hex(0x8a6f36) * lerp(0.5, 1.1, tip), dry.min(1.0) * 0.6);
+        let m = moss_color(kind, tone, dry, shoot, tuft);
         c = c.lerp(m, t);
         rough = lerp(rough, 1.0, t);
     }
 
     c = c * k.tint * k.brightness;
-    if k.kind == RockKind::Basalt {
-        // Light that enters a bubble bounces around and mostly stays there, from any side. Holes too small to be
-        // triangles cannot trap it themselves, so their walls carry that loss.
-        c *= lerp(1.0, 0.08, smoothstep(0.10, 0.95, f.in_bubble(p, texel)));
-    }
     if k.wet > 0.0 {
         // Water in the pores traps light and lays a smooth film.
         let w = k.wet * smoothstep(-0.6, 0.6, 0.5 + mid + flow);
@@ -448,4 +435,39 @@ pub fn moss_height(f: &RockField, p: Vec3, texel: f32) -> f32 {
     let c = worley(p / (15.0 * mm).max(texel * 2.0), f.p.seed ^ 138);
     let b = worley(p / (38.0 * mm).max(texel * 2.0), f.p.seed ^ 144);
     (0.9 - s.f1) * 3.0 * mm + (0.8 - c.f1) * 9.0 * mm + (0.8 - b.f1) * 9.0 * mm
+}
+
+// Only the identity of each shoot and tuft varies the pigment. Their slopes live in moss_height.
+fn moss_color(kind: f32, tone: f32, dry: f32, shoot: Cell, tuft: Cell) -> Vec3 {
+    let (deep, young) = if kind < 0.55 { (hex(0x222d10), hex(0x567029)) } else { (hex(0x343d14), hex(0x838d36)) };
+    let green = deep.lerp(young, (0.25 + 0.55 * tone + 0.25 * unit(shoot.id)) * 0.45);
+    let m = green * 0.66 * lerp(0.8, 1.2, unit(tuft.id));
+    m.lerp(hex(0x8a6f36) * 0.64, dry.min(1.0) * 0.6)
+}
+
+#[test]
+fn pigment_same_moss_in_gap_and_on_top() {
+    let cell = |f1| Cell { f1, id: 42, center: Vec3::ZERO, f2: 1.0 };
+    let at = |d| moss_color(0.7, 0.4, 0.1, cell(d), cell(d));
+    assert_eq!(at(0.1), at(0.9));
+}
+
+#[test]
+fn pigment_bubble_depth_only_affects_shape_and_sky() {
+    let mut f = RockField::build(&super::RockParams { kind: RockKind::Basalt, sim_resolution: 40, pitting: 1.0, ..Default::default() });
+    let li = Lichen { cover: 0.0, color: Vec3::ZERO, tall: 0.0, shut: 0.0 };
+    let cell = 0.001 / f.scale;
+    for i in 0..4096 {
+        let mut p = Vec3::new((i%64) as f32 * 0.01 - 0.32, 0.9, (i/64) as f32 * 0.01 - 0.32);
+        for _ in 0..12 { p.y -= f.skin(p, cell); }
+        p.y -= 2.0 * cell;
+        if f.in_bubble(p, cell) > 0.3 {
+            let color = |f: &RockField| shade(f, p, Vec3::Y, Vec3::Y, cell, &li).albedo;
+            let inside = color(&f);
+            f.p.pitting = 0.0;
+            assert_eq!(inside, color(&f));
+            return;
+        }
+    }
+    panic!("no bubble sampled");
 }
