@@ -268,7 +268,8 @@ impl Cliff {
         tests::FOUND.set((hit.id, hit.high, hit.over));
         // Dirt fills the deepest gaps, so nothing shows of the blocks down there.
         let dry = if granite { 1.0 } else { smoothstep(-(FILL - 0.005) * b, -(FILL - 0.05) * b, hit.high) };
-        // Grain and stains go through the stone. Taken at the real depth they do not smear down the steep sides.
+        // Grain and stains go through the stone at the depth of its block, so they do not smear down the steep sides. That is the depth
+        // before `relief`, smoothing and big forms, so where those stretch the wall the grain stretches with it.
         let on = if granite || s.wrap.is_none() { q.p } else { q.p + Vec3::Z * hit.high };
         // Lips crumble in some places, in no pattern.
         let worn = (-hit.over / (0.030 * b)).exp() * smoothstep(0.10 * b, 0.05 * b, hit.over) * dry;

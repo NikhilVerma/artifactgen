@@ -210,7 +210,7 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
     // What grows on it is finer than the broad shapes.
     let fine = Space { least: if once { px.max_element() * 2.0 } else { s.least }, ..s.clone() };
     // A block that stands half a metre out hides the sky from a metre away, however fine the picture is.
-    let reach = if let Material::Cliff(c) = &p.material && c.kind == crate::rock::RockKind::Limestone && !p.far { 1.05 } else { 0.0 };
+    let reach = if let Material::Cliff(c) = &p.material && c.kind == crate::rock::RockKind::Limestone && !p.far { 1.0 } else { 0.0 };
     let open = openness(&high, w, h, px, once, reach);
     // A surface that is there once knows its foot and its top. Only moss asks: stains stay as they are on the tile.
     let place = Space { wrap: if once { None } else { s.wrap }, ..fine.clone() };
@@ -293,9 +293,47 @@ fn smooth_steps(high: &mut Vec<f32>, w: usize, h: usize, px: Vec2, once: bool) {
 pub(super) fn around(i: i64, n: usize, once: bool) -> usize {
     if once { i.clamp(0, n as i64 - 1) as usize } else { i.rem_euclid(n as i64) as usize }
 }
-/// How much of the sky each spot sees: looks for the horizon in eight directions, 64 pixels out, or `reach` metres if that is more.
+/// Where to look for the horizon from a pixel: how many pixels along and down, and how many metres that is.
+/// Eight directions, each from near to far: 64 pixels, or `reach` metres if that is more, but no further than half the tile.
+fn horizon(w: usize, h: usize, px: Vec2, reach: f32, turn: f32) -> [Vec<(i64, i64, f32)>; 8] {
+    std::array::from_fn(|k| {
+        let d = Vec2::from_angle((k as f32 + turn) * std::f32::consts::FRAC_PI_4);
+        // In pixels, and the two sides of a pixel may differ.
+        let half = (w as f32 * 0.5 / d.x.abs().max(1e-6)).min(h as f32 * 0.5 / d.y.abs().max(1e-6));
+        let end = (reach / (d * px).length()).min(half);
+        let far = (0..16).map(|k| (k as f32).exp2()).filter(|f| *f <= 64.0 || *f < end - 0.5).chain((end > 64.5).then_some(end));
+        far.map(|f| ((d.x * f).round() as i64, (d.y * f).round() as i64)).filter(|o| *o != (0, 0)).map(|(i, j)| (i, j, (Vec2::new(i as f32, j as f32) * px).length())).collect()
+    })
+}
+/// How much of the sky each spot sees: the horizon in eight directions, turned a little for every other pixel.
 fn openness(high: &[f32], w: usize, h: usize, px: Vec2, once: bool, reach: f32) -> Vec<f32> {
-    let far: Vec<f32> = (0..12).map(|k| (k as f32).exp2()).filter(|f| *f <= 64.0 || f * px.min_element() <= reach && *f * 2.0 < w.min(h) as f32).collect();
+    let ways = [0.0, 0.5].map(|turn| horizon(w, h, px, reach, turn));
+    let most = ways.iter().flatten().flatten().fold((0, 0), |m, o| (m.0.max(o.0.abs()), m.1.max(o.1.abs())));
+    (0..w * h)
+        .into_par_iter()
+        .map(|o| {
+            let (x, y) = ((o % w) as i64, (o / w) as i64);
+            // Most spots never look past the rim.
+            let inside = x >= most.0 && x + most.0 < w as i64 && y >= most.1 && y + most.1 < h as i64;
+            let mut lost = 0.0;
+            for way in &ways[((x + y) & 1) as usize] {
+                let mut up = 0f32;
+                for &(i, j, long) in way {
+                    let q = if inside { high[(o as i64 + j * w as i64 + i) as usize] } else { high[around(y + j, h, once) * w + around(x + i, w, once)] };
+                    up = up.max((q - high[o]) / long);
+                }
+                // The share of light cut off by a horizon at this slope.
+                lost += up * up / (1.0 + up * up);
+            }
+            1.0 - lost / 8.0
+        })
+        .collect()
+}
+
+/// How it was worked out before there were tables. The bytes must stay.
+#[cfg(test)]
+fn openness_before(high: &[f32], w: usize, h: usize, px: Vec2, once: bool) -> Vec<f32> {
+    let far: Vec<f32> = (0..7).map(|k| (k as f32).exp2()).collect();
     (0..w * h)
         .into_par_iter()
         .map(|o| {
@@ -318,6 +356,43 @@ fn openness(high: &[f32], w: usize, h: usize, px: Vec2, once: bool, reach: f32) 
         .collect()
 }
 
+#[test]
+fn tables_leave_the_sky_mask_alone() {
+    for (w, h) in [(256usize, 256usize), (300, 90)] {
+        let high: Vec<f32> = (0..w * h).map(|o| unit(hash_u32(o as u32 ^ 0x51)) * 0.1).collect();
+        for once in [false, true] {
+            let px = Vec2::new(0.01, 0.013);
+            let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+            assert!(bits(openness(&high, w, h, px, once, 0.0)) == bits(openness_before(&high, w, h, px, once)), "{w} by {h}, once {once}");
+        }
+    }
+}
+/// A strip of rock that stands a metre away takes sky, whatever the tile and the picture measure, and across the border too.
+#[test]
+fn occlusion_reaches_a_metre() {
+    for (long, wide) in [(16.0, 16.0), (18.0, 18.0), (18.0, 9.0), (18.0, 6.5), (9.0, 18.0)] {
+        // As `bake` picks them, so pixels are not always square.
+        for w in [1024usize, 2048] {
+            let h = (w as f32 * wide / long).log2().round().exp2() as usize;
+            let px = Vec2::new(long / w as f32, wide / h as f32);
+            for upright in [true, false] {
+                let (n, size) = if upright { (w, px.x) } else { (h, px.y) };
+                for (once, middle) in [(false, 0.0), (false, 4.0), (true, 4.0)] {
+                    // Metres past the middle of the strip, the short way round.
+                    let to = |o: usize| { let d = (if upright { o % w } else { o / w }) as f32 * size - middle; d - (d / (n as f32 * size)).round() * n as f32 * size };
+                    let high: Vec<f32> = (0..w * h).map(|o| if to(o).abs() < 0.2 { 0.5 } else { 0.0 }).collect();
+                    let open = openness(&high, w, h, px, once, 1.0);
+                    let least = |a: f32, b: f32| (0..w * h).filter(|o| (a..b).contains(&to(*o).abs())).map(|o| 1.0 - open[o]).fold((1f32, 0f32), |m, v| (m.0.min(v), m.1.max(v)));
+                    let what = format!("{long} by {wide} m, {w} by {h}, upright {upright}, once {once}, strip at {middle}");
+                    assert!(least(0.97, 1.03).0 > 0.01, "{what}: no shade a metre away");
+                    // 64 pixels are always looked at, and they may be more than a metre.
+                    let past = (64.0 * px.max_element()).max(1.0) + 0.25;
+                    if past < 3.0 { assert!(least(past, 3.5).1 == 0.0, "{what}: shade from too far away") }
+                }
+            }
+        }
+    }
+}
 #[test]
 fn pigment_sky_mask_follows_grown_height() {
     let p = SheetParams { metres: Vec2::splat(0.6), texture_size: 128, growth: Growth { moss: 1.0, ..Growth::NONE }, ..Default::default() };
