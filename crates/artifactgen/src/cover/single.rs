@@ -95,7 +95,7 @@ pub fn level_at(from: impl DoubleEndedIterator<Item = f32> + ExactSizeIterator, 
     from.enumerate().rev().find(|(_, f)| *f <= d / scale).map_or(0, |l| l.0)
 }
 /// The real plant is gone at this many times `near`.
-const DISSOLVED: f32 = 1.2;
+pub const DISSOLVED: f32 = 1.2;
 #[cfg_attr(feature = "job", derive(serde::Serialize, serde::Deserialize))]
 pub struct Singles {
     pub params: SingleParams,
@@ -571,7 +571,8 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
     };
     let leafy: usize = strands.values().filter(|s| s.3.len() >= 14).map(|s| s.0.len()).sum();
     // Seed spikes have many small parts too, but a tuft is mostly blades.
-    let fronds = leafy * 2 > m.idx.len();
+    // One large flower head on a small clover is no frond either: on a fern most stems have leaflets.
+    let fronds = leafy * 2 > m.idx.len() && strands.values().filter(|s| s.3.len() >= 14).count() * 3 > strands.len();
     // From one leaflet of a frond to the next.
     let gap = if fronds {
         let many: Vec<f32> = strands.values().filter(|s| s.3.len() >= 14).map(|s| { let far = |p: Vec3| s.0.iter().map(|i| m.pos[*i as usize]).max_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p))).unwrap(); let a = far(Vec3::ZERO); a.distance(far(a)) / s.3.len() as f32 * 2.0 }).collect();

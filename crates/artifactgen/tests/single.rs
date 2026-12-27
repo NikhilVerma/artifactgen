@@ -161,3 +161,12 @@ fn bad_settings_neither_hang_nor_break() {
         }
     }
 }
+/// Only ferns need room. A clover with a large flower head was once taken for one, and kept its real mesh to 11 m.
+#[test]
+fn only_ferns_begin_far_off() {
+    let many = |species, seed| CoverParams { variants: 6, texture_size: 128, ..plant(species, seed) };
+    let (_, s) = bake(&SingleParams::default(), &[many(Species::Clover, 0), CoverParams { seed: Default::default(), ..many(Species::Clover, 1) }, many(Species::Clover, 2), many(Species::Meadow, 3), many(Species::Dandelion, 7), many(Species::Daisy, 1), many(Species::Fern, 8), many(Species::Fern, 1)]);
+    for (k, v) in s.kinds.iter().enumerate().flat_map(|(k, v)| v.iter().map(move |v| (k, v))) {
+        assert_eq!(v.laws.near > 6.0, k >= 6, "kind {k} begins at {} m", v.laws.near);
+    }
+}

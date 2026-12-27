@@ -229,7 +229,7 @@ cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: near, density, 
 
 ```wgsl
 fn width(d: f32, rank: f32) -> f32 {
-    let share = min(pow(crowd / d, fall), 1.0);
+    let share = min(pow(crowd / max(d, 1e-3), fall), 1.0);
     return clamp((share - rank) / (0.2 * share), 0.0, 1.0) * pow(max(d / full, 1.0), thin) * smoothstep(near * 0.85, near * 1.15, d);
 }
 // up = grown(metres from the eye to root, density at root, rank.y): a plant thins out as one
@@ -242,7 +242,7 @@ fn grown(d: f32, density: f32, plant: f32) -> f32 {
 4. The ground: `answer.cells` says how much colour comes back for each unit of sun, by the height of the sun, the height of the eye and the angle between them. Blend it over your ground by density. `above` is a repeating picture of the plants for detail, with their shade in it: divide by its average and it only varies your colour. Its alpha says how dense the meadow must be before that spot turns green. Begin at a density of about 0.4, so that the first plants stand on bare soil. `crates/bevy_artifactgen/src/turf.wesl` is the whole of it.
 5. Without the table, take `far.color * 0.3` as a flat colour with roughness 1, no gloss, and the ground's own normal. On our grass mix it comes out a quarter too bright by day and half as bright as it should be under clouds. **Low sun breaks it**: a third of the light with the sun at the side, and less than a tenth against the sun, where a real meadow glows.
 
-**Single plants among other grass.** `cover::single` turns each plant you baked into a few narrow blades, about 120 triangles at 3 m and 5 at 40 m. Your game places them one by one:
+**Single plants among other grass.** `cover::single` turns each plant you baked into a few narrow blades, about 120 triangles at 3 m, and 5 to 30 at 40 m. Your game places them one by one:
 
 ```rust
 let s = singles(&SingleParams::default(), &covers);        // the `CoverAsset`s you have; about 1 s for 46 plants
@@ -264,10 +264,11 @@ spawn_single(&mut cmd, &real[kind], variant, &handles.kinds[kind][variant], at, 
 | 1.15 to 1.2 `near` | last dots go | full |
 | beyond | gone | full |
 
-  `blades.seam(scale)` gives the two distances between which the real plant dissolves. Dissolve it by dots: `keep = 1 - (d - from) / (to - from)`, and throw a pixel away if `keep` is not above the pattern's value there, in the depth pass and the main pass alike. Don't draw it in full to the end and then drop it: that is the jump you want to avoid. And don't switch from one to the other at `near`: the blades have only half their width there, and the plant loses half of what it covers in one step. If your real plants have levels of their own, the one that stands in full at `near` is the one that dissolves.
+  `blades.seam(scale)` gives the two distances between which the real plant dissolves. Dissolve it by dots, in the depth pass and the main pass alike; `gone` below is what Bevy does. Don't draw it in full to the end and then drop it: that is the jump you want to avoid. And don't switch from one to the other at `near`: the blades have only half their width there, and the plant loses half of what it covers in one step. If your real plants have levels of their own, the one that stands in full at `near` is the one that dissolves.
 - **The shadow never changes.** Blades cast none. Cast one mesh for each plant, from `CoverAsset::shadows` or its lightest level, from the eye to as far as you see its shadow, and let nothing in the change-over touch it. The visible meshes then cast none.
-- **Sizes.** Scale a plant the same in all directions, by more than 0. The seam grows with it, but `fade` is in plain metres. So `blades.seam(scale)` gives nothing where the change-over would end after `fade.0`: at the defaults from a scale of 16 on, for a fern from about 3.4 on. It also gives nothing if there are no blades. Draw the real plant all the way then, and take it away between `fade.0` and `fade.1` as the blades would go.
+- **Sizes.** Scale a plant the same in all directions, by more than 0. The seam grows with it, but `fade` is in plain metres. So `blades.seam(scale)` gives nothing where the change-over would end after `fade.0`: at the defaults above a scale of 16.6, for a fern of the usual size above about 3.4. It also gives nothing if there are no blades. Draw the real plant all the way then, and take it away between `fade.0` and `fade.1` as the blades would go.
 - **More than one camera.** Width, change-over and fade belong to each view, so work them out for each. The mesh may be shared: pick it for the nearest eye, since the finer mesh is right for all others too. A mesh picked for a far camera lacks blades for a near one. `spawn_single` does so for all cameras.
+- **In Bevy, sizes go in steps.** `spawn_single` rounds a plant's scale to the nearest of eight steps for each doubling (`scale_step`), at most 4.4 % off. Bevy keeps a slot for each `VisibilityRange` that differs, never frees one, and has 65,535 of them, or 64 in WebGL 2. Our meadow grass, clover and fern in sizes from 0.8 to 1.2 need 58 together, so on such a device keep to few kinds of fern, or fewer sizes. The distances follow when the plant or its parent changes size.
 - `seam` says how well the blades stand in for each plant, seen from all sides: what they cover, and their mean colour.
 
 *In your own renderer*, take the same shader lines as for a meadow, with these changes:
@@ -279,12 +280,24 @@ spawn_single(&mut cmd, &real[kind], variant, &handles.kinds[kind][variant], at, 
 5. **Textures.** Some blades sit on one single spot of the picture, for the plant's mean colour. That is meant so.
 
 ```wgsl
-let d = distance(root, eye);                               // metres. root = model * vec4(0, 0, 0, 1)
-let w = width(d / scale, rank.x + u / n);                  // both functions above, with the numbers in this plant's `laws`
+// The blades. `width` and `grown` are the two functions above, with the numbers in this plant's `laws`.
+let root = model[3].xyz;
+let d = distance(root, eye);                               // metres
+let w = width(d / scale, rank.x + min(u, 0.999) / f32(n));
 let up = grown(d, 1.0, 0.0);                               // 1, and down to 0 between fade_from and fade_to: the plant sinks and goes
 let foot = vec3(pos.x, pos.y * mix(0.4, 1.0, up), pos.z);
-let corner = model * vec4(foot + spread * pow(w, rank.w) * up, 1.0);
+let still = (model * vec4(foot + spread * pow(w, rank.w) * up, 1.0)).xyz;
+let corner = bend_at(still, aux.x, 0.0, rank.z);           // wind last, in the world: `wind.wesl`, or your own
 let sun = pow(sky, laws.lost.x * pow(max(sun_height, 0.08), -laws.lost.y));
+
+// The real plant, in the fragment shader of both passes: discard if gone(...). `pixel` is @builtin(position).xy.
+const DOTS = array<vec4<i32>, 4>(vec4(0, 8, 2, 10), vec4(12, 4, 14, 6), vec4(3, 11, 1, 9), vec4(15, 7, 13, 5));
+fn gone(d: f32, seam_from: f32, seam_to: f32, pixel: vec2<f32>) -> bool {
+    let step = clamp(i32(round((d - seam_from) / (seam_to - seam_from) * 16.0)), 0, 16);
+    let at = vec2<u32>(floor(pixel)) % 4u;
+    var dots = DOTS;
+    return step > 0 && step + dots[at.y][at.x] >= 16;
+}
 ```
 
 Gravel and twigs have no blades worth making: their lightest mesh has 60 and 84 to 114 triangles already.

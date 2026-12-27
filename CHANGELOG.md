@@ -23,7 +23,13 @@ The same settings and seed give the same asset on the same version. A new versio
 - Rocks: small stones are no longer cubes, boulders touch their box in points, `within` keeps a carved stone close to its outline, open outlines are closed, `ground_shade` makes the dark foot. **The same seed gives another rock than in 0.1.0**
 - `compress_small`: 39 MB a surface at 4096 instead of 67
 - **Meadows to the horizon** (`cover::meadow`, `MeadowPlugin` in Bevy): real plants close to the eye, their blades as few triangles to 60 m, and ground that answers the sun as the plants on it do. About 200,000 triangles for the 100 m² round the eye. A density map makes paths, bare spots and borders. All of it is plain data for other engines. Plants of old seeds do not change
-- **Single plants as blades** (`cover::single`, `upload_singles` and `spawn_single` in Bevy): every variant of a plant you baked, as about 120 triangles near by and 5 far off, for games that place plants one by one. Judged alone, from all sides, with the shade and the mean colour of the real plant
+- **Single plants as blades** (`cover::single`, `upload_singles` and `spawn_single` in Bevy): every variant of a plant you baked, as about 120 triangles near by and 5 far off, for games that place plants one by one. Judged alone, from all sides, with the shade and the mean colour of the real plant. Real plant and blades overlap where one takes over, and one shadow runs through
+- **Meadow tiles for your own renderer.** If you followed `cover::meadow` before its release:
+  - Pick a tile's level by the distance to its **nearest point** (`apart`), not to its middle. By the middle, blades go too early
+  - `SUN_LOST` is gone. Each mix has its own `Laws::lost`, two numbers, and `Laws::sunlit` uses them. Code that lists every field of `Laws` needs `lost`
+  - Blades of the same seed look different: thinner near the eye, and they keep their shape from one mesh to the next. The budget now counts from the eye of one who stands (`EYE`)
+  - The shader takes a plant's `MeshTag` and scale into account for single plants only
+- Bevy: `spawn_cover` rounds the distances of its levels to a few steps, at most 4.4 % off (`scale_step`). Before, plants that each had a size of their own could use up Bevy's list of ranges
 - **Leaf litter looks different far off for the same seed**: its lightest level now keeps the lobes of each leaf, and has more triangles for it (72 to 136 a plant). All other plants, and the nearer levels, stay as they were
 - `CoverParams::texture_size`: smaller textures for a plant. The default stays 2048. Code that lists every field of `CoverParams` needs the new one
 - Bevy: plants that fade between two levels no longer leave black holes when the camera draws depth first

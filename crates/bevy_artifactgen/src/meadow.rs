@@ -1,7 +1,7 @@
 //! Draws `artifactgen::cover::meadow`: blades from arm's length to where they are too small to see, plants close to the eye, and
 //! the meadow's average colour on the ground beyond.
 use crate::{cover::*, to_image, to_material, CoverHandles, cover_parts};
-use artifactgen::{cover::LEVELS, cover::single::{PlantBlades, Singles, level_at}, mesh::PbrTextures};
+use artifactgen::{cover::LEVELS, cover::single::{DISSOLVED, PlantBlades, Singles, level_at}, mesh::PbrTextures};
 use artifactgen::cover::meadow::{apart, Blades, Density, Meadow, SUNS, TILE, TURNS, VIEWS};
 use bevy::asset::{RenderAssetUsages, embedded_asset, embedded_path};
 use bevy::camera::visibility::{RenderLayers, VisibilityRange, VisibilitySystems};
@@ -182,30 +182,83 @@ impl Default for SingleView {
         SingleView { quality: 1.0, shadow: 40.0 }
     }
 }
-/// One plant among others: real near by, blades beyond, and both for a short way between, as `PlantBlades::seam` says. Scale it the same
-/// in all directions. `u` is its own fixed number from 0 up to but not including 1. Needs `CoverPlugin` and `MeadowPlugin`.
-pub fn spawn_single(cmd: &mut Commands, real: &CoverHandles<CoverMaterial>, variant: usize, blades: &SingleHandle, at: Transform, u: f32, view: SingleView) -> Entity {
-    let scale = at.scale.y;
-    let end = blades.data.laws.fade;
-    let seam = blades.data.seam(scale);
-    let (from, to) = seam.unwrap_or(end);
-    cmd.spawn((at, Visibility::default())).with_children(|k| {
-        cover_parts(real, variant, scale * view.quality, |(mesh, mat, range, layer), _| {
-            // Its shadow comes from one mesh of its own, below.
-            if layer != RenderLayers::default() || range.start_margin.end > from { return }
+/// A plant that `spawn_single` made: all it needs to build its parts anew when its size changes.
+#[derive(Component, Clone)]
+pub struct SinglePlant {
+    real: [Handle<Mesh>; LEVELS],
+    shade: Handle<Mesh>,
+    material: Handle<CoverMaterial>,
+    blades: SingleHandle,
+    u: f32,
+    view: SingleView,
+    /// The scale in the world that its parts were built for, as `scale_step` gives it.
+    built: f32,
+}
+#[derive(Component)]
+struct SinglePart;
+impl SinglePlant {
+    /// `world`: where the plant stands, if that is known already.
+    fn build(&self, plant: Entity, cmd: &mut Commands, world: GlobalTransform) {
+        let data = &self.blades.data;
+        let end = data.laws.fade;
+        let seam = data.seam(self.built);
+        // Each plant has its own `near`. On the steps they share a few ranges. Always the next step up: the real plant may stay a little
+        // longer, but must not go before its blades have grown.
+        let (from, to) = seam.map_or(end, |s| { let from = step_up(s.0); (from, from * DISSOLVED) });
+        let mut part = |range: VisibilityRange| {
+            let mut e = cmd.spawn((SinglePart, Transform::IDENTITY, world, range, ChildOf(plant)));
+            e.insert(NotShadowCaster);
+            e.id()
+        };
+        let mut parts = vec![];
+        for (i, range) in crate::cover_ranges(scale_step(self.built * self.view.quality)).into_iter().enumerate() {
+            if range.start_margin.end > from { break }
             // The level that stands in full where the seam begins is the one that dissolves. The lightest goes on as far as it must.
-            let last = mesh.0 == real.variants[variant % real.variants.len()][LEVELS - 1];
-            let end_margin = if last || range.end_margin.end > from { from..to } else { range.end_margin.clone() };
-            k.spawn((mesh, mat, VisibilityRange { end_margin, ..range }, layer, NotShadowCaster));
-        });
-        let i = variant % real.variants.len();
-        let shade = real.shadows.get(i).unwrap_or(&real.variants[i][real.variants[i].len() - 1]);
-        k.spawn((Mesh3d(shade.clone()), MeshMaterial3d(real.material.clone()), VisibilityRange { start_margin: 0.0..0.0, end_margin: view.shadow * 0.85..view.shadow, use_aabb: false }, RenderLayers::layer(crate::SHADOW_ONLY)));
-        if seam.is_some() {
-            // Where they have no width, they need not be drawn.
-            k.spawn((Mesh3d(blades.levels[0].1.clone()), SingleLevels(blades.levels.clone()), MeshMaterial3d(blades.material.clone()), blades.tag(u), VisibilityRange::abrupt(from * 0.85, end.1), NotShadowCaster));
+            let end_margin = if i == LEVELS - 1 || range.end_margin.end > from { from..to } else { range.end_margin.clone() };
+            parts.push((part(VisibilityRange { end_margin, ..range }), self.real[i].clone()));
         }
-    }).id()
+        // Its shadow comes from one mesh of its own, whatever stands above it.
+        let shade = part(VisibilityRange { start_margin: 0.0..0.0, end_margin: self.view.shadow * 0.85..self.view.shadow, use_aabb: false });
+        // Where the blades have no width, they need not be drawn.
+        let blades = seam.map(|_| part(VisibilityRange::abrupt(from * 0.77, end.1)));
+        for (e, mesh) in parts { cmd.entity(e).insert((Mesh3d(mesh), MeshMaterial3d(self.material.clone()))); }
+        cmd.entity(shade).remove::<NotShadowCaster>().insert((Mesh3d(self.shade.clone()), MeshMaterial3d(self.material.clone()), RenderLayers::layer(crate::SHADOW_ONLY)));
+        if let Some(e) = blades { cmd.entity(e).insert((Mesh3d(self.blades.levels[0].1.clone()), SingleLevels(self.blades.levels.clone()), MeshMaterial3d(self.blades.material.clone()), self.blades.tag(self.u))); }
+    }
+}
+/// A parent may be scaled, and a plant may grow: its distances follow its size in the world.
+fn follow_size(mut cmd: Commands, mut plants: Query<(Entity, &GlobalTransform, &mut SinglePlant, Option<&Children>), Changed<GlobalTransform>>, parts: Query<(), With<SinglePart>>) {
+    for (e, at, mut plant, children) in &mut plants {
+        let now = scale_step(at.scale().y);
+        if now == plant.built { continue }
+        for c in children.into_iter().flatten().filter(|c| parts.contains(**c)) { cmd.entity(*c).despawn() }
+        plant.built = now;
+        plant.build(e, &mut cmd, *at);
+    }
+}
+/// The nearest of a few sizes, eight for each doubling, so at most 4.4 % off.
+///
+/// Bevy keeps a slot for every `VisibilityRange` that differs from all before, up to 65,535, and never gives one back. Where a card has few
+/// storage buffers, as in WebGL 2, there are 64. Plants that each have a size of their own would soon use them all.
+pub fn scale_step(scale: f32) -> f32 {
+    ((scale.abs().clamp(1e-3, 1e3).log2() * 8.0).round() / 8.0).exp2()
+}
+fn step_up(metres: f32) -> f32 {
+    ((metres.log2() * 8.0 - 1e-3).ceil() / 8.0).exp2()
+}
+/// One plant among others: real near by, blades beyond, and both for a short way between, as `PlantBlades::seam` says. Scale it the same
+/// in all directions. Its scale goes to the nearest `scale_step`, so that many plants share the same distances. It may change later, and
+/// its parents may be scaled too: the distances follow. `u` is its own fixed number from 0 up to but not including 1. Needs `CoverPlugin`
+/// and `MeadowPlugin`.
+pub fn spawn_single(cmd: &mut Commands, real: &CoverHandles<CoverMaterial>, variant: usize, blades: &SingleHandle, at: Transform, u: f32, view: SingleView) -> Entity {
+    let i = variant % real.variants.len();
+    let levels = real.variants[i].clone();
+    let built = scale_step(at.scale.y);
+    let plant = SinglePlant { shade: real.shadows.get(i).unwrap_or(&levels[LEVELS - 1]).clone(), real: levels, material: real.material.clone(), blades: blades.clone(), u, view, built };
+    let at = at.with_scale(Vec3::splat(built));
+    let e = cmd.spawn((at, Visibility::default(), plant.clone())).id();
+    plant.build(e, cmd, at.into());
+    e
 }
 pub fn upload_singles(s: &Singles, meshes: &mut Assets<Mesh>, mats: &mut Assets<BladeMaterial>, images: &mut Assets<Image>) -> SingleHandles {
     let full = images.add(Image::new(Extent3d::default(), TextureDimension::D2, vec![255], TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD));
@@ -376,7 +429,7 @@ impl Plugin for MeadowPlugin {
         embedded_asset!(app, "meadow.wesl");
         embedded_asset!(app, "meadow_prepass.wesl");
         embedded_asset!(app, "turf.wesl");
-        app.add_plugins((MaterialPlugin::<BladeMaterial>::default(), MaterialPlugin::<TurfMaterial>::default())).add_systems(PostUpdate, (stand_up.before(bevy::transform::TransformSystems::Propagate), pick_levels.after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::CalculateBounds))).add_systems(PostUpdate, blow);
+        app.add_plugins((MaterialPlugin::<BladeMaterial>::default(), MaterialPlugin::<TurfMaterial>::default())).add_systems(PostUpdate, (stand_up.before(bevy::transform::TransformSystems::Propagate), (follow_size, pick_levels).chain().after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::CalculateBounds).before(VisibilitySystems::VisibilityPropagate))).add_systems(PostUpdate, blow);
     }
 }
 fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<BladeMaterial>>) {
@@ -455,9 +508,13 @@ mod tests {
             let parts: Vec<(VisibilityRange, bool, bool)> = world.query::<(&VisibilityRange, Has<NotShadowCaster>, Has<SingleLevels>)>().iter(&world).map(|p| (p.0.clone(), p.1, p.2)).collect();
             let shades: Vec<_> = parts.iter().filter(|p| !p.1).collect();
             assert!(shades.len() == 1 && shades[0].0.start_margin.start == 0.0 && shades[0].0.end_margin.end == 40.0, "{species:?} {near} {scale}: the shadow changes");
-            let seam = s.kinds[0][0].seam(scale);
-            assert_eq!(seam.is_none(), s.kinds[0][0].laws.near * scale * 1.2 > s.params.fade.0, "{species:?} {near} {scale}: {seam:?}");
-            let (from, to) = seam.unwrap_or(s.params.fade);
+            // The size it was given, to the nearest step.
+            let size = world.query_filtered::<&Transform, With<SinglePlant>>().single(&world).unwrap().scale.y;
+            assert!((size / scale - 1.0).abs() < 0.045, "{scale} became {size}");
+            let near_here = s.kinds[0][0].laws.near * size;
+            let seam = s.kinds[0][0].seam(size);
+            assert_eq!(seam.is_none(), near_here * 1.2 > s.params.fade.0, "{species:?} {near} {scale}: {seam:?}");
+            let (from, to) = seam.map_or(s.params.fade, |s| (step_up(s.0), step_up(s.0) * DISSOLVED));
             // How much of the real plant's dots a level draws, as Bevy does it.
             let part = |x: f32, r: &std::ops::Range<f32>| ((x - r.start) / (r.end - r.start).max(1e-6)).clamp(0.0, 1.0);
             let solid = |d: f32| parts.iter().filter(|p| p.1 && !p.2).map(|p| (if p.0.start_margin.end == 0.0 { 1.0 } else { part(d, &p.0.start_margin) }) * (1.0 - part(d, &p.0.end_margin))).fold((0.0f32, 0), |a, x| (a.0 + x, a.1 + (x > 0.0) as i32));
@@ -469,9 +526,76 @@ mod tests {
             assert_eq!(solid(to).0, 0.0);
             let grown: Vec<_> = parts.iter().filter(|p| p.2).collect();
             assert_eq!(grown.len(), seam.is_some() as usize);
-            // They are complete before the real plant is gone.
-            if let Some(b) = grown.first() { assert!(b.0.start_margin.start <= from * 0.85 && s.kinds[0][0].laws.near * scale * 1.15 < to) }
+            // They are drawn as soon as they have any width, and nine tenths grown when half of the real plant is gone.
+            if let Some(b) = grown.first() { assert!(b.0.start_margin.start <= near_here * 0.85 && artifactgen::util::smoothstep(near_here * 0.85, near_here * 1.15, from * 1.1) > 0.9) }
         } }
+    }
+    fn plant_app(species: artifactgen::cover::Species, variants: u32) -> (App, CoverHandles<CoverMaterial>, Vec<SingleHandle>) {
+        use artifactgen::cover::single::{SingleParams, singles};
+        let cover = Arc::new(generate_cover(&CoverParams { species, texture_size: 128, variants, ..Default::default() }));
+        let s = singles(&SingleParams::default(), &[cover.clone()]);
+        let (mut meshes, mut images, mut mats) = (Assets::<Mesh>::default(), Assets::<Image>::default(), Assets::<BladeMaterial>::default());
+        let real = upload_cover(&cover, &mut meshes, &mut Assets::default(), &mut images);
+        let blades = upload_singles(&s, &mut meshes, &mut mats, &mut images).kinds.remove(0);
+        let mut app = App::new();
+        app.add_plugins(bevy::transform::TransformPlugin);
+        (app, real, blades)
+    }
+    /// Under a scaled parent, and when it grows or shrinks, a plant changes over where its real size asks for it.
+    #[test]
+    fn a_single_plant_follows_its_size_in_the_world() {
+        let (mut app, real, blades) = plant_app(artifactgen::cover::Species::Meadow, 1);
+        let up = app.world_mut().spawn(Transform::from_scale(Vec3::splat(2.0))).id();
+        let e = spawn_single(&mut app.world_mut().commands(), &real, 0, &blades[0], Transform::from_xyz(1.0, 0.0, 0.0), 0.5, SingleView::default());
+        app.world_mut().flush();
+        app.world_mut().entity_mut(e).insert(ChildOf(up));
+        // Something that the game hung on the plant.
+        let own = app.world_mut().spawn((Transform::IDENTITY, ChildOf(e))).id();
+        let starts = |app: &mut App| app.world_mut().query_filtered::<(&VisibilityRange, &GlobalTransform), With<SingleLevels>>().iter(app.world()).map(|r| (r.0.start_margin.start, r.1.scale().y)).collect::<Vec<_>>();
+        app.update();
+        // Without `follow_size` its blades would come at the distance for half its size.
+        assert_eq!(starts(&mut app), [(step_up(3.0) * 0.77, 2.0)]);
+        app.add_systems(PostUpdate, follow_size.after(bevy::transform::TransformSystems::Propagate));
+        for (size, world) in [(1.0, 2.0), (0.5, 1.0), (0.25, 0.5)] {
+            app.world_mut().get_mut::<Transform>(e).unwrap().scale = Vec3::splat(size);
+            app.update();
+            assert_eq!(starts(&mut app), [(step_up(3.0 * world) * 0.77, world)], "a size of {world}");
+            assert_eq!(app.world_mut().query::<&SinglePart>().iter(app.world()).count(), 5);
+        }
+        assert!(app.world().get_entity(own).is_ok(), "the game's own child is gone");
+    }
+    /// One mesh serves all cameras, so it must do for the nearest.
+    #[test]
+    fn the_nearest_camera_picks_the_mesh() {
+        let (mut app, real, blades) = plant_app(artifactgen::cover::Species::Meadow, 1);
+        app.add_systems(PostUpdate, pick_levels.after(bevy::transform::TransformSystems::Propagate));
+        spawn_single(&mut app.world_mut().commands(), &real, 0, &blades[0], Transform::IDENTITY, 0.5, SingleView::default());
+        let far = app.world_mut().spawn((Camera::default(), Transform::from_xyz(0.0, 0.0, 50.0))).id();
+        let near = app.world_mut().spawn((Camera::default(), Transform::from_xyz(4.0, 0.0, 0.0))).id();
+        let mut level = |go: Option<Entity>| {
+            if let Some(e) = go { app.world_mut().despawn(e); }
+            app.update();
+            let mesh = app.world_mut().query_filtered::<&Mesh3d, With<SingleLevels>>().single(app.world()).unwrap().0.clone();
+            blades[0].levels.iter().position(|l| l.1 == mesh).unwrap()
+        };
+        assert_eq!(level(None), 0);
+        assert!(level(Some(near)) > 5);
+        // Without a camera it stays as it is.
+        assert!(level(Some(far)) > 5);
+    }
+    /// Bevy never forgets a range, and some cards have room for 64.
+    #[test]
+    fn many_sizes_share_a_few_ranges() {
+        use artifactgen::{cover::Species, util::{hash3, unit}};
+        let mut all = std::collections::HashSet::new();
+        for (species, variants) in [(Species::Meadow, 6), (Species::Clover, 6), (Species::Fern, 4)] {
+            let (mut app, real, blades) = plant_app(species, variants);
+            for i in 0..2000 { spawn_single(&mut app.world_mut().commands(), &real, i, &blades[i % blades.len()], Transform::from_scale(Vec3::splat(0.8 + 0.4 * unit(hash3(i as i32, 1, 2, 3)))), 0.5, SingleView::default()); }
+            app.world_mut().flush();
+            all.extend(app.world_mut().query::<&VisibilityRange>().iter(app.world()).cloned());
+            println!("{species:?}: {} ranges so far, near {:?}", all.len(), blades.iter().map(|b| b.data.laws.near).collect::<Vec<_>>());
+        }
+        assert!(all.len() <= 64, "{} ranges", all.len());
     }
     #[test]
     fn a_narrow_strip_has_blades() {

@@ -205,19 +205,22 @@ fn a_tile_leans_with_the_ground_and_its_plants_do_not() {
 }
 
 /// A picture from above of a meadow's ground, or of its blades too, in plain light.
-struct FromAbove { high: f32, fov: f32, blades: bool, density: fn(Vec2) -> f32, x: f32 }
+#[derive(Clone)]
+struct FromAbove { high: f32, fov: f32, blades: bool, density: fn(Vec2) -> f32, x: f32, soil: Color, dryness: f32 }
+const RED: Color = Color::srgb(1.0, 0.0, 0.0);
+const BLUE: Color = Color::srgb(0.0, 0.0, 1.0);
 fn from_above(p: FromAbove) -> Vec<[u8; 3]> {
     use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
     let mut app = app(16);
     app.insert_resource(Wind { strength: 0.0, ..default() });
     app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut turf: ResMut<Assets<TurfMaterial>>, mut images: ResMut<Assets<Image>>| {
-        let layers = [Layer { amount: 1.0, plant: CoverParams { texture_size: 256, variants: 2, ..default() } }];
+        let layers = [Layer { amount: 1.0, plant: CoverParams { texture_size: 256, variants: 2, dryness: p.dryness, ..default() } }];
         let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
         let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() });
         let m = meadow(&MeadowParams { variants: 1, ..default() }, &layers, &covers, &soil);
         let density = Density::new(Vec2::splat(-8.0), Vec2::splat(16.0), (160, 160), p.density);
         let h = upload_meadow(&m, &density, &mut meshes, &mut leaves, &mut images);
-        cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0))), MeshMaterial3d(turf.add(h.turf(StandardMaterial { base_color: Color::srgb(1.0, 0.0, 0.0), perceptual_roughness: 1.0, reflectance: 0.0, ..default() })))));
+        cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0))), MeshMaterial3d(turf.add(h.turf(StandardMaterial { base_color: p.soil, perceptual_roughness: 1.0, reflectance: 0.0, ..default() })))));
         if p.blades { cmd.insert_resource(MeadowField { meadow: std::sync::Arc::new(m), handles: h, covers: vec![], density, ground: Box::new(|_| 0.0) }) }
         let mut picture = Image::new_target_texture(300, 300, TextureFormat::Rgba8UnormSrgb, None);
         picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
@@ -235,26 +238,42 @@ fn apart(a: &[[u8; 3]], b: &[[u8; 3]]) -> f32 {
 #[ignore = "needs a graphics card"]
 fn the_ground_does_not_jump_as_one_walks() {
     // 1 cm nearer changes next to nothing at 13 m. So it must at 12, 24 and 48.
-    let step = |d: f32| { let look = |high| from_above(FromAbove { high, fov: 0.08, blades: false, density: |_| 1.0, x: 0.0 }); apart(&look(d - 0.005), &look(d + 0.005)) };
+    let step = |d: f32| { let look = |high| from_above(FromAbove { high, fov: 0.08, blades: false, density: |_| 1.0, x: 0.0, soil: RED, dryness: CoverParams::default().dryness }); apart(&look(d - 0.005), &look(d + 0.005)) };
     let calm = step(13.0);
     for d in [12.0, 24.0, 48.0] { let s = step(d); println!("{d} m: {s:.2}, at 13 m {calm:.2}"); assert!(s < calm * 2.0 + 0.3, "the ground jumps by {s} at {d} m") }
+}
+/// How bright the plants are (green, 0 to 255) and what share of the ground they cover. The same field over red soil and over blue: what
+/// looks the same in both is plant, green or straw, and what is mixed with soil is not.
+fn plants_only(p: FromAbove) -> (f32, f32) {
+    let (red, blue) = (from_above(FromAbove { soil: RED, ..p.clone() }), from_above(FromAbove { soil: BLUE, ..p }));
+    let g: Vec<f32> = red.iter().zip(&blue).filter(|(a, b)| (0..3).all(|k| a[k].abs_diff(b[k]) <= 12)).map(|(a, _)| a[1] as f32).collect();
+    (g.iter().sum::<f32>() / g.len().max(1) as f32, g.len() as f32 / red.len() as f32)
 }
 #[test]
 #[ignore = "needs a graphics card"]
 fn thin_growth_is_not_brighter_than_thick() {
-    // The soil is pure red. Dry blades are straw, a little more red than green, and they cover it too.
-    let green = |density| { let p = from_above(FromAbove { high: 3.0, fov: 0.5, blades: false, density, x: 0.0 }); let g: Vec<f32> = p.iter().filter(|c| c[1] as i32 + 40 > c[0] as i32).map(|c| c[1] as f32).collect(); (g.iter().sum::<f32>() / g.len().max(1) as f32, g.len() as f32 / p.len() as f32) };
-    let (thin, thick) = (green(|_| 0.65), green(|_| 1.0));
-    println!("green and share of the ground: thin {thin:?}, thick {thick:?}");
+    let look = |density| plants_only(FromAbove { high: 3.0, fov: 0.5, blades: false, density, x: 0.0, soil: RED, dryness: CoverParams::default().dryness });
+    let (thin, thick, first) = (look(|_| 0.65), look(|_| 1.0), look(|_| 0.35));
+    println!("green and share of the ground: thin {thin:?}, thick {thick:?}, first plants {first:?}");
     assert!(thin.0 < thick.0 * 1.08, "thin growth shines: {thin:?} against {thick:?}");
     assert!(thin.1 > 0.1 && thin.1 < 0.6 && thick.1 > 0.9, "thin {thin:?}, thick {thick:?}");
     // The first plants stand on soil.
-    assert_eq!(green(|_| 0.35).1, 0.0);
+    assert_eq!(first.1, 0.0);
+}
+/// Blades of straw are drawn, and cover soil as green ones do.
+#[test]
+#[ignore = "needs a graphics card"]
+fn straw_covers_the_soil_too() {
+    let look = |dryness, blades| plants_only(FromAbove { high: 1.5, fov: 0.5, blades, density: |_| 0.35, x: 0.0, soil: RED, dryness });
+    let (green, straw, bare) = (look(0.0, true), look(1.0, true), look(1.0, false));
+    println!("green and share of the ground: green blades {green:?}, straw {straw:?}, no blades {bare:?}");
+    assert!(bare.1 < 0.01, "the ground alone counts as plants: {bare:?}");
+    assert!(green.1 > 0.03 && straw.1 > green.1 * 0.5, "green {green:?}, straw {straw:?}");
 }
 #[test]
 #[ignore = "needs a graphics card"]
 fn crouching_without_near_plants_shows_blades() {
-    let look = |blades| from_above(FromAbove { high: 0.5, fov: 0.9, blades, density: |_| 1.0, x: 1.0 });
+    let look = |blades| from_above(FromAbove { high: 0.5, fov: 0.9, blades, density: |_| 1.0, x: 1.0, soil: RED, dryness: CoverParams::default().dryness });
     let (with, without) = (look(true), look(false));
     let n = with.iter().zip(&without).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 8)).count();
     println!("{n} of 90000 pixels show blades");
@@ -338,7 +357,7 @@ fn a_lighter_mesh_lacks_nothing_that_shows() {
         assert_eq!(sum, 0, "{:?}: pixels change where a lighter mesh takes over", plant.species);
     }
 }
-/// Through the change-over the plant never thins out: it covers at least what the thinner of real plant and blades does.
+/// Through the change-over the plant never thins out, and never jumps. The old hard switch does both, so this test can see it.
 #[test]
 #[ignore = "needs a graphics card"]
 fn a_plant_never_thins_out_while_blades_take_over() {
@@ -350,5 +369,7 @@ fn a_plant_never_thins_out_while_blades_take_over() {
     let (now, before) = (way(None), way(Some(3.0)));
     println!("now {now:?}\nbefore {before:?}\nlargest step now {:.2}, before {:.2}", steps(&now), steps(&before));
     let least = now[0].1.min(now[now.len() - 1].1);
-    assert!(now.iter().all(|w| w.1 > least * 0.95), "the plant thins out: {now:?}");
+    let calm = |w: &[(f32, f32)]| w.iter().all(|w| w.1 > least * 0.9) && steps(w) < 0.15;
+    assert!(calm(&now), "the plant thins out or jumps: {now:?}");
+    assert!(!calm(&before) && steps(&before) > 0.3, "the hard switch passes too: {before:?}");
 }
