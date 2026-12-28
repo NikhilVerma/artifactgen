@@ -502,7 +502,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 }
             }
             if k == 0 && low > 0 && level < 2 {
-                refine(&mut m, &foot, &pts, sides as usize, if level == 0 { low } else { low.min(3) }, side, &give);
+                refine(&mut m, &foot, &pts, sides as usize, if level == 0 { low } else { low.min(2) }, side, &give);
             }
         }
         m

@@ -47,9 +47,9 @@ impl Foot {
         let much = roots / 0.6;
         let (top, core, soft) = match kind {
             TreeKind::Oak => (6.4, 0.80, 0.13),
-            TreeKind::Pine => (3.6, 1.20, 0.42),
-            TreeKind::Beech => (5.0, 0.90, 0.20),
-            TreeKind::Birch => (4.0, 1.00, 0.28),
+            TreeKind::Pine => (4.2, 1.46, 0.42),
+            TreeKind::Beech => (5.0, 1.05, 0.30),
+            TreeKind::Birch => (4.0, 1.14, 0.42),
         };
         let mut foot = Foot { roots: vec![], base, depth: 0.6, top, core: 1.0 + (core - 1.0) * much.min(1.3), soft };
         if roots <= 0.0 { return foot }
@@ -64,7 +64,7 @@ impl Foot {
         };
         let (n, gap) = match kind {
             TreeKind::Oak => (4 + rng.int(3), 0.72),
-            TreeKind::Pine => (2 + rng.int(2), 1.10),
+            TreeKind::Pine => (2 + rng.int(3), 0.95),
             TreeKind::Beech => (5 + rng.int(3), 0.60),
             TreeKind::Birch => (4 + rng.int(2), 0.75),
         };
@@ -80,20 +80,21 @@ impl Foot {
             let s = ((1.0 - i as f32 / n as f32).powf(1.3) * 0.75 + 0.25 * pull(*a) + rng.range(-0.12, 0.12)).clamp(0.0, 1.0);
             let (height, out, width) = match kind {
                 TreeKind::Oak => (lerp(1.3, 3.4, s), lerp(0.45, 1.50, s), lerp(0.28, 0.46, s)),
-                TreeKind::Pine => (lerp(2.2, 3.3, s), lerp(0.38, 0.80, s), lerp(0.40, 0.54, s)),
-                TreeKind::Beech => (lerp(1.2, 3.4, s), lerp(0.45, 1.55, s), lerp(0.24, 0.44, s)),
-                TreeKind::Birch => (lerp(0.8, 2.4, s), lerp(0.30, 1.05, s), lerp(0.24, 0.40, s)),
+                TreeKind::Pine => (lerp(2.0, 3.8, s), lerp(0.55, 1.05, s), lerp(0.34, 0.50, s)),
+                TreeKind::Beech => (lerp(1.5, 3.6, s), lerp(0.75, 1.55, s), lerp(0.24, 0.44, s)),
+                TreeKind::Birch => (lerp(1.2, 2.8, s), lerp(0.50, 1.05, s), lerp(0.24, 0.40, s)),
             };
             // One or two of an oak's roots run up the stem as ribs.
             let height = if kind == TreeKind::Oak && i < 1 + (seed % 2) as usize { height * rng.range(1.35, 1.8) } else { height };
-            let forks = kind != TreeKind::Pine && s > 0.5 && rng.chance(0.75);
+            // The strongest root of an oak always forks.
+            let forks = rng.chance(0.75) && s > 0.5 && !matches!(kind, TreeKind::Pine | TreeKind::Birch) || kind == TreeKind::Oak && i == 0;
             foot.roots.push(Root {
                 angle: *a,
                 width,
                 height: (height * much.sqrt() * rng.range(0.88, 1.12)).min(foot.top - 0.1),
                 reach: 1.0 + out * much * rng.range(0.9, 1.1),
                 dive: rng.range(2.2, 3.6),
-                fork: if forks { width * rng.range(0.55, 0.80) } else { 0.0 },
+                fork: if forks { width * rng.range(0.70, 1.0) } else { 0.0 },
                 bend: rng.range(-0.32, 0.32),
             });
         }
@@ -106,17 +107,20 @@ impl Foot {
         let t = ((r.height - y.max(0.0)) / r.height).clamp(0.0, 1.0);
         // First a low rib on the stem, then the run outwards. A tall rib still runs out only near the soil.
         let run = (r.height * RUN).max(1.8);
-        let (rib, far) = (0.34 * smoothstep(0.0, 0.5, t), r.reach - INSIDE);
-        let out = INSIDE + lerp(rib.min(far), far, t.powf(run));
+        let far = r.reach - INSIDE;
+        let low = (far * 0.4).min(0.34);
+        let rib = low * smoothstep(0.0, 0.5, t);
+        let out = INSIDE + lerp(rib, far, t.powf(run));
         // At the soil line it turns down over a short knee, so it is gone soon on a slope too.
-        let (level, steep, knee) = (run * (far - 0.34).max(0.0) / r.height, 1.0 / r.dive.max(0.5), 0.22);
+        let (level, steep, knee) = (run * (far - low).max(0.0) / r.height, 1.0 / r.dive.max(0.5), 0.22);
         let y = (-y).max(0.0);
         out + y * steep + (level - steep).max(0.0) * knee * (1.0 - (-y / knee).exp())
     }
     /// The outline at height `y`: distance from the middle of the stem towards angle `a`.
     pub fn outline(&self, a: f32, y: f32) -> f32 {
         if y >= self.top || self.roots.is_empty() { return 1.0 }
-        let mut out = lerp(1.0, self.core, smoothstep(self.top * 0.6, 0.0, y));
+        // A swelling keeps curving outwards into the soil. A hollow reaches its depth at the soil.
+        let mut out = if self.core > 1.0 { 1.0 + (self.core - 1.0) * (1.0 - y / (self.top * 0.9)).max(0.0).powf(2.3) } else { lerp(1.0, self.core, smoothstep(self.top * 0.6, 0.0, y)) };
         for r in &self.roots {
             let tip = self.tip(r, y);
             let t = ((r.height - y) / r.height).clamp(0.0, 1.0);
@@ -127,7 +131,7 @@ impl Foot {
                 // The arms part on the way out, and one is always the lesser.
                 let long = if *arm * r.bend > 0.0 { INSIDE + (tip - INSIDE) * 0.80 } else { tip };
                 let wide = r.width * lerp(1.0, 0.78, t) * if r.fork > 0.0 { 0.86 } else { 1.0 };
-                let d = (a - turn - arm * r.fork * smoothstep(0.15, 0.9, t) + PI).rem_euclid(TAU) - PI;
+                let d = (a - turn - arm * r.fork * smoothstep(0.5, 1.0, t) + PI).rem_euclid(TAU) - PI;
                 out = blend(out, finger(d, long, wide), self.soft);
             }
         }
