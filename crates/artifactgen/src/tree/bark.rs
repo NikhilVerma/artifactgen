@@ -1215,7 +1215,7 @@ fn atlas(width: usize, oak: bool, kind: TexKind, data: Vec<u8>) -> Tex {
                         };
                         let axis = decode(&value);
                         let src = decode(&pixels[4 * (inner * w + x)..]);
-                        let mut tangent = (src - axis * src.dot(axis)).normalize_or(basis(axis).0);
+                        let mut tangent = sideways(axis, src);
                         if tangent.z.abs() * 0.34 > axis.z {
                             let along = Vec3::Z.cross(axis).normalize_or(Vec3::X);
                             tangent = if along.dot(src) < 0. { -along } else { along };
@@ -1261,6 +1261,17 @@ fn atlas(width: usize, oak: bool, kind: TexKind, data: Vec<u8>) -> Tex {
         }
     }
     map
+}
+
+/// The way `src` leans away from `axis`. Where both agree only rounding noise
+/// is left, and it can point along the axis. Then any fixed way aside will do.
+fn sideways(axis: Vec3, src: Vec3) -> Vec3 {
+    let aside = src - axis * src.dot(axis);
+    if aside.length_squared() > 1e-6 {
+        aside.normalize()
+    } else {
+        basis(axis).0
+    }
 }
 
 fn unit_normal(p: &mut [u8; 4]) {
@@ -1625,6 +1636,19 @@ pub(super) fn carve(
     }
 }
 
+#[test]
+fn a_normal_equal_to_its_join_still_turns_aside() {
+    // Every direction near the surface that a map can store, against itself.
+    for x in 64..=191 {
+        for y in 64..=191 {
+            let flat = Vec3::new(x as f32 - 127.5, y as f32 - 127.5, 0.) / 127.5;
+            let z = ((1. - flat.length_squared()).max(0.).sqrt() * 127.5 + 127.5).round();
+            let n = (Vec3::new(x as f32, y as f32, z) - Vec3::splat(127.5)).normalize();
+            let t = sideways(n, n);
+            assert!(t.dot(n).abs() < 1e-3 && (t.length() - 1.).abs() < 1e-3, "{x} {y}: {t}");
+        }
+    }
+}
 #[test]
 fn a_split_between_rows_keeps_its_area() {
     // The two smooth banks together have the area of one full bank.
