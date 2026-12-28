@@ -6,7 +6,7 @@ use bevy::light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, Skyb
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use bevy_artifactgen::artifactgen::{glam, rock::RockKind, skin::{self, *}};
+use bevy_artifactgen::artifactgen::{glam, rock::{self, RockKind}, skin::{self, *}};
 use bevy_artifactgen::{hdri::Hdri, sky::Sky, *};
 
 /// Width and height of the cliff in metres.
@@ -35,7 +35,7 @@ fn main() {
     std::fs::create_dir_all(&plan.folder).unwrap();
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>())
-        .add_plugins(CoverPlugin)
+        .add_plugins((CoverPlugin, StonePlugin))
         .insert_resource(Wind { strength: 0.0, ..default() })
         .add_plugins(bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO))
         .insert_resource(bevy::light::DirectionalLightShadowMap { size: 4096 })
@@ -45,7 +45,7 @@ fn main() {
         .add_systems(Update, drive)
         .run();
 }
-fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut covers: ResMut<Assets<CoverMaterial>>, mut images: ResMut<Assets<Image>>) {
+fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut covers: ResMut<Assets<CoverMaterial>>, mut stones: ResMut<Assets<StoneMaterial>>, mut images: ResMut<Assets<Image>>) {
     // Plants use our cover material and Bevy's screen-space occlusion, for the rock as well. "plain" and "bare_eye" leave those out,
     // and a number says how much light plain leaves let through.
     let test = std::env::var("TEST").unwrap_or_default();
@@ -65,10 +65,16 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     tour.spot = big.iter().max_by_key(|a| big.iter().filter(|b| b.pos.distance(a.pos) < 0.8).map(|b| if b.kind == 2 { 3 } else { 1 }).sum::<u32>()).map_or(Vec3::Y * 4.0, |s| s.pos);
     let shape = meshes.add(to_mesh(&mesh, false));
     cmd.spawn((Side(false), Mesh3d(shape.clone()), MeshMaterial3d(mats.add(bare))));
+    if has("grain") {
+        // The bare rock alone: before without the grain of its stone, after with it.
+        let detail = upload_detail(&rock::generate_detail(plan.kind, plan.seed, 1024), &mut images);
+        let grained = upload_grained(&sheet.tex, &sheet.mask, &detail, WHOLE.x * 1000.0 / sheet.tex.albedo.size as f32, 5.0, &mut stones, &mut images);
+        cmd.spawn((Side(true), Mesh3d(shape.clone()), MeshMaterial3d(grained)));
+    }
     let over = to_material(&grown.tex, &mut images, false);
-    cmd.spawn((Side(true), Mesh3d(shape), MeshMaterial3d(mats.add(over))));
+    if !has("grain") { cmd.spawn((Side(true), Mesh3d(shape), MeshMaterial3d(mats.add(over)))); }
     for (i, k) in grown.kinds.iter().enumerate() {
-        let mine: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind == i as u32).collect();
+        let mine: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind == i as u32 && !has("grain")).collect();
         println!("{}: {}", k.name, mine.len());
         let base = to_material(&k.tex, &mut images, false);
         let mat = mats.add(StandardMaterial { double_sided: true, cull_mode: None, occlusion_texture: None, diffuse_transmission: through.unwrap_or(k.transmission), alpha_mode: if k.cutout { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque }, ..base.clone() });

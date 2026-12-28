@@ -174,6 +174,8 @@ Red belongs to the rock as baked. For a rock that rolls, fade the foot out when 
 
 **Big rocks up close.** `generate_detail(kind, seed, 1024)` makes a small repeating texture of the stone's grain. Multiply the rock's colour by twice this colour, and add its normal's x and y to the rock's, in the same tangent space. Scale the rock's UVs by `detail.uv_scale(lod.uv_metres)`. `Detail::strength(texel_mm)` says how much to use. In Bevy, pass `upload_detail(..)` to `upload_stone`.
 
+**Cliffs up close.** A cliff sheet has few pixels per metre, so from 2 m it looks soft. Use the same grain there, laid from three sides by its place in the world, because the sheet stretches on steep places. Fade it out by about 5 m, and keep it off moss with the alpha of `Sheet::mask`. In Bevy: `upload_grained(&sheet.tex, &sheet.mask, &detail, texel_mm, 5.0, ..)`. It is for things that stand still.
+
 **Shade at the foot.** Start with engine contact shadows. If you need extra sky occlusion around a rock, wall or trunk, project the red channel of `ground_shade(&far_mesh, 128)` over `metres`, centred on `mid`. Apply it only to sky light. Leave base colour, sunlight and lamps alone. Skip it when the engine already accounts for that occlusion.
 
 **One texture less.** `rock.pack_moss()` copies the moss mask into the blue channel of `orm`, where metal would be. For your own shader only.

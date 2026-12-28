@@ -1,6 +1,7 @@
 // Lays the game's ground on a rock and adds fine grain. It only changes colour, roughness and normal: Bevy lights the result.
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings::view,
     pbr_bindings::{base_color_sampler, depth_map_texture, emissive_texture},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
@@ -38,10 +39,36 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let aim = dot(stone.tint.rgb, vec3(0.2126, 0.7152, 0.0722));
     color = mix(color, stone.tint.rgb * grey / max(aim, 0.01), stone.tint.a);
 
-    let fine = from_srgb(textureSample(detail_map, base_color_sampler, in.uv * stone.detail.x, 0).rgb);
-    let bump = textureSample(detail_map, base_color_sampler, in.uv * stone.detail.x, 1).xy * 2.0 - 1.0;
-    let grain = stone.detail.y * (1.0 - mask.a);
-    color *= mix(vec3(1.0), fine * 2.0, grain);
+    var grain = stone.detail.y * (1.0 - mask.a);
+    // Which way the grain tips the normal, in the world.
+    var lean = vec3(0.0);
+    if stone.detail.z > 0.0 {
+        // A sheet stretches on steep places. So its grain is laid from three sides, by its place in the world.
+        let p = in.world_position.xyz * stone.detail.x;
+        var w = pow(abs(normalize(in.world_normal)), vec3(6.0));
+        w /= w.x + w.y + w.z;
+        // Rows run down the picture, and green points up it.
+        let x = vec2(p.z, -p.y);
+        let y = p.xz;
+        let z = vec2(p.x, -p.y);
+        let fine = from_srgb(textureSample(detail_map, base_color_sampler, x, 0).rgb) * w.x
+            + from_srgb(textureSample(detail_map, base_color_sampler, y, 0).rgb) * w.y
+            + from_srgb(textureSample(detail_map, base_color_sampler, z, 0).rgb) * w.z;
+        let bx = textureSample(detail_map, base_color_sampler, x, 1).xy * 2.0 - 1.0;
+        let by = textureSample(detail_map, base_color_sampler, y, 1).xy * 2.0 - 1.0;
+        let bz = textureSample(detail_map, base_color_sampler, z, 1).xy * 2.0 - 1.0;
+        lean = vec3(0.0, bx.y, bx.x) * w.x + vec3(by.x, 0.0, -by.y) * w.y + vec3(bz, 0.0) * w.z;
+        grain *= 1.0 - smoothstep(0.5 * stone.detail.z, stone.detail.z, distance(view.world_position, in.world_position.xyz));
+        color *= mix(vec3(1.0), fine * 2.0, grain);
+    } else {
+        let fine = from_srgb(textureSample(detail_map, base_color_sampler, in.uv * stone.detail.x, 0).rgb);
+        let bump = textureSample(detail_map, base_color_sampler, in.uv * stone.detail.x, 1).xy * 2.0 - 1.0;
+        color *= mix(vec3(1.0), fine * 2.0, grain);
+@if(VERTEX_TANGENTS) {
+        let t = in.world_tangent.xyz;
+        lean = t * bump.x + in.world_tangent.w * cross(in.world_normal, t) * bump.y;
+}
+    }
 
     // Up in the world, not in the rock: a copy that lies tilted still catches ground on what is now its top.
     let up = smoothstep(0.45, 0.9, pbr.N.y) * 0.55 + smoothstep(0.55, 0.95, in.world_normal.y) * 0.45;
@@ -57,11 +84,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let ground = stone.ground.rgb * select(vec3(1.0), mix(side_ground, flat_ground, smoothstep(0.4, 0.7, n.y)), stone.amount.z > 0.0);
     pbr.material.base_color = vec4(mix(color, ground, lies), pbr.material.base_color.a);
     pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, stone.ground.a, lies);
-@if(VERTEX_TANGENTS) {
-    let t = in.world_tangent.xyz;
-    let b = in.world_tangent.w * cross(in.world_normal, t);
-    pbr.N = normalize(pbr.N + (t * bump.x + b * bump.y) * grain * (1.0 - lies));
-}
+    pbr.N = normalize(pbr.N + lean * grain * (1.0 - lies));
     // Loose ground softens the relief below it.
     pbr.N = normalize(mix(pbr.N, normalize(in.world_normal), lies * 0.45));
 }
