@@ -13,7 +13,7 @@ import bevy_artifactgen::wind::{bend, wind};
 
 import bevy_artifactgen::leaf::{light_leaf, rougher};
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::render::mesh_view_bindings::{view, screen_space_ambient_occlusion_texture};
-@if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::{ssao::utils::ssao_multibounce, render::pbr_lighting::perceptualRoughnessToRoughness};
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::render::pbr_lighting::perceptualRoughnessToRoughness;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
@@ -70,15 +70,14 @@ fn fragment(in: Out) -> FragmentOutput {
     pbr.material.perceptual_roughness = rougher(surface.y * material.perceptual_roughness, select(0.0, wind.before.z, surface.w > 0.05));
     pbr.material.diffuse_transmission = surface.w;
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
-    // As Bevy does it for every near mesh, so nothing changes where a tree switches.
+    // For gloss, as Bevy does it for every near mesh, so nothing changes where a tree switches. `light_leaf` does the rest.
     let near = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy - view.viewport.xy), 0i).r;
     let rough = perceptualRoughnessToRoughness(pbr.material.perceptual_roughness);
-    pbr.diffuse_occlusion = min(pbr.diffuse_occlusion, ssao_multibounce(near, pbr.material.base_color.rgb));
     pbr.specular_occlusion = saturate(pow(max(dot(pbr.N, pbr.V), 0.0001) + near, exp2(-16.0 * rough - 1.0)) - 1.0 + near);
 }
     var out: FragmentOutput;
     let past = past_shadow_maps(pbr, metallic_roughness_texture, base_color_sampler, shape, m);
-    let color = vec4<f32>(max(light_leaf(pbr, surface.x).rgb + past, vec3<f32>(0.0)), 1.0);
+    let color = vec4<f32>(max(light_leaf(pbr, surface.x, 0.1 * shape.y * length(m[1].xyz)).rgb + past, vec3<f32>(0.0)), 1.0);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }

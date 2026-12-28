@@ -6,6 +6,8 @@
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
 //! `dull` takes the gloss off leaves. `faces` gives every leaf the direction of its own face, not the soft one of the crown.
+//! `ground` lights the lower half of the sky map like the ground of this scene: by its real suns and sky. The painted one gets about a
+//! third of the noon sun.
 //! `quality=100` keeps the finest mesh and its own shadows at every distance.
 //! `lawn` puts grass where the ferns stand.
 //! `rough=1.5` makes leaves that much rougher.
@@ -27,6 +29,7 @@ use bevy_artifactgen::artifactgen::{cover::{CoverParams, Species, generate_cover
 use bevy_artifactgen::{hdri::Hdri, sky::{Sky, cubemap}, *};
 
 const SIZE: (u32, u32) = (1600, 1000);
+const GROUND: Color = Color::srgb(0.30, 0.31, 0.20);
 /// Small suns for the sky, and how many at once. Bevy takes ten.
 const SUNS: usize = 240;
 const ONCE: usize = 8;
@@ -103,7 +106,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         let (a, r) = (i as f32 * 2.4, 0.26 * (i as f32).sqrt());
         spawn_cover(&mut cmd, &fern, i, turned(a.cos() * r - 1.0, a.sin() * r - 3.0), 2.0);
     }
-    let mut ground = cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(600.0, 600.0))), MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::srgb(0.30, 0.31, 0.20), perceptual_roughness: 1.0, ..default() }))));
+    let mut ground = cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(600.0, 600.0))), MeshMaterial3d(mats.add(StandardMaterial { base_color: GROUND, perceptual_roughness: 1.0, ..default() }))));
     // Bevy's sky light does not know of the ground either.
     if plan.says("truth") { ground.insert(NotShadowCaster); }
     let suns = if plan.says("truth") { ONCE + 2 } else { 2 };
@@ -159,6 +162,17 @@ fn light(l: &str) -> (Light, Vec<(Vec3, Color, f32)>, f32) {
     if l == "suns" { suns.push((Vec3::new(0.9, 0.45, -0.1).normalize(), Color::srgb(1.0, 0.62, 0.38), 60_000.0)); }
     (Box::new(move |d| s.radiance(d)), suns, match l { "cloud" => 11.2, "low" => 12.6, _ => 13.6 })
 }
+/// The same light, with our own ground below in place of the painted one.
+fn over_real_ground((of, suns, ev): (Light, Vec<(Vec3, Color, f32)>, f32)) -> (Light, Vec<(Vec3, Color, f32)>, f32) {
+    let turn = std::f32::consts::PI * (3.0 - 5f32.sqrt());
+    // Lux on flat ground, in thousands: the upper half in equal pieces, then the suns.
+    let mut lux = (0..4000).map(|i| { let y = (i as f32 + 0.5) / 4000.0; let (s, c) = (i as f32 * turn).sin_cos(); let q = (1.0 - y * y).sqrt(); of(Vec3::new(c * q, y, s * q)) * y }).sum::<Vec3>() * std::f32::consts::TAU / 4000.0;
+    for (d, c, l) in &suns { let c = c.to_linear(); lux += Vec3::new(c.red, c.green, c.blue) * *l * d.y.max(0.0) / 1000.0 }
+    let g = GROUND.to_linear();
+    let back = Vec3::new(g.red, g.green, g.blue) * lux / std::f32::consts::PI;
+    println!("ground: {:.0} thousand lux", lux.y);
+    (Box::new(move |d| of(d).lerp(back, (-d.y * 50.0).clamp(0.0, 1.0))), suns, ev)
+}
 /// The sky in equal pieces, each with its mean light.
 fn pieces(of: &Light) -> Vec<(Vec3, Vec3)> {
     let turn = std::f32::consts::PI * (3.0 - 5f32.sqrt());
@@ -185,7 +199,7 @@ fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query
     let Ok((eye, mut at, mut lens)) = cam.single_mut() else { return };
     let Some((v, l)) = plan.shots.get(t.step).cloned() else { t.frame += 1; if t.frame > 200 { exit.write(AppExit::Success); } return };
     let truth = plan.says("truth");
-    let (radiance, real, ev) = if t.frame == 0 || truth && !t.waits { light(&l) } else { (Box::new(|_: Vec3| Vec3::ZERO) as Light, vec![], 0.0) };
+    let (radiance, real, ev) = if t.frame == 0 || truth && !t.waits { if plan.says("ground") { over_real_ground(light(&l)) } else { light(&l) } } else { (Box::new(|_: Vec3| Vec3::ZERO) as Light, vec![], 0.0) };
     if t.frame == 0 {
         let (place, fov) = view(&v);
         *at = place;

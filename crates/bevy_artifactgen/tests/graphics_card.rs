@@ -265,3 +265,65 @@ fn a_cliff_does_not_wrap_round() {
     println!("left rim {:.4}, beside it {:.4}, right rim {:.4}, beside it {:.4}", column(0), column(20), column(99), column(80));
     assert!((column(0) - column(20)).abs() < 0.02 && (column(99) / column(80) - 1.0).abs() < 0.03);
 }
+
+/// White leaves of a near oak in linear light: suns of 1000 lux with maps that reach them, light from all sides, a roof over the tree.
+#[derive(Clone, Default)]
+struct White { suns: Vec<Vec3>, around: f32, roof: bool, open: bool }
+/// What 1000 lux on a white, dull surface look like through this camera.
+const FULL: f32 = 1000.0 / std::f32::consts::PI / (1.2 * 831.7);
+fn white_oak(w: White) -> Vec<f32> {
+    let mut app = app(16);
+    app.insert_resource(bevy::light::GlobalAmbientLight { brightness: w.around, ..default() });
+    app.insert_resource(Wind { strength: 0.0, ..default() });
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut plain: ResMut<Assets<StandardMaterial>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let mut picture = Image::new_target_texture(300, 300, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::BLACK.into(), ..default() }, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, bevy::camera::Exposure { ev100: 9.7 }, Projection::from(PerspectiveProjection { fov: 0.12, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 3.0, 70.0).looking_at(Vec3::Y * 3.0, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+        for from in &w.suns {
+            cmd.spawn((DirectionalLight { shadow_maps_enabled: true, illuminance: 1000.0, ..default() }, bevy::light::CascadeShadowConfigBuilder { maximum_distance: 150.0, ..default() }.build(), Transform::from_translation(*from).looking_at(Vec3::ZERO, Vec3::Z)));
+        }
+        if w.roof { cmd.spawn((Mesh3d(meshes.add(Cuboid::new(60.0, 1.0, 30.0))), MeshMaterial3d(plain.add(StandardMaterial::default())), Transform::from_xyz(0.0, 12.0, 0.0))); }
+        let oak = Thing::Tree(TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Oak, 6.0, 1) }).bake();
+        let h = upload_thing(&oak, &mut meshes, &mut leaves, &mut far, &mut images);
+        for (_, m) in leaves.iter_mut() { m.base.reflectance = 0.0 }
+        // Every leaf texel white; its cut-out stays.
+        for i in leaves.iter().filter_map(|m| m.1.base.base_color_texture.clone()).collect::<std::collections::HashSet<_>>() {
+            let mut i = images.get_mut(&i).unwrap();
+            assert_eq!(i.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb, "a packed texture cannot be painted white");
+            i.data.as_mut().unwrap().chunks_exact_mut(4).for_each(|t| t[..3].fill(255));
+        }
+        if w.open { for (_, m) in meshes.iter_mut() { m.remove_attribute(Mesh::ATTRIBUTE_UV_1); } }
+        spawn_thing(&mut cmd, &h, Transform::default(), 1000.0);
+    });
+    photo(app).expect("the device refused").0.iter().map(|c| { let v = c[1] as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } }).collect()
+}
+#[test]
+#[ignore = "needs a graphics card"]
+fn leaves_pass_on_light_but_never_make_any() {
+    let near = White::default();
+    let top = |p: &[f32]| p.iter().copied().fold(0.0, f32::max);
+    // White leaves, no light: black.
+    assert_eq!(top(&white_oak(near.clone())), 0.0, "leaves shine under a black sky");
+    // White leaves under an even sky: never brighter than a leaf that nothing hides.
+    let (crown, lone) = (white_oak(White { around: 400.0, ..near.clone() }), white_oak(White { around: 400.0, open: true, ..near.clone() }));
+    let over = crown.iter().zip(&lone).filter(|(c, l)| **c > **l + 0.01).count();
+    println!("even sky: crown {:.3}, lone leaves {:.3}, {over} places over", crown.iter().sum::<f32>() / 9e4, lone.iter().sum::<f32>() / 9e4);
+    assert!(top(&lone) > 0.05 && top(&lone) < 0.99 && over == 0, "{over} places are brighter than the open sky makes them");
+    // A closed roof: the suns above it change nothing.
+    let sums = |p: &[f32]| p.iter().sum::<f32>();
+    let high = [Vec3::new(-0.3, 2.0, 0.1), Vec3::new(0.4, 2.0, 0.1)];
+    let (roofed, free) = (white_oak(White { suns: high.to_vec(), roof: true, ..near.clone() }), white_oak(White { suns: high.to_vec(), ..near.clone() }));
+    println!("roof: {:.4} of the light in the open", sums(&roofed) / sums(&free));
+    assert!(sums(&free) > 500.0 && sums(&roofed) < 0.005 * sums(&free), "light leaks through the roof: {:.4}", sums(&roofed) / sums(&free));
+    // Two suns give what each gives alone, and a place gets at most its own sunlight and half as much again from its neighbours.
+    let [a, b, both] = [vec![LEFT], vec![RIGHT], vec![LEFT, RIGHT]].map(|suns| white_oak(White { suns, ..near.clone() }));
+    let off = a.iter().zip(&b).zip(&both).filter(|((a, b), t)| **t < 0.98 && (**a + **b - **t).abs() > 0.03).count();
+    // Bevy's dull surfaces give back more than a plain white wall where the light grazes them. Leaves without neighbours show how much.
+    let alone = [LEFT, RIGHT].map(|s| top(&white_oak(White { suns: vec![s], open: true, ..near.clone() }))).into_iter().fold(0.0, f32::max);
+    let most = top(&a).max(top(&b));
+    println!("suns: {:.3} + {:.3} = {:.3}, {off} places off; brightest {most:.3}, leaves without neighbours {alone:.3}, a white wall facing the sun {FULL:.3}", sums(&a) / 9e4, sums(&b) / 9e4, sums(&both) / 9e4);
+    assert!(off < 50, "{off} places do not add up");
+    assert!(most <= alone + 0.5 * FULL + 0.01, "a leaf gives back more than it gets");
+}
