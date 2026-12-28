@@ -106,7 +106,9 @@ fn drift_of(s: super::Species) -> u32 {
 fn drift(p: Vec2, kind: u32, seed: u32) -> f32 {
     if kind == 0 { return 1.0 }
     let k = if kind == 1 { 115 } else { 53 };
-    smoothstep(0.05, 0.75, 0.7 * patches(p, 0.0, 6.0, k, seed) + 0.7 * patches(p, 0.0, 23.0, k + 1, seed))
+    // A drift is no carpet: it falls apart into clumps with gaps between them.
+    let near = |size: f32, i: i32| patches(p, 0.0, size, k + i, seed);
+    smoothstep(0.12, 0.6, 0.7 * near(6.0, 0) + 0.7 * near(23.0, 1)) * smoothstep(-0.05, 0.45, near(1.7, 2) + 0.5 * near(0.8, 3))
 }
 /// How the head of a flower in a drift grows with its width. Shaders know it by this number.
 const HEAD: f32 = 0.4;

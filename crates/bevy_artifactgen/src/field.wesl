@@ -33,7 +33,8 @@ fn broad(p: vec2<f32>, d: f32, seed: u32) -> vec2<f32> {
 // Where a kind of flower stands, 0 to 1: `artifactgen::cover::meadow::drift` has the same lines.
 fn drift(p: vec2<f32>, kind: u32, seed: u32) -> f32 {
     let k = select(53u, 115u, kind == 1u);
-    return smoothstep(0.05, 0.75, 0.7 * patches(p, 0.0, 6.0, k, seed) + 0.7 * patches(p, 0.0, 23.0, k + 1u, seed));
+    return smoothstep(0.12, 0.6, 0.7 * patches(p, 0.0, 6.0, k, seed) + 0.7 * patches(p, 0.0, 23.0, k + 1u, seed))
+        * smoothstep(-0.05, 0.45, patches(p, 0.0, 1.7, k + 2u, seed) + 0.5 * patches(p, 0.0, 0.8, k + 3u, seed));
 }
 // Tufts and hollows of a far meadow, about -1 to 1. They are half a metre wide at 20 m and grow with distance, so one sees them as large
 // everywhere. None close by, where one sees the plants themselves.

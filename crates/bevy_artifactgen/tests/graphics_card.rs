@@ -328,6 +328,48 @@ fn broad_patches_lie_where_the_core_says() {
     println!("ground and core go together to {same:.3}, spread of the tone {:.2}, red {b:.3}", (aa / n).sqrt());
     assert!(same > 0.95 && aa / n > 0.01, "the ground's patches lie elsewhere: {same}");
 }
+/// Flowers stand where `Meadow::drift` says. The shader works it out for the blades, and the core for the plants close to the eye.
+#[test]
+#[ignore = "needs a graphics card"]
+fn drifts_lie_where_the_core_says() {
+    use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
+    let layers = [Layer { amount: 1.0, plant: CoverParams { species: Species::Dandelion, height: 2.0, flowers: 1.0, texture_size: 256, variants: 2, ..default() } }];
+    let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
+    let m = std::sync::Arc::new(meadow(&MeadowParams { variants: 2, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() })));
+    let field = m.clone();
+    // The place with the most difference: half in a drift, half out of it.
+    let half = 10.0;
+    let share = |at: Vec2| (0..400).filter(|i| m.drift(0, at + (Vec2::new((i % 20) as f32, (i / 20) as f32) / 19.0 - 0.5) * 2.0 * half) > 0.5).count() as f32 / 400.0;
+    let at = (0..400).map(|i| Vec2::new((i % 20) as f32, (i / 20) as f32) * 10.0 - 100.0).max_by(|a, b| share(*a).min(0.4).total_cmp(&share(*b).min(0.4))).unwrap();
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() });
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let h = upload_meadow(&field, &Density::full(), &mut meshes, &mut leaves, &mut images);
+        cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0))), MeshMaterial3d(plain.add(StandardMaterial { base_color: BLUE, unlit: true, ..default() }))));
+        cmd.insert_resource(MeadowField { meadow: field.clone(), handles: h, covers: vec![], density: Density::full(), ground: Box::new(|_| 0.0) });
+        let mut picture = Image::new_target_texture(400, 400, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        let eye = at.extend(half).xzy();
+        cmd.spawn((Camera3d::default(), Walker, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(PerspectiveProjection { fov: 2.0 * 1f32.atan(), ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_translation(eye).looking_at(eye - Vec3::Y, Vec3::NEG_Z)));
+        cmd.spawn((DirectionalLight { illuminance: 6000.0, ..default() }, Transform::from_xyz(0.2, 3.0, 0.3).looking_at(Vec3::ZERO, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+    });
+    let p = photo(app).expect("the device refused").0;
+    // Pixels that show a plant, in the drift and well outside it. A plant reaches a hand's width or two from its root.
+    let (mut inside, mut outside) = ((0, 0), (0, 0));
+    for (i, c) in p.iter().enumerate() {
+        let g = at + (Vec2::new((i % 400) as f32 + 0.5, (i / 400) as f32 + 0.5) / 400.0 - 0.5) * 2.0 * half;
+        let near: Vec<f32> = (0..49).map(|k| m.drift(0, g + Vec2::new((k % 7) as f32 - 3.0, (k / 7) as f32 - 3.0) * 0.25)).collect();
+        let plant = (c[2] < 200) as usize;
+        if near.iter().all(|d| *d > 0.6) { inside = (inside.0 + plant, inside.1 + 1) }
+        if near.iter().all(|d| *d == 0.0) { outside = (outside.0 + plant, outside.1 + 1) }
+    }
+    let share = |a: (usize, usize)| a.0 as f32 / a.1.max(1) as f32;
+    println!("plants on {:.3} of {} pixels in the drift, on {:.5} of {} outside", share(inside), inside.1, share(outside), outside.1);
+    assert!(inside.1 > 500 && outside.1 > 5000, "a poor place to look at");
+    assert!(share(inside) > 0.03 && share(outside) < 0.0005, "drifts lie elsewhere");
+}
 /// How bright the plants are (green, 0 to 255) and what share of the ground they cover. The same field over red soil and over blue: what
 /// looks the same in both is plant, green or straw, and what is mixed with soil is not.
 fn plants_only(p: FromAbove) -> (f32, f32) {

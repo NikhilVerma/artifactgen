@@ -227,3 +227,57 @@ fn a_piece_is_its_tiles() {
     } }
     assert!(tris > 0 && tris == b.tris() && b.idx.iter().all(|i| (*i as usize) < b.pos.len()) && b.root.iter().all(|r| r.abs().max_element() < 4.5));
 }
+fn flowers() -> &'static (Made, Meadow) {
+    static M: OnceLock<(Made, Meadow)> = OnceLock::new();
+    M.get_or_init(|| {
+        let l = |species, amount, height, flowers| Layer { amount, plant: CoverParams { species, height, flowers, texture_size: 256, variants: 2, ..Default::default() } };
+        let layers = vec![l(Species::Meadow, 0.9, 1.0, 0.5), l(Species::Daisy, 0.5, 2.4, 1.0), l(Species::Dandelion, 0.8, 2.0, 1.0)];
+        let covers: Vec<_> = layers.iter().map(|l| Arc::new(generate_cover(&l.plant))).collect();
+        let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 64, ..Default::default() });
+        let grass = meadow(&params(), &layers[..1], &covers[..1], &soil);
+        let meadow = meadow(&params(), &layers, &covers, &soil);
+        (Made { layers, covers, soil, meadow }, grass)
+    })
+}
+/// Flowers come on top. They push no grass aside, and what the field looks like from afar stays the grass.
+#[test]
+fn flowers_leave_the_grass_alone() {
+    let (m, grass) = flowers();
+    for (a, b) in m.meadow.tiles.iter().zip(&grass.tiles) {
+        let own: Vec<_> = a.plants.iter().filter(|p| p.layer == 0).map(|p| p.pos).collect();
+        assert_eq!(own, b.plants.iter().map(|p| p.pos).collect::<Vec<_>>());
+        assert!(a.plants.len() > own.len(), "no flowers");
+        // Far off there is as much grass as without them.
+        let blades = |t: &Tile| { let b = &t.levels.last().unwrap().1; b.idx.chunks_exact(3).filter(|t| b.rank[t[0] as usize].w < 2.0).count() as f32 };
+        assert!(blades(a) > 0.7 * blades(b) && blades(b) > 0.0, "{} blades instead of {}", blades(a), blades(b));
+    }
+}
+/// They stand in drifts with gaps, each kind in its own, and drifts do not come back with the tiles.
+#[test]
+fn flowers_stand_in_drifts() {
+    let m = &flowers().0.meadow;
+    let at = |i: usize| Vec2::new((i % 200) as f32 * 0.7 - 70.0, (i / 200) as f32 * 0.7 - 70.0);
+    let all = |layer| -> Vec<f32> { (0..40_000).map(|i| m.drift(layer, at(i))).collect() };
+    assert!(all(0).iter().all(|d| *d == 1.0), "grass grows everywhere");
+    let (a, b) = (all(1), all(2));
+    for d in [&a, &b] {
+        let bare = d.iter().filter(|d| **d == 0.0).count() as f32 / d.len() as f32;
+        let full = d.iter().filter(|d| **d > 0.8).count() as f32 / d.len() as f32;
+        assert!((0.5..0.97).contains(&bare) && full > 0.01, "{bare} bare, {full} full");
+    }
+    assert!(a.iter().zip(&b).any(|(a, b)| *a > 0.8 && *b == 0.0) && a.iter().zip(&b).any(|(a, b)| *b > 0.8 && *a == 0.0));
+    let round = REPEAT as f32 * TILE;
+    assert!((0..40_000).any(|i| (m.drift(1, at(i)) - m.drift(1, at(i) + round)).abs() > 0.8));
+}
+/// From afar one sees dots of colour, so heads outlast the blades of their plants.
+#[test]
+fn heads_outlast_their_leaves() {
+    let m = &flowers().0.meadow;
+    for kind in [1.0, 2.0] {
+        let ranks = |head: bool| -> Vec<f32> { m.tiles.iter().flat_map(|t| &t.levels[0].1.rank).filter(|r| (r.w / 2.0).floor() == kind && ((r.w % 2.0 - 0.4).abs() < 0.01) == head).map(|r| r.x).collect() };
+        let (heads, rest) = (ranks(true), ranks(false));
+        assert!(!heads.is_empty() && !rest.is_empty());
+        let most = |v: &[f32]| v.iter().copied().fold(0.0, f32::max);
+        assert!(most(&heads) < 0.2 && most(&heads) < most(&rest), "heads up to {}, the rest up to {}", most(&heads), most(&rest));
+    }
+}

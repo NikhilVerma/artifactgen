@@ -42,7 +42,7 @@ fn layers() -> Vec<Layer> {
         "litter" => vec![l(Species::LeafLitter, 0.7), l(Species::DryGrass, 0.4)],
         "flowers" => {
             let tall = |species, amount, height| Layer { amount, plant: CoverParams { species, height, flowers: 1.0, texture_size: 1024, ..default() } };
-            vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4), tall(Species::Daisy, 0.25, 2.4), tall(Species::Dandelion, 0.45, 2.0)]
+            vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4), tall(Species::Daisy, 0.5, 2.4), tall(Species::Dandelion, 0.8, 2.0)]
         }
         "one" => vec![l(Species::Meadow, 1.0)],
         _ => vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4)],
