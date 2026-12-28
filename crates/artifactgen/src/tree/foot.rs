@@ -37,6 +37,8 @@ pub struct Foot {
     pub soft: f32,
     /// How strong the flare of an oak or a pine is. 0 for kinds whose roots are laid against the stem one by one.
     flare: f32,
+    /// The flat tongue at the end of a swelling: its share of the reach, and its width as a share of the root's.
+    tongue: (f32, f32),
 }
 /// Steps round one ring when its length is measured.
 const FINE: usize = 240;
@@ -64,14 +66,16 @@ impl Foot {
     /// Oak and pine: one broad flare, and each root is a soft swelling in it. With `vary` 0 all roots are alike and stand evenly.
     fn flared(oak: bool, roots: f32, base: f32, pulls: &[(f32, f32)], seed: u32, vary: f32) -> Foot {
         let own = |even: f32, own: f32| lerp(even, own, vary);
-        let mut foot = Foot { roots: vec![], base, depth: 0.6, top: if oak { 6.0 } else { 5.0 }, core: 1.0 + own(0.38, if oak { 0.30 } else { 0.42 }) * roots, soft: if vary > 0.0 { 0.0 } else { -1.0 }, flare: roots };
+        let mut foot = Foot { roots: vec![], base, depth: 0.6, top: if oak { 6.0 } else { 5.0 }, core: 1.0 + own(0.38, if oak { 0.30 } else { 0.28 }) * roots, soft: 0.0, flare: roots, tongue: if oak { (0.135 * vary, 0.6) } else { (0.14 * vary, 0.55) } };
         let mut rng = Rng::new(seed as u64 ^ 0xf007);
         let pull = pull(pulls, rng.f() * TAU);
-        let n = 4 + rng.int(2) + oak as usize;
+        // A pine has five roots, rarely six. With four, one often stands alone in front like a toe.
+        let n = if oak { 5 + rng.int(2) } else { 5 + rng.chance(0.1) as usize };
+        let loose = if oak { 0.27 } else { 0.20 };
         // One root goes where the tree pulls hardest, and the others share the rest of the round.
         let first = (0..72).map(|i| i as f32 / 72.0 * TAU).max_by(|a, b| pull(*a).total_cmp(&pull(*b))).unwrap() + rng.range(-0.2, 0.2);
         let mut at: Vec<(f32, f32)> = (0..n).map(|i| {
-            let a = first + (i as f32 + vary * rng.range(-0.27, 0.27)) / n as f32 * TAU;
+            let a = first + (i as f32 + vary * rng.range(-loose, loose)) / n as f32 * TAU;
             (a, pull(a) + rng.range(0.0, 0.35))
         }).collect();
         // The strongest pull feeds the strongest root. One or two are strong, one is weak.
@@ -79,18 +83,26 @@ impl Foot {
         let two = rng.chance(0.6);
         let forks = oak && vary > 0.0 && rng.chance(0.8);
         let bends = 1 + rng.int(2);
+        let places: Vec<f32> = at.iter().map(|a| a.0).collect();
         for (i, (angle, _)) in at.into_iter().enumerate() {
             let weak = i == n - 1;
             let big = if i == 0 { rng.range(1.3, 1.5) } else if weak { rng.range(0.35, 0.5) } else if i == 1 && two { rng.range(1.0, 1.25) } else { rng.range(0.65, 0.95) };
             let k = (big - 0.35) / 1.15;
-            let size = if oak { big } else if weak { 0.66 * rng.range(0.45, 0.58) } else { 0.66 * (0.45 + 0.62 * big) };
-            let width = own(0.36, (if oak { 0.27 + 0.12 * k } else { 0.32 + 0.08 * k }) * rng.range(0.92, 1.08));
+            // A pine's side roots stay short: five long ones make the way round the soil so long that the bark stretches.
+            let size = if oak { big } else {
+                let (a, b) = if i == 0 { (1.0, 1.1) } else if weak { (0.32, 0.44) } else if i == 1 && two { (0.70, 0.82) } else { (0.42, 0.62) };
+                rng.range(a, b)
+            };
+            let width = own(0.36, (if oak { 0.27 + 0.12 * k } else { 0.29 + 0.08 * k }) * rng.range(0.92, 1.08));
             let fork = if forks && i == 0 { 0.34 } else { 0.0 };
             let turned = i >= forks as usize && i < forks as usize + bends && !weak;
             // More than this, and the bark would fold over beside the root.
             let bend = rng.range(0.55, 0.8) * width * if rng.chance(0.5) { 1.0 } else { -1.0 } * if turned { vary } else { 0.0 };
-            let long = own(0.875, size) * roots * (1.75 + 1.6 * roots) * (1.0 + TOE * vary * (fork == 0.0) as u32 as f32);
-            foot.roots.push(Root { angle, width, height: FADE * own(1.25, (0.95 + 0.65 * k) * rng.range(0.9, 1.12)), reach: foot.core + long, dive: 1.0 / (SINK * (foot.core + long - 1.0)).max(0.01), fork, bend });
+            // On a pine it turns to the side with more room. Two roots that turn to each other melt into one flap.
+            let room = |way: f32| places.iter().map(|b| ((b - angle) * way).rem_euclid(TAU)).filter(|d| *d > 1e-4).fold(TAU, f32::min);
+            let bend = if oak { bend } else if room(1.0) > room(-1.0) { bend.abs() } else { -bend.abs() };
+            let long = own(0.875, size) * roots * (1.75 + 1.6 * roots) * (1.0 + if fork == 0.0 { foot.tongue.0 } else { 0.0 });
+            foot.roots.push(Root { angle, width, height: FADE * own(1.25, (if oak { 0.95 + 0.65 * k } else { 1.15 + 0.5 * k }) * rng.range(0.9, 1.12)), reach: foot.core + long, dive: 1.0 / (SINK * (foot.core + long - 1.0)).max(0.01), fork, bend });
         }
         foot
     }
@@ -98,7 +110,7 @@ impl Foot {
     fn laid(beech: bool, roots: f32, base: f32, pulls: &[(f32, f32)], seed: u32) -> Foot {
         let much = roots / 0.6;
         let (top, core, soft) = if beech { (5.0, 0.05, 0.30) } else { (4.0, 0.14, 0.42) };
-        let mut foot = Foot { roots: vec![], base, depth: 0.6, top, core: 1.0 + core * much.min(1.3), soft: soft * much.min(1.0), flare: 0.0 };
+        let mut foot = Foot { roots: vec![], base, depth: 0.6, top, core: 1.0 + core * much.min(1.3), soft: soft * much.min(1.0), flare: 0.0, tongue: (0.0, 1.0) };
         let mut rng = Rng::new(seed as u64 ^ 0xf007);
         let pull = pull(pulls, rng.f() * TAU);
         let (n, gap) = if beech { (5 + rng.int(3), 0.60) } else { (4 + rng.int(2), 0.75) };
@@ -178,9 +190,10 @@ impl Foot {
             if r.fork > 0.0 {
                 // Two arms part near the soil, and one is the lesser.
                 long * (0.62 * main + (-above / 0.55).exp() * (0.61 * bell(d - r.fork, 0.17) + 0.44 * bell(d + r.fork * 1.1, 0.15)))
-            } else if self.soft < 0.0 { long * main } else {
+            } else {
                 // The end lies down in a flat tongue.
-                long * (main + TOE * (-above / 0.35).exp() * bell(d, r.width * 0.6)) / (1.0 + TOE)
+                let (share, wide) = self.tongue;
+                long * (main + share * (-above / 0.35).exp() * bell(d, r.width * wide)) / (1.0 + share)
             }
         };
         let fixed = 1.0 + (self.core - 1.0) * (-above / 1.25).exp() + self.roots.iter().filter(|r| r.bend == 0.0).map(|r| part(r, 1.0)).sum::<f32>();
@@ -266,8 +279,6 @@ const FLAT: f32 = 0.35;
 const LAST: f32 = 0.10;
 /// Where a swelling leaves the stem to the eye, it has faded this many times by e.
 const FADE: f32 = 3.6;
-/// Share that the flat tongue adds to a swelling's reach.
-const TOE: f32 = 0.135;
 /// How far a swelling goes on outwards under the soil, for each radius down.
 const SINK: f32 = 0.12;
 /// Angle between two directions.
@@ -441,5 +452,21 @@ mod tests {
                 }
             }
         }
+    }
+    /// With four roots, one of a pine's often stands alone in front like a toe. So there are five or six, and each one shows at the soil.
+    #[test]
+    fn a_pine_has_five_roots_or_six() {
+        let mut six = 0;
+        for seed in 0..1000 {
+            let pulls = [(seed as f32, 1.0), (seed as f32 * 2.4, 0.7), (seed as f32 * 0.9, 0.4)];
+            let foot = Foot::grow(TreeKind::Pine, [0.3, 0.6, 1.0, 1.5][seed % 4], 0.24, &pulls[..seed % 3 + 1], seed as u32);
+            let n = foot.roots.len();
+            assert!(n == 5 || n == 6, "seed {seed}: {n} roots");
+            six += n - 5;
+            let ring: Vec<f32> = (0..720).map(|i| foot.outline(i as f32 / 720.0 * TAU, 0.0)).collect();
+            let backs = (0..720).filter(|i| ring[*i] > ring[(i + 719) % 720] && ring[*i] >= ring[(i + 1) % 720]).count();
+            assert!(backs >= 5, "seed {seed}: only {backs} of {n} roots show at the soil");
+        }
+        assert!((50..200).contains(&six), "{six} of 1000 pines have six roots");
     }
 }
