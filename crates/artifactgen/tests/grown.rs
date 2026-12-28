@@ -257,6 +257,75 @@ fn snow_lies_on_top_only() {
     clean(&icicles(&[Vec3::Y, Vec3::new(1.0, 1.0, 0.0)], 0.3, 0.5, 1), "icicles");
 }
 #[test]
+fn tree_guard_pine_strips_close_without_sliding() {
+    for height in [3., 9., 25.] {
+        let tree = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, height, 4) });
+        for lod in &tree.lods {
+            let m = &lod.wood;
+            for tri in m.idx.chunks_exact(3) {
+                let strip = |i: u32| [26., 42., 58.].partition_point(|&u| u <= m.uv[i as usize].x * 64.);
+                assert!(tri.iter().all(|&i| strip(i) == strip(tri[0])), "triangle crosses bark strips at {height} m");
+            }
+        }
+        // At either end of each wrap the two texels under a linear sampler
+        // must be the same, including the gutter on the far side.
+        for map in [&tree.bark.tex.albedo, &tree.bark.tex.normal, &tree.bark.tex.orm, &tree.bark.mask] {
+            let n = map.size as usize;
+            for row in map.mips[0].chunks_exact(n * 4) {
+                for (strip, width) in [(1, 24), (27, 14), (43, 14), (59, 4)] {
+                    let a = (strip * n / 64 - 1) * 4;
+                    let b = a + width * n / 64 * 4;
+                    assert_eq!(&row[a..a + 8], &row[b..b + 8], "open strip {strip} at {height} m");
+                }
+            }
+        }
+        for row in tree.bark.tex.normal.mips[0].chunks_exact(256 * 4) {
+            assert!(row[416..672] == row[672..928], "stem relief changed at {height} m");
+        }
+    }
+}
+
+#[test]
+fn tree_guard_pine_moss_stays_green() {
+    for height in [3., 9., 25.] {
+        let p = TreeParams { moss: 1., texture_size: 256, ..TreeParams::fit(TreeKind::Pine, height, 4) };
+        let bark = generate_tree(&p).bark;
+        let mut moss = 0;
+        let mut green = 0;
+        for (pixel, mask) in bark.tex.albedo.mips[0].chunks_exact(4).zip(bark.mask.mips[0].chunks_exact(4)) {
+            if mask[3] > 190 {
+                moss += 1;
+                if pixel[1] > pixel[0] { green += 1 }
+            }
+        }
+        assert!(moss > 100 && moss < 49152, "expected patches of moss at {height} m, got {moss} pixels");
+        assert!(green * 2 > moss, "{green} of {moss} moss pixels green at {height} m");
+    }
+}
+
+#[test]
+fn tree_guard_triangle_limits() {
+    // Wood and leaves together, seed 4. Each pair covers levels zero and one.
+    for (kind, limits) in [
+        (TreeKind::Pine, [[46000, 4600], [48000, 6300], [77000, 11500]]),
+        (TreeKind::Oak, [[43000, 5600], [56000, 9500], [74000, 12700]]),
+        (TreeKind::Beech, [[35000, 4800], [41000, 7000], [67000, 11700]]),
+        (TreeKind::Birch, [[19500, 1850], [18500, 2800], [54000, 9200]]),
+    ] {
+        for (height, pair) in [3., 9., 25.].into_iter().zip(limits) {
+            let t = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(kind, height, 4) });
+            for (level, limit) in pair.into_iter().enumerate() {
+                let lod = &t.lods[level];
+                clean(&lod.wood, "wood");
+                clean(&lod.leaves, "leaves");
+                let count = lod.wood.tris() + lod.leaves.tris();
+                assert!(count <= limit, "{kind:?} at {height} m level {level} has {count} triangles, limit {limit}");
+            }
+        }
+    }
+}
+
+#[test]
 fn trees_get_light_enough_for_the_distance() {
     for kind in TreeKind::ALL {
         for dead in [false, true] {

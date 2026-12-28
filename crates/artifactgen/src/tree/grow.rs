@@ -55,7 +55,9 @@ pub struct TreeLod {
 }
 pub struct TreeAsset {
     pub params: TreeParams,
-    /// Repeats round and up the trunk. Trees of one kind can share it.
+    /// Living pines use a bark atlas matched to their UVs. For loose limbs,
+    /// stumps or roots, `generate_sheet(&tree.bark.params)` gives the plain
+    /// repeating bark tile without the orange upper stem.
     pub bark: Sheet,
     /// Cut-out pictures: draw them double sided with an alpha cut at one half. Empty on a bare tree.
     pub leaves: Option<PbrTextures>,
@@ -65,7 +67,8 @@ pub struct TreeAsset {
     pub far: FarTree,
     /// The better far shape, for engines that can turn a card in the shader. It looks right from every side, so it can take over sooner.
     pub turning: Turning,
-    /// Radius of the trunk at chest height, for a collider.
+    /// Nominal collider radius. The flared foot and roots can extend well
+    /// beyond it, even at chest height on a very tall tree.
     pub trunk: f32,
     pub ms: f32,
 }
@@ -233,6 +236,45 @@ fn pine(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
     }
     nodes
 }
+/// The stem is the first tube. Its rings run bottom to top. Double the
+/// vertices at both changes of strip, so no triangle samples the gutter.
+/// One repeat between the two rings carries the patchy change of colour.
+fn pine_stem_uv(m: &mut MeshData, ys: &[f32], sides: usize, round: f32, height: f32) {
+    let row = sides + 1;
+    let nearest = |y: f32| (0..ys.len()).min_by(|&a, &b| (ys[a] - y).abs().total_cmp(&(ys[b] - y).abs())).unwrap();
+    let lo = nearest(height * 0.54).clamp(1, ys.len() - 2);
+    let hi = nearest(ys[lo] + 1.5f32.min(height * 0.3)).max(lo + 1);
+    let along = |v: f32| v * 0.31 + 0.07 * (v * 2.1).sin();
+    let start = m.uv[lo * row].y;
+    let (bottom, top) = (along(start), along(m.uv[hi * row].y));
+    // Stay inside the ends of the transition tile so filtering cannot mix
+    // orange into grey across the vertical repeat.
+    let margin = 0.04;
+    for (i, uv) in m.uv.iter_mut().enumerate() {
+        let ring = i / row;
+        let v = along(uv.y);
+        let (strip, y) = if ring < lo {
+            // More vertical samples over the broad plates of the root flare.
+            (0, v - bottom - margin + 0.12 * (uv.y - start))
+        } else if ring < hi {
+            (1, lerp(-margin, margin - 1.0, (ys[ring] - ys[lo]) / (ys[hi] - ys[lo])))
+        } else {
+            (2, v - top + margin - 1.0)
+        };
+        *uv = Vec2::new(SheetParams::pine_u(strip, uv.x / round), y);
+    }
+    for (ring, strip) in [(lo, 0), (hi, 1)] {
+        let first = ring * row;
+        let copy = m.pos.len();
+        for i in first..first + row {
+            let u = SheetParams::pine_u(strip, (i - first) as f32 / sides as f32);
+            m.push(m.pos[i], m.nrm[i], Vec2::new(u, m.uv[i].y), m.tan[i], m.aux[i]);
+        }
+        for index in &mut m.idx[(ring - 1) * sides * 6..ring * sides * 6] {
+            if *index as usize >= first { *index += (copy - first) as u32 }
+        }
+    }
+}
 pub fn generate_tree(p: &TreeParams) -> TreeAsset {
     let clock = Clock::start();
     let mut rng = Rng::new(p.seed as u64 ^ 0x7ee5);
@@ -312,6 +354,27 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
             let r0 = nodes[l[if k == 0 { 0 } else { 1 }]].r;
             if r0 < thin { continue }
             let mut pts: Vec<(Vec3, f32)> = l.iter().enumerate().map(|(j, i)| (nodes[*i].p, if j == 0 && k > 0 { (r0 * 1.25).min(nodes[*i].r * 0.9) } else { nodes[*i].r })).collect();
+            let stub = p.kind == TreeKind::Pine && !p.dead && k != 0 && nodes[l[1]].torn;
+            if stub {
+                // Reshape only the dead wood, after growth. Keep the random
+                // sequence and the attachments of all live shoots unchanged.
+                let mut r = Rng::new((p.seed as u64) << 32 | k as u64);
+                let (start, radius) = (pts[0].0, nodes[l[0]].r);
+                let axis = (pts.last().unwrap().0 - start).normalize_or(Vec3::X);
+                let broken = r.chance(0.42);
+                let length = h * if broken { r.range(0.004, 0.013) } else { r.range(0.018, 0.043) };
+                let bend = if r.chance(0.55) { -1.0 } else { 1.0 };
+                let curve = axis.cross(Vec3::Y) * r.range(-0.23, 0.23) + Vec3::Y * bend * r.range(0.18, 0.36);
+                let thick = tip * r.range(3.2, 4.3);
+                let end = thick * if broken { 0.72 } else { 0.48 };
+                let foot = start + axis * (radius * 0.96);
+                pts = vec![(start, thick), (foot, thick * 1.55)];
+                for j in 1..=4 {
+                    let t = j as f32 * 0.25;
+                    let swell = 1.0 + 0.55 * (1.0 - t).powi(5);
+                    pts.push((foot + (axis + curve * t) * (length * t), lerp(thick, end, t) * swell));
+                }
+            }
             if level > 0 {
                 // Fewer rings where a limb runs straight.
                 let every = [1, 2, 4][level];
@@ -341,21 +404,20 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 } else { 1.0 + t * (0.22 + 1.15 * lobe) }
             };
             let sides = [(4.0 + 11.0 * (r0 / base).sqrt() + if k == 0 { 13.0 } else { 0.0 }) as u32, (3.0 + 7.0 * (r0 / base).sqrt() + if k == 0 { 4.0 } else { 0.0 }) as u32, if k == 0 { 6 } else { 3 }][level];
-            let end = nodes[*l.last().unwrap()].torn && pts.last().unwrap().1 > tip * 1.5;
+            let end = !stub && nodes[*l.last().unwrap()].torn && pts.last().unwrap().1 > tip * 1.5;
             let start = m.pos.len();
             let round = (std::f32::consts::TAU * r0 / tile.x).round().max(1.0);
             tube(&mut m, &Tube { pts: &pts, sides, tile, round, swell: &swell, give: &give, torn: end.then_some(p.seed ^ k as u32 * 31) });
+            if stub {
+                // Flatten the bud cap to leave a blunt break.
+                let tip = m.pos.last_mut().unwrap();
+                *tip = tip.lerp(pts.last().unwrap().0, 0.94);
+            }
             if p.kind == TreeKind::Pine && !p.dead {
-                // The flakier orange bark occupies the right of the same tile.
-                // Keep the vertical repeat and narrow the strip as the trunk tapers.
-                for (uv, pos) in m.uv[start..].iter_mut().zip(&m.pos[start..]) {
-                    let (start, span) = if k == 0 { SheetParams::PINE_FOOT } else { SheetParams::PINE_BRANCH };
-                    let t = if k == 0 { smoothstep(0.5, 0.75, pos.y / h) } else { 0.0 };
-                    uv.x = lerp(start, 0.68, t) + uv.x / round * lerp(span, 0.32, t);
-                    // Stretch plates along the lower stem at varying intervals.
-                    if k == 0 {
-                        uv.y = uv.y * 0.31 + 0.07 * (uv.y * 2.1).sin();
-                    }
+                if k == 0 {
+                    pine_stem_uv(&mut m, &ys, sides as usize, round, h);
+                } else {
+                    for uv in &mut m.uv[start..] { uv.x = SheetParams::pine_u(3, uv.x / round) }
                 }
             }
         }
@@ -364,7 +426,13 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
     let leafage = match p.kind { TreeKind::Pine => Leafage::Pine, TreeKind::Oak => Leafage::Oak, TreeKind::Beech => Leafage::Beech, TreeKind::Birch => Leafage::Birch };
     let full = !p.dead && p.leaves > 0.0;
     // Sprigs sit on wood that is thin enough to be young.
-    let young: Vec<usize> = (1..nodes.len()).filter(|i| !gone[*i] && load[*i] <= if p.kind == TreeKind::Pine { 2.5 } else { 5.0 } && nodes[*i].p.y > h * if p.kind == TreeKind::Pine { 0.26 } else { 0.12 } && !nodes[*i].torn).collect();
+    let young: Vec<usize> = (1..nodes.len()).filter(|&i| {
+        !gone[i] && !nodes[i].torn && if p.kind == TreeKind::Pine {
+            load[i] <= 2.5
+        } else {
+            load[i] <= 5.0 && nodes[i].p.y > h * 0.12
+        }
+    }).collect();
     let mid = young.iter().map(|i| nodes[*i].p).sum::<Vec3>() / young.len().max(1) as f32;
     let rim = young.iter().map(|i| nodes[*i].p.distance(mid)).fold(0.1, f32::max);
     let leaves = |level: usize| {
@@ -400,7 +468,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
             let front = (Vec3::Y * 0.7 + away * 0.6 + r.dir() * roll).normalize_or(Vec3::Y);
             let s = big * r.range(0.8, 1.25);
             let s = match p.kind {
-                TreeKind::Pine => s * [1.0, 1.11, 1.19][level],
+                TreeKind::Pine => s * [1.0, 1.30, 1.19][level],
                 TreeKind::Oak => {
                     // Pull neighbouring sprays back together in shallow patches.
                     // Inner shoots stay in place behind each opening.
@@ -426,31 +494,20 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                     card(&mut m, at, along, face, span * s, r.int(SLOTS), 0.08, 1, soft, wind, sky);
                 }
             } else {
+                // Let the broader middle-distance spray straddle its bud.
+                // Extending only outward would expand the whole silhouette.
+                let at = if p.kind == TreeKind::Pine && level == 1 {
+                    let side = along.cross(front).normalize_or(basis(along).0);
+                    let chord = along - side.cross(along) * bend;
+                    at - chord * (0.31 * span.y * s)
+                } else { at };
                 card(&mut m, at, along, front, span * s, r.int(SLOTS), bend, if level == 0 { 2 } else { 1 }, soft, wind, sky);
             }
         }
         m
     };
     let bark_sheet = || if p.kind == TreeKind::Pine && !p.dead { bark_params.pine_bark() } else { generate_sheet(&bark_params) };
-    let (mut bark, tex) = rayon::join(bark_sheet, || full.then(|| paint(leafage, p.seed, p.texture_size, p.tint)));
-    if p.kind == TreeKind::Pine && !p.dead {
-        let map = &mut bark.tex.albedo;
-        let mut pixels = std::mem::take(&mut map.mips[0]);
-        for row in pixels.chunks_exact_mut(4 * map.size as usize) {
-            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
-                let warmth = smoothstep(0.61, 0.75, x as f32 / map.size as f32);
-                // Brown fibre in the fissures, paler flakes above the first live branches.
-                let fibre = smoothstep(105.0, 42.0, pixel[0] as f32);
-                let brown = hex(0x69523e) * p.tint;
-                for (channel, gain) in [1.36, 1.17, 0.99].into_iter().enumerate() {
-                    let c = hex(pixel[channel] as u32).z;
-                    let pigment = lerp(c, brown[channel], 0.66 * fibre);
-                    pixel[channel] = to_srgb8(pigment * lerp(1.0, gain, warmth));
-                }
-            }
-        }
-        *map = Tex::new(map.size, map.height, TexKind::Color, pixels);
-    }
+    let (bark, tex) = rayon::join(bark_sheet, || full.then(|| paint(leafage, p.seed, p.texture_size, p.tint)));
     let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
     let whole = [(&lods[1].wood, &bark.tex), (&lods[0].leaves, tex.as_ref().unwrap_or(&bark.tex))];
     let far = FarTree::draw(&whole, (p.texture_size).max(512), &give);
