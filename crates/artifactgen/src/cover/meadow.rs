@@ -669,6 +669,8 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
     let laws = Laws { near, crowd: near.max(1.5), fall: 1.4, full: 4.0, thin: 0.9, spare: (8.0, 0.12), fade: p.fade, lost: (0.0, 1.0) };
     let mut starts = vec![0.0, laws.crowd + SLACK];
     while starts.last().unwrap() * 1.35 < p.fade.1 * 0.8 { starts.push(starts.last().unwrap() * 1.35) }
+    // The budget counts with these. The meshes come in finer steps between them, and leave out more.
+    let fine: Vec<f32> = std::iter::once(0.0).chain(starts[1..].iter().flat_map(|s| [*s, *s * 1.162])).collect();
     let holds = |from: f32| laws.share((from - SLACK).max(1e-3));
     // Of the 100 square metres round one who stands, how many each mesh covers, on average over all places on a tile.
     let edge = (100.0 / std::f32::consts::PI).sqrt();
@@ -746,7 +748,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
         all
     }).collect();
     let tiles = own.into_iter().zip(&picked).map(|(plants, kept)| {
-        let levels = starts.iter().map(|&from| {
+        let mut levels: Vec<(f32, Blades)> = fine.iter().map(|&from| {
             let most = holds(from);
             let mut m = Blades::default();
             for (r, k) in kept.iter().enumerate() {
@@ -822,6 +824,8 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
             m.face_normals();
             (from, m)
         }).collect();
+        // Close by all blades stand, whichever the step.
+        levels.dedup_by(|b, a| b.1.tris() == a.1.tris());
         Tile { plants, levels }
     }).collect::<Vec<_>>();
 

@@ -112,7 +112,7 @@ pub fn blades_mesh(b: &Blades) -> Mesh {
 }
 /// Pieces of this many tiles, and from how many metres on they stand in for single tiles. Every mesh costs its share in the picture and in
 /// each shadow map, so far off a few large ones do.
-const JOINED: [(i32, f32); 2] = [(4, 12.0), (REPEAT, 45.0)];
+const JOINED: [(i32, f32); 3] = [(4, 12.0), (8, 28.0), (REPEAT, 90.0)];
 /// Heights to each side in the map that large pieces stand on.
 const HEIGHTS: i32 = 256;
 /// A meadow on the graphics card.
@@ -180,7 +180,7 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
             let mut tris = usize::MAX;
             for d in m.tiles[0].levels.iter().map(|l| l.0.max(*from)) {
                 let b = m.piece(x * n, z * n, *n, d);
-                if b.idx.is_empty() || b.tris() * 5 > tris.saturating_mul(3) { continue }
+                if b.idx.is_empty() || b.tris() * 5 > tris.saturating_mul(4) { continue }
                 tris = b.tris();
                 all.push((d, meshes.add(blades_mesh(&b))));
             }
@@ -409,8 +409,9 @@ struct Standing {
     eye: Option<Vec3>,
     /// By size and place: 0 for a tile, or 1 + the row in `JOINED`.
     patches: HashMap<(usize, IVec2), Stand>,
-    /// The cell of the map's middle.
+    /// The cell of the map's middle, and the map.
     heights: Option<IVec2>,
+    map: Vec<f32>,
     /// Lowest and highest ground below large pieces.
     ground: HashMap<(usize, IVec2), (f32, f32)>,
     plants: HashMap<(IVec2, u32), Entity>,
@@ -419,6 +420,25 @@ struct Standing {
 const STEP: f32 = 0.2;
 /// Plants close to the eye go to lighter levels sooner than by themselves: a whole field of them stands there.
 const NEAR_QUALITY: f32 = 0.5;
+/// Does the ground hide this square, up to the height `top`? Looks along the lines to its corners, sides and middle, and keeps half a metre to
+/// spare, for an eye on the move and for hollows between the lines.
+fn behind_a_hill(map: &[f32], step: f32, eye: Vec3, corner: Vec2, wide: f32, top: f32) -> bool {
+    if map.is_empty() { return false }
+    let height = |p: Vec2| {
+        let c = (p / step).floor();
+        let f = p / step - c;
+        let at = |x: i32, z: i32| map[((c.y as i32 + z).rem_euclid(HEIGHTS) * HEIGHTS + (c.x as i32 + x).rem_euclid(HEIGHTS)) as usize];
+        at(0, 0).lerp(at(1, 0), f.x).lerp(at(0, 1).lerp(at(1, 1), f.x), f.y)
+    };
+    (0..9).all(|i| {
+        let to = (corner + Vec2::new((i % 3) as f32, (i / 3) as f32) * 0.5 * wide).extend(top).xzy();
+        // Only as far as the square begins: its own ground hides nothing for sure.
+        let far = (to.xz() - eye.xz()).length();
+        let end = (1.0 - wide * 1.5 / far).max(0.0);
+        let steps = (far * end / step).ceil().max(1.0) as i32;
+        (1..=steps).any(|s| { let p = eye.lerp(to, end * s as f32 / steps as f32); height(p.xz()) > p.y + 0.5 })
+    })
+}
 #[allow(clippy::type_complexity)]
 fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&GlobalTransform, With<Walker>>, mut meshes: Query<&mut Mesh3d, With<Patch>>, mut mats: ResMut<Assets<BladeMaterial>>, mut images: ResMut<Assets<Image>>, mut now: Local<Standing>, old: Query<Entity, With<Root>>) {
     let Some(f) = field else {
@@ -450,11 +470,14 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
     if now.heights.is_none_or(|o| (o - cell).abs().max_element() >= 8) && let Some(mut map) = images.get_mut(&f.handles.heights) && let Some(data) = map.data.as_mut() {
         let half = HEIGHTS / 2;
         let old = now.heights.replace(cell);
+        now.map.resize((HEIGHTS * HEIGHTS) as usize, 0.0);
         for z in -half..half { for x in -half..half {
             let c = cell + IVec2::new(x, z);
             if old.is_some_and(|o| { let d = c - o; d.min_element() >= -half && d.max_element() < half }) { continue }
             let at = (c.y.rem_euclid(HEIGHTS) * HEIGHTS + c.x.rem_euclid(HEIGHTS)) as usize * 4;
-            data[at..at + 4].copy_from_slice(&(f.ground)(c.as_vec2() * step).to_le_bytes());
+            let h = (f.ground)(c.as_vec2() * step);
+            now.map[at / 4] = h;
+            data[at..at + 4].copy_from_slice(&h.to_le_bytes());
         } }
         // Bevy binds the new picture only when the material asks again.
         mats.get_mut(&f.handles.far);
@@ -492,6 +515,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
             for x in 0..parts { for z in 0..parts { open.push((k - 1, c * parts + IVec2::new(x, z))) } }
             continue;
         }
+        if k == top && d > JOINED[k - 1].1 && behind_a_hill(&now.map, step, e, a, n as f32 * TILE, hi + m.far.tall * 2.0) { continue }
         want.push((k, c, lo, hi));
     }
     // Shadows come from four in ten blades, as the shader has it. The mesh for 1.8 times the distance holds at least those.
@@ -522,7 +546,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
             let bounds = Aabb::from_min_max(Vec3::new(-half - 1.0, lo - more, -half - 1.0), Vec3::new(half + 1.0, hi + more + m.far.tall * 2.0, half + 1.0));
             let root = cmd.spawn((Root, Patch, Mesh3d(levels(tile)[l].1.clone()), MeshMaterial3d(f.handles.far.clone()), Transform::from_xyz(mid.x, 0.0, mid.y), bounds, NoAutoAabb)).id();
             // The largest pieces stand farther off than shadows usually reach, and cast their own.
-            let shade = (k == 1).then(|| {
+            let shade = (k < top).then(|| {
                 cmd.entity(root).insert(NotShadowCaster);
                 cmd.spawn((Patch, Mesh3d(shade_of(levels(tile), l)), MeshMaterial3d(f.handles.far.clone()), Transform::IDENTITY, bounds, NoAutoAabb, RenderLayers::layer(crate::SHADOW_ONLY), ChildOf(root))).id()
             });
