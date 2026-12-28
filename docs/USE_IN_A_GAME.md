@@ -433,6 +433,8 @@ Please do not spend time finding these again.
 - Thin parts of a broken shape, such as a rabbit's ear, can stand where a real one would have snapped.
 - **Big cliffs can show their tile at middle distance.** The wide layer hides the repeat from 10 m and from 300 m. At about 50 m a careful eye still finds it.
 - **Thatch edges have a few small dents** where two rows overlap.
+- **Open: the smallest copies of pine and oak leaves run into each other.** Sixteen pictures share the leaf texture. Once a picture is under 8 pixels wide (copy 6 and up at 1024), it has no free rim, and blending can pull in its neighbour. Nothing stops an engine from picking those copies yet. If yours can limit the smallest copy, stop at 8 pixels a picture.
+- **Open: we have not checked the cut-out of pine and oak leaves after BC7.** Their smaller copies are drawn with an exact edge at one half, and compression may shift a few pixels across it.
 - **Far trees in exported files are three crossed cards.** From closer than their switch distance you see the cards. Bevy uses `Turning` instead.
 
 ## 8. Your task
