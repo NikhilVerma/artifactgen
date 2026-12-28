@@ -605,11 +605,11 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
             mats.get_mut(&f.handles.far);
         }
     }
-    let fast = now.last.replace(e).is_some_and(|o| o.distance(e) > BED_FAST);
-    // The first look, or a cut.
-    let cut = now.eye.is_none_or(|o| o.distance(e) > BED_AHEAD);
-    let fast = fast && !cut;
-    if fast != now.fast || now.eye.is_none_or(|o| o.distance(e) >= STEP) {
+    // How far the eye went in this one frame, and not since the last look. `None` is the first look, and that is like a cut.
+    let went = now.last.replace(e).map(|o| o.distance(e));
+    let cut = went.is_none_or(|d| d > BED_AHEAD);
+    let fast = !cut && went.is_some_and(|d| d > BED_FAST);
+    if cut || fast != now.fast || now.eye.is_none_or(|o| o.distance(e) >= STEP) {
         now.fast = fast;
         now.eye = Some(e);
         let from_eye = |n: i32, c: IVec2| {
@@ -1035,7 +1035,16 @@ mod tests {
             go(&mut app, x, 0.0, true, 0.0);
             for i in 1..4 { go(&mut app, x + i as f32 * 0.1, 0.0, false, 0.5) }
         }
-        for _ in 0..400 { go(&mut app, 0.0, 0.0, false, 0.5) }
+        // Just below what counts as a cut, and just above, after a small step that the meadow does not look at.
+        for (to, cut) in [(4.03, false), (-3.98, true)] {
+            for _ in 0..100 { go(&mut app, 0.0, 0.0, false, 5.0) }
+            go(&mut app, 0.05, 0.0, false, 0.5);
+            go(&mut app, to, 0.0, cut, if cut { 0.0 } else { 5.0 });
+            for _ in 0..100 { go(&mut app, to, 0.0, false, 5.0) }
+            // Back in two steps, or that would be a cut too.
+            go(&mut app, to * 0.5, 0.0, false, 5.0);
+        }
+        for _ in 0..400 { go(&mut app, 0.0, 0.0, false, 5.0) }
         println!("allowed (cm) and real (m) delay of a mesh: {most:?}");
         assert_eq!(stand(&mut app), first, "there and back again");
         app.world_mut().remove_resource::<MeadowField>();
