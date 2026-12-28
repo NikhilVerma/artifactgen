@@ -341,7 +341,7 @@ Measured on an Apple M3 Pro with 18 GB, release build. Seconds are bake time. MB
 
 | plant | radius m | seconds | triangles per LOD | MB |
 |---|---|---|---|---|
-| Lawn | 0.055 | 0.2 | [4688, 3340, 1318, 414] | 64 |
+| Lawn | 0.055 | 0.2 | [4688, 3100, 1318, 414] | 64 |
 | Meadow | 0.07 | 0.2 | [6480, 2608, 1028, 476] | 64 |
 | DryGrass | 0.08 | 0.2 | [4176, 2352, 928, 432] | 64 |
 | Fescue | 0.06 | 0.2 | [9456, 5448, 2150, 1002] | 64 |

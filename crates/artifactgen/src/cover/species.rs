@@ -1287,8 +1287,11 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
             let up = base + Vec3::new(off.x * 0.3, foot * 1.4, off.y * 0.3);
             // The distant sheath is one triangle in the plane of the shoot.
             let slot = G_STEM + r.int(4);
-            if !simplify || detail == LOD_DETAIL[1] {
+            if !simplify {
                 b.tube(&[base, base.lerp(up, 0.5), up], 0.0011 * p.width.sqrt(), 0.0008 * p.width.sqrt(), slot, 5);
+            } else if detail == LOD_DETAIL[1] {
+                // It is straight, so its two ends are enough.
+                b.tube(&[base, up], 0.0011 * p.width.sqrt(), 0.0008 * p.width.sqrt(), slot, 5);
             } else if detail == LOD_DETAIL[3] {
                 let axis = up - base;
                 let face = Vec3::new(plane.cos(), 0.0, plane.sin());

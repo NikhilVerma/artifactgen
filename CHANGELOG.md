@@ -5,7 +5,7 @@ The same settings and seed give the same asset on the same version. A new versio
 ## Unreleased
 
 - Ground cover keeps more of its shape at a distance with fewer triangles overall. Existing seeds change at some levels from 1 to 3 for 19 kinds including gravel. Level 0 stays unchanged.
-  - A few cost more. At level 3, star moss has about 1.5 times the triangles (1176 instead of 792) and gravel 80 instead of 60. Heather that is tall and in full flower costs up to about 10 % more at level 1. A narrow lawn, or one that is dense and dry, costs up to 16 % more at level 1. Very thin tufts (`density` 0.3) of grass, oxtongue and star moss keep all their parts now and cost up to 1.8 times as much at level 3, all under 400 triangles
+  - A few cost more. At level 3, star moss has about 1.5 times the triangles (1176 instead of 792) and gravel 80 instead of 60. Heather that is tall and in full flower costs up to about 10 % more at level 1. A narrow lawn that is dense and dry costs up to 9 % more at level 1. Very thin tufts (`density` 0.3) of grass, oxtongue and star moss keep all their parts now and cost up to 1.8 times as much at level 3: star moss has 351 and 369 triangles instead of 192 and 228 (seed 1, two variants)
   - The far tiles of `ecology::carpet` are made of level 3, so they look fuller too
 
 - `root_flare_on` fits a continuous ring of buttresses to the trunk and terrain within a set distance and a set number of triangles, with lighter levels. `root_flare` uses the same closed shape and `broken_limb` includes splinters in its length. Both change shape for existing seeds. `broken_limb_parts` separates exposed wood for shading.
