@@ -315,6 +315,22 @@ fn grain(x: f32, y: f32, period: i32, seed: u32) -> f32 {
         smoothstep(0., 1., y - j as f32),
     )
 }
+// Mean of 1 - smoothstep(inner, outer, |x|) across the footprint
+// projected perpendicular to a split. Integrate both banks, including
+// when the entire opening lies between two texel centres.
+fn cut_cover(d: f32, inner: f32, outer: f32, pitch: f32) -> f32 {
+    let half = pitch * 0.5;
+    if d >= outer + half {
+        return 0.;
+    }
+    let area = |x: f32| {
+        let width = outer - inner;
+        let t = ((x.abs() - inner) / width).clamp(0., 1.);
+        x.signum() * (x.abs().min(inner) + width * (t - t * t * t * (1. - 0.5 * t)))
+    };
+    (area(d + half) - area(d - half)) / pitch
+}
+
 // A rolled edge rises sharply from its underside and settles back
 // gradually. Integrate its slope over the texel projected onto the
 // inward direction. Opposite slopes can cancel within a coarse row.
@@ -564,10 +580,13 @@ impl Trunk {
                 grain2[x] = grain(a * 512., fy * 1.25, 512, 325)
                     + 0.55 * grain(a * 1024., fy * 5., 1024, 11);
             }
+            let pitch = Vec2::new(dx, steps[y]);
             let mut slit = vec![0f32; w];
             for &(b, c) in &cuts[iy] {
                 let t = fy.fract();
-                let u = b.u + ((c.u - b.u + 0.5).rem_euclid(1.) - 0.5) * t;
+                let drift = (c.u - b.u + 0.5).rem_euclid(1.) - 0.5;
+                let u = b.u + drift * t;
+                let footprint = dx.hypot(pitch.y * drift * self.girth / 10.);
                 let width = lerp(b.width, c.width, t);
                 let depth = lerp(b.depth, c.depth, t);
                 let seam = lerp(b.seam, c.seam, t);
@@ -582,7 +601,7 @@ impl Trunk {
                 let cx = u * w as f32;
                 let r = ((reach + 1.) * 2. / dx) as i32 + 6;
                 for j in cx as i32 - r..=cx as i32 + r {
-                    let x = j as usize & (w - 1);
+                    let x = j.rem_euclid(w as i32) as usize;
                     let across =
                         (j as f32 - cx) * dx + grain1[x] * width.min(7.) * 0.69 + grain2[x] * 0.79;
                     let bank =
@@ -592,12 +611,12 @@ impl Trunk {
                         * depth
                         * (0.54 + opening * 0.41)
                         * if self.oak { 1.16 } else { 1. };
-                    let gap = 1.
-                        - smoothstep(
-                            0.,
-                            0.9 + (0.16 * width + 0.20 * seam) * opening,
-                            across.abs(),
-                        );
+                    let gap = cut_cover(
+                        across.abs(),
+                        0.,
+                        0.9 + (0.16 * width + 0.20 * seam) * opening,
+                        footprint,
+                    );
                     let tear = gap * depth * smoothstep(-0.43, 0.06, weak + 0.31 * grain2[x]);
                     wall[x] = wall[x].max(face);
                     slit[x] = slit[x].max(tear);
@@ -607,8 +626,10 @@ impl Trunk {
             for &(u, span, y0, dy, power, key) in &transverse[iy] {
                 let first = (u * w as f32) as i32;
                 let run = span.abs() / dx;
+                let across = Vec2::new(-dy * 10., span).normalize_or_zero();
+                let footprint = (pitch * across).length().max(0.01);
                 for j in 0..=run as i32 {
-                    let x = (first + j * span.signum() as i32) as usize & (w - 1);
+                    let x = (first + j * span.signum() as i32).rem_euclid(w as i32) as usize;
                     let t = j as f32 / run;
                     let rise = dy * t
                         + 1.41 * grain(t * 3., 0., 3, key)
@@ -618,17 +639,23 @@ impl Trunk {
                         } else {
                             0.
                         };
-                    let d = ((fy - y0 - rise) * 10. + grain1[x] * 3. + grain2[x] * 1.5).abs()
-                        / (1. + (dy * 10. / span).powi(2)).sqrt();
+                    // Both banks share one torn centreline. Sampling the
+                    // jitter at the receiving row breaks a thin cut into dots.
+                    let at = y0 + rise;
+                    let a = x as f32 / w as f32;
+                    let ragged = grain(a * 128., at * 0.62, 128, 31) * 3.
+                        + grain(a * 512., at * 1.25, 512, 325) * 1.5;
+                    let d = ((fy - at) * 10. + ragged).abs() * across.y.abs();
                     let depth = power * (1. + 0.32 * grain1[x]);
-                    let hit = (1. - smoothstep(0.3, depth * 0.19 + 0.6, d)) * depth;
+                    let hit = cut_cover(d, 0.3, depth * 0.19 + 0.6, footprint) * depth;
                     slit[x] = slit[x].max(hit);
                     lost[x] = lost[x]
-                        .max(hit + (1. - smoothstep(0., depth * 0.97 + 1., d)) * depth * 0.43);
+                        .max(hit + cut_cover(d, 0., depth * 0.97 + 1., footprint) * depth * 0.43);
                 }
             }
-            let pitch = Vec2::new(dx, steps[y]);
             let mut detail = vec![Vec3::ZERO; w];
+            let mut flakes = vec![0f32; w];
+            let foot = 1. - smoothstep(360., 490., fy);
             for s in &layers[iy] {
                 let dy = (fy - s.row as f32) * 10.;
                 let v = dy / s.ry;
@@ -637,7 +664,7 @@ impl Trunk {
                 let age = (year - s.year) as f32;
                 let hue = unit(hash_u32(s.id));
                 for j in cx as i32 - r..=cx as i32 + r {
-                    let x = j as usize & (w - 1);
+                    let x = j.rem_euclid(w as i32) as usize;
                     let u = (j as f32 - cx) * dx / s.rx;
                     let edge = 1. - v * v - u * u
                         + 0.59 * grain(u * 1.8, v * 2.3, 11, s.id)
@@ -657,7 +684,37 @@ impl Trunk {
                             detail[x].z -= 0.05 * fresh * cover;
                         } else {
                             detail[x] *= 1. - cover;
-                            detail[x] += lip * (0.6 + 0.4 * smoothstep(0., 5., age));
+                            let exposed = 0.6 + 0.4 * smoothstep(0., 5., age);
+                            detail[x] += lip * exposed;
+                            if foot > 0. {
+                                // Older cork splits into overlapping, smaller
+                                // scales. One edge lifts while the far side
+                                // stays bonded to the parent. Keep the large
+                                // paper sheets above the grey foot intact.
+                                let peel = smoothstep(-0.32, 0.32, grain1[x] + 0.24 * v);
+                                detail[x].x += lip.x * foot * (2. + peel);
+                                detail[x].y += lip.y * foot * (2. + peel);
+                                flakes[x] *= 1. - 0.78 * cover;
+                                if cover > 0. {
+                                    let offset = 0.68 * (hue - 0.5);
+                                    let a = (u - offset) * 1.52;
+                                    let b = (v + 0.21 - offset) * 1.84;
+                                    let torn = grain(a * 1.7, b * 2.1, 19, s.id ^ 307);
+                                    let margin =
+                                        1. - a * a - b * b + 0.93 * torn + 0.56 * grain1[x];
+                                    let du = -3.04 * a / s.rx;
+                                    let grad = Vec2::new(du, -3.68 * b / s.ry - s.lean * du);
+                                    let lift = (1. + 1.12 * s.curl + 0.55 * torn).clamp(1., 3.);
+                                    let loose = curled_edge(grad, margin, pitch, shoulder, lift);
+                                    let weight = foot * cover * exposed;
+                                    detail[x].x += loose.x * weight;
+                                    detail[x].y += loose.y * weight;
+                                    // Keep a real step under the lifted rim.
+                                    let span = (grad * pitch).length().max(0.12);
+                                    let scale = smoothstep(-0.5 * span, 0.5 * span, margin);
+                                    flakes[x] += weight * (0.65 + 0.53 * lift * scale);
+                                }
+                            }
                         }
                     }
                     if edge < 0. {
@@ -834,7 +891,7 @@ impl Trunk {
                     - fractured[x] * weather * 0.89;
                 // The densely sampled normal holds thin tears, fibres and
                 // steps. Keep only the slower change of depth on the mesh.
-                let z = z + splinters[x] * weather * (1. - 0.76 * side);
+                let z = z + splinters[x] * weather * (1. - 0.76 * side) + flakes[x] * (1. - side);
                 let profile = outer[x] * (1. - side * 0.75)
                     - wall[x] * (1. - papery) * if self.oak { 1.14 } else { 0.76 }
                     - fractured[x] * weather * 0.42;
@@ -864,7 +921,7 @@ impl Trunk {
                     let cx = u * w as f32;
                     let n = (r * 2.3 / dx).ceil() as i32;
                     for j in cx as i32 - n..=cx as i32 + n {
-                        let x = j as usize & (w - 1);
+                        let x = j.rem_euclid(w as i32) as usize;
                         let a = (j as f32 - cx) * dx / r;
                         let d = a.hypot((dy / r + 0.22 * a) * 0.9)
                             + 0.26 * grain1[x]
@@ -907,163 +964,229 @@ impl Trunk {
     }
 }
 
-// (start, length) in 128ths, counted from the bottom. A pair of strips
-// meets at the same growth ring. Two guard rows per boundary at 128 px.
-fn strips(oak: bool) -> &'static [(usize, usize)] {
+// Units of 1/256 of the width. The first 126 rows are full width.
+// Above them two 30-row columns each carry half-resolution strips.
+// The extra unit on each side repeats the neighbouring edge for filtering.
+const FOOT: usize = 126;
+const COLUMN: usize = 30;
+const ROWS_IN_MAP: usize = FOOT + COLUMN;
+const CHEST: f32 = 1.8;
+const DENSE: f32 = 107.;
+const FOOT_ROWS: f32 = 124.;
+
+fn upper(oak: bool) -> &'static [(usize, usize)] {
     if oak {
-        &[(1, 90), (93, 16), (111, 16)]
+        &[(1, 28), (31, 28)]
     } else {
-        &[(1, 74), (77, 8), (87, 8), (97, 14), (113, 6), (121, 6)]
+        &[(1, 8), (11, 8), (31, 18), (21, 8), (51, 8)]
     }
 }
-pub(super) fn v(oak: bool, band: usize, t: f32) -> f32 {
-    let (a, n) = strips(oak)[band];
-    1. - (a as f32 + n as f32 * t) / 128.
+
+fn foot_height(row: f32) -> f32 {
+    if row <= DENSE {
+        row * CHEST / DENSE
+    } else {
+        CHEST + (row - DENSE) * (2.5 - CHEST) / (FOOT_ROWS - DENSE)
+    }
+}
+
+pub(super) fn uv(oak: bool, band: usize, u: f32, t: f32) -> Vec2 {
+    let (x, y) = if band == 0 {
+        let h = t * 2.5;
+        let row = if h <= CHEST {
+            h * DENSE / CHEST
+        } else {
+            DENSE + (h - CHEST) * (FOOT_ROWS - DENSE) / (2.5 - CHEST)
+        };
+        (u, 1. + row)
+    } else {
+        let (a, n) = upper(oak)[band - 1];
+        let column = a / COLUMN;
+        (
+            column as f32 * 0.5 + (1. + 126. * u) / 256.,
+            (FOOT + a % COLUMN) as f32 + n as f32 * t,
+        )
+    };
+    Vec2::new(x, 1. - y / ROWS_IN_MAP as f32)
 }
 
 pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet {
     let clock = Clock::start();
-    let w = p.texture_size.clamp(128, 8192).next_power_of_two() as usize;
-    let g = w / 128;
+    let width = p.texture_size.clamp(256, 8192).next_power_of_two() as usize;
+    let g = width / 256;
+    let h = ROWS_IN_MAP * g;
     let mut trunk = Trunk::new(oak, p.seed, foot);
     for year in 1..=120 {
         trunk.year(year)
     }
-    // The foot is unique. Its last few centimetres also close the grey
-    // loop. The transition is used once and closes the orange loop.
-    let bands = strips(oak);
-    let cm = if oak {
-        [0., 250., 355., 460., 0., 0., 0.]
-    } else {
-        [0., 250., 349., 448., 826., 932., 1038.]
-    };
-    let mut samples = vec![0.; w];
-    let mut dy = vec![0.; w];
-    for (i, &(a, n)) in bands.iter().enumerate() {
-        let pitch = (cm[i + 1] - cm[i]) / (n * g) as f32;
-        for y in (a - 1) * g..(a + n + 1) * g {
-            samples[y] = (cm[i] + (y as f32 + 0.5 - (a * g) as f32) * pitch).max(0.);
-            dy[y] = pitch * 10.;
-        }
-    }
-    let mut splices = Vec::new();
-    // Carry an actual neighbouring piece over the wrap, tapering the
-    // splice along the torn margins instead of cutting a horizontal line.
-    for &(from, to) in if oak {
-        &[(0, 2)][..]
-    } else {
-        &[(0, 2), (0, 3), (3, 5)][..]
-    } {
-        let edge = if to == 3 {
-            bands[to].0 * g
-        } else {
-            (bands[to].0 + bands[to].1) * g
-        };
-        let origin = cm[from + 1];
-        let span = bands[to].1 * g / 4;
-        for y in edge.saturating_sub(span).max((bands[to].0 - 1) * g)
-            ..(edge + span).min((bands[to].0 + bands[to].1 + 1) * g)
-        {
-            // Evaluate a second slice of the grown stem at the spacing
-            // of the receiving band, including its filtering margin.
-            dy.push(dy[y]);
-            splices.push((y, samples.len(), edge, span));
-            samples.push(origin + (y as f32 + 0.5 - edge as f32) * dy[y] * 0.1);
-        }
-    }
-    let mut skin = trunk.raster(120, w, &samples, &dy);
-    for (y, source, edge, span) in splices {
-        for x in 0..w {
-            let q = skin[source * w + x];
-            let a = &mut skin[y * w + x];
-            let t = 1.
-                - smoothstep(
-                    0.20,
-                    0.96 + 0.26 * grain(x as f32 * 32. / w as f32, 1., 32, 56),
-                    (y as f32 + 0.5 - edge as f32).abs() / span as f32,
-                );
-            a.detail = a.detail.lerp(q.detail, t);
-            a.z = lerp(a.z, q.z, t);
-            a.colour = a.colour.lerp(q.colour, t);
-            a.rough = lerp(a.rough, q.rough, t);
-        }
-    }
-    let dx = trunk.girth / w as f32;
-    let mut albedo = vec![255; 4 * w * w];
+    let mut albedo = vec![255; 4 * width * h];
     let mut normal = albedo.clone();
     let mut orm = albedo.clone();
-    let mut mask = vec![0; 4 * w * w];
-    let mut height = vec![0.; w * w];
-    albedo
-        .par_chunks_mut(w * 4)
-        .zip(normal.par_chunks_mut(w * 4))
-        .zip(orm.par_chunks_mut(w * 4))
-        .zip(mask.par_chunks_mut(w * 4))
-        .zip(height.par_chunks_mut(w))
-        .enumerate()
-        .for_each(|(line, ((((rgb, nrm), orm), mask), height))| {
-            let y = w - 1 - line;
-            let step = dy[y];
-            for x in 0..w {
-                let i = y * w + x;
-                let a = skin[i];
-                let z = |u: usize, v: usize| skin[v * w + (u & (w - 1))].z;
-                let normal = Vec3::new(
-                    (z(x + w - 1, y) - z(x + 1, y)) / (2. * dx) + a.detail.x,
-                    (z(x, (y + 1).min(w - 1)) - z(x, y.saturating_sub(1))) / (2. * step)
-                        + a.detail.y,
-                    1.,
-                )
-                .normalize();
-                let mut sky = 0.;
-                for (u, v) in [
-                    (-1i32, 0i32),
-                    (1, 0),
-                    (0, 1),
-                    (0, -1),
-                    (-1, -1),
-                    (-1, 1),
-                    (1, -1),
-                    (1, 1),
-                ] {
-                    let mut slope = 0f32;
-                    let pitch = ((dx * u as f32).powi(2) + (step * v as f32).powi(2)).sqrt();
-                    for d in [1, 2, 4, 8, 16, 32, 64] {
-                        if pitch * d as f32 > 80. {
-                            break;
-                        }
-                        let j = (y as i32 + v * d) as usize;
-                        if j >= w {
-                            break;
-                        }
-                        slope = slope
-                            .max((z((x as i32 + u * d) as usize, j) - a.z) / (pitch * d as f32));
-                    }
-                    sky += 1. / (1. + slope * slope);
-                }
-                let joint = smoothstep(0.5, 8., -a.z);
-                let patch = grain(7. * x as f32 / w as f32, samples[y] * 0.055, 7, p.seed);
-                let moss = (1. - smoothstep(65., 219., samples[y]))
-                    * smoothstep(0.72, 1.18, p.growth.moss * 0.88 + patch + 0.36 * joint);
-                let c = a.colour * Vec3::new(0.96, 0.91, 0.86) * tint;
-                let j = x * 4;
-                rgb[j..j + 3]
-                    .copy_from_slice(&c.lerp(hex(0x526131), moss * 0.82).to_array().map(to_srgb8));
-                nrm[j..j + 3]
-                    .copy_from_slice(&normal.to_array().map(|v| (127.5 + 127.5 * v).round() as u8));
-                let change = a.detail.z.clamp(-0.07, 0.07);
-                let rough = a.rough + change.min(0.5 * (1. - a.rough).max(0.));
-                orm[j..j + 3].copy_from_slice(&[
-                    (255. * sky / 8.).round() as u8,
-                    (255. * rough).round() as u8,
-                    0,
-                ]);
-                mask[j] = (joint * 255.) as u8;
-                mask[j + 3] = (moss * 255.) as u8;
-                height[x] = a.z * 0.001;
+    let mut mask = vec![0; 4 * width * h];
+    let mut height = vec![0.; width * h];
+    for below in [true, false] {
+        let w = if below { width } else { width / 2 - 2 * g };
+        let rows = if below { FOOT * g } else { 2 * COLUMN * g };
+        let bands = upper(oak);
+        let cm = if oak {
+            [250., 355., 460., 0., 0., 0.]
+        } else {
+            [250., 349., 448., 826., 932., 1038.]
+        };
+        let mut samples = vec![0.; rows];
+        let mut dy = vec![0.; rows];
+        if below {
+            for y in 0..rows {
+                let row = y as f32 / g as f32 - 1.;
+                samples[y] = 100. * foot_height(row + 0.5 / g as f32).max(0.);
+                dy[y] = 1000. * (foot_height(row + 1. / g as f32) - foot_height(row));
             }
-        });
-    let tex = |k, data| Tex::new(w as u32, w as u32, k, data);
+        } else {
+            for (i, &(a, n)) in bands.iter().enumerate() {
+                let pitch = (cm[i + 1] - cm[i]) / (n * g) as f32;
+                for y in (a - 1) * g..(a + n + 1) * g {
+                    samples[y] = cm[i] + (y as f32 + 0.5 - (a * g) as f32) * pitch;
+                    dy[y] = pitch * 10.;
+                }
+            }
+        }
+        let mut splices = Vec::new();
+        // Carry an actual neighbouring piece over the wrap, tapering the
+        // splice along the torn margins instead of cutting a horizontal line.
+        for &(from, to) in if below {
+            &[][..]
+        } else if oak {
+            &[(0, 1)][..]
+        } else {
+            &[(0, 1), (0, 2), (3, 4)][..]
+        } {
+            let edge = if to == 2 {
+                bands[to].0 * g
+            } else {
+                (bands[to].0 + bands[to].1) * g
+            };
+            let origin = cm[from];
+            let span = bands[to].1 * g / 4;
+            for y in edge.saturating_sub(span).max((bands[to].0 - 1) * g)
+                ..(edge + span).min((bands[to].0 + bands[to].1 + 1) * g)
+            {
+                // Evaluate a second slice of the grown stem at the spacing
+                // of the receiving band, including its filtering margin.
+                dy.push(dy[y]);
+                splices.push((y, samples.len(), edge, span));
+                samples.push(origin + (y as f32 + 0.5 - edge as f32) * dy[y] * 0.1);
+            }
+        }
+        let mut skin = trunk.raster(120, w, &samples, &dy);
+        for (y, source, edge, span) in splices {
+            for x in 0..w {
+                let q = skin[source * w + x];
+                let a = &mut skin[y * w + x];
+                let t = 1.
+                    - smoothstep(
+                        0.20,
+                        0.96 + 0.26 * grain(x as f32 * 32. / w as f32, 1., 32, 56),
+                        (y as f32 + 0.5 - edge as f32).abs() / span as f32,
+                    );
+                a.detail = a.detail.lerp(q.detail, t);
+                a.z = lerp(a.z, q.z, t);
+                a.colour = a.colour.lerp(q.colour, t);
+                a.rough = lerp(a.rough, q.rough, t);
+            }
+        }
+        let dx = trunk.girth / w as f32;
+        let stride = if below { width } else { width / 2 };
+        let range = if below {
+            COLUMN * g * width..h * width
+        } else {
+            0..COLUMN * g * width
+        };
+        let bytes = range.start * 4..range.end * 4;
+        albedo[bytes.clone()]
+            .par_chunks_mut(stride * 4)
+            .zip(normal[bytes.clone()].par_chunks_mut(stride * 4))
+            .zip(orm[bytes.clone()].par_chunks_mut(stride * 4))
+            .zip(mask[bytes].par_chunks_mut(stride * 4))
+            .zip(height[range].par_chunks_mut(stride))
+            .enumerate()
+            .for_each(|(line, ((((rgb, nrm), orm), mask), height))| {
+                let y = if below {
+                    rows - 1 - line
+                } else {
+                    (1 + line % 2) * COLUMN * g - 1 - line / 2
+                };
+                let step = dy[y];
+                for col in 0..stride {
+                    let x = if below { col } else { (col + w - g) % w };
+                    let i = y * w + x;
+                    let a = skin[i];
+                    let z = |u: i32, v: usize| {
+                        let col = if below {
+                            u as usize & (w - 1)
+                        } else {
+                            u.rem_euclid(w as i32) as usize
+                        };
+                        skin[v * w + col].z
+                    };
+                    let ix = x as i32;
+                    let normal = Vec3::new(
+                        (z(ix - 1, y) - z(ix + 1, y)) / (2. * dx) + a.detail.x,
+                        (z(ix, (y + 1).min(rows - 1)) - z(ix, y.saturating_sub(1))) / (2. * step)
+                            + a.detail.y,
+                        1.,
+                    )
+                    .normalize();
+                    let mut sky = 0.;
+                    for (u, v) in [
+                        (-1i32, 0i32),
+                        (1, 0),
+                        (0, 1),
+                        (0, -1),
+                        (-1, -1),
+                        (-1, 1),
+                        (1, -1),
+                        (1, 1),
+                    ] {
+                        let mut slope = 0f32;
+                        let pitch = ((dx * u as f32).powi(2) + (step * v as f32).powi(2)).sqrt();
+                        for d in [1, 2, 4, 8, 16, 32, 64] {
+                            if pitch * d as f32 > 80. {
+                                break;
+                            }
+                            let j = (y as i32 + v * d) as usize;
+                            if j >= rows {
+                                break;
+                            }
+                            slope = slope.max((z(ix + u * d, j) - a.z) / (pitch * d as f32));
+                        }
+                        sky += 1. / (1. + slope * slope);
+                    }
+                    let joint = smoothstep(0.5, 8., -a.z);
+                    let patch = grain(7. * x as f32 / w as f32, samples[y] * 0.055, 7, p.seed);
+                    let moss = (1. - smoothstep(65., 219., samples[y]))
+                        * smoothstep(0.72, 1.18, p.growth.moss * 0.88 + patch + 0.36 * joint);
+                    let c = a.colour * Vec3::new(0.96, 0.91, 0.86) * tint;
+                    let j = col * 4;
+                    rgb[j..j + 3].copy_from_slice(
+                        &c.lerp(hex(0x526131), moss * 0.82).to_array().map(to_srgb8),
+                    );
+                    nrm[j..j + 3].copy_from_slice(
+                        &normal.to_array().map(|v| (127.5 + 127.5 * v).round() as u8),
+                    );
+                    let change = a.detail.z.clamp(-0.07, 0.07);
+                    let rough = a.rough + change.min(0.5 * (1. - a.rough).max(0.));
+                    orm[j..j + 3].copy_from_slice(&[
+                        (255. * sky / 8.).round() as u8,
+                        (255. * rough).round() as u8,
+                        0,
+                    ]);
+                    mask[j] = (joint * 255.) as u8;
+                    mask[j + 3] = (moss * 255.) as u8;
+                    height[col] = a.z * 0.001;
+                }
+            });
+    }
+    let tex = |k, data| Tex::new(width as u32, h as u32, k, data);
     Sheet {
         params: p.clone(),
         tex: PbrTextures {
@@ -1072,7 +1195,7 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
             orm: tex(TexKind::Linear, orm),
         },
         mask: tex(TexKind::Linear, mask),
-        height: Heights::new(w as u32, w as u32, &height),
+        height: Heights::new(width as u32, h as u32, &height),
         ms: clock.ms(),
     }
 }
@@ -1089,11 +1212,10 @@ pub(super) fn carve(
     detail: bool,
 ) {
     let map = &sheet.height;
-    let (start, rows) = strips(oak)[0];
     let w = map.width as usize;
     let height = |uv: Vec2| {
         let x = (uv.x.rem_euclid(1.) * w as f32) as usize;
-        let y = (uv.y * w as f32) as usize;
+        let y = (uv.y * map.height as f32) as usize;
         let r = (w / 384).max(1);
         let mut sum = 0.;
         for dx in [w - r, w, w + r] {
@@ -1103,7 +1225,8 @@ pub(super) fn carve(
         }
         sum / 9.
     };
-    let foot_y = |uv: Vec2| ((1. - uv.y) * 128. - start as f32) * 2.5 / rows as f32;
+    let foot_y = |uv: Vec2| foot_height((1. - uv.y) * ROWS_IN_MAP as f32 - 1.);
+    let mut inserted = Vec::new();
     if detail {
         let mut made = std::collections::BTreeMap::new();
         let mut idx = Vec::with_capacity(m.idx.len() + 6000);
@@ -1136,6 +1259,7 @@ pub(super) fn carve(
                             .total_cmp(&height(m.uv[a].lerp(m.uv[b], v)))
                     })
                     .unwrap();
+                inserted.push((m.pos.len(), a, b, t));
                 let n = m.nrm[a].lerp(m.nrm[b], t).normalize_or(m.nrm[a]);
                 let tangent = m.tan[a]
                     .truncate()
@@ -1176,6 +1300,15 @@ pub(super) fn carve(
             *p += dir * (depth * fade * (base / 0.24).min(1.));
         }
     }
+    // Bound the extra dip relative to the displaced chord. A deep
+    // valley common to both ends keeps its depth. A narrow cut cannot
+    // turn a quarter-edge into a steep facet for the whole ring interval.
+    for (i, a, b, t) in inserted {
+        let chord = m.pos[a].lerp(m.pos[b], t);
+        let short = m.pos[a].distance(m.pos[b]) * t.min(1. - t);
+        let dip = (chord - m.pos[i]).dot(radial[i]);
+        m.pos[i] += radial[i] * (dip - 0.16 * short).max(0.);
+    }
     // A sharp hollow can turn through more than a right angle between
     // samples. Preserve winding and ease only the affected lighting normals.
     for _ in 0..6 {
@@ -1202,6 +1335,24 @@ pub(super) fn carve(
         }
         if clean {
             break;
+        }
+    }
+}
+
+#[test]
+fn a_split_between_rows_keeps_its_area() {
+    // The two smooth banks together have the area of one full bank.
+    for pitch in [4.22, 2.11, 1.52, 0.76] {
+        for (inner, outer) in [(0., 0.9), (0.3, 1.8), (0., 7.)] {
+            for phase in [0., 0.25, 0.5, 0.75] {
+                let area: f32 = (-12..=12)
+                    .map(|i| {
+                        let d = ((i as f32 + phase) * pitch).abs();
+                        cut_cover(d, inner, outer, pitch) * pitch
+                    })
+                    .sum();
+                assert!((area - inner - outer).abs() < 1e-4);
+            }
         }
     }
 }

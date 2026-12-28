@@ -25,7 +25,7 @@ pub struct TreeParams {
     pub tint: Vec3,
     pub seed: u32,
     pub texture_size: u32,
-    /// Pixels across the bark map. None follows texture_size.
+    /// Bark width in pixels. By default living oak and pine use twice the leaf width (up to 2048), others use the leaf width.
     pub bark_size: Option<u32>,
 }
 impl Default for TreeParams {
@@ -287,7 +287,12 @@ fn leader_rings(
         };
         for j in 1..=n {
             let f = j as f32 / n as f32;
-            let height = lerp(y, next, if band == 0 { f.powf(1.6) } else { f });
+            // Keep the change in bark density on a shared ring at all levels.
+            let height = if band == 0 && next == 2.5 && j == [12, 6, 3][level] {
+                1.8
+            } else {
+                lerp(y, next, if band == 0 { f.powf(1.6) } else { f })
+            };
             while at + 1 < stem.len() && axis[at] < height {
                 at += 1
             }
@@ -342,23 +347,24 @@ fn leader_uv(m: &mut MeshData, ys: &[f32], sides: usize, joins: &[(usize, usize)
             } else {
                 (ys[ring] - ys[a]) / (if band == 0 { 2.5 } else { ys[b] - ys[a] }).max(1e-6)
             };
-            let v = if i == 0 {
-                bark::v(oak, 0, (-t).min(0.25))
+            let t = if i == 0 {
+                (-t).min(0.25)
             } else if band == 0 && oak {
                 let k = t * 64.;
                 let i = (k as usize).min(63);
-                bark::v(oak, band, lerp(lengths[i], lengths[i+1], k-i as f32) / lengths[64])
+                lerp(lengths[i], lengths[i+1], k-i as f32) / lengths[64]
             } else {
-                bark::v(oak, band, t)
+                t
             };
             let split = ring == b && b + 1 < ys.len();
             let copy = m.pos.len();
             for j in 0..row {
                 let k = ring * row + j;
-                // A slight grain spiral carries a repeated plate around
-                // the stem. Both copies of the join have the same phase.
-                let phase = (ys[ring] - 2.5).max(0.) * 0.043;
-                let uv = Vec2::new(j as f32 / sides as f32 + phase, v);
+                // Vary the grain without sliding the seam outside its column.
+                let u = j as f32 / sides as f32;
+                let wave = (ys[ring] - 2.5).max(0.);
+                let u = u + 0.042 * wave.sin() * (std::f32::consts::TAU * u).sin();
+                let uv = bark::uv(oak, band, u, t);
                 if split {
                     m.push(m.pos[k], m.nrm[k], uv, m.tan[k], m.aux[k]);
                 } else {
@@ -446,7 +452,11 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
     let sway = (h * 0.030).min(0.75);
     // Everything at one place moves alike, so limbs never leave the trunk.
     let give = |q: Vec3| (sway * (q.y / h).max(0.0).powf(1.6) + 0.10 * (q.x.hypot(q.z) / h).powi(2) * sway).min(0.95);
-    let bark_params = SheetParams { relief: if p.kind == TreeKind::Pine && !p.dead { 0.62 } else { 1.0 }, material: Material::Bark(Bark { tree: p.kind, age: smoothstep(0.08, 0.9, base * 2.0).max(0.25), dead: p.dead as u32 as f32, tint: p.tint }), metres: Vec2::new(1.0, 1.0), seed: p.seed, texture_size: p.bark_size.unwrap_or(p.texture_size), growth: Growth { moss: p.moss, soil: 0.0, drips: 0.0, ..Default::default() }, ..Default::default() };
+    let live_pine = p.kind == TreeKind::Pine && !p.dead;
+    let oak=p.kind==TreeKind::Oak;
+    let grown=live_pine || (oak && !p.dead);
+    let bark_width = p.bark_size.unwrap_or(if grown { p.texture_size.saturating_mul(2).min(2048) } else { p.texture_size });
+    let bark_params = SheetParams { relief: if p.kind == TreeKind::Pine && !p.dead { 0.62 } else { 1.0 }, material: Material::Bark(Bark { tree: p.kind, age: smoothstep(0.08, 0.9, base * 2.0).max(0.25), dead: p.dead as u32 as f32, tint: p.tint }), metres: Vec2::new(1.0, 1.0), seed: p.seed, texture_size: bark_width, growth: Growth { moss: p.moss, soil: 0.0, drips: 0.0, ..Default::default() }, ..Default::default() };
     let tile = bark_params.metres;
     // The stem's own frame: every level starts its bark at the same side.
     let side = basis(Vec3::Y).0;
@@ -461,9 +471,6 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
         pulls.push((turn(lean), lean.x.hypot(lean.z) * base * base));
         Foot::grow(p.kind, p.roots, base, &pulls, p.seed)
     };
-    let live_pine = p.kind == TreeKind::Pine && !p.dead;
-    let oak=p.kind==TreeKind::Oak;
-    let grown=live_pine || (oak && !p.dead);
     let whorl = if live_pine {
         limbs[0].iter().filter(|&&i| kids[i].len() > 1).map(|&i| nodes[i].p.y)
             .filter(|&y| y >= 0.5 * h)
@@ -556,8 +563,8 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                     let last = m.uv.last().unwrap().y.min(-1.);
                     let u = unit(hash_u32(k as u32));
                     for uv in &mut m.uv[start..] {
-                        uv.x = u + uv.x * (std::f32::consts::TAU * r0).min(1.);
-                        uv.y = bark::v(oak,1,(uv.y / last).clamp(0.,1.));
+                        let span = (std::f32::consts::TAU * r0).min(1.);
+                        *uv = bark::uv(oak, 1, u * (1. - span) + uv.x.clamp(0., 1.) * span, (uv.y / last).clamp(0.,1.));
                     }
                 }
             }

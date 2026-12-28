@@ -258,7 +258,9 @@ fn snow_lies_on_top_only() {
 }
 #[test]
 fn tree_guard_pine_bands_wrap_independently() {
-    let bands = [(1., 75.), (77., 85.), (87., 95.), (97., 111.), (113., 119.), (121., 127.)];
+    // Horizontal and vertical bounds in units of 1/256 of the width.
+    let bands = [(0., 256., 1., 125.), (1., 127., 127., 135.), (1., 127., 137., 145.),
+                 (129., 255., 127., 145.), (1., 127., 147., 155.), (129., 255., 147., 155.)];
     for height in [3., 9., 25.] {
         let tree = generate_tree(&TreeParams {
             texture_size: 256,
@@ -269,11 +271,12 @@ fn tree_guard_pine_bands_wrap_independently() {
             let mut used = [false; 6];
             for tri in m.idx.chunks_exact(3) {
                 let band = |i: u32| {
-                    let v = (1. - m.uv[i as usize].y) * 128.;
+                    let u = m.uv[i as usize].x * 256.;
+                    let v = (1. - m.uv[i as usize].y) * 156.;
                     bands
                         .iter()
-                        .position(|&(a, b)| v >= a - 1e-4 && v <= b + 1e-4)
-                        .unwrap_or_else(|| panic!("V {v} in gutter"))
+                        .position(|&(l, r, a, b)| u >= l - 1e-4 && u <= r + 1e-4 && v >= a - 1e-4 && v <= b + 1e-4)
+                        .unwrap_or_else(|| panic!("UV {u}, {v} in gutter"))
                 };
                 let k = band(tri[0]);
                 used[k] = true;
@@ -286,9 +289,12 @@ fn tree_guard_pine_bands_wrap_independently() {
         // Each band has its own grown continuation in the filtering margin.
         for map in [&tree.bark.tex.albedo, &tree.bark.tex.normal, &tree.bark.tex.orm] {
             let n = map.size as usize;
-            for (a, b) in bands {
-                for line in [n - a as usize * n / 128, n - b as usize * n / 128 - 1] {
-                    let row = &map.mips[0][line * n * 4..(line + 1) * n * 4];
+            let g = n / 256;
+            assert_eq!(map.height as usize, 156 * g);
+            for (l, r, a, b) in bands {
+                let (left, right) = (l as usize * g, r as usize * g);
+                for line in [(156 - a as usize) * g, (156 - b as usize) * g - 1] {
+                    let row = &map.mips[0][(line * n + left) * 4..(line * n + right) * 4];
                     assert!(row.chunks_exact(4).all(|p| p[3] == 255));
                     assert!(row.chunks_exact(4).any(|p| p[..3] != row[..3]));
                 }
@@ -735,10 +741,11 @@ fn pine_levels_share_bark_height() {
             if y > 1.5 && prev.0 <= 1.5 {
                 chest = Some(prev.1 + (v - prev.1) * (1.5 - prev.0) / (y - prev.0));
             }
-            if y > 2.45 && [77., 87., 97., 113., 121.].contains(&((1. - v) * 128.)) {
-                joins.push((y, v));
+            let span = if y > 2.45 { 126. / 256. } else { 1. };
+            if y > 2.45 && [127., 137., 147.].iter().any(|r| ((1. - v) * 156. - r).abs() < 1e-4) {
+                joins.push((y, m.uv[a]));
             }
-            if (m.uv[a + sides].x - m.uv[a].x - 1.).abs() > 1e-5 {
+            if (m.uv[a + sides].x - m.uv[a].x - span).abs() > 1e-5 {
                 break;
             }
             prev = (y, v);
@@ -746,15 +753,15 @@ fn pine_levels_share_bark_height() {
         (chest.unwrap(), joins)
     };
     let (chest, reference) = sample(&tree.lods[0].wood);
-    assert!((chest - (1. - (1. + 74. * 1.5 / 2.5) / 128.)).abs() < 1e-4);
-    assert!(reference.len() >= 5 && reference.iter().any(|j| j.1 == 31. / 128.));
+    assert!((chest - (1. - (1. + 107. * 1.5 / 1.8) / 156.)).abs() < 1e-4);
+    assert!(reference.len() >= 5 && reference.iter().any(|j| j.1.x == 129. / 256. && ((1. - j.1.y) * 156. - 127.).abs() < 1e-4));
     for l in &tree.lods[1..] {
         let (v, joins) = sample(&l.wood);
         assert!((v - chest).abs() < 1e-4);
         for (a, b) in reference.iter().filter(|j| j.0 < 11.).zip(&joins) {
             assert!((a.0 - b.0).abs() < 0.001 && a.1 == b.1, "wrap moved {a:?} vs {b:?}");
         }
-        assert!(joins.iter().any(|j| j.1 == 31. / 128.));
+        assert!(joins.iter().any(|j| j.1.x == 129. / 256. && ((1. - j.1.y) * 156. - 127.).abs() < 1e-4));
     }
 }
 
@@ -829,10 +836,10 @@ fn bark_size_is_independent_and_repeatable() {
             ..TreeParams::fit(kind, 12., 3)
         };
         let a = generate_tree(&p);
-        let q = TreeParams { bark_size: Some(512), ..p };
+        let q = TreeParams { bark_size: Some(256), ..p };
         let b = generate_tree(&q);
         let c = generate_tree(&q);
-        assert_eq!((a.bark.tex.albedo.size, b.bark.tex.albedo.size), (256, 512));
+        assert_eq!((a.bark.tex.albedo.size, b.bark.tex.albedo.size), (512, 256));
         assert_eq!(a.leaves.unwrap().albedo.mips, b.leaves.unwrap().albedo.mips);
         assert_eq!(b.bark.tex.albedo.mips, c.bark.tex.albedo.mips);
         assert_eq!(b.bark.tex.normal.mips, c.bark.tex.normal.mips);
@@ -859,21 +866,26 @@ fn grown_foot_mesh_tracks_the_bark() {
         let base = if p.kind == TreeKind::Pine { 3920 } else { 3976 };
         assert!((base + 1..=base + 2000).contains(&faces), "{faces} leader faces");
         let n = t.bark.tex.albedo.size;
-        assert_eq!(n, 1024);
+        assert_eq!((n, t.bark.tex.albedo.height), (2048, 1248));
+        let bytes: usize = (0..t.bark.tex.albedo.mips.len()).map(|level| {
+            3 * artifactgen::mesh::TexFormat::Bc7.bytes((2048 >> level).max(1), (1248 >> level).max(1))
+        }).sum();
+        assert!(bytes < 10 * 1024 * 1024);
         // The foot runs once around the stem. Every row has a fixed
         // height above ground even when the upper bands change.
         let sides = (1. / m.uv[1].x).round() as usize;
-        let rows = if p.kind == TreeKind::Pine { 592. } else { 720. };
+        let rows = 124. * 8.;
         for a in (3..18).map(|i| i * (sides + 1)) {
             let y = m.pos[a..a + sides].iter().map(|p| p.y).sum::<f32>() / sides as f32;
-            let v = (1. - m.uv[a].y) * n as f32;
+            let v = (1. - m.uv[a].y) * t.bark.tex.albedo.height as f32;
             assert!((m.uv[a + sides].x - m.uv[a].x - 1.).abs() < 1e-5);
             assert!(v >= 8. - 0.01 && v <= 8. + rows);
+            let target = 8. + 856. * y.min(1.8) / 1.8 + 136. * (y - 1.8).max(0.) / 0.7;
             if p.kind == TreeKind::Pine {
-                assert!((v - 8. - rows * y / 2.5).abs() < 0.01);
+                assert!((v - target).abs() < 0.01);
             } else {
                 // The flared oak spends extra rows over its steep roots.
-                assert!(v >= 8. + rows * y / 2.5 - 0.01);
+                assert!(v >= target - 0.01);
             }
         }
     }
