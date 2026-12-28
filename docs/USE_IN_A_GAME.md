@@ -202,7 +202,7 @@ For mushrooms, `height` stretches the stem, `width` the cap, `density` the numbe
 **A whole meadow.** `cover::meadow` carries plants on to the horizon. Bake it once from the same layers as `ecology::plant`:
 
 ```rust
-let m = Arc::new(meadow(&MeadowParams::default(), &layers, &covers, &soil));   // about 2 s
+let m = Arc::new(meadow(&MeadowParams::default(), &layers, &covers, &soil));   // 3 to 5 s
 // Where it grows: 0 bare, 1 full. Paths, rock feet, bare spots.
 let density = Density::new(Vec2::splat(-64.0), Vec2::splat(128.0), (512, 512), |p| if on_path(p) { 0.0 } else { 1.0 });
 
@@ -215,9 +215,11 @@ cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: near, density, 
 
 - Tiles come and go round the camera. Beyond the density picture its rim goes on for ever, so leave a border of 0 where the meadow must end.
 - The ground may slope and bend. Each 2 m tile tilts to fit it, so bumps smaller than that poke through a little.
-- Blades cast and catch the engine's shadows. How far is up to your light: `CascadeShadowConfigBuilder { maximum_distance: 15.0, .. }` is a good start, and 40 m costs a little more.
+- Blades cast and catch the engine's shadows. How far is up to your light: `CascadeShadowConfigBuilder { num_cascades: 2, maximum_distance: 15.0, .. }` is a good start. Under a low sun you may see a faint line where the shadows end, since Bevy does not fade them out. 40 m moves it to where nobody looks. Judges who compared both by eye liked them equally.
+- **Smooth the edges.** Blades end in points thinner than a pixel, so without smoothing they break into dotted lines. Four samples a pixel (`Msaa::Sample4`) look best. TAA is good while one stands in the wind, and the blades give it their motion, but near grass smears while one walks. SMAA and FXAA leave the dots.
+- **Flowers.** Add `Species::Daisy` and `Species::Dandelion` to the layers, with `flowers: 1.0` and tall stalks: `height: 2.4` for daisies, which a meadow draws at twice their size, and 2.0 for dandelions. They stand in loose drifts, each kind in its own, and push no grass aside. `meadow.drift(layer, place)` says where. `amount` says how dense a drift is.
 - `plain_ground(&m, 0, &mut images)` is the ground of a full meadow, a `StandardMaterial`; its UVs are metres / 2. For paths and bare spots use `h.turf(your_ground)`.
-- `per_100m2` is the budget for the 100 m² round the eye (200,000). `fade` says where the blades end (64 to 120 m) and the ground goes on alone. `near` says where the plants themselves take over: at 1.1 m only low cameras see them. They cost a lot, about 6 ms at 1.5 m.
+- `per_100m2` is the budget for the 100 m² round the eye (300,000, heads of flowers not counted). `fade` says where the blades end (212 to 400 m) and the ground goes on alone. `near` says where the plants themselves take over: at 1.1 m only low cameras see them. They cost a lot, about 6 ms at 1.5 m.
 - An empty mix, or one where every amount is 0, gives a meadow with `is_empty()`. Bevy then shows your ground alone.
 - With no `covers` in `MeadowField`, blades go on up to the eye.
 - One camera at a time. Draw depth first (`DepthPrepass`), as for trees.
@@ -226,12 +228,13 @@ cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: near, density, 
 *In your own renderer*, all of it is data in `Meadow`:
 
 1. `at(x, z)` names the tile on each 2 m square and its quarter turns. `tiles[i].levels` are its meshes, each with the metres from which it will do. Pick by the distance from the eye to the nearest point of the tile, and switch without a fade: each mesh is the beginning of the finer one, so no blade changes its shape.
-2. A corner stands at `pos + spread * width(d, rank.x) ^ rank.w * up`, with its height times `mix(0.4, 1, up)`, and `d` from the eye to `pos`. The height is scaled before `spread` is added:
+2. A corner stands at `pos + spread * width(d, rank.x) ^ (rank.w % 2) * up`, with its height times `mix(0.4, 1, up)`, and `d` from the eye to `pos`. The height is scaled before `spread` is added:
 
 ```wgsl
 fn width(d: f32, rank: f32) -> f32 {
-    let share = min(pow(crowd / max(d, 1e-3), fall), 1.0);
-    return clamp((share - rank) / (0.2 * share), 0.0, 1.0) * pow(max(d / full, 1.0), thin) * smoothstep(near * 0.85, near * 1.15, d);
+    let wider = pow(max(d / spare.x, 1.0), spare.y);    // fewer and wider blades from spare.x metres on
+    let share = min(pow(crowd / max(d, 1e-3), fall), 1.0) / wider;
+    return clamp((share - rank) / (0.2 * share), 0.0, 1.0) * pow(max(d / full, 1.0), thin) * wider * smoothstep(near * 0.85, near * 1.15, d);
 }
 // up = grown(metres from the eye to root, density at root, rank.y): a plant thins out as one
 fn grown(d: f32, density: f32, plant: f32) -> f32 {
@@ -240,11 +243,12 @@ fn grown(d: f32, density: f32, plant: f32) -> f32 {
 ```
 
 3. Wind is as for the plants (`aux.x`, and `rank.z` swings a second). `orm` alpha is the light a leaf lets through, `aux.y` its share of the sky: use it as occlusion for sky light only, never for the sun.
-4. **Your engine does the light.** Nothing in the meadow holds a shadow or a highlight, so it works under any sun and sky. Let the blades cast and catch ordinary shadows: that is where the dark depth at their feet comes from. Work out a blade's width from the **camera** in the shadow pass too, not from the light, or shadow and blade won't match.
+4. **Your engine does the light.** Nothing in the meadow holds a shadow or a highlight, so it works under any sun and sky. Let the blades cast and catch ordinary shadows: that is where the dark depth at their feet comes from. Work out a blade's width from the **camera** in the shadow pass too, not from the light, or shadow and blade won't match. A shadow needs fewer blades: ours come from four in ten, each twice as wide, on a coarser mesh of the same tile.
 5. The ground between the blades: `above[i]` is an ordinary material for each tile, 2 m wide: leaf colour, normal, and occlusion, roughness and height in one picture. The green of the normal map points to -z of the tile. Where the meadow is full, one tile over and over will do. For paths and bare spots, lay the tile that `meadow.at(x, z)` names, with the same quarter turns, and mix it over your soil by density. The colour's alpha says how dense the meadow must be before that spot turns green. Begin at a density of about 0.45, so that the first plants stand on bare soil. `turf.wesl` does this.
-   A flat ground can't look like standing grass from far away: it shines against the sun and is too bright by day. So let blades run on to where you stop looking, 120 m by default.
-6. **Far off, join tiles.** Every mesh costs its share in the picture and in each shadow map. `meadow.piece(x, z, n, from)` gives `n` x `n` tiles as one mesh with the same blades, so nothing jumps where it takes over. The order of tiles begins anew after `REPEAT` (16) tiles, so 16 pieces of 8 m and one of 32 m do for any field. Lift each corner by the height of your ground at its `root`.
+   A flat ground can't look like standing grass from far away: it shines against the sun and is too bright by day. So let blades run on to where you stop looking, 400 m by default. On the way they take on the ground's far colour, `far.color`, up to half of it between 6 and 150 m, or single blades glitter on the next hill. `merged` in `blades.wesl` does this.
+6. **Far off, join tiles.** Every mesh costs its share in the picture and in each shadow map. `meadow.piece(x, z, n, from)` gives `n` x `n` tiles as one mesh with the same blades, so nothing jumps where it takes over. The order of tiles begins anew after `REPEAT` (16) tiles, so 16 pieces of 8 m, four of 16 m and one of 32 m do for any field. We take them from 12, 28 and 90 m on. Lift each corner by the height of your ground at its `root`.
 7. **Broad patches and groups** (`MeadowParams::uneven`, 0.6 unless you say otherwise, 0 for a lawn): `meadow.broad(place, metres from the eye)` says how dry and how tall the meadow is over several metres. `own` in `field.wesl` gives each plant its height, bend and age, and makes groups and thin places about a metre wide. It is in the shader only, so carry it over from there.
+8. **Drifts.** Blades of daisies have `rank.w` 2 higher, those of dandelions 4 higher. Multiply the density of these plants by `drift` in `field.wesl`, or they stand everywhere. A head has 0.4 on top of that: leave its colour as it is, however far off.
 
 *Without any shader of ours*: `blades.open(&laws, metres, density)` gives a tile's blades at one distance as an ordinary mesh for a two-sided material. `plain_ground` and `plain_blades` are the two `StandardMaterial`s for Bevy. You lose wind, the smooth change with distance, and the groups. A plain material also has no place for `aux.y`, so switch on your engine's ambient occlusion: without it our test field was about a fifth too bright under clouds.
 

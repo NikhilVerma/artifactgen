@@ -42,7 +42,7 @@ fn layers() -> Vec<Layer> {
         "litter" => vec![l(Species::LeafLitter, 0.7), l(Species::DryGrass, 0.4)],
         "flowers" => {
             let tall = |species, amount, height| Layer { amount, plant: CoverParams { species, height, flowers: 1.0, texture_size: 1024, ..default() } };
-            vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4), tall(Species::Daisy, 0.5, 2.4), tall(Species::Dandelion, 0.8, 2.0)]
+            vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4), tall(Species::Daisy, 0.7, 2.4), tall(Species::Dandelion, 0.8, 1.6)]
         }
         "one" => vec![l(Species::Meadow, 1.0)],
         _ => vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4)],
@@ -67,6 +67,9 @@ fn hill(p: Vec2) -> f32 {
 fn trees(cmd: &mut Commands, meshes: &mut Assets<Mesh>, leaf: &mut Assets<CoverMaterial>, far: &mut Assets<FarMaterial>, images: &mut Assets<Image>) {
     use bevy_artifactgen::artifactgen::{glam::Vec3 as V, skin::TreeKind, thing::Thing, tree::TreeParams, util::{hash3, noise, unit}};
     let kinds: Vec<_> = [(TreeKind::Oak, 12.0, 1), (TreeKind::Beech, 14.0, 2), (TreeKind::Birch, 10.0, 3)].into_iter().map(|(k, tall, seed)| upload_thing(&Thing::Tree(TreeParams::fit(k, tall, seed)).bake(), meshes, leaf, far, images)).collect();
+    // These trees only stand in for a background. Until ours pass light on from leaf to leaf, their leaves are lighter here.
+    for (_, m) in leaf.iter_mut().filter(|m| m.1.base.diffuse_transmission > 0.5) { m.base.base_color = Color::linear_rgb(2.2, 2.1, 1.7) }
+    for (_, m) in far.iter_mut() { m.base.base_color = Color::linear_rgb(2.2, 2.1, 1.7) }
     let mut n = 0;
     for i in 0..420u32 {
         let chance = |k: i32| unit(hash3(i as i32, k, 0, 95));
@@ -74,9 +77,19 @@ fn trees(cmd: &mut Commands, meshes: &mut Assets<Mesh>, leaf: &mut Assets<CoverM
         let r = 190.0 + 110.0 * chance(2);
         let p = Vec2::new(turn.cos(), turn.sin()) * r;
         if noise(V::new(p.x / 45.0, p.y / 45.0, 6.5), 94) + 0.35 * (chance(3) - 0.5) < 0.0 { continue }
-        let place = Transform::from_xyz(p.x, hill(p) - 0.1, p.y).with_rotation(Quat::from_rotation_y(chance(4) * 6.28)).with_scale(Vec3::splat(0.7 + 0.6 * chance(5)));
-        spawn_thing(cmd, &kinds[(chance(6) * 3.0) as usize % 3], place, 1.0);
-        n += 1;
+        // Crowns come down to the grass at the edge of a wood, and bushes stand at its feet.
+        let size = 0.7 + 0.7 * chance(5);
+        let mut put = |p: Vec2, size: Vec3, down: f32, kind: f32| {
+            let place = Transform::from_xyz(p.x, hill(p) - down, p.y).with_rotation(Quat::from_rotation_y(chance(4) * 6.28 + down)).with_scale(size);
+            spawn_thing(cmd, &kinds[(kind * 3.0) as usize % 3], place, 1.0);
+            n += 1;
+        };
+        put(p, Vec3::new(1.15, 0.85 + 0.35 * chance(7), 1.15) * size, 1.6 * size, chance(6));
+        for b in 0..2 { if chance(8 + b) < 0.7 {
+            let turn = chance(10 + b) * 6.28;
+            let size = 0.28 + 0.22 * chance(12 + b);
+            put(p + Vec2::new(turn.cos(), turn.sin()) * (3.0 + 5.0 * chance(14 + b)), Vec3::new(1.5, 1.0, 1.5) * size, 5.5 * size, chance(16 + b));
+        } }
     }
     println!("{n} trees");
 }

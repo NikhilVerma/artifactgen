@@ -60,6 +60,12 @@ fn width(d: f32, rank: f32) -> f32 {
     let here = select(1.0, smoothstep(near * 0.85, near * 1.15, d), laws.a.x > 0.0);
     return clamp((share - rank) / (0.2 * share), 0.0, 1.0) * pow(max(d / laws.a.w, 1.0), laws.a.z) * wider(d) * here;
 }
+// A head grows by as much as others go, so a drift has the same share of colour near and far. Heads have the ranks from 0 to 0.02.
+fn head_width(d: f32, rank: f32) -> f32 {
+    let share = share_at(d);
+    let near = abs(laws.a.x);
+    return sqrt(clamp((share - rank) / (0.2 * share), 0.0, 1.0) * max(0.02 / share, 1.0)) * pow(clamp(d / 4.0, 1.0, 5.0), 0.27) * select(1.0, smoothstep(near * 0.85, near * 1.15, d), laws.a.x > 0.0);
+}
 fn grown(d: f32, density: f32, plant: f32) -> f32 {
     let stand = density * (1.0 - smoothstep(laws.b.x, laws.b.y, d));
     return clamp((stand * 1.15 - plant) / 0.15, 0.0, 1.0);
@@ -94,6 +100,8 @@ fn root_of(v: Blade, m: mat4x4<f32>) -> vec3<f32> {
 fn own_of(v: Blade, root: vec3<f32>, away: f32) -> Own {
     return own(root.xz, away, v.rank.y, laws.b.w * smoothstep(0.8, 1.6, away), u32(laws.c.w), laws.ground.z, laws.ground.w);
 }
+// How far a head leans to the south, on top of its own way.
+const SOUTH: f32 = 0.3;
 struct Stood { p: vec3<f32>, root: vec3<f32>, away: f32, density: f32, own: Own, broad: f32, tuft: f32 }
 fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
     return stood(v, m, back).p;
@@ -122,12 +130,13 @@ fn stood(v: Blade, m: mat4x4<f32>, back: f32) -> Stood {
     var density = density_at(root.xz);
     let kind = floor(v.rank.w * 0.5);
     let grows = v.rank.w - 2.0 * kind;
-    if kind > 0.0 { density *= drift(root.xz, u32(kind), u32(laws.c.w)); }
     var tone = 0.0;
     var tuft = 0.0;
     // Most blades of a mesh are there for its nearest edge. Those that have no width here, up to their tips, need no more thought: all
     // their corners fall on one point.
-    if laws.c.z < 0.5 && (density <= 0.0 || v.rank.x >= share_at(max(distance(foot, eye) - 1.0, 0.0))) { return Stood(root, root, away, density, mine, 0.0, 0.0); }
+    let gone = laws.c.z < 0.5 && (density <= 0.0 || v.rank.x >= share_at(max(distance(foot, eye) - 1.0, 0.0)));
+    if !gone && kind > 0.0 { density *= drift(root.xz, u32(kind), u32(laws.c.w)); }
+    if gone || (laws.c.z < 0.5 && density <= 0.0) { return Stood(root, root, away, density, mine, 0.0, 0.0); }
     if laws.b.w > 0.0 {
         mine = own_of(v, root, away);
         // Flowers of a drift all come up into the light. An age above 1 says head, and that keeps its colour.
@@ -153,7 +162,12 @@ fn stood(v: Blade, m: mat4x4<f32>, back: f32) -> Stood {
     }
     let shade = select(1.0, 2.0, is_shade());
     let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up) * tall, v.position.z);
-    var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), grows) * mine.wide * shade * up, 1.0)).xyz;
+    let head = kind > 0.0 && abs(grows - 0.4) < 0.01;
+    var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low, 1.0)).xyz;
+    var off = (m * vec4<f32>(v.spread * up * select(pow(width(d, rank), grows) * mine.wide * shade, head_width(d, rank), head), 0.0)).xyz;
+    // Flowers look to the south, +z, a little.
+    if head { off.y -= SOUTH * off.z; }
+    p += off;
     if laws.ground.x > 0.0 { p.y += root.y; }
     if laws.b.w > 0.0 {
         // It hangs over further up more than below, and keeps its length.

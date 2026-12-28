@@ -10,7 +10,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import bevy_artifactgen::blades::{Blade, stood, laws, merged, slope_at, pack, unpack};
+import bevy_artifactgen::blades::{Blade, SOUTH, stood, laws, merged, slope_at, pack, unpack};
 import bevy_artifactgen::field::{broad_tint, aged};
 
 @if(ENVIRONMENT_MAP)
@@ -43,8 +43,10 @@ fn vertex(v: Blade) -> Placed {
         out.uv_b.x = pack(s);
         // Its face to the eye first: turned the other way it would pull the shared normal away from the light. Blades too thin to see one by
         // one shade like the field they make.
+        let head = s.own.age > 1.01;
+        if head { out.world_normal = normalize(out.world_normal + vec3(0.0, 0.0, SOUTH * out.world_normal.y)); }
         let leaf = out.world_normal * select(-1.0, 1.0, dot(out.world_normal, view.world_position - out.world_position.xyz) > 0.0);
-        out.world_normal = normalize(mix(leaf, slope_at(s.root.xz), max(laws.ground.y * smoothstep(1.0, 6.0, d), merged(d))));
+        out.world_normal = normalize(mix(leaf, slope_at(s.root.xz), max(laws.ground.y * smoothstep(1.0, 6.0, d), merged(d)) * select(1.0, 0.4, head)));
     }
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = v.instance_index;

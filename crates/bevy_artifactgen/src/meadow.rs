@@ -591,7 +591,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
                 if let Some(id) = left.remove(&key) { now.plants.insert(key, id); continue }
                 let up = m.laws.grown(0.0, f.density.at(at.xz()) * m.drift(q.layer, at.xz()), m.tiles[tile].rank(i));
                 if up <= 0.0 { continue }
-                let t = Transform { translation: at, rotation: spin * q.rot, scale: q.scale * Vec3::new(1.0, (0.4 + 0.6 * up) * (1.0 + 0.6 * m.broad(at.xz(), at.distance(e)).y), 1.0) };
+                let t = Transform { translation: at, rotation: spin * q.rot, scale: q.scale * Vec3::new(1.0, m.lift(tile, i) * (0.4 + 0.6 * up) * (1.0 + 0.6 * m.broad(at.xz(), at.distance(e)).y), 1.0) };
                 let id = cmd.spawn((Root, t, Visibility::default())).with_children(|k| {
                     cover_parts(&f.covers[q.layer], q.variant, NEAR_QUALITY, |(mesh, mat, range, layer), casts| {
                         if range.start_margin.start >= to.start { return }
