@@ -35,16 +35,15 @@ fn sky_through_leaf(pbr: PbrInput) -> vec3<f32> {
         * pbr.material.diffuse_transmission * view.exposure;
 }
 
-// `sky`: the share of the sky that reaches this leaf between the others, from its mesh or its picture. A tree's value covers the whole
-// crown, and Bevy's screen-space occlusion only what is near, so the two multiply. In low plants both see the same few leaves, so the
-// darker one counts.
+// `sky`: the share of the sky that reaches this leaf between the others, from its mesh or its picture. It covers the
+// whole crown or clump, and Bevy's screen-space occlusion only what is near, so the two multiply.
 fn light_leaf(in: PbrInput, sky: f32, tree: bool) -> vec4<f32> {
     var pbr = in;
     // The share of light that a neighbour sends on, bounced and let through together: the colour of the average leaf, which is what the
     // smallest picture in the texture holds.
     let others = material.base_color.rgb * textureSampleLevel(base_color_texture, base_color_sampler, vec2(0.5), 99.0).rgb;
     // The value in a tree's mesh ends at 0.35. Real shade deep in a crown is about a tenth: measured against 240 suns with shadows.
-    let open = select(min(pbr.diffuse_occlusion, vec3(sky)), pbr.diffuse_occlusion * sky * sky, tree);
+    let open = pbr.diffuse_occlusion * select(sky, sky * sky, tree);
     // Where the sky is hidden stand other leaves. Light that hits them comes on to this one, again and again: 1 + x + x² and so on.
     let shut = 1.0 - open;
     let again = 1.0 / (1.0 - others * shut);

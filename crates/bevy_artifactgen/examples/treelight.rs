@@ -5,6 +5,7 @@
 //! Words: `noao` without the engine's occlusion. `through` lets leaves shadow the sunlight that shines through other leaves.
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
+//! `reach=300` lets the sun's shadow maps end at 300 m, not 60.
 //! `raw` writes linear light as 32-bit floats. `truth` does too, and replaces the sky by 240 small suns that all cast shadows: slow,
 //! but Bevy's own lighting then gives the right occlusion on both sides of a leaf. It holds no light that bounces between leaves.
 //! `open` with `truth`: the same suns without shadows. truth / open is the share of the sky that arrives. Bevy shades suns and skies
@@ -30,6 +31,7 @@ const ONCE: usize = 8;
 struct Plan { out: String, tag: String, shots: Vec<(String, String)>, words: Vec<String> }
 impl Plan {
     fn says(&self, w: &str) -> bool { self.words.iter().any(|x| x == w) }
+    fn reach(&self) -> f32 { self.words.iter().find_map(|w| w.strip_prefix("reach=")?.parse().ok()).unwrap_or(60.0) }
     fn linear(&self) -> bool { self.says("raw") || self.says("truth") }
 }
 #[derive(Resource, Default)]
@@ -81,7 +83,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     if plan.says("truth") { ground.insert(NotShadowCaster); }
     let suns = if plan.says("truth") { ONCE + 2 } else { 2 };
     for i in 0..suns {
-        cmd.spawn((Sun(i), DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() }, CascadeShadowConfigBuilder { maximum_distance: 60.0, first_cascade_far_bound: 7.0, ..default() }.build(), Transform::default()));
+        cmd.spawn((Sun(i), DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() }, CascadeShadowConfigBuilder { maximum_distance: plan.reach(), first_cascade_far_bound: 7.0, ..default() }.build(), Transform::default()));
     }
     let big = if plan.says("big") { 2 } else { 1 };
     tour.target = images.add(Image::new_target_texture(SIZE.0 * big, SIZE.1 * big, if plan.linear() { TextureFormat::Rgba16Float } else { TextureFormat::Rgba8UnormSrgb }, None));
