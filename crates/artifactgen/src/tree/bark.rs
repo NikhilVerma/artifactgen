@@ -71,8 +71,10 @@ impl Trunk {
         let mut radius = [1.; N];
         let mut previous = [1.; N];
         let top = foot.base * foot.top;
+        // These paths share all their root rings. Build each outline once.
+        let surface = super::foot::Surface::new(foot);
         let stretch: Vec<_> = (0..32)
-            .map(|i| foot.along(i as f32 / 32., 0.) / top.max(0.01))
+            .map(|i| surface.along(i as f32 / 32., 0.) / top.max(0.01))
             .collect();
         for y in (0..((top * 100.).ceil() as usize).min(ROWS)).rev() {
             foot.radii(y as f32 * 0.01 / foot.base, &mut radius);
@@ -403,7 +405,12 @@ impl Trunk {
                     continue;
                 }
                 let rise = if self.oak {
-                    1
+                    // Some old ridges resist transverse splitting for a run
+                    // of twenty centimetres or more.
+                    if unit(hash3(b.id as i32, (row / 23) as i32, 0, 902)) < 0.11 {
+                        continue;
+                    }
+                    (unit(hash_u32(seed ^ 3)) * 2.45) as usize
                 } else {
                     1 + (unit(hash_u32(seed ^ 3)) * 3.) as usize
                 };
@@ -448,7 +455,7 @@ impl Trunk {
             // Short oak blocks shrink across the grain. Leave an unbroken
             // length on each side before another cross crack can open.
             let free = if self.oak {
-                2 + (hash_u32(seed ^ 781) % 3) as usize
+                1 + (hash_u32(seed ^ 781) % 6) as usize
             } else {
                 10
             };
@@ -653,28 +660,56 @@ impl Trunk {
             for &(u, span, y0, dy, power, key) in &transverse[iy] {
                 let first = (u * w as f32) as i32;
                 let run = span.abs() / dx;
-                let across = Vec2::new(-dy * 10., span).normalize_or_zero();
-                let footprint = (pitch * across).length().max(0.01);
-                for j in 0..=run as i32 {
-                    let x = (first + j * span.signum() as i32).rem_euclid(w as i32) as usize;
-                    let t = j as f32 / run;
-                    let rise = dy * t
-                        + 1.41 * grain(t * 3., 0., 3, key)
+                let draw = |salt| unit(hash_u32(key ^ salt));
+                // A transverse tear can run out of pull before crossing
+                // the ridge. Start those tears on either bank.
+                let partial = self.oak && draw(418) < 0.43;
+                let length = if partial { 0.34 + 0.39 * draw(16) } else { 1. };
+                let reverse = partial && draw(136) < 0.5;
+                let power = if self.oak {
+                    power * (0.53 + 0.81 * draw(120))
+                } else {
+                    power
+                };
+                let width = if self.oak { 0.63 + 0.92 * draw(45) } else { 1. };
+                let kink = if self.oak { 1.2 * draw(78).powi(2) } else { 1. };
+                let path = |t: f32| {
+                    let bend = 1.41 * grain(t * 3., 0., 3, key)
                         + 0.38 * grain(t * 9., 0., 9, key)
                         + if self.oak {
-                            (t * (1. - t)) * 3.5 * grain(t * 7., 1., 7, key ^ 767)
+                            t * (1. - t) * 3.5 * grain(t * 7., 1., 7, key ^ 767)
                         } else {
                             0.
                         };
+                    y0 + dy * t + kink * bend
+                };
+                for j in 0..=run as i32 {
+                    let x = (first + j * span.signum() as i32).rem_euclid(w as i32) as usize;
+                    let t = j as f32 / run;
+                    let progress = if reverse { 1. - t } else { t };
+                    if progress > length {
+                        continue;
+                    }
+                    let tip = if partial {
+                        1. - smoothstep(0.54, 1., progress / length)
+                    } else {
+                        1.
+                    };
+                    // Follow the local slant of the torn centreline when
+                    // integrating a hairline cut across a rectangular texel.
+                    let slope = (path(t + 0.5 / run) - path(t - 0.5 / run)) * 10.;
+                    let across = Vec2::new(-slope, dx).normalize_or_zero();
+                    let footprint = (pitch * across).length().max(0.01);
                     // Both banks share one torn centreline. Sampling the
                     // jitter at the receiving row breaks a thin cut into dots.
-                    let at = y0 + rise;
+                    let at = path(t);
                     let a = x as f32 / w as f32;
                     let ragged = grain(a * 128., at * 0.62, 128, 31) * 3.
                         + grain(a * 512., at * 1.25, 512, 325) * 1.5;
-                    let d = ((fy - at) * 10. + ragged).abs() * across.y.abs();
-                    let depth = power * (1. + 0.32 * grain1[x]);
-                    let hit = cut_cover(d, 0.3, depth * 0.19 + 0.6, footprint) * depth;
+                    let d =
+                        ((fy - at) * 10. + ragged * (0.33 + 0.67 * kink)).abs() * across.y.abs();
+                    let depth = power * tip * (1. + 0.32 * grain1[x]);
+                    let hit = cut_cover(d, 0.3, (depth * 0.19 + 0.6) * width, footprint) * depth;
                     slit[x] = slit[x].max(hit);
                     lost[x] = lost[x]
                         .max(hit + cut_cover(d, 0., depth * 0.97 + 1., footprint) * depth * 0.43);
@@ -719,6 +754,14 @@ impl Trunk {
                                 // stays bonded to the parent. Keep the large
                                 // paper sheets above the grey foot intact.
                                 let peel = smoothstep(-0.32, 0.32, grain1[x] + 0.24 * v);
+                                // Sections of one rim remain bonded. A second
+                                // flake has its own line of attachment.
+                                let bonded = smoothstep(
+                                    -0.36,
+                                    0.04,
+                                    grain(u * 2.1, v * 2.8, 17, s.id ^ 277),
+                                );
+                                let lip = lip * (0.16 + 0.84 * bonded);
                                 detail[x].x += lip.x * foot * (2. + peel);
                                 detail[x].y += lip.y * foot * (2. + peel);
                                 flakes[x] *= 1. - 0.78 * cover;
@@ -733,7 +776,16 @@ impl Trunk {
                                     let grad = Vec2::new(du, -3.68 * b / s.ry - s.lean * du);
                                     let lift = (1. + 1.12 * s.curl + 0.55 * torn).clamp(1., 3.);
                                     let loose = curled_edge(grad, margin, pitch, shoulder, lift);
-                                    let weight = foot * cover * exposed;
+                                    let weight = foot
+                                        * cover
+                                        * exposed
+                                        * (0.16
+                                            + 0.84
+                                                * smoothstep(
+                                                    -0.36,
+                                                    0.01,
+                                                    grain(a * 2., b * 1.9, 19, s.id ^ 27),
+                                                ));
                                     detail[x].x += loose.x * weight;
                                     detail[x].y += loose.y * weight;
                                     // Keep a real step under the lifted rim.
@@ -1002,7 +1054,7 @@ impl Trunk {
                     shade += patina[yy * w + x] * (15 - j.abs()) as f32 / 225.;
                 }
                 let tint = if self.oak {
-                    Vec3::new(0.84, 0.74, 0.57)
+                    Vec3::new(1.08, 0.94, 0.79)
                 } else {
                     Vec3::new(0.61, 0.93, 1.19)
                 };
@@ -1148,9 +1200,34 @@ fn atlas(width: usize, oak: bool, kind: TexKind, data: Vec<u8>) -> Tex {
                     if kind == TexKind::Normal && len != n {
                         unit_normal(&mut value)
                     }
-                    for row in [y - 1, y] {
+                    let inner = if band.1 { y } else { y - 1 };
+                    let outer = 2 * y - 1 - inner;
+                    let mut pair = [value; 2];
+                    if kind == TexKind::Normal && group.iter().any(|&(b, _)| b == 0) {
+                        // Two flat copies of a filtered row made a visible belt.
+                        // Split the shared normal into equal and opposite turns,
+                        // towards the original surface sample and its reflection.
+                        // The midpoint still filters to the same direction and
+                        // length on every strip, even at a change in resolution.
+                        let decode = |p: &[u8]| {
+                            (Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) - Vec3::splat(127.5))
+                                .normalize_or(Vec3::Z)
+                        };
+                        let axis = decode(&value);
+                        let src = decode(&pixels[4 * (inner * w + x)..]);
+                        let mut tangent = (src - axis * src.dot(axis)).normalize_or(basis(axis).0);
+                        if tangent.z.abs() * 0.34 > axis.z {
+                            let along = Vec3::Z.cross(axis).normalize_or(Vec3::X);
+                            tangent = if along.dot(src) < 0. { -along } else { along };
+                        }
+                        for (p, k) in pair.iter_mut().zip([0.32, -0.32]) {
+                            let n = (axis + tangent * k).normalize();
+                            p[..3].copy_from_slice(&n.to_array().map(|x| to_u8(0.5 * x + 0.5)));
+                        }
+                    }
+                    for (row, pixel) in [inner, outer].into_iter().zip(pair) {
                         let j = 4 * (row * w + x);
-                        pixels[j..j + 4].copy_from_slice(&value);
+                        pixels[j..j + 4].copy_from_slice(&pixel);
                     }
                 }
             }

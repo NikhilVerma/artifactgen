@@ -260,7 +260,7 @@ fn pine(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
 }
 /// Rings under the soil, lowest first.
 fn foot_ends((at, radius): (Vec3, f32), foot: &Foot, level: usize) -> Vec<(Vec3, f32)> {
-    let deep: &[f32] = [&[1.0, 0.65, 0.3][..], &[1.0, 0.4], &[1.0]][level];
+    let deep: &[f32] = [&[1.0, 0.5, 0.15][..], &[1.0, 0.3], &[1.0]][level];
     deep.iter().map(|d| (at - Vec3::Y * d * foot.depth * foot.base, radius)).collect()
 }
 /// The schedule is measured once on the complete leader. A thinner level
@@ -568,16 +568,27 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             .filter(|&y| y >= 0.5 * h)
             .min_by(|a, b| (a - h * 0.55).abs().total_cmp(&(b - h * 0.55).abs())).unwrap_or(h * 0.55)
     } else { 0. };
+    let anchor = {
+        let stem = &limbs[0];
+        let y = (base * foot.top).min(nodes[*stem.last().unwrap()].p.y * 0.9);
+        let j = stem.iter().position(|&i| nodes[i].p.y > y).unwrap_or(stem.len() - 1).max(1);
+        let (a, b) = (&nodes[stem[j - 1]], &nodes[stem[j]]);
+        let t = ((y - a.p.y) / (b.p.y - a.p.y).max(1e-6)).clamp(0.0, 1.0);
+        (a.p.lerp(b.p, t), lerp(a.r, b.r, t))
+    };
     let lengths = if grown && oak { foot.bark_lengths() } else { [0.;65] };
     let leader = grown.then(|| {
         let stem: Vec<_> = limbs[0].iter().map(|&i| nodes[i].p).collect();
         Leader::new(&stem,h,whorl,p.seed,&lengths)
     });
     let wood = |level: usize, bark: &Sheet| {
+        let face = Surface::new(&foot);
         let mut m = MeshData::default();
         let thin = [0.0, tip * 1.9, tip * 5.0][level];
         for (k, l) in limbs.iter().enumerate() {
             let r0 = nodes[l[if k == 0 { 0 } else { 1 }]].r;
+            // A very small tree is thinner than the limit for twigs, but its leader always stays.
+            let thin = if k == 0 { thin.min(r0 * 0.5) } else { thin };
             let stub = live_pine && k != 0 && nodes[l[1]].torn;
             // The shaped stub starts at 3.2 tips or thicker, not the
             // provisional 1.85 tips assigned during growth.
@@ -617,12 +628,16 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 (pts, joins,distances) = leader.as_ref().unwrap().rings(&pts, h, &foot, level);
             } else if k == 0 {
                 // The foot needs rings of its own, and it goes on under the ground.
-                let up = pts.iter().position(|q| q.0.y > base * foot.top).unwrap_or(pts.len() - 1).max(1);
-                let (a, b) = (pts[0], pts[up]);
-                let n = [11, 5, 2][level];
+                // The plain stem begins at one height on every level, so the bark stays in place when the level changes.
+                let up = pts.iter().position(|q| q.0.y > base * foot.top + 0.001).unwrap_or(pts.len() - 1).max(1);
+                let (a, b) = (pts[0], anchor);
+                // Beech and birch have a smaller foot, so it takes fewer rings.
+                let n = if matches!(p.kind, TreeKind::Beech | TreeKind::Birch) { [8, 4, 2] } else { [11, 5, 2] }[level];
                 let mut v = foot_ends(a, &foot, level);
-                v.extend((0..n).map(|i| { let t = (i as f32 / n as f32).powf(1.25); (a.0.lerp(b.0, t), lerp(a.1, b.1, t)) }));
-                v.extend_from_slice(&pts[up..]);
+                v.extend((0..n).map(|i| { let t = (i as f32 / n as f32).powf(1.8); (a.0.lerp(b.0, t), lerp(a.1, b.1, t)) }));
+                v.push(b);
+                // Level 2 has no triangles to spare for one more ring.
+                v.extend_from_slice(&pts[if level == 2 && up + 2 < pts.len() { up + 1 } else { up }..]);
                 pts = v;
             }
             let ys: Vec<f32> = pts.iter().map(|q| q.0.y).collect();
@@ -640,7 +655,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 let tip = m.pos.last_mut().unwrap();
                 *tip = tip.lerp(pts.last().unwrap().0, 0.94);
             }
-            let low = if k == 0 { shape(&mut m, &foot, &pts, sides as usize, side, &give) } else { 0 };
+            let low = if k == 0 { shape(&mut m, &face, &pts, sides as usize, side, &give) } else { 0 };
             if k == 0 && !grown {
                 // V is the real length of the bark, counted from the plain stem down. So all levels agree.
                 let row = sides as usize + 1;
@@ -648,7 +663,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 let scale = round * tile.x / (std::f32::consts::TAU * r0) / tile.y;
                 for (i, uv) in m.uv.iter_mut().enumerate() {
                     uv.y -= from;
-                    if i < low * row { uv.y = (foot.along((i % row) as f32 / sides as f32, ys[i / row] / base) - (foot.top * base - ys[low]).min(0.0)) * scale }
+                    if i < low * row { uv.y = (face.along((i % row) as f32 / sides as f32, ys[i / row] / base) - (foot.top * base - ys[low]).min(0.0)) * scale }
                 }
             }
             if grown {
@@ -664,7 +679,23 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 }
             }
             if k == 0 && low > 0 && level < 2 {
-                refine(&mut m, &foot, &pts, sides as usize, if level == 0 { low } else { low.min(3) }, side, &give);
+                // The first two strips of level 1 lie under the soil, so it takes two more. A birch has no triangles to spare.
+                // On a stout leader the next ring can still cut across the
+                // spreading toes. Carry the extra columns up to the knee.
+                let far = if p.kind == TreeKind::Birch { 0 } else {
+                    low.min(4.max(ys.iter().take_while(|&&y| y < 0.4 * base).count()))
+                };
+                let more: Vec<usize> = (0..=if level == 0 { low } else { far }).map(|i| {
+                    let y = ys[i] / base;
+                    // Four times where the roots lie down, twice up to the plain stem.
+                    if level == 0 { if y < (if p.kind == TreeKind::Beech { 0.4 } else { 0.7 }) && p.kind != TreeKind::Birch && i + 1 < low { 4 } else if i < low { 2 } else { 1 } }
+                    else if i < far { 2 } else { 1 }
+                }).collect();
+                let new = refine(&mut m, &face, &pts, sides as usize, &more, side, &give);
+                if !grown {
+                    let scale = round * tile.x / (std::f32::consts::TAU * r0) / tile.y;
+                    for (i, u, ring) in new { m.uv[i as usize].y = (face.along(u, ys[ring] / base) - (foot.top * base - ys[low]).min(0.0)) * scale }
+                }
             }
             if k == 0 && grown {
                 bark::carve(&mut m, bark, oak, base, &pts, &distances, carve_detail && level == 0);
@@ -763,9 +794,9 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let bark_sheet = || if grown { bark::bake(&bark_params,&foot,oak,p.tint) } else { generate_sheet(&bark_params) };
     let (bark, tex) = rayon::join(bark_sheet, || full.then(|| paint(leafage, p.seed, p.texture_size.min(4096), p.tint)));
     let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l, &bark), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
-    // The far pictures end at the soil, so the buried wood must not reach into them.
+    // Show only the buried wood a 20 degree slope can expose.
     let mut above = lods[1].wood.clone();
-    above.pos.iter_mut().for_each(|p| p.y = p.y.max(-0.04));
+    above.pos.iter_mut().for_each(|p| p.y = p.y.max(-0.04 - 0.38 * p.x.hypot(p.z)));
     let whole = [(&above, &bark.tex), (&lods[0].leaves, tex.as_ref().unwrap_or(&bark.tex))];
     let far = FarTree::draw(&whole, p.texture_size.clamp(512,4096), &give);
     // The turning picture takes over from level 1 in a cross-fade. A pine made of the near tufts would look different and show the fade as speckle.
@@ -859,17 +890,17 @@ mod tests {
 
 #[test]
 fn carving_only_adds_a_bounded_number_of_faces_to_level_zero() {
-    for kind in [TreeKind::Pine, TreeKind::Oak] {
+    for (kind, height, seed) in [(TreeKind::Pine, 16., 2), (TreeKind::Oak, 12., 1), (TreeKind::Oak, 16., 2)] {
         let p = TreeParams {
             leaves: 0.,
             texture_size: 128,
-            ..TreeParams::fit(kind, 16., 2)
+            ..TreeParams::fit(kind, height, seed)
         };
         let plain = generate_tree_inner(&p, false);
         let relief = generate_tree_inner(&p, true);
         for (level, (a, b)) in plain.lods.iter().zip(&relief.lods).enumerate() {
             let extra = b.wood.tris() - a.wood.tris();
-            println!("{kind:?} level {level} +{extra} triangles");
+            println!("{kind:?} {height} m level {level}: {} plain wood triangles, +{extra} carved",a.wood.tris());
             if level == 0 {
                 assert!((1..=2000).contains(&extra))
             } else {

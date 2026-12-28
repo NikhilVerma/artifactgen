@@ -9,7 +9,7 @@ use std::f32::consts::{PI, TAU};
 pub struct Root {
     /// Where it stands round the stem.
     pub angle: f32,
-    /// Half its thickness.
+    /// Half its width where it leaves the stem.
     pub width: f32,
     /// How high it leaves the stem.
     pub height: f32,
@@ -17,7 +17,7 @@ pub struct Root {
     pub reach: f32,
     /// How steep it goes on under the soil: metres down for each metre out.
     pub dive: f32,
-    /// Half the angle between its two arms. 0 is one arm.
+    /// Half the angle between its two arms, which part near the soil. 0 is one arm.
     pub fork: f32,
     /// How far it has turned aside where it meets the soil.
     pub bend: f32,
@@ -31,10 +31,12 @@ pub struct Foot {
     pub depth: f32,
     /// Above this the stem is plain and round.
     pub top: f32,
-    /// Radius of the stem between the roots at the soil. Less than 1 makes deep hollows, more than 1 a soft swelling.
+    /// Radius between the roots at the soil. The whole stem swells this far.
     pub core: f32,
-    /// How softly root and stem flow into each other.
+    /// How softly laid roots and the stem flow into each other.
     pub soft: f32,
+    /// How strong the flare of an oak or a pine is. 0 for kinds whose roots are laid against the stem one by one.
+    flare: f32,
 }
 /// Steps round one ring when its length is measured.
 const FINE: usize = 240;
@@ -44,30 +46,62 @@ const SLOPE: f32 = 0.364;
 impl Foot {
     /// `pulls` holds the big limbs: the angle each one leans to and how hard it pulls. `roots` is the public setting.
     pub(super) fn grow(kind: TreeKind, roots: f32, base: f32, pulls: &[(f32, f32)], seed: u32) -> Foot {
-        let much = roots / 0.6;
-        let (top, core, soft) = match kind {
-            TreeKind::Oak => (6.4, 0.80, 0.13),
-            TreeKind::Pine => (3.6, 1.20, 0.42),
-            TreeKind::Beech => (5.0, 0.90, 0.20),
-            TreeKind::Birch => (4.0, 1.00, 0.28),
+        let roots = roots.clamp(0.0, 2.0);
+        let mut foot = match kind {
+            TreeKind::Oak | TreeKind::Pine => Foot::flared(kind == TreeKind::Oak, roots, base, pulls, seed, 1.0),
+            _ => Foot::laid(kind == TreeKind::Beech, roots, base, pulls, seed),
         };
-        let mut foot = Foot { roots: vec![], base, depth: 0.6, top, core: 1.0 + (core - 1.0) * much.min(1.3), soft };
-        if roots <= 0.0 { return foot }
+        if roots <= 0.0 { foot.roots.clear() }
+        // Deep enough that even the longest end stays under the soil on a slope.
+        for _ in 0..200 {
+            let far = (0..FINE).map(|i| foot.outline(i as f32 / FINE as f32 * TAU, -foot.depth)).fold(0.0, f32::max);
+            let need = SLOPE * far + 0.12;
+            if foot.depth >= need { break }
+            foot.depth = need + 0.01;
+        }
+        foot
+    }
+    /// Oak and pine: one broad flare, and each root is a soft swelling in it. With `vary` 0 all roots are alike and stand evenly.
+    fn flared(oak: bool, roots: f32, base: f32, pulls: &[(f32, f32)], seed: u32, vary: f32) -> Foot {
+        let own = |even: f32, own: f32| lerp(even, own, vary);
+        let mut foot = Foot { roots: vec![], base, depth: 0.6, top: if oak { 6.0 } else { 5.0 }, core: 1.0 + own(0.38, if oak { 0.30 } else { 0.42 }) * roots, soft: if vary > 0.0 { 0.0 } else { -1.0 }, flare: roots };
         let mut rng = Rng::new(seed as u64 ^ 0xf007);
-        // Wind rocks a tree on one line, so it feeds the roots at both ends of that line.
-        let wind = rng.f() * TAU;
-        let most = pulls.iter().map(|p| p.1).fold(1e-6, f32::max);
-        let near = |a: f32, b: f32| ((a - b + PI).rem_euclid(TAU) - PI).abs();
-        let pull = |a: f32| {
-            let limbs = pulls.iter().map(|(at, w)| w / most * (-(near(a, *at) / 0.45).powi(2)).exp()).fold(0.0, f32::max);
-            0.55 * limbs + 0.45 * (a - wind).cos().powi(2)
-        };
-        let (n, gap) = match kind {
-            TreeKind::Oak => (4 + rng.int(3), 0.72),
-            TreeKind::Pine => (2 + rng.int(2), 1.10),
-            TreeKind::Beech => (5 + rng.int(3), 0.60),
-            TreeKind::Birch => (4 + rng.int(2), 0.75),
-        };
+        let pull = pull(pulls, rng.f() * TAU);
+        let n = 4 + rng.int(2) + oak as usize;
+        // One root goes where the tree pulls hardest, and the others share the rest of the round.
+        let first = (0..72).map(|i| i as f32 / 72.0 * TAU).max_by(|a, b| pull(*a).total_cmp(&pull(*b))).unwrap() + rng.range(-0.2, 0.2);
+        let mut at: Vec<(f32, f32)> = (0..n).map(|i| {
+            let a = first + (i as f32 + vary * rng.range(-0.27, 0.27)) / n as f32 * TAU;
+            (a, pull(a) + rng.range(0.0, 0.35))
+        }).collect();
+        // The strongest pull feeds the strongest root. One or two are strong, one is weak.
+        at.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let two = rng.chance(0.6);
+        let forks = oak && vary > 0.0 && rng.chance(0.8);
+        let bends = 1 + rng.int(2);
+        for (i, (angle, _)) in at.into_iter().enumerate() {
+            let weak = i == n - 1;
+            let big = if i == 0 { rng.range(1.3, 1.5) } else if weak { rng.range(0.35, 0.5) } else if i == 1 && two { rng.range(1.0, 1.25) } else { rng.range(0.65, 0.95) };
+            let k = (big - 0.35) / 1.15;
+            let size = if oak { big } else if weak { 0.66 * rng.range(0.45, 0.58) } else { 0.66 * (0.45 + 0.62 * big) };
+            let width = own(0.36, (if oak { 0.27 + 0.12 * k } else { 0.32 + 0.08 * k }) * rng.range(0.92, 1.08));
+            let fork = if forks && i == 0 { 0.34 } else { 0.0 };
+            let turned = i >= forks as usize && i < forks as usize + bends && !weak;
+            // More than this, and the bark would fold over beside the root.
+            let bend = rng.range(0.55, 0.8) * width * if rng.chance(0.5) { 1.0 } else { -1.0 } * if turned { vary } else { 0.0 };
+            let long = own(0.875, size) * roots * (1.75 + 1.6 * roots) * (1.0 + TOE * vary * (fork == 0.0) as u32 as f32);
+            foot.roots.push(Root { angle, width, height: FADE * own(1.25, (0.95 + 0.65 * k) * rng.range(0.9, 1.12)), reach: foot.core + long, dive: 1.0 / (SINK * (foot.core + long - 1.0)).max(0.01), fork, bend });
+        }
+        foot
+    }
+    /// Beech and birch: roots like fingers, laid against the stem and melted into it.
+    fn laid(beech: bool, roots: f32, base: f32, pulls: &[(f32, f32)], seed: u32) -> Foot {
+        let much = roots / 0.6;
+        let (top, core, soft) = if beech { (5.0, 0.05, 0.30) } else { (4.0, 0.14, 0.42) };
+        let mut foot = Foot { roots: vec![], base, depth: 0.6, top, core: 1.0 + core * much.min(1.3), soft: soft * much.min(1.0), flare: 0.0 };
+        let mut rng = Rng::new(seed as u64 ^ 0xf007);
+        let pull = pull(pulls, rng.f() * TAU);
+        let (n, gap) = if beech { (5 + rng.int(3), 0.60) } else { (4 + rng.int(2), 0.75) };
         // The strongest pull that is left gets the next root. A little luck keeps the gaps uneven.
         let mut spots: Vec<(f32, f32)> = (0..72).map(|i| { let a = (i as f32 + rng.f()) / 72.0 * TAU; (a, pull(a) + rng.range(0.0, 0.35)) }).collect();
         spots.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -78,45 +112,42 @@ impl Foot {
         for (i, a) in at.iter().enumerate() {
             // Rank decides most: few mighty roots, then smaller ones.
             let s = ((1.0 - i as f32 / n as f32).powf(1.3) * 0.75 + 0.25 * pull(*a) + rng.range(-0.12, 0.12)).clamp(0.0, 1.0);
-            let (height, out, width) = match kind {
-                TreeKind::Oak => (lerp(1.3, 3.4, s), lerp(0.45, 1.50, s), lerp(0.28, 0.46, s)),
-                TreeKind::Pine => (lerp(2.2, 3.3, s), lerp(0.38, 0.80, s), lerp(0.40, 0.54, s)),
-                TreeKind::Beech => (lerp(1.2, 3.4, s), lerp(0.45, 1.55, s), lerp(0.24, 0.44, s)),
-                TreeKind::Birch => (lerp(0.8, 2.4, s), lerp(0.30, 1.05, s), lerp(0.24, 0.40, s)),
-            };
-            // One or two of an oak's roots run up the stem as ribs.
-            let height = if kind == TreeKind::Oak && i < 1 + (seed % 2) as usize { height * rng.range(1.35, 1.8) } else { height };
-            let forks = kind != TreeKind::Pine && s > 0.5 && rng.chance(0.75);
+            let (height, out, width) = if beech { (lerp(1.5, 3.6, s), lerp(0.75, 1.55, s), lerp(0.24, 0.44, s)) } else { (lerp(1.2, 2.8, s), lerp(0.50, 1.05, s), lerp(0.24, 0.40, s)) };
+            let forks = rng.chance(0.75) && s > 0.5 && beech;
             foot.roots.push(Root {
                 angle: *a,
                 width,
-                height: (height * much.sqrt() * rng.range(0.88, 1.12)).min(foot.top - 0.1),
+                height: (height * much.sqrt() * rng.range(0.88, 1.12)).clamp(1.0, foot.top - 0.1),
                 reach: 1.0 + out * much * rng.range(0.9, 1.1),
                 dive: rng.range(2.2, 3.6),
-                fork: if forks { width * rng.range(0.55, 0.80) } else { 0.0 },
+                fork: if forks { width * rng.range(0.70, 1.0) } else { 0.0 },
                 bend: rng.range(-0.32, 0.32),
             });
         }
-        // Deep enough that even the longest end stays under the soil on a slope.
-        while foot.roots.iter().any(|r| foot.depth < SLOPE * foot.tip(r, -foot.depth) + 0.12) { foot.depth += 0.05 }
         foot
     }
-    /// How far out a root's back is at height `y`.
+    /// How far out the back of a laid root is at height `y`.
     fn tip(&self, r: &Root, y: f32) -> f32 {
         let t = ((r.height - y.max(0.0)) / r.height).clamp(0.0, 1.0);
-        // First a low rib on the stem, then the run outwards. A tall rib still runs out only near the soil.
+        // First a low rib on the stem, then the run outwards. A tall rib still runs out only near the soil, and there it lies down flat.
         let run = (r.height * RUN).max(1.8);
-        let (rib, far) = (0.34 * smoothstep(0.0, 0.5, t), r.reach - INSIDE);
-        let out = INSIDE + lerp(rib.min(far), far, t.powf(run));
+        let far = r.reach - INSIDE;
+        let low = (far * 0.4).min(0.34);
+        let rib = low * smoothstep(0.0, 0.5, t);
+        let out = INSIDE + lerp(rib, far, lerp(t.powf(run), (-y.max(0.0) / FLAT).exp(), LAST));
         // At the soil line it turns down over a short knee, so it is gone soon on a slope too.
-        let (level, steep, knee) = (run * (far - 0.34).max(0.0) / r.height, 1.0 / r.dive.max(0.5), 0.22);
+        let (level, steep, knee) = (((1.0 - LAST) * run / r.height + LAST / FLAT) * (far - low).max(0.0), 1.0 / r.dive.max(0.5), 0.22);
         let y = (-y).max(0.0);
-        out + y * steep + (level - steep).max(0.0) * knee * (1.0 - (-y / knee).exp())
+        // A root that hardly leaves the stem doesn't run on under the soil either.
+        let fade = ((r.reach - 1.0) / 0.4).clamp(0.0, 1.0);
+        out + fade * (y * steep + (level - steep).max(0.0) * knee * (1.0 - (-y / knee).exp()))
     }
     /// The outline at height `y`: distance from the middle of the stem towards angle `a`.
     pub fn outline(&self, a: f32, y: f32) -> f32 {
         if y >= self.top || self.roots.is_empty() { return 1.0 }
-        let mut out = lerp(1.0, self.core, smoothstep(self.top * 0.6, 0.0, y));
+        if self.flare > 0.0 { return self.swollen(a, y) }
+        // A swelling keeps curving outwards into the soil.
+        let mut out = 1.0 + (self.core - 1.0) * (1.0 - y / (self.top * 0.9)).max(0.0).powf(2.3);
         for r in &self.roots {
             let tip = self.tip(r, y);
             let t = ((r.height - y) / r.height).clamp(0.0, 1.0);
@@ -127,11 +158,45 @@ impl Foot {
                 // The arms part on the way out, and one is always the lesser.
                 let long = if *arm * r.bend > 0.0 { INSIDE + (tip - INSIDE) * 0.80 } else { tip };
                 let wide = r.width * lerp(1.0, 0.78, t) * if r.fork > 0.0 { 0.86 } else { 1.0 };
-                let d = (a - turn - arm * r.fork * smoothstep(0.15, 0.9, t) + PI).rem_euclid(TAU) - PI;
+                let d = (a - turn - arm * r.fork * smoothstep(0.5, 1.0, t) + PI).rem_euclid(TAU) - PI;
                 out = blend(out, finger(d, long, wide), self.soft);
             }
         }
         lerp(out, 1.0, smoothstep(self.top - 0.5, self.top, y))
+    }
+    /// The outline of an oak or a pine. Every part of it only grows on the way down, so the stem never has a waist.
+    fn swollen(&self, a: f32, y: f32) -> f32 {
+        let (above, under) = (y.max(0.0), (-y).max(0.0));
+        let part = |r: &Root, out: f32| {
+            // It turns aside with the way out, not with the height: so a lower outline always holds the one above.
+            let turn = r.angle + r.bend * (out - 1.0) / (r.reach - 1.0).max(1e-6);
+            let d = (a - turn + PI).rem_euclid(TAU) - PI;
+            let bell = |d: f32, wide: f32| (-(d / wide).powi(2)).exp();
+            let e = (-above * FADE / r.height).exp();
+            let main = (1.75 * e + 1.6 * self.flare * e * e) / (1.75 + 1.6 * self.flare) * bell(d, r.width);
+            let long = r.reach - self.core;
+            if r.fork > 0.0 {
+                // Two arms part near the soil, and one is the lesser.
+                long * (0.62 * main + (-above / 0.55).exp() * (0.61 * bell(d - r.fork, 0.17) + 0.44 * bell(d + r.fork * 1.1, 0.15)))
+            } else if self.soft < 0.0 { long * main } else {
+                // The end lies down in a flat tongue.
+                long * (main + TOE * (-above / 0.35).exp() * bell(d, r.width * 0.6)) / (1.0 + TOE)
+            }
+        };
+        let fixed = 1.0 + (self.core - 1.0) * (-above / 1.25).exp() + self.roots.iter().filter(|r| r.bend == 0.0).map(|r| part(r, 1.0)).sum::<f32>();
+        let bent = || self.roots.iter().filter(|r| r.bend != 0.0);
+        let mut out = fixed;
+        if bent().next().is_some() {
+            let (mut lo, mut hi) = (fixed, fixed + bent().map(|r| (r.reach - self.core) * 1.01).sum::<f32>());
+            for _ in 0..22 {
+                let mid = (lo + hi) * 0.5;
+                if fixed + bent().map(|r| part(r, mid)).sum::<f32>() > mid { lo = mid } else { hi = mid }
+            }
+            out = (lo + hi) * 0.5;
+        }
+        // Under the soil it turns down over a short knee.
+        let out = out + (out - 1.0) * (SINK * under + 0.12 * (1.0 - (-under / 0.12).exp()));
+        lerp(out, 1.0, smoothstep(self.top - 1.0, self.top, y))
     }
     /// The angle of bark place `u` (0 to 1 round the stem) at each of a few heights is found from this ring.
     fn ring(&self, y: f32) -> Ring {
@@ -189,15 +254,32 @@ impl Foot {
     }
     /// Metres along the bark from the top of the foot down to `y`, on the line of bark place `u`.
     pub fn along(&self, u: f32, y: f32) -> f32 {
-        let n = 24;
-        let spot = |i: usize| { let y = lerp(self.top, y, i as f32 / n as f32); let (a, r) = self.at(u, y); Vec3::new(a.cos() * r, y, a.sin() * r) };
-        (0..n).map(|i| spot(i).distance(spot(i + 1))).sum::<f32>() * self.base
+        Surface::new(self).along(u, y)
     }
 }
-/// A root starts this deep inside the stem, so it swells out of the bark without a crease.
+/// A laid root starts this deep inside the stem, so it swells out of the bark without a crease.
 const INSIDE: f32 = 0.76;
-/// How suddenly a root turns from the stem to the soil, for each stem radius of its height.
+/// How suddenly a laid root turns from the stem to the soil, for each stem radius of its height.
 const RUN: f32 = 1.15;
+/// Height over which a laid root lies down flat at the soil, and the share of its reach it gains there.
+const FLAT: f32 = 0.35;
+const LAST: f32 = 0.10;
+/// Where a swelling leaves the stem to the eye, it has faded this many times by e.
+const FADE: f32 = 3.6;
+/// Share that the flat tongue adds to a swelling's reach.
+const TOE: f32 = 0.135;
+/// How far a swelling goes on outwards under the soil, for each radius down.
+const SINK: f32 = 0.12;
+/// Angle between two directions.
+fn near(a: f32, b: f32) -> f32 { ((a - b + PI).rem_euclid(TAU) - PI).abs() }
+/// How hard the tree pulls towards an angle. Wind rocks a tree on one line, so it feeds the roots at both ends of that line.
+fn pull(pulls: &[(f32, f32)], wind: f32) -> impl Fn(f32) -> f32 + '_ {
+    let most = pulls.iter().map(|p| p.1).fold(1e-6, f32::max);
+    move |a| {
+        let limbs = pulls.iter().map(|(at, w)| w / most * (-(near(a, *at) / 0.45).powi(2)).exp()).fold(0.0, f32::max);
+        0.55 * limbs + 0.45 * (a - wind).cos().powi(2)
+    }
+}
 /// How far bark place follows length round the ring (1) instead of plain angle (0).
 const EVEN: f32 = 0.9;
 struct Ring { long: Vec<f32> }
@@ -217,18 +299,51 @@ fn finger(d: f32, long: f32, wide: f32) -> f32 {
 }
 /// The larger of two, with a soft valley where they meet.
 fn blend(a: f32, b: f32, k: f32) -> f32 {
+    let k = k.max(1e-4);
     let h = (k - (a - b).abs()).max(0.0) / k;
     a.max(b) + h * h * k * 0.25
 }
+/// The surface with its rings remembered: many corners share one height.
+pub(super) struct Surface<'a> { foot: &'a Foot, rings: Kept<Ring>, lines: Kept<Vec<(Vec3, f32)>> }
+type Kept<T> = std::cell::RefCell<std::collections::BTreeMap<u32, std::rc::Rc<T>>>;
+impl<'a> Surface<'a> {
+    pub fn new(foot: &'a Foot) -> Self { Surface { foot, rings: Default::default(), lines: Default::default() } }
+    fn at(&self, u: f32, y: f32) -> (f32, f32) {
+        if y >= self.foot.top || self.foot.roots.is_empty() { return (u * TAU, 1.0) }
+        let ring = self.rings.borrow_mut().entry(y.to_bits()).or_insert_with(|| self.foot.ring(y).into()).clone();
+        let a = ring.angle(u);
+        (a, self.foot.outline(a, y))
+    }
+    /// See `Foot::along`.
+    pub fn along(&self, u: f32, y: f32) -> f32 {
+        let top = self.foot.top;
+        let place = |y: f32| { let (a, r) = self.at(u, y); Vec3::new(a.cos() * r, y, a.sin() * r) };
+        // Every height is measured on the same line, in steps that get small near the soil. So two rings never disagree.
+        let height = |i: usize| if i <= 64 { top * (1.0 - i as f32 / 64.0).powf(1.8) } else { (i - 64) as f32 * -0.1 };
+        let line = self.lines.borrow_mut().entry(u.to_bits()).or_insert_with(|| {
+            let mut line = vec![(place(top), 0.0f32)];
+            for i in 1..=64 + (self.foot.depth / 0.1).ceil() as usize {
+                let (p, (q, l)) = (place(height(i)), line[i - 1]);
+                line.push((p, l + p.distance(q)));
+            }
+            line.into()
+        }).clone();
+        let i = line.partition_point(|(p, _)| p.y > y);
+        if i == 0 { return (top - y) * self.foot.base }
+        (line[i - 1].1 + line[i - 1].0.distance(place(y))) * self.foot.base
+    }
+}
 /// Bends the low rings of a finished stem along the roots. The stem must be the only thing in the mesh.
 /// `rings` holds middle and radius for each ring, bottom first. Returns how many rings it moved.
-pub(super) fn shape(m: &mut MeshData, foot: &Foot, rings: &[(Vec3, f32)], sides: usize, x: Vec3, give: &dyn Fn(Vec3) -> f32) -> usize {
+pub(super) fn shape(m: &mut MeshData, face: &Surface, rings: &[(Vec3, f32)], sides: usize, x: Vec3, give: &dyn Fn(Vec3) -> f32) -> usize {
+    let foot = face.foot;
     if foot.roots.is_empty() { return 0 }
     let row = sides + 1;
-    let low = rings.iter().take_while(|r| r.0.y < foot.top * foot.base).count().min(rings.len() - 1);
+    // The ring at the top belongs to the plain stem on every level, also when rounding puts it a hair lower. Bark is counted from there.
+    let low = rings.iter().take_while(|r| r.0.y < foot.top * foot.base - 0.001).count().min(rings.len() - 1);
     for i in 0..low {
         for k in 0..row {
-            let (p, n, t) = spot(foot, rings, x, k as f32 / sides as f32, rings[i].0.y);
+            let (p, n, t) = spot(face, rings, x, k as f32 / sides as f32, rings[i].0.y);
             let v = i * row + k;
             (m.pos[v], m.nrm[v], m.tan[v], m.aux[v].x) = (p, n, t, give(p));
         }
@@ -236,7 +351,8 @@ pub(super) fn shape(m: &mut MeshData, foot: &Foot, rings: &[(Vec3, f32)], sides:
     low
 }
 /// Place, normal and tangent of the finished surface.
-fn spot(foot: &Foot, rings: &[(Vec3, f32)], x: Vec3, u: f32, y: f32) -> (Vec3, Vec3, glam::Vec4) {
+fn spot(face: &Surface, rings: &[(Vec3, f32)], x: Vec3, u: f32, y: f32) -> (Vec3, Vec3, glam::Vec4) {
+    let foot = face.foot;
     let middle = |y: f32| {
         let i = rings.partition_point(|r| r.0.y <= y).clamp(1, rings.len() - 1);
         let ((a, r), (b, s)) = (rings[i - 1], rings[i]);
@@ -245,7 +361,7 @@ fn spot(foot: &Foot, rings: &[(Vec3, f32)], x: Vec3, u: f32, y: f32) -> (Vec3, V
     };
     let z = Vec3::Y.cross(x);
     let place = |u: f32, y: f32| {
-        let (a, r) = foot.at(u.rem_euclid(1.0), y / foot.base);
+        let (a, r) = face.at(u.rem_euclid(1.0), y / foot.base);
         let (p, size) = middle(y);
         p + (x * a.cos() + z * a.sin()) * r * size
     };
@@ -258,28 +374,72 @@ fn spot(foot: &Foot, rings: &[(Vec3, f32)], x: Vec3, u: f32, y: f32) -> (Vec3, V
     let n = if n.dot(p - middle(y).0) < 0.0 { -n } else { n };
     (p, n, t.extend(if n.cross(t).dot(up) > 0.0 { -1.0 } else { 1.0 }))
 }
-/// Twice the columns in the lowest `strips` strips, so a root is round. The last strip closes onto the plain stem without a gap.
-pub(super) fn refine(m: &mut MeshData, foot: &Foot, rings: &[(Vec3, f32)], sides: usize, strips: usize, x: Vec3, give: &dyn Fn(Vec3) -> f32) {
+/// More columns near the soil, so a root is round. `more` holds how many times the stem's columns each ring gets, bottom first:
+/// 4, 2 or 1, and never more than a step of two at once, so no strip has a gap. Returns bark place and ring of each new corner.
+pub(super) fn refine(m: &mut MeshData, face: &Surface, rings: &[(Vec3, f32)], sides: usize, more: &[usize], x: Vec3, give: &dyn Fn(Vec3) -> f32) -> Vec<(u32, f32, usize)> {
+    let strips = more.len() - 1;
     let old = std::mem::take(&mut m.idx);
     let cut = strips * sides * 6;
     m.idx.extend_from_slice(&old[cut..]);
     let mut made = std::collections::BTreeMap::new();
+    let mut new = vec![];
     for (q, quad) in old[..cut].chunks_exact(6).enumerate() {
         let (ring, k) = (q / sides, q % sides);
-        let (a0, a1, b1, b0) = (quad[0], quad[1], quad[2], quad[5]);
-        let mut half = |m: &mut MeshData, a: u32, b: u32, ring: usize| *made.entry((a, b)).or_insert_with(|| {
-            let (p, n, t) = spot(foot, rings, x, (k as f32 + 0.5) / sides as f32, rings[ring].0.y);
-            let uv = (m.uv[a as usize] + m.uv[b as usize]) * 0.5;
-            // The buried copy of the soil ring has V running downhill.
-            let t = t.truncate().extend(m.tan[a as usize].w);
-            m.push(p, n, uv, t, Vec2::new(give(p), 1.0))
-        });
-        let a = half(m, a0, a1, ring);
-        if ring + 1 < strips {
-            let b = half(m, b0, b1, ring + 1);
-            m.idx.extend([a0, a, b, a0, b, b0, a, a1, b1, a, b1, b]);
-        } else {
-            m.idx.extend([a0, a, b0, a, b1, b0, a, a1, b1]);
+        let mut edge = |m: &mut MeshData, a: u32, b: u32, ring: usize| -> Vec<u32> {
+            let n = more[ring];
+            (0..=n).map(|j| if j == 0 { a } else if j == n { b } else {
+                *made.entry((a, b, j)).or_insert_with(|| {
+                    let t = j as f32 / n as f32;
+                    let u = (k as f32 + t) / sides as f32;
+                    let (p, nn, tan) = spot(face, rings, x, u, rings[ring].0.y);
+                    // V turns back below soil. Preserve the sign of this
+                    // edge, including the buried copy of the soil ring.
+                    let tan = tan.truncate().extend(m.tan[a as usize].w);
+                    let i = m.push(p, nn, m.uv[a as usize].lerp(m.uv[b as usize], t), tan, Vec2::new(give(p), 1.0));
+                    new.push((i, u, ring));
+                    i
+                })
+            }).collect()
+        };
+        let (low, high) = (edge(m, quad[0], quad[1], ring), edge(m, quad[5], quad[2], ring + 1));
+        for j in 0..high.len() - 1 {
+            if low.len() == high.len() {
+                // The shorter diagonal follows a crease instead of bridging it.
+                let (a, b, c, d) = (low[j], low[j + 1], high[j + 1], high[j]);
+                let far = |a: u32, b: u32| m.pos[a as usize].distance_squared(m.pos[b as usize]);
+                m.idx.extend(if far(a, c) <= far(b, d) { [a, b, c, a, c, d] } else { [a, b, d, b, c, d] });
+            } else {
+                let l = &low[2 * j..];
+                m.idx.extend([l[0], l[1], high[j], l[1], high[j + 1], high[j], l[1], l[2], high[j + 1]]);
+            }
+        }
+    }
+    new
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Without its variation the foot is the old one, which judges liked: five or so equal swellings, evenly round.
+    #[test]
+    fn an_even_foot_is_the_old_foot() {
+        for (oak, seed) in [(true, 1), (true, 2), (false, 1), (false, 2)] {
+            for roots in [0.3f32, 0.6, 1.0] {
+                let foot = Foot::flared(oak, roots, 0.3, &[(1.0, 1.0), (4.0, 0.5)], seed, 0.0);
+                let n = foot.roots.len() as f32;
+                let mut at: Vec<f32> = foot.roots.iter().map(|r| r.angle.rem_euclid(TAU)).collect();
+                at.sort_by(f32::total_cmp);
+                assert!(at.windows(2).all(|w| (w[1] - w[0] - TAU / n).abs() < 1e-3));
+                for i in 0..360 {
+                    for j in 0..=40 {
+                        let (a, y) = (i as f32 / 360.0 * TAU, j as f32 / 10.0);
+                        let t = (-y / 1.25).exp() * roots;
+                        let lobe: f32 = at.iter().map(|b| 0.875 * (-(near(a, *b) / 0.36).powi(2)).exp()).sum();
+                        let old = 1.0 + t * (0.38 + 1.75 * lobe) + t * t * 1.6 * lobe;
+                        assert!((foot.outline(a, y) - old).abs() < 0.002, "{} instead of {old} at height {y}", foot.outline(a, y));
+                    }
+                }
+            }
         }
     }
 }
