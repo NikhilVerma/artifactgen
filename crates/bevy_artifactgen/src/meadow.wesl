@@ -66,7 +66,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.base_color.a = 1.0;
     var plant = vec3(0.0);
     if laws.b.w > 0.0 { plant = unpack(in.uv_b.x); }
-    if laws.b.w > 0.0 {
+    // The head of a flower stays white or yellow in any patch, and does not turn into the field.
+    let head = plant.x > 1.01;
+    if laws.b.w > 0.0 && !head {
         let d = distance(in.world_position.xyz, view.world_position);
         // The plants at arm's length have their own colour, so the patches come up behind them.
         pbr.material.base_color = vec4(mix(pbr.material.base_color.rgb, aged(pbr.material.base_color.rgb, plant.x), smoothstep(0.8, 1.6, d)) * broad_tint(plant.y, laws.b.w * smoothstep(1.0, 4.0, d)), 1.0);
@@ -84,7 +86,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let sky = 1.0 - (1.0 - in.uv_b.y) * max(min(laws.a.w / distance(in.world_position.xyz, view.world_position), 1.0), laws.c.z);
     pbr.diffuse_occlusion *= sky;
     pbr.specular_occlusion *= sky;
-    if laws.c.z < 0.5 {
+    if laws.c.z < 0.5 && !head {
         // A field from afar is one surface, and the ground lies there with this same colour: so blades can end without a line.
         let d = distance(in.world_position.xyz, view.world_position);
         let far = merged(d);

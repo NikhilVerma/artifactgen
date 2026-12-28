@@ -1,7 +1,7 @@
 // Where a meadow's blades stand and how wide they are. `artifactgen::cover::meadow::Laws` has the same few lines.
 import bevy_pbr::render::{mesh_functions, mesh_view_bindings::view};
 import bevy_artifactgen::wind::bend_at;
-import bevy_artifactgen::field::{broad, own, tufts, Own};
+import bevy_artifactgen::field::{broad, own, tufts, drift, Own};
 
 struct Laws {
     // near, fall, thin, full. A negative `near` draws blades right up to the eye
@@ -34,6 +34,7 @@ struct Blade {
     @location(3) aux: vec2<f32>,
     @location(4) spread: vec3<f32>,
     // Rank, the plant's rank, swings a second, and how it grows: 1 to its sides, 0.5 in every direction, less for large leaves.
+    // Flowers that stand in drifts have 2 more for the first kind, 4 for the second. Their heads have 0.4.
     @location(5) rank: vec4<f32>,
     // Where its plant is rooted, x and z.
     @location(6) root: vec2<f32>,
@@ -99,7 +100,7 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
 }
 // Three small numbers in one, the same on all corners of a plant: age, broad patches, tufts.
 fn pack(s: Stood) -> f32 {
-    let q = round(clamp(vec3(s.own.age * 0.5 + 0.5, s.broad * 0.25 + 0.5, s.tuft * 0.5 + 0.5), vec3(0.0), vec3(1.0)) * vec3(63.0, 127.0, 127.0));
+    let q = round(clamp(vec3(s.own.age * 0.5 + 0.5, s.broad * 0.25 + 0.5, s.tuft * 0.5 + 0.5), vec3(0.0), vec3(64.0 / 63.0, 1.0, 1.0)) * vec3(63.0, 127.0, 127.0));
     return q.x * 16384.0 + q.y * 128.0 + q.z;
 }
 fn unpack(x: f32) -> vec3<f32> {
@@ -118,7 +119,10 @@ fn stood(v: Blade, m: mat4x4<f32>, back: f32) -> Stood {
     var up = 0.0;
     var tall = 1.0;
     var mine = Own(1.0, 1.0, vec2(0.0), 0.0);
-    let density = density_at(root.xz);
+    var density = density_at(root.xz);
+    let kind = floor(v.rank.w * 0.5);
+    let grows = v.rank.w - 2.0 * kind;
+    if kind > 0.0 { density *= drift(root.xz, u32(kind), u32(laws.c.w)); }
     var tone = 0.0;
     var tuft = 0.0;
     // Most blades of a mesh are there for its nearest edge. Those that have no width here, up to their tips, need no more thought: all
@@ -126,6 +130,8 @@ fn stood(v: Blade, m: mat4x4<f32>, back: f32) -> Stood {
     if laws.c.z < 0.5 && (density <= 0.0 || v.rank.x >= share_at(max(distance(foot, eye) - 1.0, 0.0))) { return Stood(root, root, away, density, mine, 0.0, 0.0); }
     if laws.b.w > 0.0 {
         mine = own_of(v, root, away);
+        // Flowers of a drift all come up into the light. An age above 1 says head, and that keeps its colour.
+        if kind > 0.0 { mine = Own(1.05, 1.0, mine.bend * 0.4, select(0.0, 1.0 + 2.0 / 63.0, abs(grows - 0.4) < 0.01)); }
         // Patches end sooner or later, so that far off the blades don't stop at one line.
         let b = broad(root.xz, away, u32(laws.c.w)) * laws.b.w;
         tone = b.x / max(laws.b.w, 1e-3);
@@ -147,7 +153,7 @@ fn stood(v: Blade, m: mat4x4<f32>, back: f32) -> Stood {
     }
     let shade = select(1.0, 2.0, is_shade());
     let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up) * tall, v.position.z);
-    var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), v.rank.w) * mine.wide * shade * up, 1.0)).xyz;
+    var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), grows) * mine.wide * shade * up, 1.0)).xyz;
     if laws.ground.x > 0.0 { p.y += root.y; }
     if laws.b.w > 0.0 {
         // It hangs over further up more than below, and keeps its length.

@@ -14,7 +14,10 @@
 //! - `plain`, `average`  ground without the meadow on it; ground in one flat colour, as engines without the table have it
 //! - `ground=mixed`  the ground that mixes soil and meadow, as with `mask`. Otherwise it is a `StandardMaterial`
 //! - `blades=plain`  blades as ordinary meshes in a `StandardMaterial`, none of our shaders. Compare with `bare`. Level ground only
-//! - `samples=4`, `taa`, `cascades=2`  the engine's edge smoothing within a frame or over many, off otherwise; how many shadow maps the sun has, 4 otherwise
+//! - `edges=four`  how edges get smooth: `taa` over many frames, `four` samples a pixel, `smaa`, `fxaa`, or `none`
+//! - `cascades=4`  shadow maps of the sun, 2 otherwise
+//! - `wind=0.5`  its strength
+//! - `windy`  with `walk`: in the wind, and each frame is a step, as in a game
 //! - `rolling`  with `time`: on the rolling ground with its trees, not on level ground
 //! - `time`  frame times: with nothing, ground, blades, and all
 use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget, ShadowLodOrigin}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat, TextureUsages}, renderer::RenderDevice, view::screenshot::{Screenshot, save_to_disk}}};
@@ -28,11 +31,19 @@ fn word(k: &str) -> Option<String> {
 fn asked(k: &str) -> bool {
     std::env::args().any(|a| a == k)
 }
+/// Pictures follow each other frame by frame, with wind.
+fn moves() -> bool {
+    word("stand").is_some() || asked("windy")
+}
 fn layers() -> Vec<Layer> {
     let l = |species, amount| Layer { amount, plant: CoverParams { species, texture_size: 1024, ..default() } };
     match word("mix").as_deref().unwrap_or("grass") {
         "clover" => vec![l(Species::Clover, 0.8), l(Species::Lawn, 0.6), l(Species::Dandelion, 0.5)],
         "litter" => vec![l(Species::LeafLitter, 0.7), l(Species::DryGrass, 0.4)],
+        "flowers" => {
+            let tall = |species, amount, height| Layer { amount, plant: CoverParams { species, height, flowers: 1.0, texture_size: 1024, ..default() } };
+            vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4), tall(Species::Daisy, 0.25, 2.4), tall(Species::Dandelion, 0.45, 2.0)]
+        }
         "one" => vec![l(Species::Meadow, 1.0)],
         _ => vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4)],
     }
@@ -96,7 +107,7 @@ struct Corners(std::collections::HashMap<AssetId<Mesh>, usize>);
 fn main() {
     let mut app = App::new();
     app.add_plugins((DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>(), ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO), CoverPlugin, MeadowPlugin))
-        .insert_resource(Wind { strength: if asked("time") || word("stand").is_some() { 0.5 } else { 0.0 }, ..default() })
+        .insert_resource(Wind { strength: if let Some(w) = word("wind") { w.parse().unwrap() } else if asked("time") || moves() { 0.5 } else { 0.0 }, ..default() })
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(1.0 / 30.0)))
         .add_systems(Startup, setup)
         .add_systems(Update, if asked("time") { clock.into_configs() } else { shoot.into_configs() });
@@ -142,7 +153,8 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let stands = |at: IVec2, n: usize| {
         let (tile, turns) = m.at(at.x, at.y);
         let spin = Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
-        m.laws.grown(0.0, thick((at.as_vec2() + 0.5) * TILE + (spin * m.tiles[tile].plants[n].pos).xz()), m.tiles[tile].rank(n)) >= 0.5
+        let p = (at.as_vec2() + 0.5) * TILE + (spin * m.tiles[tile].plants[n].pos).xz();
+        m.laws.grown(0.0, thick(p) * m.drift(m.tiles[tile].plants[n].layer, p), m.tiles[tile].rank(n)) >= 0.5
     };
     let lighter = |far: f32| if far < 4.0 { 1 } else if far < 7.0 { 2 } else { 3 };
     // Add it all up before the first copy is made. A corner takes 56 bytes, and a triangle 12.
@@ -244,9 +256,16 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let mut picture = Image::new_target_texture(1920, 1080, TextureFormat::Rgba8UnormSrgb, None);
     picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = images.add(picture);
-    let cam = cmd.spawn((Camera3d::default(), Walker, ShadowLodOrigin, (Hdr, if num("samples", 1.0) > 1.0 { Msaa::Sample4 } else { Msaa::Off }, DepthPrepass, Tonemapping::AcesFitted, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.9, near: 0.05, ..default() }), view("10", 0.0))).id();
-    if asked("taa") { cmd.entity(cam).insert(bevy::anti_alias::taa::TemporalAntiAliasing::default()); }
-    cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { num_cascades: num("cascades", 4.0) as usize, maximum_distance: num("shadow", if truth { 60.0 } else { 15.0 }), first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
+    let edges = word("edges").unwrap_or("four".into());
+    let cam = cmd.spawn((Camera3d::default(), Walker, ShadowLodOrigin, (Hdr, if edges == "four" { Msaa::Sample4 } else { Msaa::Off }, DepthPrepass, Tonemapping::AcesFitted, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.9, near: 0.05, ..default() }), view("10", 0.0))).id();
+    match edges.as_str() {
+        "taa" => { cmd.entity(cam).insert(bevy::anti_alias::taa::TemporalAntiAliasing::default()); }
+        "smaa" => { cmd.entity(cam).insert(bevy::anti_alias::smaa::Smaa { preset: bevy::anti_alias::smaa::SmaaPreset::Ultra }); }
+        "fxaa" => { cmd.entity(cam).insert(bevy::anti_alias::fxaa::Fxaa::default()); }
+        "four" | "none" => {}
+        e => panic!("edges={e}: taa, four, smaa, fxaa or none"),
+    }
+    cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { num_cascades: num("cascades", 2.0) as usize, maximum_distance: num("shadow", if truth { 60.0 } else { 15.0 }), first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
     let mut shots = vec![];
     for l in word("light").unwrap_or("day".into()).split(',') {
         for s in word("see").unwrap_or("30".into()).split(',') {
@@ -288,12 +307,12 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Trans
     *t = at;
     p.frame += 1;
     // The first picture of a light waits for shaders and the sky.
-    let wait = if p.frame < if asked("truth") { 12 } else { 30 } && (p.at == 0 || name.ends_with("_000")) { if asked("truth") { 12 } else { 30 } } else if word("stand").is_some() { 1 } else { 3 };
+    let wait = if p.frame < if asked("truth") { 12 } else { 30 } && (p.at == 0 || name.ends_with("_000")) { if asked("truth") { 12 } else { 30 } } else if moves() { 1 } else { 3 };
     if p.frame >= wait {
         let to = format!("{}/{name}.png", p.out);
         cmd.spawn(Screenshot::image(p.target.clone())).observe(save_to_disk(to));
         p.at += 1;
-        p.frame = if p.shots.get(p.at).is_some_and(|s| s.0.ends_with("_000")) { if asked("truth") { 6 } else { 20 } } else { 100 - if word("stand").is_some() { 0 } else { 99 } };
+        p.frame = if p.shots.get(p.at).is_some_and(|s| s.0.ends_with("_000")) { if asked("truth") { 6 } else { 20 } } else { 100 - if moves() { 0 } else { 99 } };
     }
 }
 /// Turn about, twice: the ground alone; blades narrowed to nothing, which costs all but pixels; blades.
