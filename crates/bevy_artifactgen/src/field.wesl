@@ -14,12 +14,14 @@ fn spot(c: vec2<i32>, k: u32, seed: u32) -> f32 {
 }
 // Noise with patches of `size` metres. It goes where one pixel far off would see several patches at once.
 fn patches(p: vec2<f32>, d: f32, size: f32, k: u32, seed: u32) -> f32 {
+    let seen = 1.0 - smoothstep(0.3, 1.2, d * d / (1500.0 * size));
+    if seen <= 0.0 { return 0.0; }
     let q = p / size;
     let c = vec2<i32>(floor(q));
     let f = fract(q);
     let w = f * f * (3.0 - 2.0 * f);
     let n = mix(mix(spot(c, k, seed), spot(c + vec2(1, 0), k, seed), w.x), mix(spot(c + vec2(0, 1), k, seed), spot(c + vec2(1, 1), k, seed), w.x), w.y);
-    return n * (1.0 - smoothstep(0.3, 1.2, d * d / (1500.0 * size)));
+    return n * seen;
 }
 // x: dry and pale above 0, lush and dark below. y: tall above 0, short below. Both about -1 to 1. `d`: metres from the eye.
 fn broad(p: vec2<f32>, d: f32, seed: u32) -> vec2<f32> {

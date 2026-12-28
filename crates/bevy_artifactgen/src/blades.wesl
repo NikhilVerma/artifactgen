@@ -41,13 +41,19 @@ struct Blade {
 fn density_at(p: vec2<f32>) -> f32 {
     return textureSampleLevel(density_map, density_way, (p - laws.area.xy) / laws.area.zw, 0.0).r;
 }
+fn wider(d: f32) -> f32 {
+    if d > laws.spare.x && laws.spare.y > 0.0 { return pow(d / laws.spare.x, laws.spare.y); }
+    return 1.0;
+}
+// The share of all ranks that stands at `d` metres.
+fn share_at(d: f32) -> f32 {
+    return min(pow(laws.b.z / max(d, 1e-3), laws.a.y), 1.0) / wider(d);
+}
 fn width(d: f32, rank: f32) -> f32 {
     let near = abs(laws.a.x);
-    var wider = 1.0;
-    if d > laws.spare.x && laws.spare.y > 0.0 { wider = pow(d / laws.spare.x, laws.spare.y); }
-    let share = min(pow(laws.b.z / max(d, 1e-3), laws.a.y), 1.0) / wider;
+    let share = share_at(d);
     let here = select(1.0, smoothstep(near * 0.85, near * 1.15, d), laws.a.x > 0.0);
-    return clamp((share - rank) / (0.2 * share), 0.0, 1.0) * pow(max(d / laws.a.w, 1.0), laws.a.z) * wider * here;
+    return clamp((share - rank) / (0.2 * share), 0.0, 1.0) * pow(max(d / laws.a.w, 1.0), laws.a.z) * wider(d) * here;
 }
 fn grown(d: f32, density: f32, plant: f32) -> f32 {
     let stand = density * (1.0 - smoothstep(laws.b.x, laws.b.y, d));
@@ -82,8 +88,12 @@ fn root_of(v: Blade, m: mat4x4<f32>) -> vec3<f32> {
 fn own_of(v: Blade, root: vec3<f32>, away: f32) -> Own {
     return own(root.xz, away, v.rank.y, laws.b.w * smoothstep(0.8, 1.6, away), u32(laws.c.w), laws.ground.z, laws.ground.w);
 }
-// `back` = 1 gives last frame.
+struct Stood { p: vec3<f32>, root: vec3<f32>, away: f32, density: f32, own: Own }
 fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
+    return stood(v, m, back).p;
+}
+// `back` = 1 gives last frame.
+fn stood(v: Blade, m: mat4x4<f32>, back: f32) -> Stood {
     let root = root_of(v, m);
     var foot = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.position, 1.0)).xyz;
     if laws.ground.x > 0.0 { foot.y += root.y; }
@@ -93,15 +103,19 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
     var up = 0.0;
     var tall = 1.0;
     var mine = Own(1.0, 1.0, vec2(0.0), 0.0);
+    let density = density_at(root.xz);
+    // Most blades of a mesh are there for its nearest edge. Those that have no width here, up to their tips, need no more thought: all
+    // their corners fall on one point.
+    if laws.c.z < 0.5 && (density <= 0.0 || v.rank.x >= share_at(max(distance(foot, eye) - 1.0, 0.0))) { return Stood(root, root, away, density, mine); }
     if laws.b.w > 0.0 {
         mine = own_of(v, root, away);
         // Patches end sooner or later, so that far off the blades don't stop at one line.
         let b = broad(root.xz, away, u32(laws.c.w)) * laws.b.w;
-        up = grown(away * (1.0 + 0.5 * max(0.4 * laws.b.w - b.y, 0.0)), density_at(root.xz), v.rank.y);
+        up = grown(away * (1.0 + 0.5 * max(0.4 * laws.b.w - b.y, 0.0)), density, v.rank.y);
         // The last ones sink into the ground's grain.
         tall = (1.0 + 0.6 * b.y) * (1.0 + 0.6 * laws.b.w / 0.6 * tufts(root.xz, away, u32(laws.c.w))) * mine.tall * mix(1.0, 0.25, smoothstep(laws.b.y * 0.6, laws.b.y, away));
     } else {
-        up = grown(away, density_at(root.xz), v.rank.y);
+        up = grown(away, density, v.rank.y);
     }
     // In a meadow each blade counts for itself.
     var d = distance(foot, eye);
@@ -122,5 +136,5 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
         let over = mine.bend * far;
         p = vec3<f32>(p.x + over.x, p.y - 0.5 * dot(over, over) / max(h, 0.02), p.z + over.y);
     }
-    return bend_at(p, v.aux.x, back, v.rank.z);
+    return Stood(bend_at(p, v.aux.x, back, v.rank.z), root, away, density, mine);
 }

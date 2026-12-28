@@ -10,7 +10,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import bevy_artifactgen::blades::{Blade, stand, laws, density_at, root_of, own_of, merged, slope_at};
+import bevy_artifactgen::blades::{Blade, stood, laws, merged, slope_at};
 import bevy_artifactgen::field::{broad, broad_tint, aged, tufts};
 
 @if(ENVIRONMENT_MAP)
@@ -30,21 +30,21 @@ struct Placed {
 fn vertex(v: Blade) -> Placed {
     var out: Placed;
     let m = mesh_functions::get_world_from_local(v.instance_index);
-    out.world_position = vec4<f32>(stand(v, m, 0.0), 1.0);
+    let s = stood(v, m, 0.0);
+    out.world_position = vec4<f32>(s.p, 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
     out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, v.instance_index);
     out.uv = v.uv;
     // Where few plants stand, they take little light from each other.
-    out.uv_b = vec2<f32>(v.aux.x, pow(v.aux.y, density_at(root_of(v, m).xz)));
+    out.uv_b = vec2<f32>(v.aux.x, pow(v.aux.y, s.density));
     // How a blade sways is of no use to its colour. How old its plant is, is.
     if laws.b.w > 0.0 {
-        let root = root_of(v, m);
-        let d = distance(root, view.world_position);
-        out.uv_b.x = own_of(v, root, d).age;
+        let d = s.away;
+        out.uv_b.x = s.own.age;
         // Its face to the eye first: turned the other way it would pull the shared normal away from the light. Blades too thin to see one by
         // one shade like the field they make.
         let leaf = out.world_normal * select(-1.0, 1.0, dot(out.world_normal, view.world_position - out.world_position.xyz) > 0.0);
-        out.world_normal = normalize(mix(leaf, slope_at(root.xz), max(laws.ground.y * smoothstep(1.0, 6.0, d), merged(d))));
+        out.world_normal = normalize(mix(leaf, slope_at(s.root.xz), max(laws.ground.y * smoothstep(1.0, 6.0, d), merged(d))));
     }
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = v.instance_index;
