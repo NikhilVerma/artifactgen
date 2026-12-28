@@ -297,6 +297,8 @@ struct Skin {
     z: f32,
     colour: Vec3,
     rough: f32,
+    // Signed normal slopes in texture space and a roughness offset.
+    detail: Vec3,
 }
 fn grain(x: f32, y: f32, period: i32, seed: u32) -> f32 {
     let i = x.floor() as i32;
@@ -313,8 +315,45 @@ fn grain(x: f32, y: f32, period: i32, seed: u32) -> f32 {
         smoothstep(0., 1., y - j as f32),
     )
 }
+// A rolled edge rises sharply from its underside and settles back
+// gradually. Integrate its slope over the texel projected onto the
+// inward direction. Opposite slopes can cancel within a coarse row.
+fn curled_edge(gradient: Vec2, edge: f32, pitch: Vec2, shoulder: f32, lift: f32) -> Vec3 {
+    let inward = gradient.normalize_or_zero();
+    let d = edge / gradient.length().max(0.001);
+    let span = (inward * pitch).length().max(0.01);
+    let rise = 0.8;
+    let lip = |at: f32| ((at / rise).min(1. - (at - rise) / shoulder)).clamp(0., 1.);
+    let slope = lift * (lip(d + span * 0.5) - lip(d - span * 0.5)) / span;
+    let underside = 1. - smoothstep(0., rise + 0.5 * span, d.abs());
+    let unresolved = smoothstep(1., 5., span) * lip(d);
+    Vec3::new(
+        -inward.x * slope,
+        inward.y * slope,
+        lift * (0.12 * underside + 0.06 * unresolved),
+    )
+}
+
+// Sample a bundle across the actual footprint. The shell's local axes
+// already follow the pull of the roots. V runs down the map.
+fn bundle_slope(at: Vec2, pitch: Vec2, lean: f32, scale: Vec2, id: u32) -> Vec2 {
+    let sample = |x: f32, y: f32| {
+        grain(
+            (at.x + x - lean * y) / scale.x,
+            (at.y + y) / scale.y,
+            257,
+            id,
+        )
+    };
+    let half = pitch * 0.5;
+    Vec2::new(
+        sample(-half.x, 0.) - sample(half.x, 0.),
+        sample(0., half.y) - sample(0., -half.y),
+    ) / pitch
+}
+
 impl Trunk {
-    fn raster(&self, year: usize, w: usize, samples: &[f32]) -> Vec<Skin> {
+    fn raster(&self, year: usize, w: usize, samples: &[f32], steps: &[f32]) -> Vec<Skin> {
         let height = samples.len();
         let mut cuts = vec![vec![]; ROWS];
         let mut layers = vec![vec![]; ROWS];
@@ -588,6 +627,8 @@ impl Trunk {
                         .max(hit + (1. - smoothstep(0., depth * 0.97 + 1., d)) * depth * 0.43);
                 }
             }
+            let pitch = Vec2::new(dx, steps[y]);
+            let mut detail = vec![Vec3::ZERO; w];
             for s in &layers[iy] {
                 let dy = (fy - s.row as f32) * 10.;
                 let v = dy / s.ry;
@@ -603,10 +644,37 @@ impl Trunk {
                         + 0.43 * grain1[x]
                         + 0.09 * grain2[x]
                         + u * v * (hue - 0.5);
+                    let cover = smoothstep(0., (1.65 / s.rx).max(0.035), edge);
+                    if !self.oak {
+                        let du = (-2. * u + v * (hue - 0.5)) / s.rx;
+                        let dv = (-2. * v + u * (hue - 0.5)) / s.ry - s.lean * du;
+                        let shoulder = 2. + 3. * (hue + 0.44 * grain1[x]).clamp(0., 1.);
+                        let lift = (0.2 + 0.25 * s.curl + 0.24 * grain2[x]).clamp(0.2, 0.6);
+                        let lip = curled_edge(Vec2::new(du, dv), edge, pitch, shoulder, lift);
+                        if s.shed <= year {
+                            let fresh = (-0.36 * (year - s.shed) as f32).exp();
+                            detail[x] += lip * (0.48 * fresh * smoothstep(-0.24, 0.16, grain1[x]));
+                            detail[x].z -= 0.05 * fresh * cover;
+                        } else {
+                            detail[x] *= 1. - cover;
+                            detail[x] += lip * (0.6 + 0.4 * smoothstep(0., 5., age));
+                        }
+                    }
                     if edge < 0. {
                         continue;
                     }
-                    let cover = smoothstep(0., (1.65 / s.rx).max(0.035), edge);
+                    if self.oak {
+                        let weak = grain(u * s.rx / 8., dy / 13., 257, s.id ^ 37);
+                        let torn = smoothstep(-0.21, 0.27, weak + 0.28 * grain1[x]);
+                        let end = smoothstep(0.1, 2., slit[x]).max(1. - torn);
+                        let at = Vec2::new(u * s.rx + 1.6 * grain1[x], dy);
+                        let scale = Vec2::new(2. + 3. * hue, 8. + 17. * torn);
+                        let slope = bundle_slope(at, pitch, s.lean, scale, s.id);
+                        let tooth = bundle_slope(at, pitch, s.lean, Vec2::new(2., 4.), s.id ^ 891);
+                        let relief = slope * (1.65 - end) + tooth * (0.32 + 0.72 * end);
+                        let finish = 0.06 * end - 0.06 * torn;
+                        detail[x] = detail[x].lerp(relief.extend(finish), cover);
+                    }
                     let high = if self.oak {
                         0.
                     } else {
@@ -771,6 +839,7 @@ impl Trunk {
                     - wall[x] * (1. - papery) * if self.oak { 1.14 } else { 0.76 }
                     - fractured[x] * weather * 0.42;
                 row[x] = Skin {
+                    detail: detail[x] * (1. - 0.88 * side),
                     profile,
                     weathering: plate[x],
                     z,
@@ -897,11 +966,12 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
         {
             // Evaluate a second slice of the grown stem at the spacing
             // of the receiving band, including its filtering margin.
+            dy.push(dy[y]);
             splices.push((y, samples.len(), edge, span));
             samples.push(origin + (y as f32 + 0.5 - edge as f32) * dy[y] * 0.1);
         }
     }
-    let mut skin = trunk.raster(120, w, &samples);
+    let mut skin = trunk.raster(120, w, &samples, &dy);
     for (y, source, edge, span) in splices {
         for x in 0..w {
             let q = skin[source * w + x];
@@ -912,6 +982,7 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
                     0.96 + 0.26 * grain(x as f32 * 32. / w as f32, 1., 32, 56),
                     (y as f32 + 0.5 - edge as f32).abs() / span as f32,
                 );
+            a.detail = a.detail.lerp(q.detail, t);
             a.z = lerp(a.z, q.z, t);
             a.colour = a.colour.lerp(q.colour, t);
             a.rough = lerp(a.rough, q.rough, t);
@@ -938,8 +1009,9 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
                 let a = skin[i];
                 let z = |u: usize, v: usize| skin[v * w + (u & (w - 1))].z;
                 let normal = Vec3::new(
-                    (z(x + w - 1, y) - z(x + 1, y)) / (2. * dx),
-                    (z(x, (y + 1).min(w - 1)) - z(x, y.saturating_sub(1))) / (2. * step),
+                    (z(x + w - 1, y) - z(x + 1, y)) / (2. * dx) + a.detail.x,
+                    (z(x, (y + 1).min(w - 1)) - z(x, y.saturating_sub(1))) / (2. * step)
+                        + a.detail.y,
                     1.,
                 )
                 .normalize();
@@ -979,9 +1051,11 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
                     .copy_from_slice(&c.lerp(hex(0x526131), moss * 0.82).to_array().map(to_srgb8));
                 nrm[j..j + 3]
                     .copy_from_slice(&normal.to_array().map(|v| (127.5 + 127.5 * v).round() as u8));
+                let change = a.detail.z.clamp(-0.07, 0.07);
+                let rough = a.rough + change.min(0.5 * (1. - a.rough).max(0.));
                 orm[j..j + 3].copy_from_slice(&[
                     (255. * sky / 8.).round() as u8,
-                    (255. * a.rough).round() as u8,
+                    (255. * rough).round() as u8,
                     0,
                 ]);
                 mask[j] = (joint * 255.) as u8;
