@@ -53,12 +53,13 @@ impl Place {
     }
     /// How well something can hold on here.
     fn hold(&self) -> f32 {
-        smoothstep(0.03, 0.16, self.ledge).max(0.85 * self.crack).max(0.55 * smoothstep(0.0, 0.6, self.slope))
+        // A smooth slab that only leans back holds nothing: water takes the moss with it.
+        smoothstep(0.07, 0.18, self.ledge).max(0.85 * self.crack).max(0.55 * smoothstep(0.40, 0.80, self.slope))
     }
     /// How well moss does here, 0..1. It wants water and something to hold on to, both. Total darkness kills it.
     pub fn fit(&self) -> f32 {
         let dry = 0.45 * smoothstep(0.45, 0.85, self.day) * (1.0 - self.shelter);
-        ((0.32 * self.root).max(self.hold()).max(0.02) * (self.damp + 0.25 * self.shelter * self.damp.sqrt() - dry * (1.0 - self.damp)) * smoothstep(0.0, 0.10, self.day)).clamp(0.0, 1.0)
+        ((0.32 * self.root).max(self.hold()).max(0.02 + 0.20 * smoothstep(0.55, 0.85, self.damp)) * (self.damp + 0.25 * self.shelter * self.damp.sqrt() - dry * (1.0 - self.damp)) * smoothstep(0.0, 0.10, self.day)).clamp(0.0, 1.0)
     }
 }
 /// One small triangle of the field.
@@ -130,7 +131,19 @@ impl GrowthField {
         let mut f = GrowthField { places: vec![Place::default(); points.len()], points, normals, bits, bvh };
         let mut grip = vec![0f32; f.points.len()];
         if let Some(t) = mask {
-            for b in &f.bits { for k in 0..3 { grip[b.nodes[k] as usize] = read(t, f.uv(mesh, b, b.at[k]), 0) } }
+            // Cracks are thinner than the field is wide. So each point takes the deepest one in the area nearest to it, not only what
+            // lies right under it.
+            const FINE: i32 = 8;
+            let found: Vec<[f32; 3]> = f.bits.par_iter().map(|b| {
+                let mut most = [0f32; 3];
+                for i in 0..=FINE { for j in 0..=FINE - i {
+                    let w = Vec3::new(i as f32, j as f32, (FINE - i - j) as f32) / FINE as f32;
+                    let k = w.max_position();
+                    most[k] = most[k].max(read(t, f.uv(mesh, b, b.at[0] * w.x + b.at[1] * w.y + b.at[2] * w.z), 0));
+                } }
+                most
+            }).collect();
+            for (b, m) in f.bits.iter().zip(found) { for k in 0..3 { let g = &mut grip[b.nodes[k] as usize]; *g = g.max(m[k]) } }
         }
         f.places = (0..f.points.len()).into_par_iter().map(|i| f.look(i, grip[i])).collect();
         f.water(seed);
@@ -231,7 +244,7 @@ impl GrowthField {
             let run = flow[i] / area[i].max(1e-6).sqrt();
             let stay = smoothstep(0.05, 0.3, l.ledge) * (0.25 + 0.35 * l.shelter);
             let ground = 0.5 * smoothstep(0.9, 0.0, self.points[i].y - foot);
-            1.0 - (1.0 - smoothstep(0.15, 3.2, run.max(0.0).sqrt())) * (1.0 - stay) * (1.0 - ground) * (1.0 - 0.18 * l.shelter) * (1.0 - 0.48 * rich(self.points[i], seed).powi(2) * smoothstep(-0.5, 0.1, l.slope))
+            1.0 - (1.0 - smoothstep(0.15, 3.2, run.max(0.0).sqrt())) * (1.0 - stay) * (1.0 - ground) * (1.0 - 0.18 * l.shelter) * (1.0 - 0.45 * l.crack * lerp(0.3, 1.0, rich(self.points[i], seed))) * (1.0 - 0.48 * rich(self.points[i], seed).powi(2) * smoothstep(-0.5, 0.1, l.slope))
         }).collect();
         // Stone and soil draw it a little to the side.
         for _ in 0..4 {
@@ -320,13 +333,28 @@ fn split(mesh: &MeshData) -> (Vec<Vec3>, Vec<Vec3>, Vec<Bit>) {
 fn rich(p: Vec3, seed: u32) -> f32 {
     smoothstep(-0.14, 0.24, fbm(p * Vec3::new(0.38, 0.50, 0.38), 3, 0.55, seed ^ 0x30b))
 }
-/// Moss at one point, 0..1. The maps, the shoots and the ferns all ask here. Noise only frays the rims.
-fn moss(l: &Place, p: Vec3, amount: f32, seed: u32) -> f32 {
+/// Width of the loose cushions in metres.
+const LOOSE: [f32; 2] = [0.075, 0.034];
+/// Moss at one point, 0..1. The maps, the shoots and the ferns all ask here. The closed mat, and the loose cushions round it, large and small. A mat has no cut edge: over 10 to 30 cm it breaks up into cushions that stand
+/// further and further apart. Where it is only just damp enough, along streaks and cracks, there are cushions and no mat.
+fn mat(l: &Place, p: Vec3, amount: f32, seed: u32) -> (f32, [f32; 2]) {
     let fit = l.fit();
-    if fit <= 0.02 { return 0.0 }
+    if fit <= 0.02 { return (0.0, [0.0; 2]) }
     let fray = 0.09 * fbm(p * 1.7, 4, 0.7, seed ^ 0x30c) + 0.10 * fbm(p * 14.0, 4, 0.7, seed ^ 0x30d);
     let rim = lerp(0.38, 0.14, amount) + lerp(0.26, -0.11, rich(p, seed));
-    smoothstep(rim - 0.06, rim + 0.20, fit + fray)
+    let mat = smoothstep(rim, rim + 0.20, fit + fray);
+    let near = smoothstep(rim - 0.17, rim + 0.08, fit + 0.6 * fray);
+    if mat >= 1.0 || near <= 0.0 { return (mat, [0.0; 2]) }
+    // They keep each other wet, so they stand in groups.
+    let near = near * smoothstep(-0.16, 0.22, fbm(p * 5.5, 2, 0.6, seed ^ 0x315) + 0.30 * near);
+    let loose = [(LOOSE[0], 0x30e, 0.95), (LOOSE[1], 0x30f, 0.40)].map(|(size, salt, most)| {
+        let c = worley(p / size, seed ^ salt);
+        if unit(hash_u32(c.id ^ 0x1f)) > most * near { return 0.0 }
+        // No two of one size, and none quite round.
+        let wide = lerp(0.32, 0.70, unit(hash_u32(c.id ^ 0x2e)));
+        smoothstep(wide, 0.35 * wide, c.f1 + 0.16 * fbm(p / size * 2.3, 2, 0.6, seed ^ 0x310))
+    });
+    (mat, loose)
 }
 /// Grows moss into the maps of `host` and finds the places of its plants.
 pub fn overgrow(host: Host, p: &Overgrown) -> Grown {
@@ -335,9 +363,9 @@ pub fn overgrow(host: Host, p: &Overgrown) -> Grown {
         return Grown { tex: host.tex, moss: None, kinds: vec![], stands: vec![], field: None };
     }
     let field = GrowthField::new(host.mesh, host.mask, p.seed);
-    let (tex, cover) = paint(&field, &host, amount, p.seed);
     let kinds = kinds(p.seed);
     let stands = settle(&field, host.mesh, &kinds, amount, p);
+    let (tex, cover) = paint(&field, &host, &stands, amount, p.seed);
     Grown { tex, moss: Some(cover), kinds, stands, field: Some(field) }
 }
 /// Which small triangle each pixel lies on. The first one wins.
@@ -360,7 +388,7 @@ fn weights(t: [Vec2; 3], p: Vec2) -> Option<Vec3> {
     let (a, b) = ((t[1] - p).perp_dot(t[2] - p) / d, (t[2] - p).perp_dot(t[0] - p) / d);
     Some(Vec3::new(a, b, 1.0 - a - b))
 }
-fn paint(f: &GrowthField, host: &Host, amount: f32, seed: u32) -> (PbrTextures, Tex) {
+fn paint(f: &GrowthField, host: &Host, stands: &[Stand], amount: f32, seed: u32) -> (PbrTextures, Tex) {
     let tex = &host.tex;
     assert!([&tex.albedo, &tex.normal, &tex.orm].iter().all(|t| t.format == TexFormat::Rgba8 && t.size == tex.albedo.size && t.height == tex.albedo.height), "grow over the maps before they are packed");
     let (w, h) = (tex.albedo.size as usize, tex.albedo.height as usize);
@@ -374,9 +402,24 @@ fn paint(f: &GrowthField, host: &Host, amount: f32, seed: u32) -> (PbrTextures, 
     };
     // Moss, the height of its cushions, how wet the stone looks, and the colour's tone.
     let solid = Space::solid(seed, 0.001);
+    // A bunch that hangs down grows out of a pad, and the pad is moss in the map as well.
+    const PAD: f32 = 0.15;
+    let cell = |p: Vec3| (p / PAD).floor().as_ivec3();
+    let mut pads: HashMap<glam::IVec3, Vec<Vec3>> = HashMap::new();
+    for s in stands.iter().filter(|s| s.kind == BEARD) {
+        let p = s.pos + Vec3::Y * 0.02;
+        for k in 0..27 { pads.entry(cell(p) + glam::IVec3::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1)).or_default().push(p) }
+    }
+    let pad = |q: Vec3| pads.get(&cell(q)).map_or(0.0, |v| {
+        // Never a round disc: its rim frays outwards, and it is wider than high.
+        let fray = (0.09 * fbm(q * 22.0, 3, 0.65, seed ^ 0x316)).clamp(-0.045, 0.0);
+        v.iter().map(|p| smoothstep(0.100, 0.070, ((q - *p) * Vec3::new(1.0, 1.35, 1.0)).length() + fray)).fold(0.0, f32::max)
+    });
     let grown: Vec<([f32; 4], Vec3)> = (0..w * h).into_par_iter().map(|o| {
         let Some((q, l)) = spot(o) else { return ([0.0; 4], Vec3::ZERO) };
-        let m = moss(&l, q, amount, seed);
+        let (inner, [big, small]) = mat(&l, q, amount, seed);
+        let inner = inner.max(pad(q));
+        let m = inner.max(big).max(small);
         // Water finds the same ways down for years, so what it wets are streaks.
         let streak = fbm(q * Vec3::new(5.0, 0.55, 5.0), 4, 0.65, seed ^ 0x314);
         let wet = smoothstep(0.16, 0.52, l.damp + 0.55 * streak * smoothstep(0.05, 0.25, l.damp));
@@ -384,9 +427,11 @@ fn paint(f: &GrowthField, host: &Host, amount: f32, seed: u32) -> (PbrTextures, 
         let swell = 0.5 + 0.5 * fbm(q * 9.0, 3, 0.7, seed ^ 0x311);
         let shoot = fbm(q * 160.0, 2, 0.5, seed ^ 0x312);
         let tone = 0.5 + 0.5 * fbm(q * 4.0, 4, 0.6, seed ^ 0x313);
-        ([m, m * (0.006 + 0.022 * swell + 0.0022 * shoot), wet, tone],
+        // A small cushion is a low one.
+        let high = (inner * (0.006 + 0.022 * swell)).max(big * 0.13 * LOOSE[0]).max(small * 0.10 * LOOSE[1]) + m * 0.0022 * shoot;
+        ([m, high, wet, tone],
             // The same green as moss on rocks and walls. A tip is young growth.
-            crate::moss::pigment(&solid, q, 0.5 + 0.5 * solid.noise(q, 0.02, 213), 0.42 + 0.75 * shoot, m, smoothstep(0.4, 0.9, l.crack)))
+            crate::moss::pigment(&solid, q, 0.5 + 0.5 * solid.noise(q, 0.02, 213), lerp(0.60, 0.42, inner) + 0.75 * shoot, m, smoothstep(0.4, 0.9, l.crack)))
     }).collect();
     let (mut al, mut no, mut or, mut co) = (tex.albedo.mips[0].clone(), tex.normal.mips[0].clone(), tex.orm.mips[0].clone(), vec![0u8; w * h * 4]);
     al.par_chunks_mut(4).zip(no.par_chunks_mut(4)).zip(or.par_chunks_mut(4)).zip(co.par_chunks_mut(4)).enumerate().for_each(|(o, (((al, no), or), co))| {
@@ -500,7 +545,9 @@ fn settle(f: &GrowthField, mesh: &MeshData, kinds: &[Kind], amount: f32, p: &Ove
             let l = f.place(b, w);
             let n = (f.normals[b.nodes[0] as usize] * w.x + f.normals[b.nodes[1] as usize] * w.y + f.normals[b.nodes[2] as usize] * w.z).normalize_or(Vec3::Y);
             let (dice, turn, sort, big) = (r.f(), r.range(0.0, std::f32::consts::TAU), r.f(), r.log_normal(1.0, 0.16));
-            let m = moss(&l, at, amount, p.seed);
+            let (inner, [cushion, _]) = mat(&l, at, amount, p.seed);
+            // The smallest cushions are only painted.
+            let m = inner.max(cushion);
             let id = (i as u32).wrapping_mul(64).wrapping_add(k as u32);
             let mut add = |kind: u32, variant: u32, pos: Vec3, rot: Quat, scale: f32, first: f32, on: u32| {
                 let (lo, hi) = boxes[kind as usize][variant as usize];
@@ -558,7 +605,7 @@ fn settle(f: &GrowthField, mesh: &MeshData, kinds: &[Kind], amount: f32, p: &Ove
                 continue;
             }
             // Shoots stand only well inside the patch that the maps show.
-            if m > 0.75 && dice < 0.72 {
+            if (inner > 0.75 || cushion > 0.9) && dice < 0.72 {
                 let kind = if fbm(at * 2.2, 2, 0.6, p.seed ^ 0x77) > 0.05 { STAR } else { FEATHER };
                 // Shoots make a cushion together: long at its crown, short at its hem, and leaning out from its middle.
                 let swell = |q: Vec3| crate::moss::dome(&solid, q) / 0.0198;
@@ -566,7 +613,7 @@ fn settle(f: &GrowthField, mesh: &MeshData, kinds: &[Kind], amount: f32, p: &Ove
                 let (s, c) = basis(n);
                 let fall = s * (here - swell(at + s * 0.015)) + c * (here - swell(at + c * 0.015));
                 let up = (n + Vec3::Y * 0.15 + fall.clamp_length_max(0.8)).normalize_or(n);
-                add(kind, r.int(4) as u32, at - n * 0.004, Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(turn), big * lerp(0.50, 1.20, here.clamp(0.0, 1.0)), sort + 1.0 - here, b.of);
+                add(kind, r.int(4) as u32, at - n * 0.004, Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(turn), big * lerp(0.50, 1.20, here.clamp(0.0, 1.0)) * lerp(0.55, 1.0, inner), sort + 1.0 - here, b.of);
             }
         }
         out

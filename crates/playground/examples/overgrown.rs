@@ -1,10 +1,12 @@
 //! One bounded cliff, bare and grown over, in Bevy's plain standard materials and Bevy's own light.
-//! cargo run --release -p playground --example overgrown -- FOLDER [limestone|granite] [SEED] [near,far,all,close,rich] [low,high,back,cloud,SKY.hdr] [AMOUNT]
+//! cargo run --release -p playground --example overgrown -- FOLDER [limestone|granite] [SEED] [near,far,all,close,rich] [low,turned,high,back,cloud,SKY.hdr] [AMOUNT]
+//! TEST=time prints what a frame costs instead of drawing pictures: bare, with painted moss, with plants. TEST=time,flat leaves the levels of the plants out.
 use bevy::camera::{Exposure, Hdr, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, Skybox};
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::{PollType, TextureFormat};
+use bevy::render::{Render, RenderApp, RenderSystems, renderer::RenderDevice};
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy_artifactgen::artifactgen::{glam, rock::{self, RockKind}, skin::{self, *}};
 use bevy_artifactgen::{hdri::Hdri, sky::Sky, *};
@@ -15,7 +17,7 @@ const WHOLE: glam::Vec2 = glam::Vec2::new(16.0, 12.0);
 #[derive(Resource, Clone)]
 struct Plan { folder: String, name: String, kind: RockKind, seed: u32, amount: f32, shots: Vec<(String, String)> }
 #[derive(Resource, Default)]
-struct Tour { step: usize, frame: u32, target: Handle<Image>, spot: Vec3 }
+struct Tour { times: Vec<f32>, step: usize, frame: u32, target: Handle<Image>, spot: Vec3 }
 /// False: only before. True: only after.
 #[derive(Component)]
 struct Side(bool);
@@ -33,8 +35,8 @@ fn main() {
     let shots = lights.split(',').flat_map(|l| views.split(',').map(move |v| (v.to_string(), l.to_string()))).collect();
     let plan = Plan { folder: get(0, "out/overgrown"), name: format!("{}_{seed}", format!("{kind:?}").to_lowercase()), kind, seed, amount: get(5, "0.6").parse().unwrap(), shots };
     std::fs::create_dir_all(&plan.folder).unwrap();
-    App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>())
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>())
         .add_plugins((CoverPlugin, StonePlugin))
         .insert_resource(Wind { strength: 0.0, ..default() })
         .add_plugins(bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO))
@@ -42,9 +44,12 @@ fn main() {
         .insert_resource(plan)
         .init_resource::<Tour>()
         .add_systems(Startup, setup)
-        .add_systems(Update, drive)
-        .run();
+        .add_systems(Update, drive);
+    // A frame ends when the graphics card is done with it, so the time between frames is what it costs.
+    if timing() { app.sub_app_mut(RenderApp).add_systems(Render, (|d: Res<RenderDevice>| { let _ = d.poll(PollType::wait_indefinitely()); }).in_set(RenderSystems::Cleanup)); }
+    app.run();
 }
+fn timing() -> bool { std::env::var("TEST").is_ok_and(|t| t.split(',').any(|t| t == "time")) }
 fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut covers: ResMut<Assets<CoverMaterial>>, mut stones: ResMut<Assets<StoneMaterial>>, mut images: ResMut<Assets<Image>>) {
     // Plants use our cover material and Bevy's screen-space occlusion, for the rock as well. "plain" and "bare_eye" leave those out,
     // and a number says how much light plain leaves let through.
@@ -63,6 +68,9 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     // Where ferns and hanging moss stand closest together: "rich" looks at it from 2 m.
     let big: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind >= 2 && s.pos.y > 1.2).collect();
     tour.spot = big.iter().max_by_key(|a| big.iter().filter(|b| b.pos.distance(a.pos) < 0.8).map(|b| if b.kind == 2 { 3 } else { 1 }).sum::<u32>()).map_or(Vec3::Y * 4.0, |s| s.pos);
+    // SPOT=x,y,z looks there instead, so that two versions show the same place.
+    if let Ok(s) = std::env::var("SPOT") { let v: Vec<f32> = s.split(',').map(|v| v.parse().unwrap()).collect(); tour.spot = Vec3::from_slice(&v) }
+    println!("spot {},{},{}", tour.spot.x, tour.spot.y, tour.spot.z);
     let shape = meshes.add(to_mesh(&mesh, false));
     cmd.spawn((Side(false), Mesh3d(shape.clone()), MeshMaterial3d(mats.add(bare))));
     if has("grain") {
@@ -74,8 +82,20 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         let grained = upload_grained(&tex, &sheet.mask, &detail, WHOLE.x * 1000.0 / sheet.tex.albedo.size as f32, 5.0, &mut stones, &mut images);
         cmd.spawn((Side(true), Mesh3d(shape.clone()), MeshMaterial3d(grained)));
     }
-    let over = to_material(&grown.tex, &mut images, false);
-    if !has("grain") { cmd.spawn((Side(true), Mesh3d(shape), MeshMaterial3d(mats.add(over)))); }
+    if has("plain") {
+        let over = to_material(&grown.tex, &mut images, false);
+        cmd.spawn((Side(true), Mesh3d(shape), MeshMaterial3d(mats.add(over))));
+    } else if !has("grain") {
+        // The grain of the stone, but not on moss: the alpha of the mask keeps it off.
+        let mask = grown.moss.as_ref().map(|m| {
+            let mut m = m.clone();
+            m.mips.iter_mut().for_each(|l| l.chunks_exact_mut(4).for_each(|p| p[3] = p[0]));
+            m
+        });
+        let detail = upload_detail(&rock::generate_detail(plan.kind, plan.seed, 1024), &mut images);
+        let over = upload_grained(&grown.tex, mask.as_ref().unwrap_or(&sheet.mask), &detail, WHOLE.x * 1000.0 / grown.tex.albedo.size as f32, 5.0, &mut stones, &mut images);
+        cmd.spawn((Side(true), Mesh3d(shape), MeshMaterial3d(over)));
+    }
     for (i, k) in grown.kinds.iter().enumerate() {
         let mine: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind == i as u32 && !has("grain")).collect();
         println!("{}: {}", k.name, mine.len());
@@ -87,10 +107,10 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
             let at = Transform { translation: s.pos, rotation: s.rot, scale: Vec3::splat(s.scale) };
             let levels = &all[s.variant as usize];
             for (l, m) in levels.iter().enumerate() {
-                if k.variants[s.variant as usize][l].idx.is_empty() { continue }
+                if k.variants[s.variant as usize][l].idx.is_empty() || l > 0 && has("flat") { continue }
                 let mut e = cmd.spawn((Side(true), Part(i), at, Mesh3d(m.clone())));
                 if let Some(own) = &own { e.insert(MeshMaterial3d(own.clone())); } else { e.insert(MeshMaterial3d(mat.clone())); }
-                if levels.len() == 4 { e.insert(cover_ranges(2.5 * s.scale)[l].clone()); }
+                if levels.len() == 4 && !has("flat") { e.insert(cover_ranges(2.5 * s.scale)[l].clone()); }
             }
         }
     }
@@ -100,7 +120,9 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     }
     cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0))), MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::srgb(0.32, 0.30, 0.22), perceptual_roughness: 1.0, ..default() }))));
     cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: 60.0, first_cascade_far_bound: 8.0, ..default() }.build()));
-    tour.target = images.add(Image::new_target_texture(3200, 2200, TextureFormat::Rgba8UnormSrgb, None));
+    // SIZE=2560x1440
+    let size = std::env::var("SIZE").ok().and_then(|s| s.split_once('x').map(|(w, h)| (w.parse().unwrap(), h.parse().unwrap()))).unwrap_or((3200, 2200));
+    tour.target = images.add(Image::new_target_texture(size.0, size.1, TextureFormat::Rgba8UnormSrgb, None));
     let mut eye = cmd.spawn((Camera3d::default(), Hdr, Tonemapping::AgX, RenderTarget::Image(tour.target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.75, far: 500.0, ..default() })));
     if !has("bare_eye") { eye.insert((Msaa::Off, bevy::pbr::ScreenSpaceAmbientOcclusion { quality_level: bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Ultra, radius: 0.22, constant_object_thickness: 0.03 })); }
 }
@@ -116,9 +138,9 @@ fn view(name: &str, spot: Vec3) -> Transform {
     Transform::from_translation(from).looking_at(to, Vec3::Y)
 }
 #[allow(clippy::type_complexity)]
-fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query<(Entity, &mut Transform), With<Camera3d>>, mut sun: Query<(&mut Transform, &mut DirectionalLight), (With<Sun>, Without<Camera3d>)>, mut sides: Query<(&Side, Option<&Part>, &mut Visibility)>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>) {
+fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query<(Entity, &mut Transform), With<Camera3d>>, mut sun: Query<(&mut Transform, &mut DirectionalLight), (With<Sun>, Without<Camera3d>)>, mut sides: Query<(&Side, Option<&Part>, &mut Visibility)>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>, time: Res<Time<Real>>) {
     // "gap" as a last word on the line draws the moss alone, then with its tufts, then where the tufts are.
-    let states: &[&str] = if std::env::args().next_back().is_some_and(|a| a == "gap") { &["painted", "tufts", "where"] } else { &["before", "after"] };
+    let states: &[&str] = if std::env::args().next_back().is_some_and(|a| a == "gap") { &["painted", "tufts", "where"] } else if timing() { &["before", "painted", "after"] } else { &["before", "after"] };
     let (Ok((eye, mut cam)), Ok((mut at, mut light))) = (cam.single_mut(), sun.single_mut()) else { return };
     let Some((v, l)) = plan.shots.get(t.step / states.len()) else { t.frame += 1; if t.frame > 200 { exit.write(AppExit::Success); } return };
     let state = states[t.step % states.len()];
@@ -133,7 +155,7 @@ fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query
                 let turn = if s > 0.0 { 0.6 - d.x.atan2(d.z) } else { 0.0 };
                 (h.cubemap(256, turn), h.sun_dir(turn).unwrap_or(d), c, s, 14.0)
             } else {
-                let (height, turn, cloud) = match l.as_str() { "cloud" => (45.0, 40.0, 1.0), "back" => (18.0, 65.0, 0.2), "high" => (62.0, -30.0, 0.2), _ => (18.0, -60.0, 0.2) };
+                let (height, turn, cloud) = match l.as_str() { "cloud" => (45.0, 40.0, 1.0), "back" => (18.0, 65.0, 0.2), "turned" => (18.0, 30.0, 0.2), "high" => (62.0, -30.0, 0.2), _ => (18.0, -60.0, 0.2) };
                 let s = Sky { sun_height: height, sun_turn: turn, cloud, ..default() };
                 let (c, lux) = s.sun();
                 (s.cubemap(256), s.sun_dir(), c, lux, if cloud == 1.0 { 11.2 } else { 13.6 })
@@ -145,6 +167,16 @@ fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query
         }
     }
     t.frame += 1;
+    if timing() {
+        if t.frame > if t.step < 3 { 200 } else { 60 } { t.times.push(time.delta_secs() * 1000.0) }
+        if t.times.len() == 150 {
+            t.times.sort_by(f32::total_cmp);
+            println!("{v} {l} {state}: {:.2} ms (middle half {:.2} to {:.2})", t.times[75], t.times[37], t.times[112]);
+            t.times.clear();
+            (t.step, t.frame) = (t.step + 1, 0);
+        }
+        return;
+    }
     // Shaders compile and pictures load during the first frames.
     let wait = if t.step < 2 { 200 } else { 40 };
     if t.frame == wait {
