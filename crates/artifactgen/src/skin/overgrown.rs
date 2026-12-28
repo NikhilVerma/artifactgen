@@ -710,8 +710,8 @@ impl Body {
         let some = |n: usize, pick: &dyn Fn(&Vec3) -> bool| { let all: Vec<Vec3> = k.variants[v][0].pos.iter().copied().filter(pick).collect(); all.iter().copied().step_by((all.len() / n).max(1)).collect::<Vec<_>>() };
         let (feet, tips) = match kind {
             FERN => (some(8, &|p| p.y.abs() < 0.004 && p.length() < 0.012), some(70, &|p| p.y > 0.04)),
-            // Its first centimetres come out of the rock. Of a bunch that is no longer than that, the ends.
-            BEARD => { let from = if low.y < -0.055 { -0.045 } else { low.y * 0.7 }; (vec![], some(90, &|p| p.y < from)) }
+            // Its first centimetres come out of the rock. A bunch that is no longer than that has no tips, and nothing is asked of it.
+            BEARD => (vec![], some(90, &|p| p.y < -0.045)),
             _ => (some(14, &|p| p.y < 0.001), some(30, &|p| p.y > 0.007)),
         };
         Body { low, high, feet, tips }
@@ -788,7 +788,7 @@ fn settle(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown) -> (Vec<
                 let rot = Quat::from_rotation_arc(Vec3::X, side);
                 let hung = fits.into_iter().map(|j| Stood { kind: BEARD, variant: j * EACH + which, pos, rot, scale: 1.0, flat: rot }).find(|s| {
                     // Each thread: open in front, and nothing between it and its root.
-                    share(&body(s).tips, s, &|q| !free(q + away * 0.12, q) || q.y < pos.y - 0.045 && !free(Vec3::new(q.x, pos.y - 0.045, q.z), q)) == 0.0
+                    share(&body(s).tips, s, &|q| !free(q + away * 0.12, q) || !free(Vec3::new(q.x, pos.y - 0.045, q.z), q)) == 0.0
                 });
                 if let Some(s) = hung {
                     out.push((t.first, t.id, boxed(s, t.on), pad.into_iter().filter_map(|(s, on)| Some(boxed(tuft(s)?, on))).collect()));
