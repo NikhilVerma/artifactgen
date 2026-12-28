@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct TreeParams {
     pub kind: TreeKind,
-    /// Metres.
+    /// Metres, positive and at most 10,000.
     pub height: f32,
-    /// Width of the crown as a share of the height.
+    /// Width of the crown as a share of the height, positive and at most 2.
     pub spread: f32,
-    /// Trunk width at chest height as a share of the height.
+    /// Trunk width at chest height as a share of the height, positive and at most 0.25.
     pub girth: f32,
     /// Bare, grey and broken.
     pub dead: bool,
@@ -48,6 +48,16 @@ impl TreeParams {
     /// Reject invalid world dimensions before allocating mesh or material data.
     pub fn validate(&self) -> Result<(), &'static str> {
         let h = self.height;
+        // The weighted crown volume can overflow even when each dimension cubed fits.
+        if !(h > 0. && h <= 10_000.) {
+            return Err("tree height must be positive and at most 10,000 metres");
+        }
+        if !(self.spread > 0. && self.spread <= 2.) {
+            return Err("tree spread must be positive and at most 2 times the height");
+        }
+        if !(self.girth > 0. && self.girth <= 0.25) {
+            return Err("tree girth must be positive and at most 0.25 times the height");
+        }
         let diameter = h * self.girth;
         let width = h * self.spread;
         if [h, diameter, width].iter().any(|&v| !v.is_normal() || v <= 0. || !(v*v*v).is_normal()) || !(h*0.02).is_normal() {

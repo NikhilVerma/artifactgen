@@ -148,6 +148,23 @@ fn minimum_leader_and_effective_width() {
     }
 }
 #[test]
+fn tree_dimensions_stop_before_live_pine_cards_overflow() {
+    let mut pine = TreeParams::fit(TreeKind::Pine, 5e12, 1);
+    assert!(pine.validate().unwrap_err().contains("height"));
+    pine.height = 10_000.;
+    pine.spread = 2.;
+    pine.girth = 0.25;
+    assert_eq!(pine.validate(), Ok(()));
+    for (field, tree) in [
+        ("height", TreeParams { height: pine.height.next_up(), ..pine.clone() }),
+        ("spread", TreeParams { spread: pine.spread.next_up(), ..pine.clone() }),
+        ("girth", TreeParams { girth: pine.girth.next_up(), ..pine }),
+    ] {
+        assert!(tree.validate().unwrap_err().contains(field));
+    }
+}
+
+#[test]
 fn invalid_dimensions_are_rejected_before_growth() {
     let p = params(TreeKind::Pine, 12.);
     for v in [0., -1., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
