@@ -14,7 +14,7 @@
 //! - `plain`, `average`  ground without the meadow on it; ground in one flat colour, as engines without the table have it
 //! - `ground=mixed`  the ground that mixes soil and meadow, as with `mask`. Otherwise it is a `StandardMaterial`
 //! - `blades=plain`  blades as ordinary meshes in a `StandardMaterial`, none of our shaders. Compare with `bare`. Level ground only
-//! - `samples=4`, `cascades=2`  the engine's edge smoothing, off otherwise; how many shadow maps the sun has, 4 otherwise
+//! - `samples=4`, `taa`, `cascades=2`  the engine's edge smoothing within a frame or over many, off otherwise; how many shadow maps the sun has, 4 otherwise
 //! - `rolling`  with `time`: on the rolling ground with its trees, not on level ground
 //! - `time`  frame times: with nothing, ground, blades, and all
 use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget, ShadowLodOrigin}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat, TextureUsages}, renderer::RenderDevice, view::screenshot::{Screenshot, save_to_disk}}};
@@ -244,7 +244,8 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let mut picture = Image::new_target_texture(1920, 1080, TextureFormat::Rgba8UnormSrgb, None);
     picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = images.add(picture);
-    cmd.spawn((Camera3d::default(), Walker, ShadowLodOrigin, (Hdr, if num("samples", 1.0) > 1.0 { Msaa::Sample4 } else { Msaa::Off }, DepthPrepass, Tonemapping::AcesFitted, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.9, near: 0.05, ..default() }), view("10", 0.0)));
+    let cam = cmd.spawn((Camera3d::default(), Walker, ShadowLodOrigin, (Hdr, if num("samples", 1.0) > 1.0 { Msaa::Sample4 } else { Msaa::Off }, DepthPrepass, Tonemapping::AcesFitted, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.9, near: 0.05, ..default() }), view("10", 0.0))).id();
+    if asked("taa") { cmd.entity(cam).insert(bevy::anti_alias::taa::TemporalAntiAliasing::default()); }
     cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { num_cascades: num("cascades", 4.0) as usize, maximum_distance: num("shadow", if truth { 60.0 } else { 15.0 }), first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
     let mut shots = vec![];
     for l in word("light").unwrap_or("day".into()).split(',') {
