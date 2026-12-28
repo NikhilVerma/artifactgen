@@ -239,14 +239,14 @@ fn pine(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
 /// The stem is the first tube. Its rings run bottom to top. Double the
 /// vertices at both changes of strip, so no triangle samples the gutter.
 /// One repeat between the two rings carries the patchy change of colour.
-fn pine_stem_uv(m: &mut MeshData, ys: &[f32], sides: usize, round: f32, height: f32) {
+fn pine_stem_uv(m: &mut MeshData, ys: &[f32], sides: usize, round: f32, joins: [f32; 2], lower: &[(f32, f32)]) {
     let row = sides + 1;
     let nearest = |y: f32| (0..ys.len()).min_by(|&a, &b| (ys[a] - y).abs().total_cmp(&(ys[b] - y).abs())).unwrap();
-    let lo = nearest(height * 0.54).clamp(1, ys.len() - 2);
-    let hi = nearest(ys[lo] + 1.5f32.min(height * 0.3)).max(lo + 1);
+    let lo = nearest(joins[0]).clamp(1, ys.len() - 2);
+    let hi = nearest(joins[1]).max(lo + 1);
     let along = |v: f32| v * 0.31 + 0.07 * (v * 2.1).sin();
-    let start = m.uv[lo * row].y;
-    let (bottom, top) = (along(start), along(m.uv[hi * row].y));
+    let bottom = lower.last().unwrap().1;
+    let top = along(m.uv[hi * row].y);
     // Stay inside the ends of the transition tile so filtering cannot mix
     // orange into grey across the vertical repeat.
     let margin = 0.04;
@@ -254,8 +254,11 @@ fn pine_stem_uv(m: &mut MeshData, ys: &[f32], sides: usize, round: f32, height: 
         let ring = i / row;
         let v = along(uv.y);
         let (strip, y) = if ring < lo {
-            // More vertical samples over the broad plates of the root flare.
-            (0, v - bottom - margin + 0.12 * (uv.y - start))
+            // Interpolate the same V between shared rings, even on the flare.
+            let h = ys[ring];
+            let j = lower.partition_point(|&(y, _)| y < h).clamp(1, lower.len() - 1);
+            let ((a, u), (b, v)) = (lower[j - 1], lower[j]);
+            (0, lerp(u, v, (h - a) / (b - a)) - bottom - margin)
         } else if ring < hi {
             (1, lerp(-margin, margin - 1.0, (ys[ring] - ys[lo]) / (ys[hi] - ys[lo])))
         } else {
@@ -347,14 +350,45 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
     let bark_params = SheetParams { relief: if p.kind == TreeKind::Pine && !p.dead { 0.62 } else { 1.0 }, material: Material::Bark(Bark { tree: p.kind, age: smoothstep(0.08, 0.9, base * 2.0).max(0.25), dead: p.dead as u32 as f32, tint: p.tint }), metres: Vec2::new(1.0, 1.0), seed: p.seed, texture_size: p.texture_size, growth: Growth { moss: p.moss, soil: 0.0, drips: 0.0, ..Default::default() }, ..Default::default() };
     let tile = bark_params.metres;
     let lobes: Vec<(f32, f32)> = { let n = 4 + rng.int(3); (0..n).map(|i| ((i as f32 + rng.range(-0.25, 0.25)) / n as f32 * std::f32::consts::TAU, rng.range(0.55, 1.2))).collect() };
+    // Only every fourth stem node survives at all three levels. Hang the
+    // same two changes of bark on those nodes before simplifying the wood.
+    let pine_joins = if p.kind == TreeKind::Pine && !p.dead {
+        let stem = &limbs[0];
+        let nearest = |y: f32| (0..stem.len()).step_by(4)
+            .min_by(|&a, &b| (nodes[stem[a]].p.y - y).abs().total_cmp(&(nodes[stem[b]].p.y - y).abs())).unwrap();
+        let lo = nearest(h * 0.54).max(4).min(stem.len() - 1);
+        let bottom = nodes[stem[lo]].p.y;
+        let hi = nearest(bottom + 1.5f32.min(h * 0.3)).max(lo + 4).min(stem.len() - 1);
+        // Integrate distance over the unsimplified stem once. Recomputing
+        // it from each tube's shorter chords shifts the bark even with
+        // matching joins. Only store knots common to every level.
+        let round = (std::f32::consts::TAU * base / tile.x).round().max(1.);
+        let mut v = -0.6 * round / std::f32::consts::TAU;
+        let mut lower = Vec::new();
+        for j in 0..=lo {
+            let node = &nodes[stem[j]];
+            if j > 0 {
+                let prev = &nodes[stem[j - 1]];
+                let radius = (0.5 * (node.r + prev.r)).max(0.25 * base);
+                v -= node.p.distance(prev.p) * round / (std::f32::consts::TAU * radius);
+            }
+            if j % 4 == 0 || j == lo {
+                lower.push((node.p.y, 0.43 * v + 0.07 * (2.1 * v).sin()));
+            }
+        }
+        Some(([bottom, nodes[stem[hi]].p.y], lower))
+    } else { None };
     let wood = |level: usize| {
         let mut m = MeshData::default();
         let thin = [0.0, tip * 1.9, tip * 5.0][level];
         for (k, l) in limbs.iter().enumerate() {
             let r0 = nodes[l[if k == 0 { 0 } else { 1 }]].r;
-            if r0 < thin { continue }
+            let stub = pine_joins.is_some() && k != 0 && nodes[l[1]].torn;
+            // The shaped stub starts at 3.2 tips or thicker, not the
+            // provisional 1.85 tips assigned during growth.
+            let radius = if stub { 3.2 * tip } else { r0 };
+            if radius < thin { continue }
             let mut pts: Vec<(Vec3, f32)> = l.iter().enumerate().map(|(j, i)| (nodes[*i].p, if j == 0 && k > 0 { (r0 * 1.25).min(nodes[*i].r * 0.9) } else { nodes[*i].r })).collect();
-            let stub = p.kind == TreeKind::Pine && !p.dead && k != 0 && nodes[l[1]].torn;
             if stub {
                 // Reshape only the dead wood, after growth. Keep the random
                 // sequence and the attachments of all live shoots unchanged.
@@ -404,6 +438,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 } else { 1.0 + t * (0.22 + 1.15 * lobe) }
             };
             let sides = [(4.0 + 11.0 * (r0 / base).sqrt() + if k == 0 { 13.0 } else { 0.0 }) as u32, (3.0 + 7.0 * (r0 / base).sqrt() + if k == 0 { 4.0 } else { 0.0 }) as u32, if k == 0 { 6 } else { 3 }][level];
+            let sides = if stub && level == 1 { 3 } else { sides };
             let end = !stub && nodes[*l.last().unwrap()].torn && pts.last().unwrap().1 > tip * 1.5;
             let start = m.pos.len();
             let round = (std::f32::consts::TAU * r0 / tile.x).round().max(1.0);
@@ -413,9 +448,9 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 let tip = m.pos.last_mut().unwrap();
                 *tip = tip.lerp(pts.last().unwrap().0, 0.94);
             }
-            if p.kind == TreeKind::Pine && !p.dead {
+            if let Some((joins, lower)) = &pine_joins {
                 if k == 0 {
-                    pine_stem_uv(&mut m, &ys, sides as usize, round, h);
+                    pine_stem_uv(&mut m, &ys, sides as usize, round, *joins, lower);
                 } else {
                     for uv in &mut m.uv[start..] { uv.x = SheetParams::pine_u(3, uv.x / round) }
                 }

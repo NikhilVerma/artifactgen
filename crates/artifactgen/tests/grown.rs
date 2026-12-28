@@ -689,3 +689,43 @@ fn roots_keep_to_the_asked_triangles() {
     }
     assert!(make(0, 9).len() == 1);
 }
+
+#[test]
+fn pine_levels_share_bark_height() {
+    let tree = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, 16., 2) });
+    // Average a ring without its repeated seam vertex to recover its axis.
+    // Sample V at chest height and find both sides of the colour change.
+    let sample = |wood: &MeshData| {
+        let sides = wood.uv.iter().position(|uv| uv.x == 25. / 64.).unwrap();
+        let rings: Vec<_> = wood.uv.chunks_exact(sides + 1).enumerate()
+            .take_while(|(_, row)| row[0].x < 58. / 64.)
+            .map(|(i, row)| {
+                let at = i * (sides + 1);
+                let y = wood.pos[at..at + sides].iter().map(|p| p.y).sum::<f32>() / sides as f32;
+                (y, row[0])
+            }).collect();
+        let pair = rings.windows(2).find(|p| p[0].0 <= 1.5 && p[1].0 > 1.5).unwrap();
+        let [(a, u), (b, v)] = [pair[0], pair[1]];
+        let boundary = |x| rings.iter().find(|r| r.1.x == x).unwrap().0;
+        [u.y + (v.y - u.y) * (1.5 - a) / (b - a), boundary(27. / 64.), boundary(43. / 64.)]
+    };
+    let values: Vec<_> = tree.lods.iter().map(|l| sample(&l.wood)).collect();
+    for v in &values[1..] {
+        assert!((v[0] - values[0][0]).abs() < 0.0001, "bark V and join heights {values:?}");
+        for i in 1..3 {
+            assert!((v[i] - values[0][i]).abs() < 0.001, "join moved {values:?}");
+        }
+    }
+}
+
+#[test]
+fn pine_levels_keep_lower_stubs_until_level_two() {
+    let tree = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, 16., 2) });
+    // Only the stubs use branch bark on the clear stem below the live crown.
+    let counts: Vec<_> = tree.lods.iter().map(|l| {
+        l.wood.idx.chunks_exact(3).filter(|tri| tri.iter().all(|&i| {
+            l.wood.uv[i as usize].x > 58. / 64. && l.wood.pos[i as usize].y < 4.2
+        })).count()
+    }).collect();
+    assert!(counts[0] > 0 && (1..=200).contains(&counts[1]) && counts[2] == 0, "stub triangles {counts:?}");
+}
