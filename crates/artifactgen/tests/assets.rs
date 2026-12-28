@@ -367,8 +367,8 @@ fn dandelion_heads_sit_on_their_stalks() {
 /// Every triangle takes its colour from one slot. Past the edge lies another leaf.
 #[test]
 fn plants_stay_in_their_slot() {
-    for species in [Species::Fern, Species::Dandelion, Species::Clover, Species::Cranesbill, Species::Daisy, Species::Heather, Species::Plantain, Species::DryGrass] {
-        let cols = if species == Species::DryGrass { 16.0 } else { 8.0 };
+    for species in [Species::Fern, Species::Dandelion, Species::Clover, Species::Cranesbill, Species::Daisy, Species::Heather, Species::Plantain, Species::DryGrass, Species::Lawn, Species::Fescue, Species::Oxtongue, Species::FeatherMoss] {
+        let cols = if matches!(species, Species::DryGrass | Species::Lawn | Species::Fescue) { 16.0 } else { 8.0 };
         for m in generate_cover(&CoverParams { species, damage: 1.0, variants: 3, ..Default::default() }).variants.iter().flatten() {
             assert!(m.uv.iter().all(|u| u.cmpge(Vec2::ZERO).all() && u.cmple(Vec2::ONE).all()), "{species:?} leaves the sheet");
             for t in m.idx.chunks_exact(3) {
@@ -378,11 +378,13 @@ fn plants_stay_in_their_slot() {
         }
     }
 }
-/// The shadow of a fern keeps fewer stations on each leaflet. Counts before the crown and the young fronds, plus a fifth.
+/// The shadow mesh keeps fewer stations on each leaf. Counts before the plants got their crowns, plus a fifth.
 #[test]
-fn fern_shadows_stay_light() {
-    let c = generate_cover(&CoverParams { species: Species::Fern, variants: 3, ..Default::default() });
-    for (m, before) in c.shadows.iter().zip([17020, 14012, 14952]) {
-        assert!(m.tris() * 10 <= before * 12, "{before} to {}", m.tris());
+fn shadows_stay_light() {
+    for (species, counts) in [(Species::Fern, [17020, 14012, 14952]), (Species::Oxtongue, [1496; 3])] {
+        let c = generate_cover(&CoverParams { species, variants: 3, ..Default::default() });
+        for (m, before) in c.shadows.iter().zip(counts) {
+            assert!(m.tris() * 10 <= before * 12, "{species:?}: {before} to {}", m.tris());
+        }
     }
 }

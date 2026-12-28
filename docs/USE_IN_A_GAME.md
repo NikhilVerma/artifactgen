@@ -352,7 +352,7 @@ Measured on an Apple M3 Pro with 18 GB, release build. Seconds are bake time. MB
 | Dandelion | 0.11 | 0.1 | [3480, 2580, 1320, 270] | 64 |
 | Plantain | 0.1 | 0.1 | [1812, 1388, 682, 212] | 64 |
 | StarMoss | 0.035 | 0.1 | [8108, 4920, 2376, 1176] | 64 |
-| FeatherMoss | 0.05 | 0.1 | [25936, 17103, 8409, 4534] | 64 |
+| FeatherMoss | 0.05 | 0.1 | [25936, 17103, 8413, 4548] | 64 |
 | Fern | 0.22 | 0.1 | [37826, 12371, 5285, 2895] | 64 |
 | Heather | 0.12 | 0.1 | [33796, 21889, 10430, 5509] | 64 |
 | LeafLitter | 0.075 | 0.3 | [2096, 420, 98, 50] | 64 |
@@ -363,7 +363,7 @@ Measured on an Apple M3 Pro with 18 GB, release build. Seconds are bake time. MB
 | Needles | 0.06 | 0.1 | [12680, 2868, 1248, 416] | 64 |
 | RoughGrass | 0.075 | 0.2 | [9000, 3396, 1343, 633] | 64 |
 | Cranesbill | 0.055 | 0.1 | [7488, 3884, 926, 280] | 64 |
-| Oxtongue | 0.1 | 0.2 | [4624, 1428, 748, 221] | 64 |
+| Oxtongue | 0.1 | 0.2 | [5470, 2070, 758, 231] | 64 |
 
 The last rock row is a family: ten stones in one 2048 texture, with the finest level of each. Packed means after `compress()`.
 
