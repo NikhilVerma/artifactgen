@@ -31,6 +31,7 @@ pub(crate) use wall::{come_down, laid_out};
 pub use sheet::{Heights, Sheet, SheetParams, Spread, generate_sheet};
 pub use space::Space;
 pub use stuff::{Bark, Block, Cliff, Look, Masonry, Material, Metal, Plaster, Spot, Style, TreeKind};
+use crate::moss::pigment;
 use crate::util::*;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -98,13 +99,16 @@ impl Growth {
         let moss = if self.moss > 0.0 { lay::amount(self.damp(s, q), Self::hold(s, q, grip, up), 0.0) } else { 0.0 };
         if moss > 0.0 {
             // Thin moss at the rim dries out. The light follows the raised shoots.
-            let (gap, id, at) = s.cells(q.p, Vec3::splat(0.05), 204);
+            let (gap, _, at) = s.cells(q.p, Vec3::splat(0.05), 204);
             let shoot = s.fbm(q.p, 0.0045f32.max(s.least * 1.5), 2, 0.5, 205);
             let dome = smoothstep(0.75, 0.0, at.length());
-            let tone = 0.5 + 0.5 * s.fbm(q.p, 0.16, 4, 0.6, 206);
-            let (c, height) = cushion(tone, shoot, id, moss, dome, gap);
+            // The colours of the moss on rocks. A tip is young growth. A joint stays damp, so it is deep green.
+            let joint = smoothstep(0.2, 0.7, l.grip);
+            let c = pigment(s, q.p, 0.5 + 0.5 * s.noise(q.p, 0.02, 213), 0.42 + 0.75 * shoot - 0.12 * joint, moss, joint);
+            // Drier than on a rock: more olive, less green.
+            let c = c.lerp(hex(0x565330) * lerp(0.75, 1.25, smoothstep(0.03, 0.18, c.y)), 0.30);
             l.color = l.color.lerp(c, smoothstep(0.15, 0.6, moss + 0.3 * shoot));
-            l.height += deep * moss * height;
+            l.height += deep * moss * (0.006 + 0.012 * dome + 0.004 * smoothstep(0.0, 0.2, gap) + 0.0025 * shoot);
             l.rough = lerp(l.rough, 0.97, moss);
         }
         moss
@@ -138,18 +142,4 @@ impl Growth {
         l.rough = lerp(l.rough, 0.96, mud.max(dirt));
         [grip, dirt.max(mud), run]
     }
-}
-
-fn cushion(tone: f32, shoot: f32, id: u32, moss: f32, dome: f32, gap: f32) -> (Vec3, f32) {
-    let c = hex(0x252b12).lerp(hex(0x66702f), (0.05 + 0.60 * tone + 0.20 * unit(id)).clamp(0.0, 1.0)) * 0.68;
-    let c = c.lerp(hex(0x8a7436), 0.5 * (1.0 - moss) + 0.35 * smoothstep(0.62, 0.9, tone));
-    let height = 0.006 + 0.012 * dome + 0.004 * smoothstep(0.0, 0.2, gap) + 0.0025 * shoot;
-    (c, height)
-}
-
-#[test]
-fn pigment_sheet_shoots_match_across_dome() {
-    let at = |dome| cushion(0.5, dome, 42, 1.0, dome, dome);
-    assert!(at(0.0).1 < at(1.0).1);
-    assert_eq!(at(0.0).0, at(1.0).0);
 }

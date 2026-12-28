@@ -102,6 +102,27 @@ impl Space {
         }
         g
     }
+    /// Seeds within `reach` metres of `p`, near the plane through it that faces `n`: a name, and the way there in metres.
+    pub(crate) fn near(&self, p: Vec3, cell: f32, reach: f32, n: Vec3, salt: u32, mut each: impl FnMut(u32, Vec3)) {
+        let g = self.grid(Vec3::splat(cell));
+        let q = p / g.cell;
+        let f = q.floor();
+        let into = q - f;
+        let wide = (reach / g.cell.min_element()).ceil() as i32;
+        for k in -wide..=wide {
+            for j in -wide..=wide {
+                for i in -wide..=wide {
+                    let c = Vec3::new(i as f32, j as f32, k as f32);
+                    // Half the diagonal of a cell, and what the caller calls near.
+                    if (c + 0.5 - into).dot(n).abs() > 1.49 {
+                        continue;
+                    }
+                    let h = self.hash(&g, [f.x as i32 + i, f.y as i32 + j, f.z as i32 + k], salt);
+                    each(h, (c + Vec3::new(unit(h), unit(hash_u32(h ^ 0x55)), unit(hash_u32(h ^ 0xaa1))) - into) * g.cell);
+                }
+            }
+        }
+    }
     /// The size of a cell in metres after it was fitted to the tile.
     pub(super) fn fitted(&self, cell: Vec3) -> Vec3 {
         self.grid(cell).cell

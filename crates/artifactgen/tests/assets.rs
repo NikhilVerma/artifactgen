@@ -258,7 +258,7 @@ fn textures_do_not_streak() {
                 // The hidden underside gets an eighth on purpose.
                 if flat < real * 0.10 && m.nrm[a].y > -0.6 { bad += real; }
             }
-            assert!(bad / all < 0.03, "{name} level {i}: {:.1}% of the surface is stretched", 100.0 * bad / all);
+            assert!(bad / all < if i == 0 { 0.02 } else { 0.03 }, "{name} level {i}: {:.1}% of the surface is stretched", 100.0 * bad / all);
         }
     }
 }

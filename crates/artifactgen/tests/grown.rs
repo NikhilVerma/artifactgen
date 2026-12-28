@@ -84,11 +84,11 @@ fn whole_walls_stay_byte_for_byte() {
     use rayon::prelude::*;
     // Plain, with battlements, with an arch, with both.
     let was: [(Style, [[u64; 3]; 4]); 5] = [
-        (Style::Rubble, [[0x300ee254fbec0339, 0x109993be125885ee, 0xc2e1b7b7145e9248], [0x88d68d92911eb045, 0xa4f65b6c4a54fc60, 0x17f93d9fc57ad150], [0x297c2cb941e24dfe, 0x103622bb6d1acc6d, 0x4cd5b7aded1b7fd1], [0xe3a2c90fde59e5ad, 0x8d1e96cbdd207cb5, 0xa25da0e9de29dd4f]]),
-        (Style::Slates, [[0x7912d95c3cee2a93, 0xef82d968a9d2411b, 0x2eb1e96a55743a78], [0x7dca30ae0e6e1901, 0x37ab67508cea506c, 0x219122b0cb60221e], [0xab7976640948828f, 0x3cff28a40c778a9d, 0xdb6e61b7ce6290da], [0xec3a1deffe592426, 0x6ff01261a5563edd, 0x2f42b34704b9c86b]]),
-        (Style::Cut, [[0x4554cff3be458d12, 0xaa2722bf1b203ed0, 0xbaf75a9799d758fb], [0xce8bf1a3bfba8553, 0x14d8606bd0cf5a7f, 0x90185c6bf5fb3f46], [0xe6e14176675a84a6, 0x83e4e1bd19bfcf16, 0x9462a8078e817546], [0x72832786691435c9, 0x175ccbcb53188c96, 0xe4006684c1f18042]]),
-        (Style::Ashlar, [[0xd2f3e56e1c9407f3, 0x029b892e5035e4a0, 0x7e3dab7316edf0f2], [0x98a5f61375298824, 0xc869df0bc217de2f, 0xa95cfdd1aeefa134], [0x5724ed6c3f1033d1, 0x100d2c41aa806bf7, 0x99c0b9c5eeeb58e5], [0x64a1deca0ace8ee4, 0x7653d232dbe8f9ad, 0x81012187ff1b5bb2]]),
-        (Style::Brick, [[0x9d06d13c4296969f, 0xd6d4a718d238273a, 0x104bac66d6eceabe], [0xa14df33682e64e20, 0x887d6c3d61431ac0, 0xc8340da5a49635bf], [0x09510e505d6295aa, 0xa5ca9a5713e1f0f8, 0xdce7a84dc046cb3f], [0xadf9b1e8005b4171, 0xe010d364d0022688, 0xb911db185efebd33]]),
+        (Style::Rubble, [[0x300ee254fbec0339, 0x109993be125885ee, 0x4999ab04b2d916df], [0x88d68d92911eb045, 0xa4f65b6c4a54fc60, 0x536e9efab86cc031], [0x297c2cb941e24dfe, 0x103622bb6d1acc6d, 0x2e2fd7a51fe03a9a], [0xe3a2c90fde59e5ad, 0x8d1e96cbdd207cb5, 0x9b2fc31d06ee6f88]]),
+        (Style::Slates, [[0x7912d95c3cee2a93, 0xef82d968a9d2411b, 0xf8bb26ed855686ed], [0x7dca30ae0e6e1901, 0x37ab67508cea506c, 0xf8c7c57a9bf52d64], [0xab7976640948828f, 0x3cff28a40c778a9d, 0x8e0e1aa550868e41], [0xec3a1deffe592426, 0x6ff01261a5563edd, 0x603ea7e1e454a72e]]),
+        (Style::Cut, [[0x4554cff3be458d12, 0xaa2722bf1b203ed0, 0xd8e5362982498ed4], [0xce8bf1a3bfba8553, 0x14d8606bd0cf5a7f, 0x843df58900166813], [0xe6e14176675a84a6, 0x83e4e1bd19bfcf16, 0xdb441b7a2e9e8b5e], [0x72832786691435c9, 0x175ccbcb53188c96, 0x02a88fdf2c5b8d9f]]),
+        (Style::Ashlar, [[0xd2f3e56e1c9407f3, 0x029b892e5035e4a0, 0x17bbc2bc802aa68b], [0x98a5f61375298824, 0xc869df0bc217de2f, 0xc8ab4037e17e69af], [0x5724ed6c3f1033d1, 0x100d2c41aa806bf7, 0x1da20aaf742f7954], [0x64a1deca0ace8ee4, 0x7653d232dbe8f9ad, 0x6aaf8586f4abfa9c]]),
+        (Style::Brick, [[0x9d06d13c4296969f, 0xd6d4a718d238273a, 0x476658910dcb2b35], [0xa14df33682e64e20, 0x887d6c3d61431ac0, 0xda29212ebdfb3004], [0x09510e505d6295aa, 0xa5ca9a5713e1f0f8, 0xf633035fc798b7a7], [0xadf9b1e8005b4171, 0xe010d364d0022688, 0x32b90ba5dd55eddf]]),
     ];
     // All but the colour of walls as they come today.
     let calms: [(Style, [u64; 4]); 5] = [
