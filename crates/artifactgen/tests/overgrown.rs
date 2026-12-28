@@ -147,7 +147,7 @@ fn ferns_have_room_over_them() {
     let g = overgrow(Host { mesh: &shelf, tex: maps(256), mask: None }, &much(1.0));
     let mut seen = 0;
     for (g, m) in [(&g, &shelf), (&cliff().grown, &cliff().mesh)] {
-        for s in of(g, "fern").into_iter().chain(of(g, "old fern")) {
+        for s in of(g, "fern") {
             seen += 1;
             let foot = s.pos + s.rot * Vec3::Y * 0.04;
             assert!(!meets(m, foot, foot + Vec3::Y * 0.25 * s.scale), "a fern grows into the rock above");
@@ -195,6 +195,20 @@ fn seams_and_turns_change_nothing() {
     m.pos.iter_mut().chain(&mut m.nrm).for_each(|p| *p = Vec3::new(p.z, p.y, -p.x));
     let g = overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(0.8));
     assert!(!of(&g, "fern").is_empty() && !of(&g, "beard moss").is_empty());
+}
+/// Green and old ferns share one sheet on a cliff. That holds only while dryness picks leaves and does not paint them.
+#[test]
+fn dryness_does_not_paint_a_fern() {
+    use artifactgen::cover::{CoverParams, Species, generate_cover};
+    let sheet = |dryness| generate_cover(&CoverParams { species: Species::Fern, seed: 5, variants: 1, dryness, ..Default::default() }).tex;
+    let (a, b) = (sheet(0.10), sheet(0.65));
+    assert!(same(&a.albedo, &b.albedo) && same(&a.normal, &b.normal) && same(&a.orm, &b.orm));
+}
+/// What all the plants of a cliff take on the graphics card, unpacked.
+#[test]
+fn maps_stay_small() {
+    let all: usize = cliff().grown.kinds.iter().flat_map(|k| [Some(&k.tex), k.light.as_ref()]).flatten().map(|t| t.albedo.bytes() + t.normal.bytes() + t.orm.bytes()).sum();
+    assert!(all < 60_000_000, "{} MB", all / 1_000_000);
 }
 /// A cliff carries thousands of tufts, so what one of them costs is part of the promise.
 #[test]

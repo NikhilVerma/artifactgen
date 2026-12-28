@@ -1,5 +1,5 @@
 //! One bounded cliff, bare and grown over, in Bevy's plain standard materials and Bevy's own light.
-//! cargo run --release -p playground --example overgrown -- FOLDER [limestone|granite] [SEED] [near,far,all,close,rich] [low,turned,high,back,cloud,SKY.hdr] [AMOUNT]
+//! cargo run --release -p playground --example overgrown -- FOLDER [limestone|granite] [SEED] [near,far,all,close,rich,touch] [low,turned,high,back,cloud,SKY.hdr] [AMOUNT]
 //! TEST=time prints what a frame costs instead of drawing pictures: bare, with painted moss, with plants. Add nomoss, nofern or nobeard to
 //! leave those plants out, and noshadow for a sun without shadows.
 use bevy::camera::{Exposure, Hdr, RenderTarget};
@@ -101,6 +101,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     // What the plants take on the graphics card: 56 bytes a corner, 4 an index, and their maps unpacked.
     let shapes: usize = grown.kinds.iter().flat_map(|k| k.variants.iter().flatten().chain(k.shadows.iter().flatten())).map(|m| m.pos.len() * 56 + m.idx.len() * 4).sum();
     let maps: usize = grown.kinds.iter().flat_map(|k| [Some(&k.tex), k.light.as_ref()]).flatten().map(|t| t.albedo.bytes() + t.normal.bytes() + t.orm.bytes()).sum();
+    for k in &grown.kinds { for (what, t) in [("maps", Some(&k.tex)), ("light maps", k.light.as_ref())] { if let Some(t) = t { println!("  {} {what}: 3 of {} x {}, {:.1} MB", k.name, t.albedo.size, t.albedo.height, (t.albedo.bytes() + t.normal.bytes() + t.orm.bytes()) as f32 / 1e6) } } }
     println!("memory: shapes {:.1} MB, maps {:.1} MB", shapes as f32 / 1e6, maps as f32 / 1e6);
     for (i, k) in grown.kinds.iter().enumerate() {
         let mine: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind == i as u32 && !has("grain") && !has(if k.light.is_some() { "nomoss" } else if k.cutout { "nobeard" } else { "nofern" })).collect();
@@ -158,6 +159,7 @@ fn view(name: &str, spot: Vec3) -> Transform {
     let (from, to) = match name {
         "far" => (Vec3::new(-9.0, 5.0, 29.0), Vec3::new(0.0, 5.6, 0.0)),
         "rich" => (spot + Vec3::new(0.6, 0.15, 1.9), spot),
+        "touch" => (spot + Vec3::new(0.15, 0.10, 0.50), spot),
         "close" => (Vec3::new(1.2, 4.6, 2.6), Vec3::new(0.2, 4.4, 0.0)),
         "teeth" => (Vec3::new(4.0, 9.2, 6.0), Vec3::new(3.6, 11.0, 0.0)),
         "all" => (Vec3::new(-4.0, 5.5, 14.5), Vec3::new(0.0, 5.8, 0.0)),

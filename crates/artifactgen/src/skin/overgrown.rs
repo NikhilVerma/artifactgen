@@ -478,13 +478,24 @@ const STAR: u32 = 0;
 const FEATHER: u32 = 1;
 const FERN: u32 = 2;
 const BEARD: u32 = 3;
-/// Last year's crowns, half brown.
+/// Variants of the fern: green ones first, then last year's crowns, half brown. They share one set of maps.
+const GREEN: u32 = 6;
 const OLD: u32 = 4;
 /// Lengths of the hanging tufts in metres, longest first, and how many of each.
 const BEARDS: [f32; 4] = [0.55, 0.36, 0.22, 0.12];
 const EACH: u32 = 3;
 /// Half the width of a hanging tuft.
 const HALF: f32 = 0.06;
+/// Maps without their largest copies, `most` pixels wide at the widest.
+fn smaller(mut t: PbrTextures, most: u32) -> PbrTextures {
+    for t in [&mut t.albedo, &mut t.normal, &mut t.orm] {
+        while t.size > most && t.mips.len() > 1 {
+            t.mips.remove(0);
+            (t.size, t.height) = ((t.size / 2).max(1), (t.height / 2).max(1));
+        }
+    }
+    t
+}
 fn kinds(seed: u32) -> Vec<Kind> {
     let plant = |name, species, variants, height, dryness| {
         let c = generate_cover(&CoverParams { species, seed, variants, height, dryness, ..Default::default() });
@@ -497,7 +508,7 @@ fn kinds(seed: u32) -> Vec<Kind> {
         let k: Kind = plant(name, species, 4, 1.0, 0.15);
         let (small, tex) = tuft::light(&k.variants.iter().map(|v| &v[0]).collect::<Vec<_>>(), &k.tex);
         let variants = k.variants.par_iter().zip(small).map(|(v, s)| vec![tuft::thin(&v[from], 4500), s]).collect();
-        Kind { variants, ends: vec![1.3, 8.5], shadows: vec![], light: Some(tex), ..k }
+        Kind { variants, ends: vec![1.3, 8.5], shadows: vec![], light: Some(tex), tex: smaller(k.tex, 512), ..k }
     };
     // A bunch: threads of unequal length from one root, long in the middle and short at the hem. Not a row along an edge, that reads
     // as a comb.
@@ -521,7 +532,12 @@ fn kinds(seed: u32) -> Vec<Kind> {
     let tint = hex(0x5d6a2a) / hex(0x7c8768);
     for m in &mut tex.albedo.mips { m.chunks_exact_mut(4).for_each(|p| for k in 0..3 { p[k] = to_srgb8(hex((p[k] as u32) << 16).x * tint[k]) }) }
     let meshes: Vec<_> = (0..BEARDS.len() as u32 * EACH).map(|i| vec![bunch(i)]).collect();
-    vec![moss("star moss", Species::StarMoss, 0), moss("feather moss", Species::FeatherMoss, 1), plant("fern", Species::Fern, 6, 1.0, 0.10), Kind { name: "beard moss", variants: meshes, ends: vec![60.0], shadows: vec![], light: None, tex, transmission: 0.3, cutout: true }, plant("old fern", Species::Fern, 4, 1.0, 0.65)]
+    let mut fern = plant("fern", Species::Fern, GREEN, 1.0, 0.10);
+    let old = plant("old fern", Species::Fern, OLD, 1.0, 0.65);
+    fern.variants.extend(old.variants);
+    fern.shadows.extend(old.shadows);
+    fern.tex = smaller(fern.tex, 1024);
+    vec![moss("star moss", Species::StarMoss, 0), moss("feather moss", Species::FeatherMoss, 1), fern, Kind { name: "beard moss", variants: meshes, ends: vec![60.0], shadows: vec![], light: None, tex, transmission: 0.3, cutout: true }]
 }
 /// Keeps what comes first and drops what stands too close to it.
 struct Crowd {
@@ -590,7 +606,7 @@ fn settle(f: &GrowthField, mesh: &MeshData, kinds: &[Kind], amount: f32, p: &Ove
                     size *= 0.8;
                 }
                 let old = r.chance(0.14);
-                if size > 0.4 { add(if old { OLD } else { FERN }, r.int(if old { 4 } else { 6 }) as u32, at - up * 0.008, Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(turn), size, sort * 0.6 + 1.0 - fern, b.of) }
+                if size > 0.4 { add(FERN, if old { GREEN + r.int(OLD as usize) as u32 } else { r.int(GREEN as usize) as u32 }, at - up * 0.008, Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(turn), size, sort * 0.6 + 1.0 - fern, b.of) }
                 continue;
             }
             // Beard moss: under a lip, where the rock draws back and there is air below.
@@ -638,7 +654,7 @@ fn settle(f: &GrowthField, mesh: &MeshData, kinds: &[Kind], amount: f32, p: &Ove
     }).collect();
     let mut out = vec![];
     for (kind, room) in [(FERN, 0.24f32), (BEARD, 0.09), (STAR, 0.042), (FEATHER, 0.055)] {
-        let mut mine: Vec<&Try> = found.iter().filter(|t| t.stand.kind == kind || kind == FERN && t.stand.kind == OLD).collect();
+        let mut mine: Vec<&Try> = found.iter().filter(|t| t.stand.kind == kind).collect();
         mine.sort_unstable_by(|a, b| a.first.total_cmp(&b.first).then(a.id.cmp(&b.id)));
         let mut crowd = Crowd::new(room * 1.4);
         out.extend(mine.into_iter().filter(|t| crowd.take(t.stand.pos, room * t.stand.scale.min(1.3))).take(p.most as usize).map(|t| t.stand));
