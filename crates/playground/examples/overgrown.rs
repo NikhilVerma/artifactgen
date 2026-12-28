@@ -37,9 +37,37 @@ struct Tour { times: Vec<f32>, step: usize, frame: u32, target: Handle<Image>, s
 /// False: only before. True: only after.
 #[derive(Component)]
 struct Side(bool);
-/// Which kind of plant, to measure the colour of tufts against the moss below them.
-#[derive(Component)]
-struct Part(usize);
+/// A plant, and whether it is a tuft of moss: to measure the colour of tufts against the moss below them.
+#[derive(Component, Clone, Copy)]
+struct Part { moss: bool }
+/// Our leaf material, or a plain one.
+type Paint = Result<Handle<CoverMaterial>, Handle<StandardMaterial>>;
+/// What one variant of a plant is drawn with.
+struct Look { levels: Vec<Option<Handle<Mesh>>>, shadow: Option<Handle<Mesh>>, full: Paint, light: Option<Paint> }
+
+/// Spawns one plant. `ends`: up to how many metres each level shows at its size. One mesh that only lights see casts its shadow at every
+/// distance, so the shadow never doubles or goes out where levels switch: the light mesh of a fern, the light tuft of moss. `own`: tufts
+/// cast with the levels you see, to compare.
+fn plant(cmd: &mut Commands, look: &Look, ends: &[f32], at: Transform, own: bool) {
+    let last = ends.len() - 1;
+    let edge = |i: usize| if i == 0 { 0.0..0.0 } else { ends[i - 1]..ends[i - 1] * 1.15 };
+    let part = Part { moss: look.light.is_some() };
+    let put = |cmd: &mut Commands, m: &Handle<Mesh>, paint: &Paint, from: usize, to: usize| {
+        let mut e = cmd.spawn((Side(true), part, at, Mesh3d(m.clone()), VisibilityRange { start_margin: edge(from), end_margin: edge(to), use_aabb: false }));
+        match paint { Ok(own) => { e.insert(MeshMaterial3d(own.clone())); } Err(plain) => { e.insert(MeshMaterial3d(plain.clone())); } }
+        e.id()
+    };
+    let caster = look.shadow.as_ref().map(|m| (m, &look.full)).or(look.light.as_ref().filter(|_| !own).and_then(|l| Some((look.levels[last].as_ref()?, l))));
+    for (l, m) in look.levels.iter().enumerate() {
+        let Some(m) = m else { continue };
+        let e = put(cmd, m, look.light.as_ref().filter(|_| l == last).unwrap_or(&look.full), l, l + 1);
+        if caster.is_some() { cmd.entity(e).insert(NotShadowCaster); }
+    }
+    if let Some((m, paint)) = caster {
+        let e = put(cmd, m, paint, 0, last + 1);
+        cmd.entity(e).insert(RenderLayers::layer(SHADOW_ONLY));
+    }
+}
 #[derive(Component)]
 struct Sun;
 
@@ -121,7 +149,6 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         let mine: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind == i as u32 && !has("grain") && !has(if k.light.is_some() { "nomoss" } else if k.cutout { "nobeard" } else { "nofern" })).collect();
         println!("{}: {}", k.name, mine.len());
         println!("  triangles by level: {:?}, shadows {:?}", k.variants[0].iter().map(|m| m.tris()).collect::<Vec<_>>(), k.shadows.first().map(|m| m.tris()));
-        // Our leaf material, or a plain one.
         let mut paint = |tex: &bevy_artifactgen::artifactgen::PbrTextures, through_all: f32, cutout: bool, light: bool| {
             let base = to_material(tex, &mut images, false);
             let occlusion_texture = base.occlusion_texture.clone().filter(|_| light);
@@ -135,28 +162,14 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         let mut mesh = |m: &bevy_artifactgen::artifactgen::MeshData| meshes.add(to_mesh(m, !has("plain")));
         let all: Vec<Vec<Handle<Mesh>>> = k.variants.iter().map(|v| v.iter().map(&mut mesh).collect()).collect();
         let shadows: Vec<Handle<Mesh>> = k.shadows.iter().map(&mut mesh).collect();
-        let last = k.ends.len() - 1;
+        let looks: Vec<Look> = k.variants.iter().zip(&all).enumerate().map(|(v, (m, h))| Look {
+            levels: m.iter().zip(h).map(|(m, h)| (!m.idx.is_empty()).then(|| h.clone())).collect(),
+            shadow: shadows.get(v).cloned(), full: full.clone(), light: light.clone(),
+        }).collect();
         for s in mine {
-            let v = s.variant as usize;
-            let at = Transform { translation: s.pos, rotation: s.rot, scale: Vec3::splat(s.scale) };
-            let edge = |i: usize| if i == 0 { 0.0..0.0 } else { let d = k.end(i - 1, s.scale); d..d * 1.15 };
-            let put = |cmd: &mut Commands, m: &Handle<Mesh>, light_one: bool, from: usize, to: usize| {
-                let mut e = cmd.spawn((Side(true), Part(i), at, Mesh3d(m.clone()), VisibilityRange { start_margin: edge(from), end_margin: edge(to), use_aabb: false }));
-                match if light_one { light.as_ref().unwrap() } else { &full } { Ok(own) => { e.insert(MeshMaterial3d(own.clone())); } Err(plain) => { e.insert(MeshMaterial3d(plain.clone())); } }
-                e.id()
-            };
-            for l in 0..=last {
-                if k.variants[v][l].idx.is_empty() { continue }
-                let small = light.is_some() && l == last;
-                let e = put(&mut cmd, &all[v][l], small, l, l + 1);
-                // Ferns leave their shadow to one light mesh that only lights see, so it never jumps. "bare_tufts": what the shadows of light
-                // tufts cost.
-                if !shadows.is_empty() || small && has("bare_tufts") { cmd.entity(e).insert(NotShadowCaster); }
-            }
-            if let Some(m) = shadows.get(v) {
-                let e = put(&mut cmd, m, false, 0, last + 1);
-                cmd.entity(e).insert(RenderLayers::layer(SHADOW_ONLY));
-            }
+            let ends: Vec<f32> = (0..k.ends.len()).map(|l| k.end(l, s.scale)).collect();
+            // "own_shadow": tufts cast with the levels you see.
+            plant(&mut cmd, &looks[s.variant as usize], &ends, Transform { translation: s.pos, rotation: s.rot, scale: Vec3::splat(s.scale) }, has("own_shadow"));
         }
     }
     if let Some(m) = &grown.moss {
@@ -194,7 +207,7 @@ fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query
     let state = states[t.step % states.len()];
     if t.frame == 0 {
         *cam = view(v, t.spot);
-        for (s, part, mut show) in &mut sides { *show = if match state { "before" | "after" => s.0 == (state == "after"), "painted" => s.0 && part.is_none(), "where" => part.is_some_and(|p| p.0 < 2), _ => s.0 && part.is_none_or(|p| p.0 < 2) } { Visibility::Inherited } else { Visibility::Hidden } }
+        for (s, part, mut show) in &mut sides { *show = if match state { "before" | "after" => s.0 == (state == "after"), "painted" => s.0 && part.is_none(), "where" => part.is_some_and(|p| p.moss), _ => s.0 && part.is_none_or(|p| p.moss) } { Visibility::Inherited } else { Visibility::Hidden } }
         if t.step == 0 || (t.step % states.len() == 0 && plan.shots[t.step / states.len() - 1].1 != *l) {
             let (map, dir, color, lux, ev) = if l.ends_with(".hdr") {
                 let h = Hdri::load(std::path::Path::new(l)).unwrap();
@@ -232,4 +245,42 @@ fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query
         cmd.spawn(Screenshot::image(t.target.clone())).observe(save_to_disk(format!("{}/{}_{v}_{light}_{}.png", plan.folder, plan.name, state)));
     }
     if t.frame >= wait + 8 { t.step += 1; t.frame = 0; }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many meshes cast a shadow, and how many the camera sees, at each distance. Both sides of every switch and the middle of it.
+    fn at_each_distance(look: &Look, ends: &[f32], own: bool) -> Vec<(f32, usize, usize)> {
+        let mut world = World::new();
+        plant(&mut world.commands(), look, ends, Transform::default(), own);
+        world.flush();
+        let parts: Vec<_> = world.query::<(&VisibilityRange, Option<&RenderLayers>, Has<NotShadowCaster>)>().iter(&world).map(|(r, l, quiet)| (r.start_margin.start, r.end_margin.end, l.cloned().unwrap_or_default(), quiet)).collect();
+        // The lights of the scene see the layer of the shadows as well, the camera does not.
+        let (lamp, eye) = (RenderLayers::from_layers(&[0, SHADOW_ONLY]), RenderLayers::default());
+        let steps = ends.iter().flat_map(|e| [e * 0.99, e * 1.01, e * 1.07, e * 1.14, e * 1.16]);
+        std::iter::once(0.1).chain(steps).map(|d| {
+            let here = || parts.iter().filter(move |p| d >= p.0 && d < p.1);
+            (d, here().filter(|p| !p.3 && p.2.intersects(&lamp)).count(), here().filter(|p| p.2.intersects(&eye)).count())
+        }).collect()
+    }
+    #[test]
+    fn one_mesh_casts_the_shadow_at_every_distance() {
+        let (mesh, paint) = (|| Some(Handle::<Mesh>::default()), || Paint::Ok(Handle::default()));
+        let fern = Look { levels: vec![mesh(), mesh(), mesh(), mesh()], shadow: mesh(), full: paint(), light: None };
+        let tuft = Look { levels: vec![mesh(), mesh()], shadow: None, full: paint(), light: Some(paint()) };
+        for (name, look, ends) in [("fern", &fern, vec![1.5, 4.0, 9.0, 40.0]), ("tuft", &tuft, vec![1.3, 8.5])] {
+            for scale in [0.5, 1.0] {
+                let ends: Vec<f32> = ends.iter().map(|e| e * scale).collect();
+                let gone = ends.last().unwrap() * 1.15;
+                for (d, casting, seen) in at_each_distance(look, &ends, false) {
+                    assert_eq!(casting, (d < gone) as usize, "{name} of scale {scale}: {casting} shadows at {d} m");
+                    assert_eq!(seen > 0, d < gone, "{name} of scale {scale}: {seen} levels at {d} m");
+                }
+            }
+        }
+        // The check can fail: with their own shadows two tufts cast while the levels switch.
+        assert!(at_each_distance(&tuft, &[1.3, 8.5], true).iter().any(|t| t.1 == 2));
+    }
 }

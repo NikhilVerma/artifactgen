@@ -103,6 +103,8 @@ fn first(m: &MeshData, a: Vec3, b: Vec3) -> Option<f32> {
 /// Real corners of the finest mesh of a plant, where they stand on the cliff, about `n` of those that `pick` takes.
 fn standing(g: &Grown, s: &Stand, n: usize, pick: impl Fn(Vec3) -> bool) -> Vec<Vec3> {
     let all: Vec<Vec3> = g.kinds[s.kind as usize].variants[s.variant as usize][0].pos.iter().copied().filter(|p| pick(*p)).collect();
+    // Nothing to look at is not the same as nothing wrong.
+    assert!(!all.is_empty(), "{} variant {}: no points to check", g.kinds[s.kind as usize].name, s.variant);
     all.iter().step_by((all.len() / n).max(1)).map(|p| s.pos + s.rot * (*p * s.scale)).collect()
 }
 /// The cliff, and a small wall with shelves for each of four seeds.
@@ -143,7 +145,7 @@ fn moss_does_not_grow_through_rock() {
         let over = spread(name, 0.34, |m, g, s| {
             let from = s.pos + s.rot * Vec3::Y * 0.012;
             let tips = standing(g, s, 9, |p| p.y > 0.008);
-            tips.iter().filter(|p| first(m, from, **p).is_some()).count() as f32 / tips.len().max(1) as f32
+            tips.iter().filter(|p| first(m, from, **p).is_some()).count() as f32 / tips.len() as f32
         });
         assert!(over < 0.005, "{name}: {:.1} % have a third of their tips behind rock", over * 100.0);
     }
@@ -164,13 +166,23 @@ fn threads_hang_in_the_open() {
     // The first 5 cm grow out of the rock. Below that each thread has air in front, and nothing between it and its root.
     let over = spread("beard moss", 0.05, |m, g, s| {
         let out = s.rot * Vec3::NEG_Z;
+        if g.kinds[s.kind as usize].variants[s.variant as usize][0].bounds().0.y > -0.05 { return 0.0 }
         let low = standing(g, s, 60, |p| p.y < -0.05);
         low.iter().filter(|p| {
             let top = Vec3::new(p.x, s.pos.y - 0.05, p.z);
             first(m, **p + out * 0.12, **p).is_some() || first(m, top, **p).is_some()
-        }).count() as f32 / low.len().max(1) as f32
+        }).count() as f32 / low.len() as f32
     });
     assert!(over == 0.0, "{:.1} % of the bunches run through rock", over * 100.0);
+    // Short ones end within those 5 cm. Their ends have to show at least.
+    let over = spread("beard moss", 0.34, |m, g, s| {
+        let out = s.rot * Vec3::NEG_Z;
+        let lowest = g.kinds[s.kind as usize].variants[s.variant as usize][0].bounds().0.y;
+        let ends = standing(g, s, 60, |p| p.y < lowest * 0.7);
+        ends.iter().filter(|p| first(m, **p + out * 0.12, **p).is_some()).count() as f32 / ends.len() as f32
+    });
+    println!("{:.1} % of the bunches, short ones too, end behind rock", over * 100.0);
+    assert!(over == 0.0, "{:.1} % of the bunches end behind rock", over * 100.0);
 }
 /// A plant is culled by its box, so all it ever draws has to be inside.
 #[test]
@@ -228,6 +240,51 @@ fn hosts_that_cannot_work_are_refused() {
     assert_eq!(grow(&good, odd, None), Err(GrowError::Maps));
     // Nothing asked, nothing checked.
     assert!(overgrow(Host { mesh: &wide, tex: maps(16), mask: None }, &much(0.0)).is_ok());
+}
+/// Every face on one spot or one line of the picture: plants would stand, but the moss has nowhere to go.
+#[test]
+fn a_collapsed_picture_is_refused() {
+    for (what, flat) in [("a point", Vec2::ZERO), ("a line", Vec2::X), ("a slanting line", Vec2::new(0.6, 0.4))] {
+        let mut m = shelves();
+        m.uv.iter_mut().for_each(|u| *u = Vec2::splat(0.3) + flat * u.x * 0.4);
+        assert!(overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(1.0)).is_err(), "{what} went through");
+    }
+    // One lost face in a good mesh as well.
+    let mut m = shelves();
+    let (a, b) = (m.idx[0] as usize, m.idx[1] as usize);
+    m.uv[b] = m.uv[a];
+    assert!(overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(1.0)).is_err(), "one collapsed face went through");
+}
+/// Bunches hang from pads. A bunch that finds no place among the others must not leave its pad behind: nobody paints moss there.
+#[test]
+fn every_pad_has_its_bunch() {
+    // Two lips, 25 cm apart.
+    let lips = wall(&[(0.9, 0.0), (0.9, 1.2), (0.45, 1.25), (0.40, 1.9), (0.95, 2.2), (0.95, 2.4), (0.55, 2.42), (0.55, 2.45), (0.95, 2.65), (0.95, 2.9), (0.5, 2.95), (0.45, 4.0)], 5.0, false);
+    // Pads come first, so with 14 plants allowed every feather moss is part of one. With 100, pads of bunches that lost would show.
+    for most in [14, 100] {
+        let (mut bunches, mut tufts, mut lost, mut bare) = (0, 0, 0, 0);
+        for seed in 5..11 {
+            let g = grow(Host { mesh: &lips, tex: maps(1024), mask: None }, &Overgrown { seed, most, ..much(1.0) });
+            let hung = of(&g, "beard moss");
+            if hung.is_empty() { continue }
+            bunches += hung.len();
+            let moss = g.moss.as_ref().unwrap();
+            for s in of(&g, "feather moss") {
+                tufts += 1;
+                lost += !hung.iter().any(|h| h.pos.distance(s.pos) < 0.13) as usize;
+                let [p, q, r] = corners(&lips, s.on);
+                let n = (q - p).cross(r - p);
+                let w = |a: Vec3, b: Vec3| (b - a).cross(s.pos - a).dot(n) / n.length_squared();
+                let uv = [0, 1, 2].map(|k| lips.uv[lips.idx[s.on as usize * 3 + k] as usize]);
+                let at = (uv[0] * w(q, r) + uv[1] * w(r, p) + uv[2] * w(p, q)).clamp(Vec2::ZERO, Vec2::splat(0.9999)) * moss.size as f32;
+                bare += (moss.mips[0][(at.y as usize * moss.size as usize + at.x as usize) * 4] < 128) as usize;
+            }
+        }
+        println!("{most} allowed: {bunches} bunches, {tufts} tufts, {lost} far from a bunch, {bare} on bare stone");
+        assert!(bunches > 50 && tufts > 50);
+        assert!(bare == 0, "{bare} tufts on bare stone");
+        assert!(most > 14 || lost == 0, "{lost} pads without a bunch");
+    }
 }
 /// The same wall in one piece, and cut in two that lie apart in the picture. Moss has to meet at the cut, in small copies as well.
 #[test]

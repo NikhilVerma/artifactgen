@@ -187,17 +187,18 @@ let grown = overgrow(Host { mesh: &mesh, tex: sheet.tex.clone(), mask: Some(&she
 ```
 
 - `amount` goes from 0, untouched, to 1, all that can live there. 0.3 looks like a dry place. There is no wetter setting than 1.
-- **Every place on the mesh needs a spot of its own in the picture.** UVs from 0 to 1, no repeats, no two faces on one spot, at most two million triangles, maps and mask not packed or compressed yet. Otherwise you get a `GrowError` that says what is wrong. Leave a gap of some 16 pixels between the pieces of an atlas.
+- **Every place on the mesh needs a spot of its own in the picture.** UVs from 0 to 1, no repeats, no two faces on one spot, at most two million triangles, maps and mask not packed or compressed yet. Otherwise you get a `GrowError` that says what is wrong. The check for overlaps is approximate: it looks at a grid of 1024 x 1024 points and lets half a percent pass, so it can miss thin overlaps. Leave a gap of some 16 pixels between the pieces of an atlas.
 - **Panels that meet: join them into one mesh with one picture first**, and grow them together. Grown one by one, water, moss and plants stop at the joint.
 - Draw the cliff with `grown.tex` in place of the old maps, and clamp them at the rim, don't repeat them. In Bevy, `upload_grained` does that and adds the grain of the stone.
 - `grown.stands` says where each plant stands: `kind` and `variant` pick a mesh from `grown.kinds[kind].variants[variant]`, finest level first. Draw them as instances. Kinds with `cutout` need an alpha cut at one half. Kinds that stand nowhere are not in the list.
 - **Switch levels by distance, or it costs far too much.** `kind.end(level, stand.scale)` says up to how many metres a level shows. Fade over about a seventh of that. After the last one draw nothing: the moss in the maps carries on. It rounds sizes to a few steps, so an engine that keeps a table of distances, as Bevy does, never fills it.
-- Small moss has its own maps for its last level, in `light`. Cut them at one half, draw front faces only, and dim sky light by red and by `aux.y`. For a material that knows nothing of `aux.y`, take `light.plain()`, with `light.transmission` for the light that comes through. Let that level cast its shadow, or the shadow goes out where the levels switch.
+- Small moss has its own maps for its last level, in `light`. Cut them at one half, draw front faces only, and dim sky light by red and by `aux.y`. For a material that knows nothing of `aux.y`, take `light.plain()`, with `light.transmission` for the light that comes through. Let that light mesh cast the shadow at every distance, seen only by lights, and let neither level you see cast one. Then the shadow never doubles or goes out where the levels switch.
 - If a kind has `shadows`, let that one light mesh cast the shadow at every distance, in place of all levels.
 - `low` and `high` of a stand hold all its levels. Use them to cull.
 - The plants of one cliff take about 45 MB of meshes and 46 MB of maps, all kinds together. That is unpacked. Block-compress the maps in a game: that takes about a quarter. The example prints the size of each.
 - Red in `grown.moss` is the moss. If you lay stone grain on the cliff, put that red into the alpha of the mask, so the grain stays off the moss.
-- It takes about two seconds for 16 by 12 metres with 4096 pixels, so do it while loading, not while playing. Past some 4000 square metres plants stand further apart, so one huge cliff takes no longer.
+- It takes about two seconds for 16 by 12 metres with 4096 pixels, so do it while loading, not while playing. A larger cliff takes longer. Past some 4000 square metres plants stand further apart, because the places tried have a limit.
+- `grown.field` says in `spacing` how far apart its points lie, in metres. 0.09 is normal. More means that the cliff was too large, or its triangles too long and thin, for two million pieces. Then small ledges and thin wet streaks may be missed: split the cliff, or give it more even triangles.
 
 The example `overgrown` in the playground shows all of it.
 

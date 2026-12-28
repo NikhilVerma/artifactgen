@@ -15,7 +15,7 @@ pub struct Overgrown {
     /// 0 bare .. 1 all that can live here.
     pub amount: f32,
     pub seed: u32,
-    /// Most plants of each kind. Past some 4000 square metres they also stand further apart, so one huge cliff takes no longer.
+    /// Most plants of each kind. Past some 4000 square metres they also stand further apart, as the places tried on one cliff have a limit.
     pub most: u32,
 }
 impl Default for Overgrown {
@@ -40,6 +40,8 @@ pub enum GrowError {
     Mesh,
     /// A UV lies outside 0 to 1. A picture that repeats would show the same moss everywhere.
     Repeats,
+    /// The UVs of a face lie on one point or one line, so it has no place in the picture and moss could not be painted on it.
+    Collapsed,
     /// This share of the used picture belongs to more than one face, 0..1.
     Overlaps(f32),
     /// More than two million triangles. Hand over a lighter mesh, or grow parts of the cliff that do not touch.
@@ -52,6 +54,7 @@ impl std::fmt::Display for GrowError {
         match self {
             GrowError::Mesh => write!(f, "the mesh is broken: every corner needs a position and a UV that are numbers, and every triangle three corners that exist"),
             GrowError::Repeats => write!(f, "UVs have to stay between 0 and 1: moss grows into the picture, so the picture cannot repeat"),
+            GrowError::Collapsed => write!(f, "the UVs of a face lie on one point or one line: unwrap the mesh, so that every face has its own spot in the picture"),
             GrowError::Overlaps(s) => write!(f, "{:.1} % of the picture is used by more than one face: unwrap the mesh so that each has its own spot", s * 100.0),
             GrowError::Large => write!(f, "more than {LIMIT} triangles: use a lighter mesh, or grow parts of the cliff that do not touch"),
             GrowError::Maps => write!(f, "grow over the maps before they are packed or compressed: RGBA with 8 bits, all three of one size"),
@@ -69,7 +72,16 @@ impl Host<'_> {
         let t = &self.tex;
         let whole = |t: &Tex| t.format == TexFormat::Rgba8 && t.mips.first().is_some_and(|m| m.len() == t.size as usize * t.height as usize * 4 && !m.is_empty());
         if ![&t.albedo, &t.normal, &t.orm].iter().all(|o| whole(o) && o.size == t.albedo.size && o.height == t.albedo.height) || !self.mask.is_none_or(whole) { return Err(GrowError::Maps) }
-        // Points on a grid that lie well inside two faces.
+        for t in m.idx.chunks_exact(3) {
+            let (p, u) = ([0, 1, 2].map(|k| m.pos[t[k] as usize]), [0, 1, 2].map(|k| m.uv[t[k] as usize]));
+            // Faces without a size of their own grow nothing, so they need no place.
+            let real = (p[1] - p[0]).cross(p[2] - p[0]).length();
+            if real < 1e-8 || real < 1e-4 * (p[1] - p[0]).length().max((p[2] - p[1]).length()).max((p[0] - p[2]).length()) { continue }
+            // Thinner than UVs can be told apart.
+            let long = (u[1] - u[0]).length().max((u[2] - u[1]).length()).max((u[0] - u[2]).length());
+            if (u[1] - u[0]).perp_dot(u[2] - u[0]).abs() <= long * 3e-7 { return Err(GrowError::Collapsed) }
+        }
+        // Points on a grid that lie well inside two faces. It misses overlaps thinner than a thousandth of the picture.
         const GRID: usize = 1024;
         let (mut seen, mut used, mut twice) = (vec![false; GRID * GRID], 0u32, 0u32);
         for t in m.idx.chunks_exact(3) {
@@ -127,6 +139,9 @@ struct Bit {
 }
 /// The field over a host mesh: samples no more than `SPACING` apart, joined along the surface and never through it.
 pub struct GrowthField {
+    /// Metres between points, at the most. 0.09 on most cliffs. More means that the host was too large, or its triangles too long and
+    /// thin, for the limit of two million pieces: small ledges and thin wet streaks may be missed.
+    pub spacing: f32,
     pub points: Vec<Vec3>,
     pub normals: Vec<Vec3>,
     pub places: Vec<Habitat>,
@@ -149,7 +164,8 @@ pub struct Kind {
     /// Up to how many metres each level shows, for a plant of scale 1. After the last one the plant is gone, and the moss in the maps
     /// carries on. Fade over about a seventh of the distance.
     pub ends: Vec<f32>,
-    /// One light mesh for each variant that casts the shadow in place of all levels. Empty: every level casts its own.
+    /// One light mesh for each variant that casts the shadow in place of all levels. Empty for moss with `light`: there the last level casts it at every distance.
+    /// Empty and no `light`: every level casts its own.
     pub shadows: Vec<MeshData>,
     /// Maps of the last level, where it has its own.
     pub light: Option<LightMaps>,
@@ -166,7 +182,7 @@ impl Kind {
         self.ends[level] * 2f32.powf((scale.max(1e-3).log2() * 4.0).round() * 0.25)
     }
 }
-/// Maps of a light tuft. Cut them out by alpha at one half and draw front faces only. It casts its own shadow.
+/// Maps of a light tuft. Cut them out by alpha at one half and draw front faces only. Let this mesh cast the shadow of the full tuft as well.
 #[derive(Clone)]
 pub struct LightMaps {
     /// Red dims sky light, and so does `aux.y` of the mesh. Use both. A material that knows nothing of `aux.y` takes `plain`.
@@ -225,9 +241,9 @@ fn read(t: &Tex, uv: Vec2, k: usize) -> f32 {
 }
 impl GrowthField {
     pub fn new(mesh: &MeshData, mask: Option<&Tex>, seed: u32) -> GrowthField {
-        let (points, normals, bits) = split(mesh);
+        let (points, normals, bits, spacing) = split(mesh, LIMIT);
         let bvh = Bvh::new(&mesh.pos, &mesh.idx);
-        let mut f = GrowthField { places: vec![Habitat::default(); points.len()], points, normals, bits, bvh };
+        let mut f = GrowthField { spacing, places: vec![Habitat::default(); points.len()], points, normals, bits, bvh };
         let mut grip = vec![0f32; f.points.len()];
         if let Some(t) = mask {
             // Cracks are thinner than the field is wide. So each point takes the deepest one in the area nearest to it, not only what
@@ -382,7 +398,7 @@ impl GrowthField {
     }
 }
 /// Cuts a mesh until no edge is longer than the spacing. Corners in one place share a point, unless the faces there look apart.
-fn split(mesh: &MeshData) -> (Vec<Vec3>, Vec<Vec3>, Vec<Bit>) {
+fn split(mesh: &MeshData, limit: usize) -> (Vec<Vec3>, Vec<Vec3>, Vec<Bit>, f32) {
     let mut ids: HashMap<[i32; 3], u32> = HashMap::new();
     let weld: Vec<u32> = mesh.pos.iter().map(|p| { let n = ids.len() as u32; *ids.entry((*p * 20_000.0).round().as_ivec3().to_array()).or_insert(n) }).collect();
     let tris: Vec<[usize; 3]> = mesh.idx.chunks_exact(3).map(|t| [0, 1, 2].map(|k| t[k] as usize)).collect();
@@ -404,9 +420,9 @@ fn split(mesh: &MeshData) -> (Vec<Vec3>, Vec<Vec3>, Vec<Bit>) {
     }
     let whole: f32 = tris.iter().map(|t| face(t).length() * 0.5).sum();
     let mut far = SPACING.max((whole / MOST as f32).sqrt() * 1.6);
-    let limit = LIMIT.max(bits.len());
+    let limit = limit.max(bits.len());
     loop {
-        if let Some(cut) = cut(&points, &normals, &bits, far, limit) { return cut }
+        if let Some((points, normals, bits)) = cut(&points, &normals, &bits, far, limit) { return (points, normals, bits, far) }
         far *= 1.5;
     }
 }
@@ -418,11 +434,15 @@ fn cut(points: &[Vec3], normals: &[Vec3], bits: &[Bit], far: f32, limit: usize) 
     loop {
         let mut cut = false;
         let mut out = Vec::with_capacity(bits.len());
+        let mut left = bits.len();
         for b in bits {
+            left -= 1;
             // The longest side is cut first, and both triangles at a side cut it in the same place.
             let side = |k: usize| points[b.nodes[k] as usize].distance(points[b.nodes[(k + 1) % 3] as usize]);
             let k = (0..3).max_by(|i, j| side(*i).total_cmp(&side(*j))).unwrap();
             if side(k) <= far { out.push(b); continue }
+            // Two pieces for this one, and at least one for each that is left.
+            if out.len() + 2 + left > limit { return None }
             cut = true;
             let (i, j, o) = (k, (k + 1) % 3, (k + 2) % 3);
             let (p, q) = (b.nodes[i], b.nodes[j]);
@@ -435,7 +455,6 @@ fn cut(points: &[Vec3], normals: &[Vec3], bits: &[Bit], far: f32, limit: usize) 
             out.push(Bit { nodes: [b.nodes[o], p, m], of: b.of, at: [b.at[o], b.at[i], half] });
             out.push(Bit { nodes: [b.nodes[o], m, q], of: b.of, at: [b.at[o], half, b.at[j]] });
         }
-        if out.len() > limit { return None }
         bits = out;
         if !cut { return Some((points, normals, bits)) }
     }
@@ -691,8 +710,8 @@ impl Body {
         let some = |n: usize, pick: &dyn Fn(&Vec3) -> bool| { let all: Vec<Vec3> = k.variants[v][0].pos.iter().copied().filter(pick).collect(); all.iter().copied().step_by((all.len() / n).max(1)).collect::<Vec<_>>() };
         let (feet, tips) = match kind {
             FERN => (some(8, &|p| p.y.abs() < 0.004 && p.length() < 0.012), some(70, &|p| p.y > 0.04)),
-            // Its first centimetres come out of the rock.
-            BEARD => (vec![], some(90, &|p| p.y < -0.045)),
+            // Its first centimetres come out of the rock. Of a bunch that is no longer than that, the ends.
+            BEARD => { let from = if low.y < -0.055 { -0.045 } else { low.y * 0.7 }; (vec![], some(90, &|p| p.y < from)) }
             _ => (some(14, &|p| p.y < 0.001), some(30, &|p| p.y > 0.007)),
         };
         Body { low, high, feet, tips }
@@ -749,7 +768,7 @@ fn settle(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown) -> (Vec<
         for c in 0..8 { let v = s.pos + s.rot * (Vec3::new(if c & 1 == 0 { b.low.x } else { b.high.x }, if c & 2 == 0 { b.low.y } else { b.high.y }, if c & 4 == 0 { b.low.z } else { b.high.z }) * s.scale); low = low.min(v); high = high.max(v) }
         Stand { kind: s.kind, variant: s.variant, pos: s.pos, rot: s.rot, scale: s.scale, low, high, on }
     };
-    let found: Vec<(f32, u32, Stand)> = ideas.into_par_iter().flat_map_iter(|t| {
+    let found: Vec<(f32, u32, Stand, Vec<Stand>)> = ideas.into_par_iter().flat_map_iter(|t| {
         let mut out = vec![];
         match t.idea {
             Idea::Fern { at, away, lean, turn, size, variant } => {
@@ -759,7 +778,7 @@ fn settle(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown) -> (Vec<
                     for more in [1.0, 1.7, 2.6] {
                         let up = (Vec3::Y + away * lean * more).normalize();
                         let s = Stood { kind: FERN, variant, pos: at - up * 0.008, rot: Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(turn), scale: size, flat: Quat::IDENTITY };
-                        if stands(&s, 0.03, 0.10) { out.push((t.first, t.id, boxed(s, t.on))); break 'fits }
+                        if stands(&s, 0.03, 0.10) { out.push((t.first, t.id, boxed(s, t.on), vec![])); break 'fits }
                     }
                     size *= 0.8;
                 }
@@ -769,23 +788,28 @@ fn settle(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown) -> (Vec<
                 let rot = Quat::from_rotation_arc(Vec3::X, side);
                 let hung = fits.into_iter().map(|j| Stood { kind: BEARD, variant: j * EACH + which, pos, rot, scale: 1.0, flat: rot }).find(|s| {
                     // Each thread: open in front, and nothing between it and its root.
-                    share(&body(s).tips, s, &|q| !free(q + away * 0.12, q) || !free(Vec3::new(q.x, pos.y - 0.045, q.z), q)) == 0.0
+                    share(&body(s).tips, s, &|q| !free(q + away * 0.12, q) || q.y < pos.y - 0.045 && !free(Vec3::new(q.x, pos.y - 0.045, q.z), q)) == 0.0
                 });
                 if let Some(s) = hung {
-                    out.push((t.first, t.id, boxed(s, t.on)));
-                    out.extend(pad.into_iter().filter_map(|(s, on)| Some((t.first - 4.0, t.id, boxed(tuft(s)?, on)))));
+                    out.push((t.first, t.id, boxed(s, t.on), pad.into_iter().filter_map(|(s, on)| Some(boxed(tuft(s)?, on))).collect()));
                 }
             }
-            Idea::Tuft(s) => out.extend(tuft(s).map(|s| (t.first, t.id, boxed(s, t.on)))),
+            Idea::Tuft(s) => out.extend(tuft(s).map(|s| (t.first, t.id, boxed(s, t.on), vec![]))),
         }
         out
     }).collect();
     let mut out = vec![];
+    // The pads of the bunches that found a place. They come before all other feather moss, and pads of the others never do.
+    let mut pads: Vec<(f32, u32, Stand)> = vec![];
     for (kind, room) in [(FERN, 0.24f32), (BEARD, 0.09), (STAR, 0.042), (FEATHER, 0.055)] {
-        let mut mine: Vec<&(f32, u32, Stand)> = found.iter().filter(|t| t.2.kind == kind).collect();
+        let mut mine: Vec<(f32, u32, &Stand, &[Stand])> = found.iter().filter(|t| t.2.kind == kind).map(|t| (t.0, t.1, &t.2, &t.3[..])).collect();
+        if kind == FEATHER { mine.extend(pads.iter().map(|t| (t.0, t.1, &t.2, &[][..]))) }
         mine.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut crowd = Crowd::new(room * 1.4);
-        out.extend(mine.into_iter().filter(|t| crowd.take(t.2.pos, room * t.2.scale.min(1.3))).take(p.most as usize).map(|t| t.2));
+        let taken: Vec<_> = mine.into_iter().filter(|t| crowd.take(t.2.pos, room * t.2.scale.min(1.3))).take(p.most as usize).collect();
+        out.extend(taken.iter().map(|t| *t.2));
+        let more: Vec<_> = taken.iter().flat_map(|t| t.3.iter().map(|s| (t.0 - 4.0, t.1, *s))).collect();
+        pads.extend(more);
     }
     // A corner of the host always holds it, so nobody needs the maps to find its place.
     debug_assert!(out.iter().all(|s| (s.on as usize) < mesh.tris()));
@@ -884,4 +908,31 @@ fn ideas(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown) -> Vec<Tr
         }
         out
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Long thin triangles beside even ones, with room for a few hundred pieces only. The field gets coarser and says so, and no part of
+    /// the host is lost.
+    #[test]
+    fn a_small_limit_makes_the_field_coarser_and_loses_nothing() {
+        let mut m = MeshData::default();
+        for i in 0..=10 { for y in [0.0, 6.0, 6.5] { m.push(Vec3::new(i as f32 * if y > 0.0 { 0.3 } else { 0.02 }, y, 0.0), Vec3::Z, Vec2::new(i as f32 * 0.1, y / 6.5), Vec3::X.extend(1.0), Vec2::ONE); } }
+        for i in 0..10u32 { for k in 0..2 { let a = i * 3 + k; m.idx.extend([a, a + 3, a + 1, a + 1, a + 3, a + 4]) } }
+        let area = |points: &[Vec3], bits: &[Bit]| bits.iter().map(|b| { let q = b.nodes.map(|k| points[k as usize]); (q[1] - q[0]).cross(q[2] - q[0]).length() * 0.5 }).sum::<f32>();
+        let (points, _, bits, free) = split(&m, LIMIT);
+        assert_eq!(free, SPACING);
+        let whole = area(&points, &bits);
+        assert!(bits.len() > 1000, "only {} pieces", bits.len());
+        for limit in [30, 300, 1000] {
+            let (points, normals, bits, far) = split(&m, limit);
+            assert!(bits.len() <= limit.max(m.tris()), "{} pieces, allowed {limit}", bits.len());
+            assert!(far > SPACING && points.len() == normals.len());
+            for t in 0..m.tris() as u32 { assert!(bits.iter().any(|b| b.of == t), "triangle {t} is gone") }
+            assert!((area(&points, &bits) / whole - 1.0).abs() < 1e-3);
+            for b in &bits { for k in 0..3 { assert!(points[b.nodes[k] as usize].distance(points[b.nodes[(k + 1) % 3] as usize]) <= far) } }
+        }
+    }
 }
