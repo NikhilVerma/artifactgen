@@ -176,6 +176,22 @@ Red belongs to the rock as baked. For a rock that rolls, fade the foot out when 
 
 **Cliffs up close.** A cliff sheet has few pixels per metre, so from 2 m it looks soft. Use the same grain there, laid from three sides by its place in the world, because the sheet stretches on steep places. Fade it out by about 5 m, and keep it off moss with the alpha of `Sheet::mask`. In Bevy: `upload_grained(&sheet.tex, &sheet.mask, &detail, texel_mm, 5.0, ..)`. It is for things that stand still.
 
+**Let a cliff grow over.** Bake the cliff without moss of its own, and hand over its final triangles and its maps:
+
+```rust
+let sheet = generate_sheet(&SheetParams { growth: Growth::NONE, ..params });
+let mesh = sheet.relief(320, 240);
+let grown = overgrow(Host { mesh: &mesh, tex: sheet.tex.clone(), mask: Some(&sheet.mask) }, &Overgrown { amount: 1.0, seed: 7, ..Default::default() });
+```
+
+- `amount` goes from 0, untouched, to 1, all that can live there. 0.3 looks like a dry place. There is no wetter setting than 1.
+- Draw the cliff with `grown.tex` in place of the old maps. They must not be packed or compressed yet.
+- `grown.stands` says where each plant stands: `kind` and `variant` pick a mesh from `grown.kinds[kind].variants[variant]`, finest level first. Draw them as instances. Kinds with `cutout` need an alpha cut at one half.
+- Red in `grown.moss` is the moss. If you lay stone grain on the cliff, put that red into the alpha of the mask, so the grain stays off the moss.
+- It takes about two seconds for 16 by 12 metres with 4096 pixels, so do it while loading, not while playing.
+
+The example `overgrown` in the playground shows all of it.
+
 **Shade at the foot.** Start with engine contact shadows. If you need extra sky occlusion around a rock, wall or trunk, project the red channel of `ground_shade(&far_mesh, 128)` over `metres`, centred on `mid`. Apply it only to sky light. Leave base colour, sunlight and lamps alone. Skip it when the engine already accounts for that occlusion.
 
 **One texture less.** `rock.pack_moss()` copies the moss mask into the blue channel of `orm`, where metal would be. For your own shader only.
