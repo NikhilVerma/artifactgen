@@ -55,7 +55,7 @@ pub struct TreeLod {
 }
 pub struct TreeAsset {
     pub params: TreeParams,
-    /// Living pines use a bark atlas matched to their UVs. For loose limbs,
+    /// Living pines and oaks use a bark atlas matched to their UVs. For loose limbs,
     /// stumps or roots, `generate_sheet(&tree.bark.params)` gives the plain
     /// repeating bark tile without the orange upper stem.
     pub bark: Sheet,
@@ -243,77 +243,126 @@ fn foot_ends((at, radius): (Vec3, f32), foot: &Foot, level: usize) -> Vec<(Vec3,
     let deep: &[f32] = [&[1.0, 0.65, 0.3][..], &[1.0, 0.4], &[1.0]][level];
     deep.iter().map(|d| (at - Vec3::Y * d * foot.depth * foot.base, radius)).collect()
 }
-/// One set of tile boundaries for every level. The first repeats are
-/// shorter and wider to cover the extra surface over the root flare.
-fn pine_rings(stem: &[(Vec3, f32)], base: f32, h: f32, whorl: f32, under: &Foot, level: usize) -> (Vec<(Vec3, f32)>, Vec<usize>) {
-    let (foot, radius) = stem[0];
-    let top = stem.last().unwrap().0.y;
-    let round = (std::f32::consts::TAU * base).round().max(1.);
-    let pitch = (0.64 * std::f32::consts::TAU * base / round).min(0.65).min(h * 0.03);
-    // Spread the error over the lower trunk to end a full tile at a whorl.
-    let span = whorl - 5. * pitch;
-    let repeat = 0.64f32.max(h / 50.);
-    let lower = span / (span / repeat).round().max(1.);
-    let mut pts = foot_ends((foot, radius), under, level);
-    // The wood under the soil has a tile of its own.
-    let mut joins = vec![0, pts.len()];
-    pts.push((foot, radius));
+/// Same boundaries even where distant levels drop intermediate rings.
+/// Each pair closes on itself. Only a whole pair precedes the colour change.
+fn leader_rings(
+    stem: &[(Vec3, f32)],
+    h: f32,
+    whorl: f32,
+    foot: &Foot,
+    level: usize,
+    seed: u32,
+) -> (Vec<(Vec3, f32)>, Vec<(usize, usize)>, Vec<f32>) {
+    // Follow an oak fork even when the limb turns downwards.
+    let mut axis = vec![0.];
+    for ab in stem.windows(2) {
+        let (a, b) = (ab[0].0, ab[1].0);
+        let ds = if whorl == 0. && a.y > h * 0.23 {
+            b.distance(a)
+        } else {
+            (b.y - a.y).max(0.0001)
+        };
+        axis.push(axis.last().unwrap() + ds);
+    }
+    let top = *axis.last().unwrap();
+    let mut pts = foot_ends(stem[0], foot, level);
+    let mut joins = vec![(0, 0), (pts.len(), 0)];
+    pts.push(stem[0]);
+    let mut distances: Vec<_> = pts.iter().map(|q| q.0.y).collect();
     let mut at = 1;
     let mut y = 0.;
-    while y < top {
-        let step = match joins.len() {
-            2 => pitch * 0.375,
-            3 => pitch * 0.625,
-            4..=7 => pitch,
-            _ if y < whorl - 0.001 => lower,
-            _ => repeat,
+    let mut place = |end: f32, band: usize| {
+        let next = end.min(top);
+        if next <= y {
+            return;
+        }
+        let n = if band == 0 {
+            [15, 8, 4][level]
+        } else {
+            ((next - y) / (h * [0.021, 0.044, 0.083][level]))
+                .round()
+                .max(1.) as usize
         };
-        let mut next = (y + step).min(top);
-        if top - next < 0.1 * step { next = top }
-        // Preserve the finer silhouette between consecutive wraps.
-        let divisions = match level {
-            0 => (step / (h * 0.02)).round().max(2.) as usize,
-            1 if joins.len() <= 3 => 2,
-            1 => (step / (h * 0.04)).round().max(1.) as usize,
-            _ => 1,
-        };
-        for j in 1..=divisions {
-            let height = lerp(y, next, j as f32 / divisions as f32);
-            while at + 1 < stem.len() && stem[at].0.y < height { at += 1 }
+        for j in 1..=n {
+            let f = j as f32 / n as f32;
+            let height = lerp(y, next, if band == 0 { f.powf(1.6) } else { f });
+            while at + 1 < stem.len() && axis[at] < height {
+                at += 1
+            }
             let ((a, r), (b, s)) = (stem[at - 1], stem[at]);
-            let t = (height - a.y) / (b.y - a.y).max(1e-6);
+            let t = (height - axis[at - 1]) / (axis[at] - axis[at - 1]).max(1e-6);
+            distances.push(height);
             pts.push((a.lerp(b, t), lerp(r, s, t)));
         }
-        joins.push(pts.len() - 1);
+        joins.push((pts.len() - 1, band));
         y = next;
+    };
+    let end = 2.5f32.min(top);
+    place(end, 0);
+    let mut rng = Rng::new(seed as u64 ^ 0x812);
+    let change = (whorl - 1.40).max(end);
+    let before = if whorl > 0. { change } else { top };
+    for (start, finish, band) in [(end, before, 1), (change + 1.7, top, 4)] {
+        if band == 4 {
+            if whorl == 0. {
+                break;
+            }
+            place(start, 3);
+        }
+        if finish <= start {
+            continue;
+        }
+        let count = ((finish - start) / 2.35).round().max(1.) as usize;
+        let mut a = start;
+        for i in 1..=count {
+            let t = if i == count {
+                1.
+            } else {
+                (i as f32 + rng.range(-0.13, 0.13)) / count as f32
+            };
+            let b = lerp(start, finish, t);
+            place(lerp(a, b, rng.range(0.38, 0.62)), band);
+            place(b, band + 1);
+            a = b;
+        }
     }
-    (pts, joins)
+    (pts, joins, distances)
 }
-
-/// The stem is the first tube. Split the UVs at each wrap so filtering
-/// can use the band's own gutters without ever crossing the other band.
-fn pine_stem_uv(m: &mut MeshData, ys: &[f32], sides: usize, joins: &[usize], round: f32, whorl: f32) {
+fn leader_uv(m: &mut MeshData, ys: &[f32], sides: usize, joins: &[(usize, usize)], oak: bool) {
     let row = sides + 1;
     let cap = m.pos.len() - 1;
     for (i, pair) in joins.windows(2).enumerate() {
-        let (a, b) = (pair[0], pair[1]);
-        let upper = ys[a] >= whorl - 0.001;
-        let turns = if i < 2 { round * 2. } else if i < 3 { round + 1. }
-            else if upper { (round * 0.5).round().max(1.) } else { round };
+        let (a, (b, band)) = (pair[0].0, pair[1]);
         for ring in a..=b {
-            let t = (ys[ring] - ys[a]) / (ys[b] - ys[a]).max(1e-6);
-            let v = SheetParams::pine_v(upper, t);
+            let t = if i == 0 {
+                ys[ring] / 2.5
+            } else {
+                (ys[ring] - ys[a]) / (if band == 0 { 2.5 } else { ys[b] - ys[a] }).max(1e-6)
+            };
+            let v = if i == 0 {
+                bark::v(oak, 0, (-t).min(0.25))
+            } else {
+                bark::v(oak, band, t)
+            };
             let split = ring == b && b + 1 < ys.len();
             let copy = m.pos.len();
             for j in 0..row {
                 let k = ring * row + j;
-                let uv = Vec2::new(turns * j as f32 / sides as f32, v);
-                if split { m.push(m.pos[k], m.nrm[k], uv, m.tan[k], m.aux[k]); }
-                else { m.uv[k] = uv }
+                // A slight grain spiral carries a repeated plate around
+                // the stem. Both copies of the join have the same phase.
+                let phase=(ys[ring]-2.5).max(0.)*0.043;
+                let uv = Vec2::new(j as f32 / sides as f32+phase, v);
+                if split {
+                    m.push(m.pos[k], m.nrm[k], uv, m.tan[k], m.aux[k]);
+                } else {
+                    m.uv[k] = uv
+                }
             }
             if split {
                 for index in &mut m.idx[(b - 1) * sides * 6..b * sides * 6] {
-                    if *index as usize >= b * row { *index += (copy - b * row) as u32 }
+                    if *index as usize >= b * row {
+                        *index += (copy - b * row) as u32
+                    }
                 }
             }
         }
@@ -406,6 +455,8 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
         Foot::grow(p.kind, p.roots, base, &pulls, p.seed)
     };
     let live_pine = p.kind == TreeKind::Pine && !p.dead;
+    let oak=p.kind==TreeKind::Oak;
+    let grown=live_pine || (oak && !p.dead);
     let whorl = if live_pine {
         limbs[0].iter().filter(|&&i| kids[i].len() > 1).map(|&i| nodes[i].p.y)
             .filter(|&y| y >= 0.5 * h)
@@ -442,16 +493,17 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                     pts.push((foot + (axis + curve * t) * (length * t), lerp(thick, end, t) * swell));
                 }
             }
-            if level > 0 && !(live_pine && k == 0) {
+            if level > 0 && !(grown && k == 0) {
                 // Fewer rings where a limb runs straight.
                 let every = [1, 2, 4][level];
                 let n = pts.len();
                 pts = pts.into_iter().enumerate().filter(|(i, _)| i % every == 0 || i + 1 == n).map(|p| p.1).collect();
             }
             if pts.last().unwrap().1 < thin { let keep = pts.iter().position(|p| p.1 < thin).unwrap().max(1) + 1; pts.truncate(keep) }
+            let mut distances=vec![];
             let mut joins = Vec::new();
-            if live_pine && k == 0 {
-                (pts, joins) = pine_rings(&pts, base, h, whorl, &foot, level);
+            if grown && k == 0 {
+                (pts, joins,distances) = leader_rings(&pts, h, whorl, &foot, level,p.seed);
             } else if k == 0 {
                 // The foot needs rings of its own, and it goes on under the ground.
                 let up = pts.iter().position(|q| q.0.y > base * foot.top).unwrap_or(pts.len() - 1).max(1);
@@ -478,7 +530,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 *tip = tip.lerp(pts.last().unwrap().0, 0.94);
             }
             let low = if k == 0 { shape(&mut m, &foot, &pts, sides as usize, side, &give) } else { 0 };
-            if k == 0 && !live_pine {
+            if k == 0 && !grown {
                 // V is the real length of the bark, counted from the plain stem down. So all levels agree.
                 let row = sides as usize + 1;
                 let from = m.uv[low * row].y;
@@ -488,16 +540,16 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                     if i < low * row { uv.y = (foot.along((i % row) as f32 / sides as f32, ys[i / row] / base) - (foot.top * base - ys[low]).min(0.0)) * scale }
                 }
             }
-            if live_pine {
+            if grown {
                 if k == 0 {
-                    pine_stem_uv(&mut m, &ys, sides as usize, &joins, round, whorl);
+                    leader_uv(&mut m, &distances, sides as usize, &joins,oak);
                 } else {
                     // Twigs use a small stretch of the grey bark.
                     let last = m.uv.last().unwrap().y.min(-1.);
                     let u = unit(hash_u32(k as u32));
                     for uv in &mut m.uv[start..] {
                         uv.x = u + uv.x * (std::f32::consts::TAU * r0).min(1.);
-                        uv.y = SheetParams::pine_v(false, uv.y / last);
+                        uv.y = bark::v(oak,1,(uv.y / last).clamp(0.,1.));
                     }
                 }
             }
@@ -591,7 +643,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
         }
         m
     };
-    let bark_sheet = || if p.kind == TreeKind::Pine && !p.dead { bark_params.pine_bark() } else { generate_sheet(&bark_params) };
+    let bark_sheet = || if grown { bark::bake(&bark_params,&foot,oak,p.tint) } else { generate_sheet(&bark_params) };
     let (bark, tex) = rayon::join(bark_sheet, || full.then(|| paint(leafage, p.seed, p.texture_size, p.tint)));
     let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
     // The far pictures end at the soil, so the buried wood must not reach into them.

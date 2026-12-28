@@ -40,7 +40,7 @@ pub struct Heights {
     pub data: Vec<u16>,
 }
 impl Heights {
-    pub(super) fn new(width: u32, height: u32, h: &[f32]) -> Heights {
+    pub(crate) fn new(width: u32, height: u32, h: &[f32]) -> Heights {
         let (low, high) = h.iter().filter(|v| v.is_finite()).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
         let (low, high) = if low < high { (low, high) } else { (0.0, 1e-6) };
         Heights { width, height, low, high, data: h.iter().map(|v| if v.is_finite() { ((v - low) / (high - low) * 65535.0 + 0.5) as u16 } else { 0 }).collect() }

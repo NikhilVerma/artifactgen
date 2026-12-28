@@ -1,4 +1,5 @@
 //! Trees, hedges, reeds and climbers. Limbs grow towards the light and take their thickness from what they carry.
+mod bark;
 mod climb;
 mod far;
 mod foliage;
