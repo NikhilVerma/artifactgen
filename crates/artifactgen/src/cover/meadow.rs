@@ -280,10 +280,10 @@ struct Facet { p: [Vec3; 3], n: [Vec3; 3], uv: [Vec2; 3], sky: [f32; 3], rank: f
 type Hit = (f32, u32, [f32; 3]);
 struct Seen { n: Vec3, c: Vec3, rough: f32, sky: f32, rank: f32 }
 impl Seen {
-    /// Low growth in the gaps between the plants, in their own colour `c`. It lies as deep as the soil, so plants hide most of the sky from it. A full
+    /// Low growth in the gaps between the plants, in their own colour `c`. It lies as deep as the soil, but most of the sky reaches it: what gets lost among its own leaves is in the colour of the layer. A full
     /// meadow is laid over the ground as one, so what the gaps look like counts too.
     fn low(c: Vec3) -> Seen {
-        Seen { n: Vec3::Y, c, rough: 1.0, sky: 0.36, rank: 1.0 }
+        Seen { n: Vec3::Y, c, rough: 1.0, sky: 0.9, rank: 1.0 }
     }
 }
 fn facets(tile: &Tile, covers: &[Arc<CoverAsset>], level: usize, place: &(dyn Fn(usize, Vec2) -> Vec2 + Sync)) -> Vec<Facet> {
@@ -343,10 +343,10 @@ fn look(facets: &[Facet], eye: Vec3, n: usize, tex: &PbrTextures) -> Vec<(f32, O
 /// The fine drawing is what one sees from right above. But one who stands looks along the ground, and there tall plants hide the low ones
 /// between them: a pale lawn among clover would show as bright patches that nobody sees. So over a hand's width the picture has the
 /// leaf colour that low looks from all sides meet at that spot.
-fn from_above(tiles: &[Vec<Facet>], tex: &PbrTextures, low: Vec3, tall: f32) -> (Vec<PbrTextures>, Vec3) {
+fn from_above(tiles: &[Vec<Facet>], tex: &PbrTextures, low: Vec3, tall: f32, through: f32) -> (Vec<PbrTextures>, Vec3) {
     // Many tiles share the room of four.
     let n = if tiles.len() <= 4 { 1024 } else { 512 };
-    let all: Vec<_> = tiles.par_iter().map(|t| seen_from_above(t, tex, low, n)).collect();
+    let all: Vec<_> = tiles.par_iter().map(|t| seen_from_above(t, tex, low, n, through)).collect();
     let map = |kind, a: &[Above], texel: &dyn Fn(&Above) -> [u8; 4]| Tex::new(n as u32, n as u32, kind, a.iter().flat_map(texel).collect());
     let count = all.len().max(1) as f32;
     (all.iter().map(|(a, _)| PbrTextures {
@@ -357,38 +357,58 @@ fn from_above(tiles: &[Vec<Facet>], tex: &PbrTextures, low: Vec3, tall: f32) -> 
     }).collect(), all.iter().map(|a| a.1).sum::<Vec3>() / count)
 }
 /// Where one dot of the picture is a hand wide or more, one looks from so far off that it stands for the whole field and not for what lies
-/// between the blades: it has the mean colour of the leaves. That leaves hide the sky from each other is in the occlusion, not in here.
-fn as_a_field(mut t: Tex, leaf: Vec3) -> Tex {
+/// between the blades: it has the mean colour of the whole layer, `field`.
+fn as_a_field(mut t: Tex, field: Vec3) -> Tex {
     for (k, mip) in t.mips.iter_mut().enumerate() {
         // Quiet close by too: nothing down there should draw the eye.
         let far = lerp(0.6, 1.0, smoothstep(1.0, 5.0, k as f32));
         for p in mip.chunks_exact_mut(4) {
-            let c = linear([p[0], p[1], p[2], 0]).lerp(leaf, far);
+            let c = linear([p[0], p[1], p[2], 0]).lerp(field, far);
             p[..3].copy_from_slice(&c.to_array().map(to_srgb8));
         }
     }
     t
+}
+/// What a deep, closed layer of leaves gives back of the light that falls on it. Light gets caught between leaves, and each meeting takes its
+/// part, so a layer gives back less than one leaf does, and is of a purer green. That is a property of the layer, as colour is of a leaf, and
+/// the same in any light.
+///
+/// `leaf` is the share of light that a leaf reflects and lets through together, which is what the base colour of a material with
+/// `diffuse_transmission` means, and `through` the part of that which goes through. Two streams of light, up and down, through many thin
+/// layers with gaps (Kubelka and Munk): with `r` reflected and `t` let through, `R = (1 - t - sqrt((1 - t)^2 - r^2)) / r`. Where a leaf reflects
+/// as much as it lets through that is the known `(1 - sqrt(1 - w)) / (1 + sqrt(1 - w))` with `w = r + t`.
+pub fn deep_layer(leaf: Vec3, through: f32) -> Vec3 {
+    let through = through.clamp(0.0, 0.95);
+    Vec3::from_array(leaf.clamp(Vec3::ZERO, Vec3::ONE).to_array().map(|w| {
+        let (r, a) = (w * (1.0 - through), 1.0 - w * through);
+        // The same as above, without the loss of digits for dark leaves.
+        r / (a + (a * a - r * r).max(0.0).sqrt()).max(1e-6)
+    }))
 }
 /// Makes the smaller pictures as rough as the leaves in one spot are at odds: many small mirrors that face all ways are one dull surface.
 /// The shorter their average normal, the wider they spread the light.
 fn spread_out(mut orm: Tex, a: &[Above], mut n: usize) -> Tex {
     // For each spot the sum of normals and of the squares of what `alpha` is in GGX, roughness squared.
     let mut v: Vec<Vec4> = a.iter().map(|s| s.n.normalize_or(Vec3::Y).extend(s.rough.powi(4))).collect();
-    for mip in orm.mips.iter_mut().skip(1) {
+    for (k, mip) in orm.mips.iter_mut().enumerate().skip(1) {
         n /= 2;
+        let far = smoothstep(2.0, 6.0, k as f32);
         v = (0..n * n).map(|i| { let (x, y) = (i % n * 2, i / n * 2); (v[y * n * 2 + x] + v[y * n * 2 + x + 1] + v[(y + 1) * n * 2 + x] + v[(y + 1) * n * 2 + x + 1]) * 0.25 }).collect();
         for (o, s) in mip.chunks_exact_mut(4).zip(&v) {
             let r = s.truncate().length().clamp(1e-3, 1.0);
             // How tightly normals with this average lie together (von Mises-Fisher), as GGX's `alpha` squared.
             let wide = (1.0 - r * r) / (r * (3.0 - r * r));
             o[1] = to_u8((s.w + wide).min(1.0).powf(0.25));
+            // From afar the colour is that of the whole layer, and what leaves take from each other in there is already part of it. Only close
+            // by, where blades stand over this ground, they hide some sky from it.
+            o[0] = to_u8(lerp(o[0] as f32 / 255.0, 1.0, far));
         }
     }
     orm
 }
 /// What one spot of the ground is: leaf colour, the way the leaf faces, metres over the soil, share of the sky that reaches it.
 struct Above { c: Vec3, n: Vec3, rough: f32, sky: f32, high: f32, rank: f32 }
-fn seen_from_above(tile: &[Facet], tex: &PbrTextures, color: Vec3, n: usize) -> (Vec<Above>, Vec3) {
+fn seen_from_above(tile: &[Facet], tex: &PbrTextures, color: Vec3, n: usize, through: f32) -> (Vec<Above>, Vec3) {
     const SIDES: usize = 8;
     /// Sine of the angle at which one who stands sees the ground five metres off.
     const LOW: f32 = 0.3;
@@ -419,15 +439,17 @@ fn seen_from_above(tile: &[Facet], tex: &PbrTextures, color: Vec3, n: usize) -> 
         let broad = blur(fine.iter().map(|s| s.c[c]).collect(), n, n / 40);
         met.iter().zip(broad).map(|(m, b)| (m / b.max(1e-4)).clamp(0.2, 2.0)).collect()
     }).collect();
-    let thatch = Vec3::new(1.0, 0.82, 0.45) * mean.dot(Vec3::new(0.2126, 0.7152, 0.0722)) * 0.42;
+    let thatch = Vec3::new(1.0, 0.82, 0.45) * mean.dot(Vec3::new(0.2126, 0.7152, 0.0722));
     let ranks = even(fine.iter().map(|s| s.rank).collect(), n);
     for (i, s) in fine.iter_mut().enumerate() {
         let leaf = s.c * Vec3::new(more[0][i], more[1][i], more[2][i]);
         // The blades that stand on it show the tips. Between them one sees what lies below: old leaves, brown and dull, and a few green ones.
-        s.c = leaf.lerp(thatch, THATCH).min(Vec3::ONE);
+        // This ground is a closed low layer, and not one leaf.
+        s.c = deep_layer(leaf.lerp(thatch, THATCH).min(Vec3::ONE), through);
         s.rank = ranks[i];
     }
-    (fine, mean)
+    // From far off one sees the leaves that stand, all of them mixed. The dead ones lie below, out of sight.
+    (fine, deep_layer(color, through))
 }
 /// The average over a square that reaches `r` cells to each side, twice, on a picture that repeats.
 fn blur(mut v: Vec<f32>, n: usize, r: usize) -> Vec<f32> {
@@ -471,7 +493,7 @@ pub struct Meadow {
     /// the rank of the plant one sees there, so the ground thins out as the plants do. The height is 1 at `far.tall` metres. Lay the
     /// picture of the tile that `at` names, turned like it: one picture over and over would show as rows of bands.
     pub above: Vec<PbrTextures>,
-    /// Average leaf colour that low looks meet, linear, without light.
+    /// Colour of the closed field from afar, linear, without light: `deep_layer` of its leaves.
     pub ground: Vec3,
     /// The kind of plant of each layer.
     pub species: Vec<super::Species>,
@@ -1134,8 +1156,8 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
     let k = 1.0 / sum.max(1e-9);
     let far = Far { color: far.color * k, rough: far.rough * k, through: far.through * k, sky: far.sky * k, tall: far.tall * k * 1.3 };
     let real = |tile: &Tile, level: usize| facets(tile, covers, level, &place);
-    // Seedlings have the colour of the plants above them. They look dark because little sky reaches them, and that is in the occlusion.
-    let (above, ground) = from_above(&tiles.iter().map(|t| real(t, 2)).collect::<Vec<_>>(), &tex, far.color, far.tall);
+    // Seedlings have the colour of the plants above them.
+    let (above, ground) = from_above(&tiles.iter().map(|t| real(t, 2)).collect::<Vec<_>>(), &tex, far.color, far.tall, far.through);
     Meadow { params: p.clone(), tiles, laws, tex, far, above, ground, bloom, species: layers.iter().map(|l| l.plant.species).collect(), ms: t0.ms() }
 }
 /// A leaf's green as it is on average in a field of many kinds and ages: less yellow and less pure than that of one fresh leaf. Straw and
@@ -1202,7 +1224,7 @@ mod tests {
         // Stripes of 20 cm, the dark ones `tall` metres high.
         let shine = |tall: f32| {
             let f: Vec<Facet> = (0..5).flat_map(|k| { let x = k as f32 * 0.4 - 1.0; [plate(x, 0.2, tall, 0.2), wall(x, tall), wall(x + 0.2, tall), plate(x + 0.2, 0.2, 0.01, 0.8)] }).flatten().collect();
-            let (c, _) = seen_from_above(&f, &tex, Vec3::splat(0.05), 256);
+            let (c, _) = seen_from_above(&f, &tex, Vec3::splat(0.05), 256, 0.0);
             let mean = |pale: bool| { let v: Vec<f32> = c.iter().enumerate().filter(|(i, _)| ((i % 256) as f32 / 256.0 * 10.0) as usize % 2 == pale as usize).map(|(_, s)| s.c.y).collect(); v.iter().sum::<f32>() / v.len() as f32 };
             mean(true) / mean(false)
         };

@@ -376,21 +376,31 @@ fn heads_do_not_grow_into_blobs() {
         for (plant, rank) in heads(&t.flowers[0].1) { if !kept.contains_key(&plant) { assert_eq!(m.laws.head(from - 0.25, rank), 0.0, "a flower of rank {rank} pops at {from} m") } }
     } }
 }
-/// Colour is pigment at any distance: the smaller pictures of the ground are the mean of the large one, no darker and of no other hue. What
-/// leaves hide from each other is in the occlusion, and that too keeps its mean.
+/// From afar the ground has the colour of a deep layer of the leaves, and nothing else. Close by it has dead leaves too, and the way from one to
+/// the other has no step. What leaves take from each other is part of that colour, so far off no occlusion comes on top.
 #[test]
-fn far_ground_is_neither_darker_nor_tinted() {
-    let lin = |x: u8| (x as f32 / 255.0).powf(2.2);
+fn far_ground_is_a_deep_layer_of_the_leaves() {
+    let lin = |x: u8| { let x = x as f32 / 255.0; if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) } };
     for m in [&made().meadow, &flowers().0.meadow] { for t in &m.above {
         let mean = |mip: &[u8], f: &dyn Fn(u8) -> f32| [0, 1, 2].map(|c| mip.chunks_exact(4).map(|p| f(p[c])).sum::<f32>() / (mip.len() / 4) as f32);
         let near = mean(&t.albedo.mips[0], &lin);
         let sky = mean(&t.orm.mips[0], &|x| x as f32 / 255.0)[0];
         assert!((0.3..0.95).contains(&sky), "{sky} of the sky reaches the ground");
+        let field = deep_layer(m.far.color, m.far.through).to_array();
+        assert!((m.ground - Vec3::from_array(field)).abs().max_element() < 1e-6);
+        let mut before = near;
         for (k, mip) in t.albedo.mips.iter().enumerate() {
-            let far = mean(mip, &lin);
-            for c in 0..3 { assert!((far[c] / near[c].max(1e-4) - 1.0).abs() < 0.12, "picture {k}: {far:?} against {near:?}") }
+            let now = mean(mip, &lin);
+            for c in 0..3 {
+                assert!((now[c] - before[c]).abs() < 0.01, "a step at picture {k}: {before:?}, {now:?}");
+                if k >= 5 { assert!((now[c] - field[c]).abs() < 0.003, "picture {k}: {now:?} and not {field:?}") }
+            }
+            before = now;
         }
-        for (k, mip) in t.orm.mips.iter().enumerate() { assert!((mean(mip, &|x| x as f32 / 255.0)[0] - sky).abs() < 0.02, "occlusion of picture {k}") }
+        assert!((0..3).all(|c| near[c].max(field[c]) < m.far.color[c]), "{near:?} is more than the leaves leave over, {:?}", m.far.color);
+        let mut last = sky - 0.01;
+        for mip in &t.orm.mips { let now = mean(mip, &|x| x as f32 / 255.0)[0]; assert!(now >= last - 0.01); last = now }
+        assert!(last > 0.99);
     } }
 }
 /// In a thin meadow, and at the edge of a drift, a flower in a piece grows just as the plant itself does close to the eye.
@@ -426,4 +436,31 @@ fn a_short_meadow_has_flowers_too() {
     let [short, long] = [(2.0, 4.0), (212.0, 400.0)].map(|fade| meadow(&MeadowParams { variants: 2, fade, ..Default::default() }, &layers, &covers, &soil));
     assert!(short.has_drifts() && long.has_drifts());
     for k in 0..2 { assert!(short.bloom[k] > 0.0 && (short.bloom[k] / long.bloom[k] - 1.0).abs() < 0.02, "{:?} and {:?}", short.bloom, long.bloom) }
+}
+/// The colour of a deep layer against leaves stacked in numbers: ten thousand thin layers, each with a leaf on one part in a hundred.
+#[test]
+fn a_deep_layer_is_many_leaves() {
+    const PART: f32 = 0.01;
+    for through in [0.0, 0.3, 0.5, 0.7] {
+        let mut last = 0.0;
+        for w in [0.0, 0.02, 0.1, 0.3, 0.6, 0.9, 0.99] {
+            let (r, t) = ((w * (1.0 - through) * PART) as f64, (1.0 - PART + w * through * PART) as f64);
+            let mut stack = 0f64;
+            for _ in 0..10_000 { stack = r + t * t * stack / (1.0 - r * stack) }
+            let deep = deep_layer(Vec3::splat(w), through).x;
+            assert!((deep as f64 - stack).abs() < 0.004, "leaf {w}, {through} through: {deep} and not {stack}");
+            // Light that a leaf lets through comes back in part from the leaves below. So the limit is all that a leaf does not swallow.
+            assert!(deep <= w + 1e-6 && deep >= last, "more light than a leaf leaves over");
+            last = deep;
+        }
+        assert_eq!(deep_layer(Vec3::ZERO, through), Vec3::ZERO);
+        assert!((deep_layer(Vec3::ONE, through).x - 1.0).abs() < 1e-3, "nothing takes light from white leaves");
+    }
+    // Half and half is the known formula.
+    let g = (1.0f32 - 0.2).sqrt();
+    assert!((deep_layer(Vec3::splat(0.2), 0.5).x - (1.0 - g) / (1.0 + g)).abs() < 1e-5);
+    // Green leaves make a purer green.
+    let leaf = Vec3::new(0.10, 0.19, 0.04);
+    let deep = deep_layer(leaf, 0.3);
+    assert!(deep.y / deep.x > leaf.y / leaf.x && deep.y / deep.z > leaf.y / leaf.z);
 }

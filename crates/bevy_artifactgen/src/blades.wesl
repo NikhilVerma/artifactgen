@@ -115,7 +115,10 @@ fn height_at(p: vec2<f32>) -> f32 {
     if far >= 1.0 { return height_in(p, laws.ground.x, 0); }
     return mix(height_in(p, 1.0, 1), height_in(p, laws.ground.x, 0), far);
 }
-// 0 where one sees blades, near 1 where one sees a field. A little of them stays, or the field would look like cloth.
+// How far a blade has turned into the field it is part of: 0 close by, at most half. The half is a limit we chose by eye, and there is no light in
+// it. The colour of the field is that of a whole deep layer, and the shadows and the occlusion among the blades already do a part of what
+// the layer does. With all of it the middle distance is a dark, flat carpet. The clean way: take those two out by the same share as the colour
+// of the layer comes in. Then this limit can go.
 fn merged(d: f32) -> f32 {
     // In doublings of distance: so it is one long slope on the screen, and no hilltop shows a step.
     return 0.5 * smoothstep(log2(laws.matter.z), log2(laws.matter.w), log2(max(d, 1e-3)));

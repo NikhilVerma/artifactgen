@@ -25,7 +25,8 @@ struct Placed {
     @location(3) uv_b: vec2<f32>,
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     @location(6) @interpolate(flat) instance_index: u32,
-    @location(8) bloom: vec2<f32>,
+    // z: how closed the stand is.
+    @location(8) bloom: vec3<f32>,
 }
 @vertex
 fn vertex(v: Blade) -> Placed {
@@ -36,9 +37,9 @@ fn vertex(v: Blade) -> Placed {
     out.position = position_world_to_clip(out.world_position.xyz);
     out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, v.instance_index);
     out.uv = v.uv;
-    out.bloom = vec2(0.0);
+    out.bloom = vec3(0.0, 0.0, s.density);
     // Blades that are gone have no pixels to colour.
-    if laws.c.z < 0.5 && s.away > 40.0 && v.rank.x < share_at(s.away - 2.0) { out.bloom = bloom_at(s.root.xz, s.away, normalize(view.world_position - s.p).y); }
+    if laws.c.z < 0.5 && s.away > 40.0 && v.rank.x < share_at(s.away - 2.0) { out.bloom = vec3(bloom_at(s.root.xz, s.away, normalize(view.world_position - s.p).y), s.density); }
     // Where few plants stand, they take little light from each other.
     out.uv_b = vec2<f32>(v.aux.x, pow(v.aux.y, s.density));
     // How a blade sways is of no use to its colour. How old its plant is, is.
@@ -104,7 +105,8 @@ fn fragment(got: Placed, @builtin(front_facing) is_front: bool) -> FragmentOutpu
     if laws.c.z < 0.5 && !head {
         // A field from afar is one surface, and the ground lies there with this same colour: so blades can end without a line.
         let d = distance(in.world_position.xyz, view.world_position);
-        let far = merged(d);
+        // A closed one gives back light as a layer does. Where few plants stand each leaf is on its own.
+        let far = merged(d) * got.bloom.z;
         pbr.material.base_color = vec4(mix(pbr.material.base_color.rgb, laws.far.rgb, far) * (1.0 + laws.b.w / 0.6 * plant.z * vec3(0.55, 0.45, 0.25)), 1.0);
         // The blades hide the ground there, so they carry the colour of the drifts as it does.
         pbr.material.base_color = vec4(mix(mix(pbr.material.base_color.rgb, vec3(0.8, 0.79, 0.75), got.bloom.x), vec3(0.85, 0.57, 0.02), got.bloom.y), 1.0);

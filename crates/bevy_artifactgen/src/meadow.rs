@@ -33,7 +33,7 @@ pub struct LawsUniform {
     pub ground: Vec4,
     /// What the ground's picture comes to from afar: colour and occlusion.
     pub far: Vec4,
-    /// Its roughness and the light that passes a leaf. From where to where blades take all of that on.
+    /// Its roughness and the light that passes it: none, it is a deep layer. From where to where blades take all of that on.
     pub matter: Vec4,
     /// `Laws::spare`, and `Meadow::bloom`.
     pub spare: Vec4,
@@ -160,7 +160,7 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
     let matter = m.above.iter().map(|t| { let last = t.orm.mips.last().unwrap(); [last[0] as f32, last[1] as f32] }).fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]).map(|v| v / 255.0 / m.above.len().max(1) as f32);
     let l = m.laws;
     let uneven = m.params.uneven.clamp(0.0, 1.0);
-    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, uneven), c: Vec4::new(l.lost.0, l.lost.1, 0.0, (m.params.site.seed & 0xffff) as f32), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y), ground: LOOK, far: mean.extend(matter[0]), matter: Vec4::new(matter[1], m.far.through, MERGE.0, MERGE.1), spare: Vec4::new(l.spare.0, l.spare.1, m.bloom[0], m.bloom[1]) };
+    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, uneven), c: Vec4::new(l.lost.0, l.lost.1, 0.0, (m.params.site.seed & 0xffff) as f32), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y), ground: LOOK, far: mean.extend(matter[0]), matter: Vec4::new(matter[1], 0.0, MERGE.0, MERGE.1), spare: Vec4::new(l.spare.0, l.spare.1, m.bloom[0], m.bloom[1]) };
     let base = blade_base(&m.tex, images);
     let mut heights = Image::new(Extent3d { width: HEIGHTS as u32, height: HEIGHTS as u32 * 2, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (HEIGHTS * HEIGHTS * 8) as usize], TextureFormat::R32Float, RenderAssetUsages::all());
     heights.sampler = ImageSampler::nearest();
@@ -203,7 +203,7 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
         density: density_map,
         above: images.add(above),
         shape: images.add(shape),
-        turf: TurfUniform { b: Vec4::new(uneven, 0.0, TILE, m.far.through), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((m.params.site.seed & 0xffff) as f32) },
+        turf: TurfUniform { b: Vec4::new(uneven, 0.0, TILE, 0.0), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((m.params.site.seed & 0xffff) as f32) },
     }
 }
 /// Single plants on the graphics card: `kinds[i][variant]`.
@@ -369,7 +369,7 @@ impl MeadowHandles {
 /// The ground of a full meadow as a `StandardMaterial`, without any shader of ours: one tile, whose picture is `TILE` metres wide. Give your
 /// ground UVs of metres / `TILE`, and tangents.
 pub fn plain_ground(m: &Meadow, tile: usize, images: &mut Assets<Image>) -> StandardMaterial {
-    StandardMaterial { diffuse_transmission: m.far.through, ..to_material(&m.above[tile], images, true) }
+    to_material(&m.above[tile], images, true)
 }
 /// The material for `Blades::open`, without any shader of ours: no wind, and you pick the mesh for each distance.
 pub fn plain_blades(m: &Meadow, images: &mut Assets<Image>) -> StandardMaterial {
