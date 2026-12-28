@@ -473,10 +473,11 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
     let leaves = |level: usize| {
         let mut m = MeshData::default();
         if !full || young.is_empty() { return m }
-        let span = leafage.span();
+        let mut span = leafage.span();
+        if p.kind == TreeKind::Pine && level == 1 { span.x *= 1.13 }
         // Enough sprigs for the space the crown fills, whatever the tree's size.
         let want = (h * h * h * p.spread * p.spread * if p.kind == TreeKind::Pine { 15.0 } else { 7.5 }).clamp(700.0, 9000.0);
-        let share = [1.0, 0.36, 0.11][level];
+        let share = if p.kind == TreeKind::Pine && level == 1 { 0.375 } else { [1.0, 0.36, 0.11][level] };
         let natural = (h * h * h * p.spread * p.spread * if p.kind == TreeKind::Pine { 15.0 } else { 7.5 } / want).max(1.0).cbrt() * if p.kind == TreeKind::Pine { 1.25 } else { 1.35 };
         // Fewer but larger cards cover the same sky.
         let big = natural * (1.0 / share as f32).powf(0.44);
@@ -503,7 +504,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
             let front = (Vec3::Y * 0.7 + away * 0.6 + r.dir() * roll).normalize_or(Vec3::Y);
             let s = big * r.range(0.8, 1.25);
             let s = match p.kind {
-                TreeKind::Pine => s * [1.0, 1.30, 1.19][level],
+                TreeKind::Pine => s * [1.0, 1.16, 1.19][level],
                 TreeKind::Oak => {
                     // Pull neighbouring sprays back together in shallow patches.
                     // Inner shoots stay in place behind each opening.

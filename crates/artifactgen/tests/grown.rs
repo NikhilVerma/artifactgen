@@ -729,3 +729,41 @@ fn pine_levels_keep_lower_stubs_until_level_two() {
     }).collect();
     assert!(counts[0] > 0 && (1..=200).contains(&counts[1]) && counts[2] == 0, "stub triangles {counts:?}");
 }
+
+#[test]
+fn tree_mip_coverage_tracks_the_full_spray() {
+    for p in [TreeParams::fit(TreeKind::Pine, 16., 2), TreeParams::fit(TreeKind::Oak, 12., 1)] {
+        let t = generate_tree(&p).leaves.unwrap().albedo;
+        let area = |pixels: &[u8]| pixels.chunks_exact(4).filter(|p| p[3] >= 128).count() as f64;
+        let share = area(&t.mips[0]) / (t.size * t.height) as f64;
+        for (i, pixels) in t.mips.iter().enumerate().skip(1) {
+            let want = share * (pixels.len() / 4) as f64;
+            // Below a few dozen texels the nearest whole pixel is the best possible match.
+            assert!((area(pixels) - want).abs() <= (want * 0.03).max(0.5), "mip {i} covers {} pixels, expected {want}", area(pixels));
+        }
+    }
+}
+
+#[test]
+fn pine_mip_needles_keep_open_edges() {
+    let t = generate_tree(&TreeParams::fit(TreeKind::Pine, 16., 2)).leaves.unwrap().albedo;
+    // At 30 m these two mips dominate. A solid tuft can have the right
+    // area but loses much of the exposed perimeter between needles.
+    for i in [3, 4] {
+        let n = (t.size >> i) as usize;
+        let hit = |x: usize, y: usize| t.mips[i][(y * n + x) * 4 + 3] >= 128;
+        let (mut edge, mut area) = (0, 0);
+        for y in 0..n {
+            for x in 0..n {
+                if hit(x, y) {
+                    area += 1;
+                    let cell = n / 4;
+                    assert!((1..cell - 1).contains(&(x % cell)) && (1..cell - 1).contains(&(y % cell)), "mip {i} reaches the next spray");
+                }
+                if hit(x, y) != hit((x+1) % n, y) { edge += 1 }
+                if hit(x, y) != hit(x, (y+1) % n) { edge += 1 }
+            }
+        }
+        assert!(edge as f32 > 1.4 * area as f32, "mip {i} has {edge} exposed sides for {area} texels");
+    }
+}

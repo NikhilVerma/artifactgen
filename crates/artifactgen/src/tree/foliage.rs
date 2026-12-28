@@ -28,7 +28,7 @@ impl Leafage {
     /// Width and length of what one picture shows, in metres.
     pub(super) fn span(self) -> Vec2 {
         match self {
-            Self::Pine => Vec2::new(0.20, 0.30),
+            Self::Pine => Vec2::new(0.225, 0.30),
             Self::Oak => Vec2::new(0.47, 0.46),
             Self::Beech => Vec2::new(0.28, 0.38),
             Self::Birch => Vec2::new(0.22, 0.34),
@@ -67,21 +67,26 @@ struct Leaf {
     seed: u32,
     line: bool,
 }
+/// Preserve broad rounded lobes while there are pixels to separate them.
+/// A small blade carries fewer, deeper sinuses than a close-up blade.
+fn oak_width(v: f32, side: f32, seed: u32, pixels: f32) -> f32 {
+    let apex = 0.54 + 0.14 * unit(hash_u32(seed));
+    let x = if v < apex { v / apex } else { (1. - v) / (1. - apex) };
+    let envelope = (x.clamp(0., 1.) * std::f32::consts::FRAC_PI_2).sin().sqrt();
+    let detail = smoothstep(4., 28., pixels);
+    let lobes = lerp(1.4, 3. + (seed % 3) as f32, detail).round();
+    let drift = 0.09 * (v * 10. + unit(seed) * 6. + side * 0.5).sin();
+    let phase = ((v - 0.06) / 0.86 * lobes + side * 0.065 + drift) * std::f32::consts::TAU;
+    let depth = lerp(0.56, 0.36, detail) + 0.06 * (unit(seed) - 0.5);
+    let notch = (0.5 + 0.5 * phase.cos()).powf(1.35);
+    envelope * (1. - depth * notch * smoothstep(0.97, 0.84, v))
+}
+
 /// Half width of a leaf at `v` from stalk to tip, widest 1.
 fn shape(k: Leafage, v: f32, side: f32, seed: u32) -> f32 {
     let bell = |peak: f32, a: f32| { let x = if v < peak { v / peak } else { (1.0 - v) / (1.0 - peak) }; (x.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin().powf(a) };
     match k {
-        Leafage::Oak => {
-            // Scalloped sides with round shoulders and one smooth terminal lobe.
-            let peak = 0.54 + 0.14 * unit(hash_u32(seed));
-            let lobes = 5.0 + (seed % 3) as f32;
-            // Vary the spacing along the blade and stagger the two sides.
-            let drift = 0.16 * (v * 10.0 + unit(seed) * 6.0 + side * 0.5).sin();
-            let phase = ((v - 0.03) / 0.85 * lobes + side * 0.08 + drift) * std::f32::consts::TAU;
-            let notch = (0.5 + 0.5 * phase.cos()).powf(1.8);
-            let depth = 0.28 + 0.15 * unit(seed) + 0.07 * (v * 16.0 + side).sin();
-            bell(peak, 0.52) * (1.0 - depth * notch * smoothstep(0.94, 0.84, v))
-        }
+        Leafage::Oak => oak_width(v, side, seed, 32.),
         Leafage::Birch => bell(0.28, 0.85) * (0.94 + 0.06 * (v * 60.0).sin()),
         Leafage::Beech => bell(0.45, 0.72),
         Leafage::Hedge => bell(0.55, 0.60),
@@ -107,27 +112,29 @@ fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
             line(&mut out, Vec2::ZERO, fork, 0.0024, twig);
             for side in [-1.0f32, 0.0, 1.0] {
                 let tip = if side == 0.0 {
-                    Vec2::new(r.range(-0.022, 0.022), r.range(0.188, 0.219))
+                    Vec2::new(r.range(-0.012, 0.012), r.range(0.205, 0.222))
                 } else {
-                    Vec2::new(side * r.range(0.028, 0.044), r.range(0.115, 0.177))
+                    Vec2::new(side * r.range(0.043, 0.055), r.range(0.108, 0.154))
                 };
                 line(&mut out, fork, tip, 0.0016, twig);
                 let axis = (tip - fork).normalize_or(Vec2::Y);
                 let flush = grown(r);
                 let length = r.range(0.85, 1.22);
-                let spread = r.range(0.75, 1.19);
-                for _ in 0..(23 + r.int(12)) {
-                    let v = r.range(0.35, 1.0);
+                let spread = r.range(0.78, 1.15);
+                for _ in 0..(29 + r.int(12)) {
+                    let v = r.range(0.30, 1.0);
                     let at = fork.lerp(tip, v);
-                    let a = r.range(-spread, spread) * (1.30 - v * 0.78);
-                    let len = length * r.range(0.052, 0.084);
+                    let a = r.range(-spread, spread) * (1.30 - v * 0.78) + side * 0.09;
+                    let len = length * r.range(0.055, 0.087);
                     let fresh = flush.lerp(grown(r), 0.45);
                     let c = old.lerp(fresh, smoothstep(0.22, 0.88, v));
                     for delta in [0.0, r.range(0.06, 0.24)] {
                         let d = axis.rotate(Vec2::from_angle(a + delta));
                         let end = at + d * len;
-                        if end.x.abs() < span.x * 0.48 && end.y < span.y * 0.99 {
-                            line(&mut out, at, end, 0.00088, c);
+                        // Keep clear air on either side of the leader.
+                        let gap = if side == 0. { end.x.abs() < 0.036 } else { side * end.x > 0.045 };
+                        if gap && end.x.abs() < span.x * 0.48 && end.y < span.y * 0.99 {
+                            line(&mut out, at, end, 0.00102, c);
                         }
                     }
                 }
@@ -141,17 +148,17 @@ fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
             let age = r.f();
             for side in [-1.0f32, 0.0, 1.0] {
                 let y = if side == 0.0 { r.range(0.27, 0.34) } else { r.range(0.17, 0.27) };
-                let tip = Vec2::new(side * r.range(0.079, 0.122) + fork.x * 0.25, y);
+                let tip = Vec2::new(side * r.range(0.090, 0.130) + fork.x * 0.25, y);
                 line(&mut out, fork, tip, 0.0013, twig);
                 let flush = if i == 0 && side == 1.0 { hex(0x968143) } else {
                     young.lerp(old, (age + r.range(-0.22, 0.22)).clamp(0.0, 1.0))
                 };
-                let n = 7 + r.int(3);
+                let n = 6 + r.int(3);
                 for j in 0..n {
                     let a = side * 0.65 + 3.8 * ((j as f32 + r.f()) / n as f32 - 0.5);
                     let dir = Vec2::new(a.sin(), a.cos());
                     let base = fork.lerp(tip, r.range(0.72, 1.0));
-                    let at = base + dir * 0.009;
+                    let at = base + dir * r.range(0.012, 0.026);
                     line(&mut out, base, at, 0.00075, twig);
                     let size = r.range(0.60, 1.20) * 0.80;
                     let half = size * r.range(0.025, 0.037);
@@ -327,9 +334,131 @@ pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures
     a.chunks_exact_mut(4).zip(&cut).for_each(|(t, c)| t[3] = if *c { 255 } else { 0 });
     let [a, b, c] = maps;
     let mut albedo = Tex::new(n as u32, n as u32, TexKind::Color, a);
-    keep_cover(&mut albedo);
+    if matches!(k, Leafage::Pine | Leafage::Oak) { spray_mips(&mut albedo, k, &things, tint) } else { keep_cover(&mut albedo) }
     PbrTextures { albedo, normal: Tex::new(n as u32, n as u32, TexKind::Normal, b), orm: Tex::new(n as u32, n as u32, TexKind::Linear, c) }
 }
+fn oak_scores(score: &mut [f32], mip: &mut [u8], n: usize, sprays: &[Vec<Leaf>], tint: Vec3) {
+    let span = Leafage::Oak.span();
+    let cell = n / SIDE;
+    let metres = span / (cell as f32 * Vec2::new(0.94, 0.97));
+    for (o, value) in score.iter_mut().enumerate() {
+        let (x, y) = (o % n, o / n);
+        let i = y / cell * SIDE + x / cell;
+        let p = (Vec2::new((x % cell) as f32, (y % cell) as f32) + 0.5) * metres;
+        let p = Vec2::new(p.x - 0.5 * cell as f32 * metres.x, 0.985 * cell as f32 * metres.y - p.y);
+        for leaf in &sprays[i] {
+            let q = p - leaf.at;
+            let t = q.dot(leaf.dir);
+            let across = leaf.dir.perp_dot(q);
+            if t < -metres.x || t > leaf.len + metres.x || across.abs() > leaf.half + metres.x { continue }
+            let v = (t / leaf.len.max(1e-6)).clamp(0., 1.);
+            let half = if leaf.line { leaf.half.max(metres.x * 0.30) } else {
+                leaf.half * oak_width(v, -across.signum(), leaf.seed, leaf.len / metres.y)
+            };
+            let d = (half - across.abs()).min(t).min(leaf.len - t) / metres.x;
+            if d > *value {
+                *value = d;
+                let rgb = leaf.color * tint;
+                mip[4 * o..4 * o + 3].copy_from_slice(&rgb.to_array().map(to_srgb8));
+            }
+        }
+    }
+}
+
+/// A box filter joins subpixel needles into lobes. Thin the same set of
+/// shoots progressively and keep the selected needles about one pixel wide.
+fn spray_mips(tex: &mut Tex, kind: Leafage, sprays: &[Vec<Leaf>], tint: Vec3) {
+    let side = tex.size as usize;
+    let covered = tex.mips[0].chunks_exact(4).filter(|p| p[3] >= 128).count();
+    let span = kind.span();
+    let (base, smaller) = tex.mips.split_first_mut().unwrap();
+    for (index, mip) in smaller.iter_mut().enumerate() {
+        let level = index + 1;
+        let n = side >> level;
+        let cell = n / SIDE;
+        let want = (covered as f64 * (n * n) as f64 / (side * side) as f64).round() as usize;
+        let mut score = vec![-100.; n * n];
+        if cell >= 4 && kind == Leafage::Oak {
+            oak_scores(&mut score, mip, n, sprays, tint);
+        } else if cell >= 4 {
+            let scale = Vec2::new(0.94, -0.97) * cell as f32 / span;
+            for (i, spray) in sprays.iter().enumerate() {
+                let offset = Vec2::new((i % SIDE) as f32 + 0.5, (i / SIDE) as f32 + 0.985) * cell as f32;
+                for (j, needle) in spray.iter().enumerate() {
+                    let stem = needle.half > 0.0013;
+                    let rank = unit(hash_u32((i * 1024 + j) as u32 ^ 0x62b7));
+                    if !stem && rank > 0.0052 * cell as f32 { continue }
+                    let a = offset + needle.at * scale;
+                    // Give selected tips a little extra reach when they
+                    // would otherwise be swallowed by neighbouring strokes.
+                    let d = needle.dir * needle.len * scale;
+                    let reach = if stem { 0. } else { (0.90 * unit(hash_u32(j as u32 ^ 713))).min(d.length() * 0.25) };
+                    let d = d + d.normalize_or_zero() * reach;
+                    let b = a + d;
+                    let lo = (a.min(b) - 2.).as_uvec2();
+                    let hi = (a.max(b) + 2.).min(Vec2::splat(n as f32 - 1.)).as_uvec2();
+                    for y in lo.y..=hi.y {
+                        for x in lo.x..=hi.x {
+                            if x as usize / cell != i % SIDE || y as usize / cell != i / SIDE { continue }
+                            let p = Vec2::new(x as f32, y as f32) + 0.5 - a;
+                            let t = (p.dot(d) / d.length_squared()).clamp(0., 1.);
+                            let distance = (p - d * t).length();
+                            let value = if stem { -0.11 } else { 0.04 - 0.08 * t } - distance;
+                            let o = y as usize * n + x as usize;
+                            if value > score[o] {
+                                score[o] = value;
+                                let rgb = needle.color * tint;
+                                mip[o * 4..o * 4 + 3].copy_from_slice(&rgb.to_array().map(to_srgb8));
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Less than four pixels per spray. Keep the densest cells.
+            let step = side / n;
+            for (o, pixel) in mip.chunks_exact_mut(4).enumerate() {
+                let x = o % n * step;
+                let y = o / n * step;
+                let mut color = Vec3::ZERO;
+                let mut count = 0;
+                for row in y..y + step {
+                    let start = (row * side + x) * 4;
+                    for p in base[start..start + 4 * step].chunks_exact(4) {
+                        if p[3] < 128 { continue }
+                        color += hex((p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32);
+                        count += 1;
+                    }
+                }
+                score[o] = count as f32 / (step * step) as f32;
+                if count > 0 { pixel[..3].copy_from_slice(&(color / count as f32).to_array().map(to_srgb8)) }
+            }
+        }
+        // Do not let an extended tip join the spray in the next cell
+        // under bilinear sampling. Reserve a gutter while it fits.
+        if cell >= 8 {
+            for (o, v) in score.iter_mut().enumerate() {
+                let (x, y) = (o % cell, o / n % cell);
+                if x == 0 || x + 1 == cell || y == 0 || y + 1 == cell { *v = -100. }
+            }
+        }
+        // Select exactly the nearest representable area. A continuous
+        // shoulder allows linear filtering on both sides of the cut.
+        if want == 0 || want == score.len() {
+            for p in mip.chunks_exact_mut(4) { p[3] = if want == 0 { 0 } else { 255 } }
+            continue
+        }
+        let mut order: Vec<_> = (0..n * n).collect();
+        let (_, pivot, _) = order.select_nth_unstable_by(want, |&a, &b| score[b].total_cmp(&score[a]).then(a.cmp(&b)));
+        let edge = score[*pivot];
+        let gain = if cell < 4 { 4. } else if kind == Leafage::Pine { 1.85 } else { 1.4 };
+        for (rank, o) in order.into_iter().enumerate() {
+            let a = to_u8(0.5 + (score[o] - edge) * gain);
+            mip[4 * o + 3] = if rank < want { a.max(128) } else { a.min(127) };
+        }
+    }
+}
+
 /// Smaller copies of a cut-out blur its alpha, and the tree goes bald in the distance. This keeps the share above one half.
 pub(super) fn keep_cover(t: &mut Tex) {
     let share = |m: &[u8], cut: f32| m.chunks_exact(4).filter(|p| p[3] as f32 >= cut).count() as f32 * 4.0 / m.len() as f32;
