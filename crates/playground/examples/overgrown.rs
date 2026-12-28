@@ -2,6 +2,7 @@
 //! cargo run --release -p playground --example overgrown -- FOLDER [limestone|granite] [SEED] [near,far,all,close,rich,touch] [low,turned,high,back,cloud,SKY.hdr] [AMOUNT]
 //! TEST=time prints what a frame costs instead of drawing pictures: bare, with painted moss, with plants. Add nomoss, nofern or nobeard to
 //! leave those plants out, and noshadow for a sun without shadows.
+//! The view "walk" goes from 20 m to 1.5 m in 40 pictures, to see whether plants jump where their levels change.
 use bevy::camera::{Exposure, Hdr, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::camera::visibility::{RenderLayers, VisibilityRange};
@@ -15,6 +16,9 @@ use bevy_artifactgen::{hdri::Hdri, sky::Sky, *};
 
 /// Width and height of the cliff in metres.
 const WHOLE: glam::Vec2 = glam::Vec2::new(16.0, 12.0);
+
+/// Pictures on the way from far to close.
+const WALK: u32 = 40;
 
 #[derive(Resource, Clone)]
 struct Plan { folder: String, name: String, kind: RockKind, seed: u32, amount: f32, shots: Vec<(String, String)> }
@@ -34,7 +38,7 @@ fn main() {
     let get = |i: usize, or: &str| a.get(i).cloned().unwrap_or(or.into());
     let kind = RockKind::ALL.into_iter().find(|k| format!("{k:?}").eq_ignore_ascii_case(&get(1, "limestone"))).expect("a kind of rock");
     let (seed, views, lights) = (get(2, "1").parse().unwrap(), get(3, "near"), get(4, "low"));
-    let shots = lights.split(',').flat_map(|l| views.split(',').map(move |v| (v.to_string(), l.to_string()))).collect();
+    let shots = lights.split(',').flat_map(|l| views.split(',').flat_map(|v| if v == "walk" { (0..WALK).map(|i| format!("walk{i:02}")).collect() } else { vec![v.to_string()] }).map(move |v| (v, l.to_string()))).collect();
     let plan = Plan { folder: get(0, "out/overgrown"), name: format!("{}_{seed}", format!("{kind:?}").to_lowercase()), kind, seed, amount: get(5, "0.6").parse().unwrap(), shots };
     std::fs::create_dir_all(&plan.folder).unwrap();
     let mut app = App::new();
@@ -106,7 +110,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     for (i, k) in grown.kinds.iter().enumerate() {
         let mine: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind == i as u32 && !has("grain") && !has(if k.light.is_some() { "nomoss" } else if k.cutout { "nobeard" } else { "nofern" })).collect();
         println!("{}: {}", k.name, mine.len());
-        println!("  triangles by level: {:?}", k.variants[0].iter().map(|m| m.tris()).collect::<Vec<_>>());
+        println!("  triangles by level: {:?}, shadows {:?}", k.variants[0].iter().map(|m| m.tris()).collect::<Vec<_>>(), k.shadows.first().map(|s| s.each_ref().map(|m| m.tris())));
         // Our leaf material, or a plain one.
         let mut paint = |tex: &bevy_artifactgen::artifactgen::PbrTextures, cutout: bool, light: bool| {
             let base = to_material(tex, &mut images, false);
@@ -159,6 +163,8 @@ fn view(name: &str, spot: Vec3) -> Transform {
     let (from, to) = match name {
         "far" => (Vec3::new(-9.0, 5.0, 29.0), Vec3::new(0.0, 5.6, 0.0)),
         "rich" => (spot + Vec3::new(0.6, 0.15, 1.9), spot),
+        // The same step of the eye each time: every picture is nearer by the same share.
+        w if w.starts_with("walk") => (spot + Vec3::new(0.6, 0.15, 1.9).normalize() * 20.0 * (1.5f32 / 20.0).powf(w[4..].parse::<f32>().unwrap() / (WALK - 1) as f32), spot),
         "touch" => (spot + Vec3::new(0.15, 0.10, 0.50), spot),
         "close" => (Vec3::new(1.2, 4.6, 2.6), Vec3::new(0.2, 4.4, 0.0)),
         "teeth" => (Vec3::new(4.0, 9.2, 6.0), Vec3::new(3.6, 11.0, 0.0)),
@@ -170,7 +176,7 @@ fn view(name: &str, spot: Vec3) -> Transform {
 #[allow(clippy::type_complexity)]
 fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query<(Entity, &mut Transform), With<Camera3d>>, mut sun: Query<(&mut Transform, &mut DirectionalLight), (With<Sun>, Without<Camera3d>)>, mut sides: Query<(&Side, Option<&Part>, &mut Visibility)>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>, time: Res<Time<Real>>) {
     // "gap" as a last word on the line draws the moss alone, then with its tufts, then where the tufts are.
-    let states: &[&str] = if std::env::args().next_back().is_some_and(|a| a == "gap") { &["painted", "tufts", "where"] } else if timing() { &["before", "painted", "after"] } else { &["before", "after"] };
+    let states: &[&str] = if std::env::args().next_back().is_some_and(|a| a == "gap") { &["painted", "tufts", "where"] } else if timing() { &["before", "painted", "after"] } else if plan.shots[0].0.starts_with("walk") { &["after"] } else { &["before", "after"] };
     let (Ok((eye, mut cam)), Ok((mut at, mut light))) = (cam.single_mut(), sun.single_mut()) else { return };
     let Some((v, l)) = plan.shots.get(t.step / states.len()) else { t.frame += 1; if t.frame > 200 { exit.write(AppExit::Success); } return };
     let state = states[t.step % states.len()];
