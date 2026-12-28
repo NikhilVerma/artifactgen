@@ -1078,8 +1078,8 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                             } else {
                                 let sl = if r.chance(p.dryness * 0.3) { OLD + r.int(4) } else { r.int(12) };
                                 let dir = (out * 0.75 + ax).normalize();
-                                if middle && j % 3 != 0 {
-                                    // Keep the bells and every third folded scale.
+                                if middle && (bloom || j % 3 != 0) {
+                                    // Keep the bells, and every third folded scale on shoots without them.
                                     b.pointed(c, dir, ax, 0.0027, 0.0011, sl, -0.1);
                                 } else if !far {
                                     b.scale(c, dir, ax, 0.0027, 0.0011 * b.fat(), sl, -0.1);
@@ -1336,7 +1336,8 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                     r.int(4);
                 }
                 if p.dew > 0.0 && detail > 0.5 && slot < G_DEAD {
-                    b.beads(from, p.dew * if detail > 0.9 { 1.0 } else { 0.4 }, if detail > 0.9 { 1.0 } else { 1.35 }, G_DEW + r.int(4), id);
+                    // Every blade stays now. Fewer drops on each keep their number, and their cost, as it was.
+                    b.beads(from, p.dew * if detail > 0.9 { 1.0 } else { 0.31 }, if detail > 0.9 { 1.0 } else { 1.35 }, G_DEW + r.int(4), id);
                 }
             }
         }

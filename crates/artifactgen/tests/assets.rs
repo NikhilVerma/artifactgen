@@ -263,6 +263,26 @@ fn textures_do_not_streak() {
     }
 }
 
+/// A plant that changes its level must not change how far it leans.
+#[test]
+fn every_level_sways_alike() {
+    let sway = |m: &MeshData| m.aux.iter().fold([0f32; 64], |mut o, a| { let s = &mut o[a.x as usize % 64]; *s = s.max(a.x.fract()); o });
+    for species in Species::ALL.into_iter().filter(|s| s.give().0 > 0.0) {
+        // Blades keep their tips. Broad leaves and moss may lose a little with their finest corners.
+        let grass = matches!(species, Species::Lawn | Species::Meadow | Species::DryGrass | Species::Fescue | Species::RoughGrass);
+        let slack = if grass { 0.03 } else { 0.25 };
+        for v in generate_cover(&CoverParams { species, variants: 2, ..Default::default() }).variants {
+            let near = sway(&v[0]);
+            let most = near.iter().copied().fold(0.0, f32::max);
+            for (l, m) in v.iter().enumerate().skip(1) {
+                for (stem, (a, b)) in near.iter().zip(sway(m)).enumerate().filter(|s| *s.1.0 > most * 0.3) {
+                    assert!((b / a - 1.0).abs() <= slack, "{species:?} level {l}, stem {stem}: {b} against {a}");
+                }
+            }
+        }
+    }
+}
+
 /// Wind moves a stem as one: its root stays, moss and loose things hardly move, and no part outruns its own length.
 #[test]
 fn wind_respects_the_plant() {

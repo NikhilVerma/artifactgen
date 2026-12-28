@@ -242,10 +242,11 @@ impl Builder {
             pts[i] = (p, th[i]);
         }
         let id = b.turn * 13.7 + b.len * 900.0;
+        // Where a station lies along the blade, 0..1. A cut blade ends early on the picture, not in the wind.
+        let place = |i: usize| if n == 2 && i == 1 { 0.43 } else { i as f32 / n as f32 };
         let st: Vec<Station> = (0..=n)
             .map(|i| {
-                let v = i as f32 / n as f32;
-                let v = if n == 2 && i == 1 { 0.43 } else { v };
+                let v = place(i);
                 let f = v * M as f32;
                 let k = (f as usize).min(M - 1);
                 let q = f - k as f32;
@@ -295,7 +296,7 @@ impl Builder {
         let row = (half * 2 + 1).max(2);
         self.stand(b.turn.to_bits());
         for (i, a) in self.m.aux[from..].iter_mut().enumerate() {
-            let v = if far { st[i / row].v } else { (i / row) as f32 / n as f32 };
+            let v = place(i / row);
             a.x = self.strand + (give * (6.0 * v * v - 4.0 * v.powi(3) + v.powi(4)) / 3.0).min(0.99);
         }
         self.strand = 0.0;

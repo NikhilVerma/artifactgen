@@ -468,6 +468,24 @@ mod tests {
         }
     }
 
+    /// Drops, flowers and dense tufts cost most. Triangles before the levels kept every part (155896c), and how many percent
+    /// of them each may cost now.
+    #[test]
+    fn budgets_hold_away_from_the_defaults() {
+        let d = CoverParams { variants: 2, ..Default::default() };
+        for (p, limits, percent) in [
+            (CoverParams { species: Species::Fescue, dew: 1.0, ..d.clone() }, [[14563, 3408, 984], [14996, 3552, 984]], 110),
+            (CoverParams { species: Species::Heather, flowers: 1.0, height: 2.0, ..d.clone() }, [[37316, 27508, 8132], [40186, 28214, 8716]], 115),
+            (CoverParams { species: Species::Lawn, density: 2.0, ..d }, [[6608, 3332, 768], [6896, 3332, 768]], 110),
+        ] {
+            for (levels, limits) in generate_cover(&p).variants.iter().zip(limits) {
+                for (i, limit) in (1..LEVELS).zip(limits) {
+                    let cost = levels[i].tris();
+                    assert!(cost * 100 <= limit * percent, "{:?} L{i}: {cost}, before {limit}", p.species);
+                }
+            }
+        }
+    }
     #[test]
     fn fern_and_heather_keep_the_near_shape() {
         for s in [Species::Fern, Species::Heather] {
