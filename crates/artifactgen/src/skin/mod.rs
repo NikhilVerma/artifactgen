@@ -20,6 +20,7 @@ mod wall;
 pub use dress::{WeatherError, WeatherParams, Weathered, weather};
 pub use lay::{LAY_WGSL, Laying, Tap, meet, moss};
 pub use more::{Cover, Ice, Powder, Road, Roof};
+mod tuft;
 pub use overgrown::{Grown, GrowthField, Habitat, Host, Kind, Overgrown, Stand, overgrow};
 pub use snow::{SNOW_METRES, Snow, ice_sheet, icicles, snow_sheet};
 pub(crate) use bvh::Bvh;

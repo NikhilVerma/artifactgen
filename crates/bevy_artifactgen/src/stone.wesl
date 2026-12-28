@@ -45,23 +45,37 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if stone.detail.z > 0.0 {
         // A sheet stretches on steep places. So its grain is laid from three sides, by its place in the world.
         let p = in.world_position.xyz * stone.detail.x;
-        var w = pow(abs(normalize(in.world_normal)), vec3(6.0));
-        w /= w.x + w.y + w.z;
-        // Rows run down the picture, and green points up it.
-        let x = vec2(p.z, -p.y);
-        let y = p.xz;
-        let z = vec2(p.x, -p.y);
-        let fine = from_srgb(textureSample(detail_map, base_color_sampler, x, 0).rgb) * w.x
-            + from_srgb(textureSample(detail_map, base_color_sampler, y, 0).rgb) * w.y
-            + from_srgb(textureSample(detail_map, base_color_sampler, z, 0).rgb) * w.z;
-        let bx = textureSample(detail_map, base_color_sampler, x, 1).xy * 2.0 - 1.0;
-        let by = textureSample(detail_map, base_color_sampler, y, 1).xy * 2.0 - 1.0;
-        let bz = textureSample(detail_map, base_color_sampler, z, 1).xy * 2.0 - 1.0;
-        lean = vec3(0.0, bx.y, bx.x) * w.x + vec3(by.x, 0.0, -by.y) * w.y + vec3(bz, 0.0) * w.z;
+        // Asked for outside the `if`, because only near pixels go in there. Far off the grain costs nothing.
+        let sx = dpdx(p);
+        let sy = dpdy(p);
         grain *= 1.0 - smoothstep(0.5 * stone.detail.z, stone.detail.z, distance(view.world_position, in.world_position.xyz));
-        color *= mix(vec3(1.0), fine * 2.0, grain);
-        // What is finer than the grain itself scatters light: a little rougher, not more bumps.
-        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 1.0, 0.35 * grain);
+        if grain > 0.001 {
+            // Most places need one side only.
+            var w = pow(abs(normalize(in.world_normal)), vec3(6.0));
+            w = max(w / (w.x + w.y + w.z) - 0.04, vec3(0.0));
+            w /= w.x + w.y + w.z;
+            // Rows run down the picture, and green points up it.
+            let up = vec2(1.0, -1.0);
+            var fine = vec3(0.0);
+            if w.x > 0.0 {
+                fine += from_srgb(textureSampleGrad(detail_map, base_color_sampler, p.zy * up, 0, sx.zy * up, sy.zy * up).rgb) * w.x;
+                let b = textureSampleGrad(detail_map, base_color_sampler, p.zy * up, 1, sx.zy * up, sy.zy * up).xy * 2.0 - 1.0;
+                lean += vec3(0.0, b.y, b.x) * w.x;
+            }
+            if w.y > 0.0 {
+                fine += from_srgb(textureSampleGrad(detail_map, base_color_sampler, p.xz, 0, sx.xz, sy.xz).rgb) * w.y;
+                let b = textureSampleGrad(detail_map, base_color_sampler, p.xz, 1, sx.xz, sy.xz).xy * 2.0 - 1.0;
+                lean += vec3(b.x, 0.0, -b.y) * w.y;
+            }
+            if w.z > 0.0 {
+                fine += from_srgb(textureSampleGrad(detail_map, base_color_sampler, p.xy * up, 0, sx.xy * up, sy.xy * up).rgb) * w.z;
+                let b = textureSampleGrad(detail_map, base_color_sampler, p.xy * up, 1, sx.xy * up, sy.xy * up).xy * 2.0 - 1.0;
+                lean += vec3(b, 0.0) * w.z;
+            }
+            color *= mix(vec3(1.0), fine * 2.0, grain);
+            // What is finer than the grain itself scatters light: a little rougher, not more bumps.
+            pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 1.0, 0.35 * grain);
+        }
     } else {
         let fine = from_srgb(textureSample(detail_map, base_color_sampler, in.uv * stone.detail.x, 0).rgb);
         let bump = textureSample(detail_map, base_color_sampler, in.uv * stone.detail.x, 1).xy * 2.0 - 1.0;

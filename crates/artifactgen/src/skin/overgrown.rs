@@ -87,6 +87,15 @@ pub struct Kind {
     pub name: &'static str,
     /// `variants[i][level]`, finest first.
     pub variants: Vec<Vec<MeshData>>,
+    /// Up to how many metres each level shows, for a plant of scale 1. After the last one the plant is gone, and the moss in the maps
+    /// carries on. Fade over about a seventh of the distance.
+    pub ends: Vec<f32>,
+    /// Two light meshes for each variant that cast the shadow in place of the levels: one up to the second of `ends`, one beyond. Empty:
+    /// every level casts its own.
+    pub shadows: Vec<[MeshData; 2]>,
+    /// Maps of the last level, where it has its own. Cut them out by alpha at one half, draw front faces only, and use the occlusion in
+    /// red. Let this level cast no shadow: it is too small to see and costs more than the tuft.
+    pub light: Option<PbrTextures>,
     pub tex: PbrTextures,
     /// Share of light that comes through a leaf.
     pub transmission: f32,
@@ -479,7 +488,16 @@ const HALF: f32 = 0.06;
 fn kinds(seed: u32) -> Vec<Kind> {
     let plant = |name, species, variants, height, dryness| {
         let c = generate_cover(&CoverParams { species, seed, variants, height, dryness, ..Default::default() });
-        Kind { name, variants: c.variants.into_iter().map(Vec::from).collect(), tex: c.tex, transmission: c.transmission, cutout: false }
+        let shadows = c.variants.par_iter().map(|v| [v[3].clone(), tuft::thin(&v[3], 2500)]).collect();
+        Kind { name, variants: c.variants.into_iter().map(Vec::from).collect(), ends: vec![0.8, 1.8, 5.0, 60.0], shadows, light: None, tex: c.tex, transmission: c.transmission, cutout: false }
+    };
+    // Moss: every leaf that shows for a face close by, and from a step back a small relief with a picture of the leaves. Beyond that the
+    // moss in the maps is enough.
+    let moss = |name, species, from: usize| {
+        let k: Kind = plant(name, species, 4, 1.0, 0.15);
+        let (small, tex) = tuft::light(&k.variants.iter().map(|v| &v[0]).collect::<Vec<_>>(), &k.tex);
+        let variants = k.variants.par_iter().zip(small).map(|(v, s)| vec![tuft::thin(&v[from], 4500), s]).collect();
+        Kind { variants, ends: vec![1.3, 8.5], shadows: vec![], light: Some(tex), ..k }
     };
     // A bunch: threads of unequal length from one root, long in the middle and short at the hem. Not a row along an edge, that reads
     // as a comb.
@@ -503,7 +521,7 @@ fn kinds(seed: u32) -> Vec<Kind> {
     let tint = hex(0x5d6a2a) / hex(0x7c8768);
     for m in &mut tex.albedo.mips { m.chunks_exact_mut(4).for_each(|p| for k in 0..3 { p[k] = to_srgb8(hex((p[k] as u32) << 16).x * tint[k]) }) }
     let meshes: Vec<_> = (0..BEARDS.len() as u32 * EACH).map(|i| vec![bunch(i)]).collect();
-    vec![plant("star moss", Species::StarMoss, 4, 1.0, 0.15), plant("feather moss", Species::FeatherMoss, 4, 1.0, 0.15), plant("fern", Species::Fern, 6, 1.0, 0.10), Kind { name: "beard moss", variants: meshes, tex, transmission: 0.3, cutout: true }, plant("old fern", Species::Fern, 4, 1.0, 0.65)]
+    vec![moss("star moss", Species::StarMoss, 0), moss("feather moss", Species::FeatherMoss, 1), plant("fern", Species::Fern, 6, 1.0, 0.10), Kind { name: "beard moss", variants: meshes, ends: vec![60.0], shadows: vec![], light: None, tex, transmission: 0.3, cutout: true }, plant("old fern", Species::Fern, 4, 1.0, 0.65)]
 }
 /// Keeps what comes first and drops what stands too close to it.
 struct Crowd {

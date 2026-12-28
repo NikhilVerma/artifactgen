@@ -1,9 +1,11 @@
 //! One bounded cliff, bare and grown over, in Bevy's plain standard materials and Bevy's own light.
 //! cargo run --release -p playground --example overgrown -- FOLDER [limestone|granite] [SEED] [near,far,all,close,rich] [low,turned,high,back,cloud,SKY.hdr] [AMOUNT]
-//! TEST=time prints what a frame costs instead of drawing pictures: bare, with painted moss, with plants. TEST=time,flat leaves the levels of the plants out.
+//! TEST=time prints what a frame costs instead of drawing pictures: bare, with painted moss, with plants. Add nomoss, nofern or nobeard to
+//! leave those plants out, and noshadow for a sun without shadows.
 use bevy::camera::{Exposure, Hdr, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
-use bevy::light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, Skybox};
+use bevy::camera::visibility::{RenderLayers, VisibilityRange};
+use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster, GeneratedEnvironmentMapLight, Skybox};
 use bevy::prelude::*;
 use bevy::render::render_resource::{PollType, TextureFormat};
 use bevy::render::{Render, RenderApp, RenderSystems, renderer::RenderDevice};
@@ -97,20 +99,42 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         cmd.spawn((Side(true), Mesh3d(shape), MeshMaterial3d(over)));
     }
     for (i, k) in grown.kinds.iter().enumerate() {
-        let mine: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind == i as u32 && !has("grain")).collect();
+        let mine: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind == i as u32 && !has("grain") && !has(if k.light.is_some() { "nomoss" } else if k.cutout { "nobeard" } else { "nofern" })).collect();
         println!("{}: {}", k.name, mine.len());
-        let base = to_material(&k.tex, &mut images, false);
-        let mat = mats.add(StandardMaterial { double_sided: true, cull_mode: None, occlusion_texture: None, diffuse_transmission: through.unwrap_or(k.transmission), alpha_mode: if k.cutout { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque }, ..base.clone() });
-        let own = (!has("plain")).then(|| covers.add(CoverMaterial { base: StandardMaterial { diffuse_transmission: 1.0, double_sided: true, cull_mode: None, reflectance: 0.45, occlusion_texture: None, alpha_mode: if k.cutout { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque }, ..base }, extension: default() }));
-        let all: Vec<Vec<Handle<Mesh>>> = k.variants.iter().map(|v| v.iter().map(|m| meshes.add(to_mesh(m, own.is_some()))).collect()).collect();
+        println!("  triangles by level: {:?}", k.variants[0].iter().map(|m| m.tris()).collect::<Vec<_>>());
+        // Our leaf material, or a plain one.
+        let mut paint = |tex: &bevy_artifactgen::artifactgen::PbrTextures, cutout: bool, light: bool| {
+            let base = to_material(tex, &mut images, false);
+            let occlusion_texture = base.occlusion_texture.clone().filter(|_| light);
+            let cull_mode = light.then_some(bevy::render::render_resource::Face::Back);
+            let alpha_mode = if cutout { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque };
+            if has("plain") { return Err(mats.add(StandardMaterial { double_sided: !light, cull_mode, occlusion_texture, diffuse_transmission: through.unwrap_or(k.transmission), alpha_mode, ..base })) }
+            Ok(covers.add(CoverMaterial { base: StandardMaterial { diffuse_transmission: 1.0, double_sided: !light, cull_mode, reflectance: 0.45, occlusion_texture, alpha_mode, ..base }, extension: default() }))
+        };
+        let full = paint(&k.tex, k.cutout, false);
+        let light = k.light.as_ref().map(|t| paint(t, true, true));
+        let mut mesh = |m: &bevy_artifactgen::artifactgen::MeshData| meshes.add(to_mesh(m, !has("plain")));
+        let all: Vec<Vec<Handle<Mesh>>> = k.variants.iter().map(|v| v.iter().map(&mut mesh).collect()).collect();
+        let shadows: Vec<[Handle<Mesh>; 2]> = k.shadows.iter().map(|s| s.each_ref().map(&mut mesh)).collect();
+        let last = k.ends.len() - 1;
         for s in mine {
+            let v = s.variant as usize;
             let at = Transform { translation: s.pos, rotation: s.rot, scale: Vec3::splat(s.scale) };
-            let levels = &all[s.variant as usize];
-            for (l, m) in levels.iter().enumerate() {
-                if k.variants[s.variant as usize][l].idx.is_empty() || l > 0 && has("flat") { continue }
-                let mut e = cmd.spawn((Side(true), Part(i), at, Mesh3d(m.clone())));
-                if let Some(own) = &own { e.insert(MeshMaterial3d(own.clone())); } else { e.insert(MeshMaterial3d(mat.clone())); }
-                if levels.len() == 4 && !has("flat") { e.insert(cover_ranges(2.5 * s.scale)[l].clone()); }
+            let edge = |i: usize| if i == 0 { 0.0..0.0 } else { let d = k.ends[i - 1] * s.scale; d..d * 1.15 };
+            let put = |cmd: &mut Commands, m: &Handle<Mesh>, light_one: bool, from: usize, to: usize| {
+                let mut e = cmd.spawn((Side(true), Part(i), at, Mesh3d(m.clone()), VisibilityRange { start_margin: edge(from), end_margin: edge(to), use_aabb: false }));
+                match if light_one { light.as_ref().unwrap() } else { &full } { Ok(own) => { e.insert(MeshMaterial3d(own.clone())); } Err(plain) => { e.insert(MeshMaterial3d(plain.clone())); } }
+                e.id()
+            };
+            for l in 0..=last {
+                if k.variants[v][l].idx.is_empty() { continue }
+                let small = light.is_some() && l == last;
+                let e = put(&mut cmd, &all[v][l], small, l, l + 1);
+                // Light tufts cast no shadow, and ferns leave theirs to two light meshes that only lights see.
+                if small || !shadows.is_empty() { cmd.entity(e).insert(NotShadowCaster); }
+            }
+            if let Some([near, far]) = shadows.get(v) {
+                for e in [put(&mut cmd, near, false, 0, 2), put(&mut cmd, far, false, 2, last + 1)] { cmd.entity(e).insert(RenderLayers::layer(SHADOW_ONLY)); }
             }
         }
     }
@@ -119,7 +143,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         println!("moss on {:.1} % of the map", px.chunks_exact(4).map(|c| c[0] as f32 / 2.55).sum::<f32>() / (px.len() / 4) as f32);
     }
     cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0))), MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::srgb(0.32, 0.30, 0.22), perceptual_roughness: 1.0, ..default() }))));
-    cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: 60.0, first_cascade_far_bound: 8.0, ..default() }.build()));
+    cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: !has("noshadow"), ..default() }, CascadeShadowConfigBuilder { maximum_distance: 60.0, first_cascade_far_bound: 8.0, ..default() }.build()));
     // SIZE=2560x1440
     let size = std::env::var("SIZE").ok().and_then(|s| s.split_once('x').map(|(w, h)| (w.parse().unwrap(), h.parse().unwrap()))).unwrap_or((3200, 2200));
     tour.target = images.add(Image::new_target_texture(size.0, size.1, TextureFormat::Rgba8UnormSrgb, None));
