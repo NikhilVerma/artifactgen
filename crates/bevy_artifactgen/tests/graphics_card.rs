@@ -337,10 +337,19 @@ fn drifts_lie_where_the_core_says() {
     let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
     let m = std::sync::Arc::new(meadow(&MeadowParams { variants: 2, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() })));
     let field = m.clone();
-    // The place with the most difference: half in a drift, half out of it.
+    // Deep in a drift: 1. Where not even a single flower stands: -1. A plant reaches a hand's width or two from its root, so look round.
+    let side = |g: Vec2| {
+        let near: Vec<f32> = (0..49).map(|k| m.drift(0, g + Vec2::new((k % 7) as f32 - 3.0, (k / 7) as f32 - 3.0) * 0.25)).collect();
+        near.iter().all(|d| *d > 0.6) as i32 - near.iter().all(|d| *d == 0.0) as i32
+    };
+    // The place that shows most of both.
     let half = 10.0;
-    let share = |at: Vec2| (0..400).filter(|i| m.drift(0, at + (Vec2::new((i % 20) as f32, (i / 20) as f32) / 19.0 - 0.5) * 2.0 * half) > 0.5).count() as f32 / 400.0;
-    let at = (0..400).map(|i| Vec2::new((i % 20) as f32, (i / 20) as f32) * 10.0 - 100.0).max_by(|a, b| share(*a).min(0.4).total_cmp(&share(*b).min(0.4))).unwrap();
+    let both = |at: Vec2| {
+        let all: Vec<i32> = (0..1600).map(|i| side(at + (Vec2::new((i % 40) as f32, (i / 40) as f32) / 39.0 - 0.5) * 2.0 * half)).collect();
+        let count = |s: i32| all.iter().filter(|a| **a == s).count();
+        count(1).min(count(-1) / 4)
+    };
+    let at = (0..400).map(|i| Vec2::new((i % 20) as f32, (i / 20) as f32) * 10.0 - 100.0).max_by_key(|a| both(*a)).unwrap();
     let mut app = app(16);
     app.insert_resource(Wind { strength: 0.0, ..default() });
     app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
@@ -356,14 +365,15 @@ fn drifts_lie_where_the_core_says() {
         cmd.insert_resource(Target(picture));
     });
     let p = photo(app).expect("the device refused").0;
-    // Pixels that show a plant, in the drift and well outside it. A plant reaches a hand's width or two from its root.
+    // Pixels that show a plant, in the drift and well outside it.
     let (mut inside, mut outside) = ((0, 0), (0, 0));
     for (i, c) in p.iter().enumerate() {
-        let g = at + (Vec2::new((i % 400) as f32 + 0.5, (i / 400) as f32 + 0.5) / 400.0 - 0.5) * 2.0 * half;
-        let near: Vec<f32> = (0..49).map(|k| m.drift(0, g + Vec2::new((k % 7) as f32 - 3.0, (k / 7) as f32 - 3.0) * 0.25)).collect();
         let plant = (c[2] < 200) as usize;
-        if near.iter().all(|d| *d > 0.6) { inside = (inside.0 + plant, inside.1 + 1) }
-        if near.iter().all(|d| *d == 0.0) { outside = (outside.0 + plant, outside.1 + 1) }
+        match side(at + (Vec2::new((i % 400) as f32 + 0.5, (i / 400) as f32 + 0.5) / 400.0 - 0.5) * 2.0 * half) {
+            1 => inside = (inside.0 + plant, inside.1 + 1),
+            -1 => outside = (outside.0 + plant, outside.1 + 1),
+            _ => {}
+        }
     }
     let share = |a: (usize, usize)| a.0 as f32 / a.1.max(1) as f32;
     println!("plants on {:.3} of {} pixels in the drift, on {:.5} of {} outside", share(inside), inside.1, share(outside), outside.1);
