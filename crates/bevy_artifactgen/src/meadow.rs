@@ -30,6 +30,10 @@ pub struct LawsUniform {
     pub area: Vec4,
     /// Metres between two heights, or 0 where the mesh stands on the ground already. Then `LOOK`.
     pub ground: Vec4,
+    /// What the ground's picture comes to from afar: colour and occlusion.
+    pub far: Vec4,
+    /// Its roughness and the light that passes a leaf. From where to where blades take all of that on.
+    pub matter: Vec4,
 }
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
 pub struct Bladed {
@@ -132,7 +136,10 @@ fn height_step(m: &Meadow) -> f32 {
 }
 /// How much a blade far off faces up, as the field does that it is part of; how much wider the short blades are that close the floor; how
 /// much groups differ in height.
-const LOOK: Vec4 = Vec4::new(0.0, 0.5, 1.0, 1.2);
+const LOOK: Vec4 = Vec4::new(0.0, 0.85, 0.8, 1.2);
+/// Between these distances blades turn into the field that they make: its colour, slope and occlusion. After that they may go, and nobody
+/// sees where.
+const MERGE: (f32, f32) = (12.0, 70.0);
 pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, mats: &mut Assets<BladeMaterial>, images: &mut Assets<Image>) -> MeadowHandles {
     // Where nothing can grow, the ground is all there is.
     let nothing = Density { data: vec![0], ..Density::full() };
@@ -140,15 +147,16 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
     let mut map = Image::new(Extent3d { width: density.cells.0, height: density.cells.1, depth_or_array_layers: 1 }, TextureDimension::D2, density.data.clone(), TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
     map.sampler = ImageSampler::linear();
     let density_map = images.add(map);
+    // The picture's own average, so that it evens out from afar.
+    let mean = m.above.iter().map(|t| { let last = t.albedo.mips.last().unwrap(); Color::srgba_u8(last[0], last[1], last[2], last[3]).to_linear().to_vec3() }).sum::<Vec3>() / m.above.len().max(1) as f32;
+    let matter = m.above.iter().map(|t| { let last = t.orm.mips.last().unwrap(); [last[0] as f32, last[1] as f32] }).fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]).map(|v| v / 255.0 / m.above.len().max(1) as f32);
     let l = m.laws;
     let uneven = m.params.uneven.clamp(0.0, 1.0);
-    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, uneven), c: Vec4::new(l.lost.0, l.lost.1, 0.0, (m.params.site.seed & 0xffff) as f32), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y), ground: LOOK };
+    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, uneven), c: Vec4::new(l.lost.0, l.lost.1, 0.0, (m.params.site.seed & 0xffff) as f32), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y), ground: LOOK, far: mean.extend(matter[0]), matter: Vec4::new(matter[1], m.far.through, MERGE.0, MERGE.1) };
     let base = blade_base(&m.tex, images);
     let mut heights = Image::new(Extent3d { width: HEIGHTS as u32, height: HEIGHTS as u32, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (HEIGHTS * HEIGHTS * 4) as usize], TextureFormat::R32Float, RenderAssetUsages::all());
     heights.sampler = ImageSampler::nearest();
     let heights = images.add(heights);
-    // The picture's own average, so that it evens out from afar.
-    let mean = m.above.iter().map(|t| { let last = t.albedo.mips.last().unwrap(); Color::srgba_u8(last[0], last[1], last[2], last[3]).to_linear().to_vec3() }).sum::<Vec3>() / m.above.len().max(1) as f32;
     // One layer for each tile.
     let stack = |first: &Tex, data: Vec<u8>| {
         let mut i = to_image(first, true);
@@ -324,7 +332,7 @@ pub fn upload_singles(s: &Singles, meshes: &mut Assets<Mesh>, mats: &mut Assets<
     let base = blade_base(&s.tex, images);
     SingleHandles { kinds: s.kinds.iter().map(|k| k.iter().map(|v| {
         let l = v.laws;
-        let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, 0.0), c: Vec4::new(l.lost.0, l.lost.1, 1.0, 0.0), area: Vec4::new(0.0, 0.0, 1.0, 1.0), ground: Vec4::ZERO };
+        let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, 0.0), c: Vec4::new(l.lost.0, l.lost.1, 1.0, 0.0), area: Vec4::new(0.0, 0.0, 1.0, 1.0), ..default() };
         let base = StandardMaterial { base_color: Color::linear_rgb(v.tint.x, v.tint.y, v.tint.z), ..base.clone() };
         SingleHandle {
             levels: v.levels.iter().map(|(from, b)| (*from, if b.idx.is_empty() { default() } else { meshes.add(blades_mesh(b)) })).collect(),

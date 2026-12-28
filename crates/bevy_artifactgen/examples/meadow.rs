@@ -113,7 +113,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let soil: Ground = generate_ground(&GroundParams { texture_size: 1024, ..default() });
     println!("plants and soil: {:.1} s", t.elapsed().as_secs_f32());
     let num = |k: &str, d: f32| word(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let p = MeadowParams { per_100m2: num("budget", 200_000.0), near: num("near", 1.1), fade: (num("fade", 400.0) * 0.53, num("fade", 400.0)), uneven: num("uneven", MeadowParams::default().uneven), ..default() };
+    let p = MeadowParams { per_100m2: num("budget", MeadowParams::default().per_100m2), near: num("near", 1.1), fade: (num("fade", 220.0) * 0.4, num("fade", 220.0)), uneven: num("uneven", MeadowParams::default().uneven), ..default() };
     let m = Arc::new(meadow(&p, &layers, &covers, &soil));
     println!("meadow: {:.0} ms, {:?}, {:?}", m.ms, m.laws, m.far);
     for (i, t) in m.tiles.iter().enumerate() { println!("tile {i}: {} plants, levels {:?}", t.plants.len(), t.levels.iter().map(|(d, b)| (*d, b.tris())).collect::<Vec<_>>()) }
@@ -239,7 +239,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = images.add(picture);
     cmd.spawn((Camera3d::default(), Walker, ShadowLodOrigin, (Hdr, Msaa::Off, DepthPrepass, Tonemapping::AcesFitted, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.9, near: 0.05, ..default() }), view("10", 0.0)));
-    cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: num("shadow", if truth { 60.0 } else { 40.0 }), first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
+    cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: num("shadow", if truth { 60.0 } else { 15.0 }), first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
     let mut shots = vec![];
     for l in word("light").unwrap_or("day".into()).split(',') {
         for s in word("see").unwrap_or("30".into()).split(',') {
@@ -300,12 +300,12 @@ fn clock(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Trans
     p.last = now;
     p.frame += 1;
     let what = p.set % 3;
-    let fade = word("fade").and_then(|v| v.parse().ok()).unwrap_or(400.0);
+    let fade = word("fade").and_then(|v| v.parse().ok()).unwrap_or(220.0);
     // The first tiles come a frame late, so ask each time.
     let show = if what > 0 { Visibility::Inherited } else { Visibility::Hidden };
     for mut v in &mut field { if *v != show { *v = show } }
     if p.frame == 1 {
-        for (_, m) in blades.iter_mut() { m.extension.laws.b.y = if what == 1 { 0.01 } else { fade }; m.extension.laws.b.x = if what == 1 { 0.0 } else { fade * 0.53 } }
+        for (_, m) in blades.iter_mut() { m.extension.laws.b.y = if what == 1 { 0.01 } else { fade }; m.extension.laws.b.x = if what == 1 { 0.0 } else { fade * 0.4 } }
     }
     let settle = if p.set == 0 { 120 } else { 25 };
     if p.frame > settle { p.took.push(dt) }

@@ -1,7 +1,7 @@
 // Where a meadow's blades stand and how wide they are. `artifactgen::cover::meadow::Laws` has the same few lines.
 import bevy_pbr::render::{mesh_functions, mesh_view_bindings::view};
 import bevy_artifactgen::wind::bend_at;
-import bevy_artifactgen::field::{broad, own, patches, Own};
+import bevy_artifactgen::field::{broad, own, Own};
 
 struct Laws {
     // near, fall, thin, full. A negative `near` draws blades right up to the eye
@@ -15,6 +15,9 @@ struct Laws {
     // x: metres between two heights in `height_map`, or 0 where the mesh stands on the ground already. y: how much a blade faces up, as the
     // field does that it is part of. z, w: `low` and `waves` of `own`.
     ground: vec4<f32>,
+    // What the ground comes to from afar: colour and occlusion; roughness, light that passes, from where to where blades turn into it.
+    far: vec4<f32>,
+    matter: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> laws: Laws;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var density_map: texture_2d<f32>;
@@ -29,7 +32,6 @@ struct Blade {
     @location(3) aux: vec2<f32>,
     @location(4) spread: vec3<f32>,
     // Rank, the plant's rank, swings a second, and how it grows: 1 to its sides, 0.5 in every direction, less for large leaves.
-    // Below 0 it belongs to a stalk with seeds.
     @location(5) rank: vec4<f32>,
     // Where its plant is rooted, x and z.
     @location(6) root: vec2<f32>,
@@ -57,6 +59,16 @@ fn height_at(p: vec2<f32>) -> f32 {
     let b = mix(textureLoad(height_map, (c + vec2(0, 1)) & last, 0).r, textureLoad(height_map, (c + vec2(1, 1)) & last, 0).r, f.x);
     return mix(a, b, f.y);
 }
+// 0 where one sees blades, near 1 where one sees a field. A little of them stays, or the field would look like cloth.
+fn merged(d: f32) -> f32 {
+    return 0.88 * smoothstep(laws.matter.z, laws.matter.w, d);
+}
+// The way the ground faces.
+fn slope_at(p: vec2<f32>) -> vec3<f32> {
+    if laws.ground.x == 0.0 { return vec3(0.0, 1.0, 0.0); }
+    let e = laws.ground.x;
+    return normalize(vec3(height_at(p - vec2(e, 0.0)) - height_at(p + vec2(e, 0.0)), 2.0 * e, height_at(p - vec2(0.0, e)) - height_at(p + vec2(0.0, e))));
+}
 fn root_of(v: Blade, m: mat4x4<f32>) -> vec3<f32> {
     let r = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.root.x, 0.0, v.root.y, 1.0)).xyz;
     if laws.ground.x > 0.0 { return vec3<f32>(r.x, height_at(r.xz), r.z); }
@@ -64,10 +76,7 @@ fn root_of(v: Blade, m: mat4x4<f32>) -> vec3<f32> {
 }
 // As the plant itself, so all its blades agree. Real plants close to the eye don't have it, so it comes up behind them.
 fn own_of(v: Blade, root: vec3<f32>, away: f32) -> Own {
-    // Stalks with seeds are never short, and ripe.
-    let one = own(root.xz, away, v.rank.y, laws.b.w * smoothstep(0.8, 1.6, away), u32(laws.c.w), laws.ground.z, laws.ground.w);
-    if v.rank.w >= 0.0 { return one; }
-    return Own(1.0 + 0.2 * fract(v.rank.y * 61.7), 1.0, one.bend * 0.6, 0.2);
+    return own(root.xz, away, v.rank.y, laws.b.w * smoothstep(0.8, 1.6, away), u32(laws.c.w), laws.ground.z, laws.ground.w);
 }
 // `back` = 1 gives last frame.
 fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
@@ -86,13 +95,9 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
         let b = broad(root.xz, away, u32(laws.c.w)) * laws.b.w;
         up = grown(away * (1.0 + 0.5 * max(0.4 * laws.b.w - b.y, 0.0)), density_at(root.xz), v.rank.y);
         // The last ones sink into the ground's grain.
-        tall = (1.0 + 0.6 * max(b.y, -0.25)) * mine.tall * mix(1.0, 0.25, smoothstep(laws.b.y * 0.25, laws.b.y, away));
+        tall = (1.0 + 0.6 * b.y) * mine.tall * mix(1.0, 0.25, smoothstep(laws.b.y * 0.25, laws.b.y, away));
     } else {
         up = grown(away, density_at(root.xz), v.rank.y);
-    }
-    // Stalks with seeds stand in drifts, and a few alone.
-    if v.rank.w < 0.0 && laws.b.w > 0.0 {
-        up *= smoothstep(0.0, 0.1, 0.2 + 0.9 * max(patches(root.xz, away, 9.0, 31u, u32(laws.c.w)), 0.0) - fract(v.rank.y * 733.1));
     }
     // In a meadow each blade counts for itself.
     var d = distance(foot, eye);
@@ -104,7 +109,7 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
         rank += bitcast<f32>(mesh_functions::get_tag(v.instance_index));
     }
     let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up) * tall, v.position.z);
-    var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), abs(v.rank.w)) * mine.wide * up, 1.0)).xyz;
+    var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), v.rank.w) * mine.wide * up, 1.0)).xyz;
     if laws.ground.x > 0.0 { p.y += root.y; }
     if laws.b.w > 0.0 {
         // It hangs over further up more than below, and keeps its length.
