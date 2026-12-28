@@ -1226,10 +1226,14 @@ mod tests {
             let f: Vec<Facet> = (0..5).flat_map(|k| { let x = k as f32 * 0.4 - 1.0; [plate(x, 0.2, tall, 0.2), wall(x, tall), wall(x + 0.2, tall), plate(x + 0.2, 0.2, 0.01, 0.8)] }).flatten().collect();
             let (c, _) = seen_from_above(&f, &tex, Vec3::splat(0.05), 256, 0.0);
             let mean = |pale: bool| { let v: Vec<f32> = c.iter().enumerate().filter(|(i, _)| ((i % 256) as f32 / 256.0 * 10.0) as usize % 2 == pale as usize).map(|(_, s)| s.c.y).collect(); v.iter().sum::<f32>() / v.len() as f32 };
-            mean(true) / mean(false)
+            (mean(true), mean(false))
         };
-        let (flat, hidden) = (shine(0.011), shine(0.25));
-        println!("the pale stripes are {flat:.1} times as bright as the dark ones where all is flat, {hidden:.1} times between tall plants");
-        assert!(flat > 5.0 && hidden < flat * 0.5);
+        let (flat, tall) = (shine(0.011), shine(0.25));
+        println!("pale and dark stripes: {flat:.4?} where all is flat, {tall:.4?} between tall plants");
+        assert!(flat.0 > flat.1 * 5.0);
+        // The pale stripe against itself. Against the dark one it would say less: a tenth of the ground is dead leaves, and those lift the dark
+        // stripe where all is flat, so their colour would move the limit.
+        assert!(tall.0 < flat.0 * 0.25, "the pale stripes keep {:.2} of their light between tall plants", tall.0 / flat.0);
+        assert!(tall.0 / tall.1 < flat.0 / flat.1, "and stand out more than where all is flat");
     }
 }
