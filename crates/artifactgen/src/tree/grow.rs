@@ -302,7 +302,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
     let sway = (h * 0.030).min(0.75);
     // Everything at one place moves alike, so limbs never leave the trunk.
     let give = |q: Vec3| (sway * (q.y / h).max(0.0).powf(1.6) + 0.10 * (q.x.hypot(q.z) / h).powi(2) * sway).min(0.95);
-    let bark_params = SheetParams { material: Material::Bark(Bark { tree: p.kind, age: smoothstep(0.08, 0.9, base * 2.0).max(0.25), dead: p.dead as u32 as f32, tint: p.tint }), metres: Vec2::new(1.0, 1.0), seed: p.seed, texture_size: p.texture_size, growth: Growth { moss: p.moss, soil: 0.0, drips: 0.0, ..Default::default() }, ..Default::default() };
+    let bark_params = SheetParams { relief: if p.kind == TreeKind::Pine && !p.dead { 0.62 } else { 1.0 }, material: Material::Bark(Bark { tree: p.kind, age: smoothstep(0.08, 0.9, base * 2.0).max(0.25), dead: p.dead as u32 as f32, tint: p.tint }), metres: Vec2::new(1.0, 1.0), seed: p.seed, texture_size: p.texture_size, growth: Growth { moss: p.moss, soil: 0.0, drips: 0.0, ..Default::default() }, ..Default::default() };
     let tile = bark_params.metres;
     let lobes: Vec<(f32, f32)> = { let n = 4 + rng.int(3); (0..n).map(|i| ((i as f32 + rng.range(-0.25, 0.25)) / n as f32 * std::f32::consts::TAU, rng.range(0.55, 1.2))).collect() };
     let wood = |level: usize| {
@@ -349,8 +349,12 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 // The flakier orange bark occupies the right of the same tile.
                 // Keep the vertical repeat and narrow the strip as the trunk tapers.
                 for (uv, pos) in m.uv[start..].iter_mut().zip(&m.pos[start..]) {
-                    let t = smoothstep(0.18, 0.59, pos.y / h);
-                    uv.x = lerp(0.0, 0.68, t) + uv.x / round * lerp(0.66, 0.32, t);
+                    let t = if k == 0 { smoothstep(0.5, 0.75, pos.y / h) } else { 0.0 };
+                    uv.x = lerp(0.0, 0.68, t) + uv.x / round * lerp(0.60, 0.32, t);
+                    // Stretch plates along the lower stem at varying intervals.
+                    if k == 0 {
+                        uv.y = uv.y * 0.31 + 0.07 * (uv.y * 2.1).sin();
+                    }
                 }
             }
         }
@@ -396,7 +400,14 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
             let s = big * r.range(0.8, 1.25);
             let s = match p.kind {
                 TreeKind::Pine => s * [1.0, 1.11, 1.19][level],
-                TreeKind::Oak => s * [1.04, 0.98, 0.94][level],
+                TreeKind::Oak => {
+                    // Pull neighbouring sprays back together in shallow patches.
+                    // Inner shoots stay in place behind each opening.
+                    let patch = noise(at * 0.83, p.seed ^ 0x75ab);
+                    let rim = smoothstep(0.55, 0.90, away.length());
+                    let reach = lerp(0.63, 1.16, smoothstep(-0.30, 0.29, patch));
+                    s * [1.04, 0.98, 0.94][level] * lerp(1.0, reach, rim)
+                },
                 _ => s,
             };
             let sky = lerp(0.35, 1.0, smoothstep(0.25, 0.95, away.length() + 0.25 * away.y));
@@ -425,9 +436,14 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
         let mut pixels = std::mem::take(&mut map.mips[0]);
         for row in pixels.chunks_exact_mut(4 * map.size as usize) {
             for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
-                let warmth = smoothstep(0.56, 0.78, x as f32 / map.size as f32);
-                for (v, gain) in pixel.iter_mut().zip([1.68, 1.08, 0.79]) {
-                    *v = to_srgb8(hex(*v as u32).z * lerp(1.0, gain, warmth));
+                let warmth = smoothstep(0.61, 0.75, x as f32 / map.size as f32);
+                // Brown fibre in the fissures, paler flakes above the first live branches.
+                let fibre = smoothstep(105.0, 42.0, pixel[0] as f32);
+                let brown = hex(0x69523e) * p.tint;
+                for (channel, gain) in [1.36, 1.17, 0.99].into_iter().enumerate() {
+                    let c = hex(pixel[channel] as u32).z;
+                    let pigment = lerp(c, brown[channel], 0.66 * fibre);
+                    pixel[channel] = to_srgb8(pigment * lerp(1.0, gain, warmth));
                 }
             }
         }

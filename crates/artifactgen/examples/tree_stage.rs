@@ -230,7 +230,7 @@ fn main() {
                 scale: (779.4f32 / dist).min(if view == "near" { 755. / h } else { 500. }),
             };
             let path = if std::env::var_os("NEW").is_some() {
-                let pass = if name.starts_with("oak") { "p3" } else { "p2" };
+                let pass = if name.starts_with("oak") { "p4" } else { "p3" };
                 format!("{dir}/{pass}_{name}_{view}_{{}}_new.png")
             } else {
                 format!("{dir}/s1_{name}_{view}_{{}}.png")

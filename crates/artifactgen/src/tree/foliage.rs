@@ -41,7 +41,7 @@ impl Leafage {
     fn colors(self) -> (Vec3, Vec3, f32) {
         // Young, old, and how much light comes through.
         match self {
-            Self::Pine => (hex(0x658561), hex(0x405f50), 0.10),
+            Self::Pine => (hex(0x677d49), hex(0x44583e), 0.10),
             Self::Oak => (hex(0x5f7534), hex(0x3f5527), 0.30),
             Self::Beech => (hex(0x64803a), hex(0x40602a), 0.38),
             Self::Birch => (hex(0x71863c), hex(0x4f6a2e), 0.38),
@@ -72,16 +72,15 @@ fn shape(k: Leafage, v: f32, side: f32, seed: u32) -> f32 {
     let bell = |peak: f32, a: f32| { let x = if v < peak { v / peak } else { (1.0 - v) / (1.0 - peak) }; (x.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin().powf(a) };
     match k {
         Leafage::Oak => {
-            let (peak, lobes, depth) = match seed % 6 {
-                0 => (0.55, 3.0, 0.18),
-                1 => (0.63, 4.0, 0.24),
-                2 => (0.49, 5.0, 0.19),
-                3 => (0.68, 3.5, 0.28),
-                4 => (0.58, 4.5, 0.30),
-                _ => (0.65, 5.0, 0.15),
-            };
-            let phase = v * std::f32::consts::TAU * lobes + side * 0.48 + unit(seed) * 2.0;
-            bell(peak, 0.65) * (1.0 - depth + depth * (1.35 * phase.sin()).clamp(-1.0, 1.0))
+            // Scalloped sides with round shoulders and one smooth terminal lobe.
+            let peak = 0.54 + 0.14 * unit(hash_u32(seed));
+            let lobes = 5.0 + (seed % 3) as f32;
+            // Vary the spacing along the blade and stagger the two sides.
+            let drift = 0.16 * (v * 10.0 + unit(seed) * 6.0 + side * 0.5).sin();
+            let phase = ((v - 0.03) / 0.85 * lobes + side * 0.08 + drift) * std::f32::consts::TAU;
+            let notch = (0.5 + 0.5 * phase.cos()).powf(1.8);
+            let depth = 0.28 + 0.15 * unit(seed) + 0.07 * (v * 16.0 + side).sin();
+            bell(peak, 0.52) * (1.0 - depth * notch * smoothstep(0.94, 0.84, v))
         }
         Leafage::Birch => bell(0.28, 0.85) * (0.94 + 0.06 * (v * 60.0).sin()),
         Leafage::Beech => bell(0.45, 0.72),
@@ -115,12 +114,15 @@ fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
                 line(&mut out, fork, tip, 0.0016, twig);
                 let axis = (tip - fork).normalize_or(Vec2::Y);
                 let flush = grown(r);
-                for _ in 0..38 {
+                let length = r.range(0.85, 1.22);
+                let spread = r.range(0.75, 1.19);
+                for _ in 0..(23 + r.int(12)) {
                     let v = r.range(0.35, 1.0);
                     let at = fork.lerp(tip, v);
-                    let a = r.range(-1.42, 1.42) * (1.22 - v * 0.53);
-                    let len = r.range(0.042, 0.077);
-                    let c = flush.lerp(grown(r), 0.45);
+                    let a = r.range(-spread, spread) * (1.30 - v * 0.78);
+                    let len = length * r.range(0.052, 0.084);
+                    let fresh = flush.lerp(grown(r), 0.45);
+                    let c = old.lerp(fresh, smoothstep(0.22, 0.88, v));
                     for delta in [0.0, r.range(0.06, 0.24)] {
                         let d = axis.rotate(Vec2::from_angle(a + delta));
                         let end = at + d * len;
@@ -144,14 +146,14 @@ fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
                 let flush = if i == 0 && side == 1.0 { hex(0x968143) } else {
                     young.lerp(old, (age + r.range(-0.22, 0.22)).clamp(0.0, 1.0))
                 };
-                let n = 5 + r.int(3);
+                let n = 7 + r.int(3);
                 for j in 0..n {
                     let a = side * 0.65 + 3.8 * ((j as f32 + r.f()) / n as f32 - 0.5);
                     let dir = Vec2::new(a.sin(), a.cos());
                     let base = fork.lerp(tip, r.range(0.72, 1.0));
                     let at = base + dir * 0.009;
                     line(&mut out, base, at, 0.00075, twig);
-                    let size = r.range(0.60, 1.20);
+                    let size = r.range(0.60, 1.20) * 0.80;
                     let half = size * r.range(0.025, 0.037);
                     let mut len = size * 0.105;
                     // Allow for the leaf's width even when it turns almost sideways.
@@ -262,6 +264,9 @@ pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures
                 if l.line {
                     // A thread thinner than a texel still has to show.
                     let half = l.half.max(texel * 0.55);
+                    let half = if k == Leafage::Pine {
+                        half * smoothstep(1.0, 0.90, along)
+                    } else { half };
                     if side.abs() < half {
                         let t = side / half;
                         let across = Vec2::new(l.dir.y, -l.dir.x) * t * 0.7;
