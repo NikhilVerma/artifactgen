@@ -349,8 +349,9 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 // The flakier orange bark occupies the right of the same tile.
                 // Keep the vertical repeat and narrow the strip as the trunk tapers.
                 for (uv, pos) in m.uv[start..].iter_mut().zip(&m.pos[start..]) {
+                    let (start, span) = if k == 0 { SheetParams::PINE_FOOT } else { SheetParams::PINE_BRANCH };
                     let t = if k == 0 { smoothstep(0.5, 0.75, pos.y / h) } else { 0.0 };
-                    uv.x = lerp(0.0, 0.68, t) + uv.x / round * lerp(0.60, 0.32, t);
+                    uv.x = lerp(start, 0.68, t) + uv.x / round * lerp(span, 0.32, t);
                     // Stretch plates along the lower stem at varying intervals.
                     if k == 0 {
                         uv.y = uv.y * 0.31 + 0.07 * (uv.y * 2.1).sin();
@@ -430,7 +431,8 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
         }
         m
     };
-    let (mut bark, tex) = rayon::join(|| generate_sheet(&bark_params), || full.then(|| paint(leafage, p.seed, p.texture_size, p.tint)));
+    let bark_sheet = || if p.kind == TreeKind::Pine && !p.dead { bark_params.pine_bark() } else { generate_sheet(&bark_params) };
+    let (mut bark, tex) = rayon::join(bark_sheet, || full.then(|| paint(leafage, p.seed, p.texture_size, p.tint)));
     if p.kind == TreeKind::Pine && !p.dead {
         let map = &mut bark.tex.albedo;
         let mut pixels = std::mem::take(&mut map.mips[0]);

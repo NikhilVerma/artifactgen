@@ -64,6 +64,28 @@ pub struct Sheet {
 }
 
 impl SheetParams {
+    // The lower trunk has its own seamless repeat with a gutter on either side.
+    // The remaining grey strip holds branch bark. Warm upper bark starts at 0.68.
+    pub(crate) const PINE_FOOT: (f32, f32) = (1.0 / 64.0, 0.375);
+    pub(crate) const PINE_BRANCH: (f32, f32) = (0.41, 0.19);
+
+    pub(crate) fn pine_bark(&self) -> Sheet {
+        bake(self, Layer::PineBark)
+    }
+
+    fn pine_at(&self, s: &Space, q: &Spot) -> Look {
+        let (offset, width) = Self::PINE_FOOT;
+        let (start, span) = Self::PINE_BRANCH;
+        if q.uv.x < start && let Material::Bark(bark) = &self.material {
+            let tile = Space { wrap: Some(Vec2::new(width, 1.0)), ..s.clone() };
+            return bark.at_scale(&tile, &Spot::flat(q.uv.x - offset, q.uv.y), true);
+        }
+        if q.uv.x < start + span {
+            return self.material.at(s, &Spot::flat((q.uv.x - start) * 0.60 / span, q.uv.y));
+        }
+        self.material.at(s, q)
+    }
+
     /// The wide, calm layer that hides repeats: the same material, broad shapes only, on a tile about seven times as large.
     /// Near by, multiply the colour of the near tile by this layer's colour divided by `Sheet::mean`, and add the x and y of
     /// both normals. With `laying` the near tile may stay at any distance. In a plain grid, fade it out from 40 m.
@@ -81,6 +103,7 @@ impl SheetParams {
 #[derive(Clone, Copy, PartialEq)]
 enum Layer {
     Tile,
+    PineBark,
     /// Used a single time, so its forms need not fit each other at the rims.
     Whole,
     /// The two halves of a `Spread`. Moss is not painted on either: the near tile knows where it can hold, the wide one where it is damp.
@@ -172,7 +195,10 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
     let least = if p.far { (p.metres.max_element() / 40.0).max(px.x) } else { px.min_element() * 1.6 };
     let s = Space { wrap: Some(p.metres), seed: p.seed, variant: p.variant, least };
     let spot = |x: usize, y: usize| Spot::flat((x as f32 + 0.5) * px.x, p.metres.y - (y as f32 + 0.5) * px.y);
-    let mut looks: Vec<Look> = (0..w * h).into_par_iter().map(|o| p.material.at(&s, &spot(o % w, o / w))).collect();
+    let mut looks: Vec<Look> = (0..w * h).into_par_iter().map(|o| {
+        let q = spot(o % w, o / w);
+        if layer == Layer::PineBark { p.pine_at(&s, &q) } else { p.material.at(&s, &q) }
+    }).collect();
     let mut high: Vec<f32> = looks.par_iter().map(|l| l.height).collect();
     if p.far {
         soften(&mut high, w, h, (least * 0.5 / px.x) as usize);
