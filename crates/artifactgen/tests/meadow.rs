@@ -22,11 +22,23 @@ fn params() -> MeadowParams {
 fn the_same_seed_gives_the_same_meadow() {
     let m = made();
     let again = meadow(&params(), &m.layers, &m.covers, &m.soil);
-    for (a, b) in m.meadow.tiles.iter().zip(&again.tiles) {
+    same(&m.meadow, &again);
+    let (m, _) = flowers();
+    same(&m.meadow, &meadow(&params(), &m.layers, &m.covers, &m.soil));
+}
+/// All that two meadows draw, blades, flowers and ground.
+fn same(a: &Meadow, b: &Meadow) {
+    assert_eq!((a.tiles.len(), a.above.len(), a.far, a.ground, a.bloom), (b.tiles.len(), b.above.len(), b.far, b.ground, b.bloom));
+    for (a, b) in a.tiles.iter().zip(&b.tiles) {
         assert_eq!(a.plants.len(), b.plants.len());
-        for (a, b) in a.levels.iter().zip(&b.levels) { assert!(a.1.pos == b.1.pos && a.1.spread == b.1.spread && a.1.idx == b.1.idx && a.1.rank == b.1.rank) }
+        for (a, b) in [(&a.levels, &b.levels), (&a.flowers, &b.flowers)] {
+            assert_eq!(a.len(), b.len());
+            for ((d, a), (e, b)) in a.iter().zip(b) {
+                assert!(d == e && a.pos == b.pos && a.spread == b.spread && a.nrm == b.nrm && a.uv == b.uv && a.aux == b.aux && a.root == b.root && a.rank == b.rank && a.idx == b.idx && a.owner == b.owner);
+            }
+        }
     }
-    assert_eq!(m.meadow.far, again.far);
+    for (a, b) in a.above.iter().zip(&b.above) { for (a, b) in [(&a.albedo, &b.albedo), (&a.normal, &b.normal), (&a.orm, &b.orm)] { assert!(a.mips == b.mips) } }
 }
 /// A coarser mesh may leave out only blades that are gone already, even in the corner nearest the eye.
 #[test]
@@ -164,6 +176,12 @@ fn blades_keep_their_shape_from_mesh_to_mesh() {
     for t in &made().meadow.tiles { for l in t.levels.windows(2) {
         let (fine, rough) = (&l[0].1, &l[1].1);
         let (a, b) = (runs(fine), runs(rough));
+        // The area of each triangle, kept at its first corner.
+        let areas = [fine, rough].map(|m| {
+            let mut all = vec![0.0; m.pos.len()];
+            for t in m.idx.chunks_exact(3) { let [a, b, c] = [0, 1, 2].map(|k| m.pos[t[k] as usize] + m.spread[t[k] as usize]); all[t[0] as usize] += (b - a).cross(c - a).length() * 0.5 }
+            all
+        });
         assert!(b.len() <= a.len());
         for (a, b) in a.into_iter().zip(b) {
             assert!(fine.rank[a.start] == rough.rank[b.start] && fine.root[a.start] == rough.root[b.start], "another blade at {} m", l[1].0);
@@ -172,6 +190,17 @@ fn blades_keep_their_shape_from_mesh_to_mesh() {
                 same += 1;
             } else {
                 assert!(b.len() < a.len(), "a blade gets corners at {} m", l[1].0);
+                let corner = |m: &Blades, i: usize| (m.pos[i], m.spread[i]);
+                let share = areas[1][b.clone()].iter().sum::<f32>() / areas[0][a.clone()].iter().sum::<f32>();
+                if (rough.rank[b.start].w - 0.5).abs() < 0.01 {
+                    // A broad leaf lists its two ends first. Its sides may be drawn plainer, but it covers as much.
+                    assert!((0..2).all(|i| corner(fine, a.start + i) == corner(rough, b.start + i)), "an end of a leaf moves at {} m", l[1].0);
+                    assert!((0.75..1.33).contains(&share), "a leaf covers {share} of what it did at {} m", l[1].0);
+                } else {
+                    // A blade keeps its foot, its tip and its width there, and every corner it still has was one before.
+                    assert!(corner(fine, a.start) == corner(rough, b.start) && corner(fine, a.end - 1) == corner(rough, b.end - 1), "foot or tip moves at {} m", l[1].0);
+                    for i in b { assert!(a.clone().any(|k| corner(fine, k) == corner(rough, i)), "a corner moves at {} m", l[1].0) }
+                }
                 plainer += 1;
             }
         }
@@ -179,10 +208,12 @@ fn blades_keep_their_shape_from_mesh_to_mesh() {
     println!("{same} blades stay as they are, {plainer} get plainer");
     assert!(same > plainer * 4);
 }
-/// Where a meadow is thin, the few plants that stand are tufts and not single blades. The full meadow has as many blades as before.
+/// Where a meadow is thin, the few plants that stand are tufts and not single blades. The budget sets how far apart the first and the last
+/// plants are: the more blades, the more the last ones get too (2.2 at 120,000, 1.95 at 200,000, 1.74 at 300,000). So the test names its own.
 #[test]
 fn plants_that_stand_in_a_thin_meadow_are_tufts() {
-    let m = &made().meadow;
+    let all = made();
+    let m = meadow(&MeadowParams { per_100m2: 200_000.0, ..params() }, &all.layers, &all.covers, &all.soil);
     let (mut first, mut last) = ((0, 0), (0, 0));
     for t in &m.tiles {
         let b = &t.levels[0].1;
@@ -197,7 +228,7 @@ fn plants_that_stand_in_a_thin_meadow_are_tufts() {
     }
     let (first, last) = (first.0 as f32 / first.1 as f32, last.0 as f32 / last.1 as f32);
     println!("blades of a grass plant: {first:.1} where it is thin, {last:.1} among the last that join");
-    assert!(first > 8.0 && first > last * 1.6);
+    assert!(first > 8.0 && first > last * 1.8);
 }
 /// Fallen leaves under tall grass are hidden, so they don't show as brown spots. Among few plants they stay.
 #[test]
@@ -287,6 +318,8 @@ fn flowers_stand_in_drifts() {
         let thin = d.iter().filter(|d| **d <= 0.25).count() as f32 / d.len() as f32;
         let full = d.iter().filter(|d| **d > 0.8).count() as f32 / d.len() as f32;
         println!("{bare} bare, {thin} bare or with single flowers, {full} full");
+        // Between them stand single flowers, on much of the ground, and some of it has none.
+        assert!(thin - bare > 0.3, "{} with single flowers", thin - bare);
         assert!(bare > 0.1 && (0.7..0.98).contains(&thin) && full > 0.01, "{bare} bare, {thin} thin, {full} full");
     }
     assert!(a.iter().zip(&b).any(|(a, b)| *a > 0.8 && *b == 0.0) && a.iter().zip(&b).any(|(a, b)| *b > 0.8 && *a == 0.0));
@@ -297,7 +330,7 @@ fn flowers_stand_in_drifts() {
 #[test]
 fn a_piece_holds_the_flowers_that_stand_there() {
     let m = &flowers().0.meadow;
-    let (mut stand, mut not) = (0, 0);
+    let (mut stand, mut not, mut single) = (0, 0, 0);
     for x in -8..8 { for z in -8..8 {
         let (tile, turns) = m.at(x, z);
         let b = m.flowers(x, z, 1, 0.0, |_| 1.0);
@@ -311,9 +344,11 @@ fn a_piece_holds_the_flowers_that_stand_there() {
             let here = has.contains(&(Vec2::new(p.x, p.z) * 1000.0).round().as_ivec2().to_array());
             assert_eq!(up, here, "plant {i} of tile {x}, {z}");
             if up { stand += 1 } else { not += 1 }
+            if up && m.drift(q.layer, world) <= 0.25 { single += 1 }
         }
     } }
-    assert!(stand > 100 && not > stand * 3, "{stand} stand, {not} do not");
+    println!("{stand} stand, {single} of them alone, {not} do not");
+    assert!(stand > 100 && not > stand * 3 && single > 50, "{stand} stand, {single} of them alone, {not} do not");
     // Joined squares hold the same, and nothing where the meadow is bare.
     let four: usize = (0..4).flat_map(|i| (0..4).map(move |j| (i, j))).map(|(i, j)| m.flowers(4 + i, -8 + j, 1, 12.0, |_| 1.0).tris()).sum();
     assert_eq!(m.flowers(4, -8, 4, 12.0, |_| 1.0).tris(), four);
