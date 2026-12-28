@@ -4,7 +4,7 @@ The same settings and seed give the same asset on the same version. A new versio
 
 ## Unreleased
 
-- **Mossy rocks look different for the same seed.** The moss now has plants you can see: small stars and soft velvet on round cushions, each with its own green, pale where it is young and brown where it is old. It has a thickness at its edge, so the mesh of a mossy rock changes as well. No shadow is painted into the colour, so it fits any light. A mossy rock takes about 1.3 times as long to make
+- **Mossy rocks look different for the same seed.** The moss now has plants you can see: small stars and soft velvet on round cushions, each with its own green, pale where it is young and brown where it is old. It has a thickness at its edge, so the mesh of a mossy rock changes as well. No shadow is painted into the colour, so it fits any light. A mossy rock takes about 1.4 times as long to make
 - **All rocks: UVs change for the same seed**, because steep places no longer show stretched streaks. If you paint your own maps over our UVs, make them again. Without moss the shape stays the same
 - **Mossy walls, sheets and dressed meshes only change colour**: the greens of the new moss, deeper in the joints. Shape, normals, occlusion, roughness and mask stay the same. Without moss nothing changes
 - **Existing seeds change** on far and broad cliffs of all six stones, rocks and surfaces with baked moss, pitted basalt rocks and split wooden shingles. Ledges, moss gaps, bubbles and splits lose their painted shadows. Long cracks on distant granite now have depth. Moss on sheets and rocks and lava bubbles affect the optional sky occlusion map.
