@@ -119,9 +119,10 @@ fn every_stem_is_held() {
 #[test]
 fn hanging_moss_clears_what_is_below() {
     let shelf = shelves();
-    let g = overgrow(Host { mesh: &shelf, tex: maps(256), mask: None }, &much(1.0));
+    // It hangs only where a pad of moss holds it, so one shelf has few.
+    let all = [5, 6, 7, 8].map(|seed| overgrow(Host { mesh: &shelf, tex: maps(256), mask: None }, &Overgrown { seed, ..much(1.0) }));
     let mut seen = 0;
-    for (g, m) in [(&g, &shelf), (&cliff().grown, &cliff().mesh)] {
+    for (g, m) in all.iter().map(|g| (g, &shelf)).chain([(&cliff().grown, &cliff().mesh)]) {
         let k = g.kinds.iter().find(|k| k.name == "beard moss").unwrap();
         for s in of(g, "beard moss") {
             seen += 1;

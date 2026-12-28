@@ -19,6 +19,9 @@ struct Tour { step: usize, frame: u32, target: Handle<Image>, spot: Vec3 }
 /// False: only before. True: only after.
 #[derive(Component)]
 struct Side(bool);
+/// Which kind of plant, to measure the colour of tufts against the moss below them.
+#[derive(Component)]
+struct Part(usize);
 #[derive(Component)]
 struct Sun;
 
@@ -32,6 +35,8 @@ fn main() {
     std::fs::create_dir_all(&plan.folder).unwrap();
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>())
+        .add_plugins(CoverPlugin)
+        .insert_resource(Wind { strength: 0.0, ..default() })
         .add_plugins(bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO))
         .insert_resource(bevy::light::DirectionalLightShadowMap { size: 4096 })
         .insert_resource(plan)
@@ -40,7 +45,12 @@ fn main() {
         .add_systems(Update, drive)
         .run();
 }
-fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut covers: ResMut<Assets<CoverMaterial>>, mut images: ResMut<Assets<Image>>) {
+    // Plants use our cover material and Bevy's screen-space occlusion, for the rock as well. "plain" and "bare_eye" leave those out,
+    // and a number says how much light plain leaves let through.
+    let test = std::env::var("TEST").unwrap_or_default();
+    let has = |n: &str| test.split(',').any(|t| t == n);
+    let through: Option<f32> = test.split(',').find_map(|t| t.parse().ok());
     let clock = std::time::Instant::now();
     let p = SheetParams { material: skin::Material::Cliff(Cliff::of(plan.kind)), metres: WHOLE, texture_size: std::env::var("TEX").map_or(4096, |v| v.parse().unwrap()), seed: plan.seed, growth: Growth { moss: 0.0, ..Growth::NONE }, ..default() };
     let sheet = generate_sheet(&p);
@@ -61,14 +71,16 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         let mine: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind == i as u32).collect();
         println!("{}: {}", k.name, mine.len());
         let base = to_material(&k.tex, &mut images, false);
-        let mat = mats.add(StandardMaterial { double_sided: true, cull_mode: None, occlusion_texture: None, diffuse_transmission: k.transmission, alpha_mode: if k.cutout { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque }, ..base });
-        let all: Vec<Vec<Handle<Mesh>>> = k.variants.iter().map(|v| v.iter().map(|m| meshes.add(to_mesh(m, false))).collect()).collect();
+        let mat = mats.add(StandardMaterial { double_sided: true, cull_mode: None, occlusion_texture: None, diffuse_transmission: through.unwrap_or(k.transmission), alpha_mode: if k.cutout { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque }, ..base.clone() });
+        let own = (!has("plain")).then(|| covers.add(CoverMaterial { base: StandardMaterial { diffuse_transmission: 1.0, double_sided: true, cull_mode: None, reflectance: 0.45, occlusion_texture: None, alpha_mode: if k.cutout { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque }, ..base }, extension: default() }));
+        let all: Vec<Vec<Handle<Mesh>>> = k.variants.iter().map(|v| v.iter().map(|m| meshes.add(to_mesh(m, own.is_some()))).collect()).collect();
         for s in mine {
             let at = Transform { translation: s.pos, rotation: s.rot, scale: Vec3::splat(s.scale) };
             let levels = &all[s.variant as usize];
             for (l, m) in levels.iter().enumerate() {
                 if k.variants[s.variant as usize][l].idx.is_empty() { continue }
-                let mut e = cmd.spawn((Side(true), at, Mesh3d(m.clone()), MeshMaterial3d(mat.clone())));
+                let mut e = cmd.spawn((Side(true), Part(i), at, Mesh3d(m.clone())));
+                if let Some(own) = &own { e.insert(MeshMaterial3d(own.clone())); } else { e.insert(MeshMaterial3d(mat.clone())); }
                 if levels.len() == 4 { e.insert(cover_ranges(2.5 * s.scale)[l].clone()); }
             }
         }
@@ -79,8 +91,9 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     }
     cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0))), MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::srgb(0.32, 0.30, 0.22), perceptual_roughness: 1.0, ..default() }))));
     cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: 60.0, first_cascade_far_bound: 8.0, ..default() }.build()));
-    tour.target = images.add(Image::new_target_texture(1600, 1100, TextureFormat::Rgba8UnormSrgb, None));
-    cmd.spawn((Camera3d::default(), Hdr, Tonemapping::AgX, RenderTarget::Image(tour.target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.75, far: 500.0, ..default() })));
+    tour.target = images.add(Image::new_target_texture(3200, 2200, TextureFormat::Rgba8UnormSrgb, None));
+    let mut eye = cmd.spawn((Camera3d::default(), Hdr, Tonemapping::AgX, RenderTarget::Image(tour.target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.75, far: 500.0, ..default() })));
+    if !has("bare_eye") { eye.insert((Msaa::Off, bevy::pbr::ScreenSpaceAmbientOcclusion { quality_level: bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Ultra, radius: 0.22, constant_object_thickness: 0.03 })); }
 }
 fn view(name: &str, spot: Vec3) -> Transform {
     let (from, to) = match name {
@@ -94,14 +107,16 @@ fn view(name: &str, spot: Vec3) -> Transform {
     Transform::from_translation(from).looking_at(to, Vec3::Y)
 }
 #[allow(clippy::type_complexity)]
-fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query<(Entity, &mut Transform), With<Camera3d>>, mut sun: Query<(&mut Transform, &mut DirectionalLight), (With<Sun>, Without<Camera3d>)>, mut sides: Query<(&Side, &mut Visibility)>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>) {
+fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query<(Entity, &mut Transform), With<Camera3d>>, mut sun: Query<(&mut Transform, &mut DirectionalLight), (With<Sun>, Without<Camera3d>)>, mut sides: Query<(&Side, Option<&Part>, &mut Visibility)>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>) {
+    // "gap" as a last word on the line draws the moss alone, then with its tufts, then where the tufts are.
+    let states: &[&str] = if std::env::args().next_back().is_some_and(|a| a == "gap") { &["painted", "tufts", "where"] } else { &["before", "after"] };
     let (Ok((eye, mut cam)), Ok((mut at, mut light))) = (cam.single_mut(), sun.single_mut()) else { return };
-    let Some((v, l)) = plan.shots.get(t.step / 2) else { t.frame += 1; if t.frame > 200 { exit.write(AppExit::Success); } return };
-    let after = t.step % 2 == 1;
+    let Some((v, l)) = plan.shots.get(t.step / states.len()) else { t.frame += 1; if t.frame > 200 { exit.write(AppExit::Success); } return };
+    let state = states[t.step % states.len()];
     if t.frame == 0 {
         *cam = view(v, t.spot);
-        for (s, mut show) in &mut sides { *show = if s.0 == after { Visibility::Inherited } else { Visibility::Hidden } }
-        if t.step == 0 || (!after && plan.shots[t.step / 2 - 1].1 != *l) {
+        for (s, part, mut show) in &mut sides { *show = if match state { "before" | "after" => s.0 == (state == "after"), "painted" => s.0 && part.is_none(), "where" => part.is_some_and(|p| p.0 < 2), _ => s.0 && part.is_none_or(|p| p.0 < 2) } { Visibility::Inherited } else { Visibility::Hidden } }
+        if t.step == 0 || (t.step % states.len() == 0 && plan.shots[t.step / states.len() - 1].1 != *l) {
             let (map, dir, color, lux, ev) = if l.ends_with(".hdr") {
                 let h = Hdri::load(std::path::Path::new(l)).unwrap();
                 let (d, c, s) = h.sun.unwrap_or((Vec3::Y, Color::WHITE, 0.0));
@@ -125,7 +140,7 @@ fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query
     let wait = if t.step < 2 { 200 } else { 40 };
     if t.frame == wait {
         let light = std::path::Path::new(l).file_stem().unwrap().to_string_lossy().to_string();
-        cmd.spawn(Screenshot::image(t.target.clone())).observe(save_to_disk(format!("{}/{}_{v}_{light}_{}.png", plan.folder, plan.name, ["before", "after"][after as usize])));
+        cmd.spawn(Screenshot::image(t.target.clone())).observe(save_to_disk(format!("{}/{}_{v}_{light}_{}.png", plan.folder, plan.name, state)));
     }
     if t.frame >= wait + 8 { t.step += 1; t.frame = 0; }
 }
