@@ -4,6 +4,8 @@ The same settings and seed give the same asset on the same version. A new versio
 
 ## Unreleased
 
+- Existing seeds change up close and at distance for fern, heather, dry grass, ribwort plantain, clover, cranesbill, dandelion and daisy. Crowns, leaves and flowers have new shapes and colours. Cranesbill leaves and dew drops now follow their stems and blades in wind.
+
 - Ground cover keeps more of its shape at a distance with fewer triangles overall. Existing seeds change at some levels from 1 to 3 for 19 kinds including gravel. Level 0 stays unchanged.
 
 - `root_flare_on` fits a continuous ring of buttresses to the trunk and terrain within a set distance and a set number of triangles, with lighter levels. `root_flare` uses the same closed shape and `broken_limb` includes splinters in its length. Both change shape for existing seeds. `broken_limb_parts` separates exposed wood for shading.

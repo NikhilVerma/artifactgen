@@ -412,6 +412,9 @@ impl Builder {
             for &u in us {
                 if small && !matches!((i, u == 0.), (0 | 2 | 4, true) | (1 | 3, false)) { continue; }
                 let (mut p, mut tu, tv) = at(u, i as f32, depth);
+                // The six-sided clover outline cuts across the shoulders.
+                // Sample their full breadth so the pale mark keeps its area.
+                if small { tu = (tu * 1.19).clamp(-1.0, 1.0); }
                 if litter && !mid {
                     // Average the ragged edges over the width of one sample.
                     let radius = (end - start) / (2 * spans);
@@ -743,8 +746,10 @@ mod wind_attachments {
         for (m, (spans, sides, cols, rows)) in plant.variants[0].iter().zip(topology) {
             let first = (spans + 1) * (sides + 1);
             let stride = first + (cols + 1) * (rows + 1);
-            assert_eq!(m.pos.len(), stride * 17);
-            for start in (0..m.pos.len()).step_by(stride) {
+            // The fixed eight-sided crown follows the seventeen living stalks.
+            assert_eq!(m.pos.len(), stride * 17 + 18);
+            for start in (0..stride * 17).step_by(stride) {
+                assert!(m.pos[start..start + sides].iter().all(|p| p.length() < 0.0025));
                 let leaf = start + first;
                 // Ignore the duplicated seam vertex in the last stalk ring.
                 let ring = leaf - sides - 1..leaf - 1;

@@ -52,6 +52,82 @@ impl View {
     fn draw(&self, m: &MeshData, t: &Tex, picture: bool) -> Image {
         self.raster(m, t, picture, false)
     }
+    fn fragments(
+        m: &MeshData,
+        pts: &[Vec3],
+        w: usize,
+        mut visit: impl FnMut([usize; 3], [f32; 3], f32, usize),
+    ) {
+        for tri in m.idx.chunks_exact(3) {
+            let [i, j, k] = [0, 1, 2].map(|n| tri[n] as usize);
+            let [a, b, c] = [i, j, k].map(|n| pts[n].truncate());
+            let det = (b - a).perp_dot(c - a);
+            if det.abs() < 1e-7 {
+                continue;
+            }
+            let lo = a.min(b).min(c).as_uvec2();
+            let hi = a.max(b).max(c).min(Vec2::splat((w - 1) as f32)).as_uvec2();
+            for y in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    let p = Vec2::new(x as f32, y as f32) + 0.5;
+                    let u = (b - p).perp_dot(c - p) / det;
+                    let v = (c - p).perp_dot(a - p) / det;
+                    let q = 1. - u - v;
+                    if u.min(v).min(q) < 0. {
+                        continue;
+                    }
+                    let z = pts[i].z * u + pts[j].z * v + pts[k].z * q;
+                    visit([i, j, k], [u, v, q], z, y as usize * w + x as usize);
+                }
+            }
+        }
+    }
+
+    // Comparison stage only. Project onto soil, fading with clearance.
+    fn contact(&self, m: &MeshData) -> Vec<f32> {
+        let w = self.size;
+        let pts: Vec<_> = m
+            .pos
+            .iter()
+            .map(|p| {
+                let v = self.rot * Vec3::new(p.x, 0., p.z);
+                ((v.truncate() - self.origin) * Vec2::new(1., -1.) * self.scale + w as f32 * 0.5)
+                    .extend(p.y)
+            })
+            .collect();
+        let mut mask = vec![0f32; w * w];
+        Self::fragments(m, &pts, w, |_, _, h, i| {
+            if h >= 0. {
+                mask[i] = mask[i].max((-h / 0.045).exp());
+            }
+        });
+        let blur = |mut a: Vec<f32>, radius: f32| {
+            let mut tmp = vec![0.; w * w];
+            // Two separable box passes. Transpose on write.
+            for scale in [1., 0.57, 1., 0.57] {
+                let r = (radius * self.scale * scale).round().max(1.) as usize;
+                for (y, row) in a.chunks_exact(w).enumerate() {
+                    let mut sum = row[..r].iter().sum::<f32>();
+                    for x in 0..w {
+                        if x + r < w {
+                            sum += row[x + r];
+                        }
+                        if x > r {
+                            sum -= row[x - r - 1];
+                        }
+                        tmp[x * w + y] = sum / (2 * r + 1) as f32;
+                    }
+                }
+                std::mem::swap(&mut a, &mut tmp);
+            }
+            a
+        };
+        blur(mask.clone(), 0.0025)
+            .into_iter()
+            .zip(blur(mask, 0.016))
+            .map(|(a, b)| 0.55 * a + 0.38 * b)
+            .collect()
+    }
     fn raster(&self, m: &MeshData, t: &Tex, picture: bool, soil: bool) -> Image {
         let s = self.size;
         // Resolve even subpixel blades before comparing covered fractions.
@@ -73,48 +149,28 @@ impl View {
                 n: Vec3::ZERO,
             })
             .collect();
-        for tri in m.idx.chunks_exact(3) {
-            let [i, j, k] = [0, 1, 2].map(|n| tri[n] as usize);
-            let [a, b, c] = [i, j, k].map(|n| pts[n].truncate());
-            let det = (b - a).perp_dot(c - a);
-            if det.abs() < 1e-7 {
-                continue;
+        Self::fragments(m, &pts, w, |[i, j, k], [u, v, q], z, index| {
+            let h = &mut hit[index];
+            if z <= h.z {
+                return;
             }
-            let lo = a.min(b).min(c).as_uvec2();
-            let hi = a.max(b).max(c).min(Vec2::splat((w - 1) as f32)).as_uvec2();
-            for y in lo.y..=hi.y {
-                for x in lo.x..=hi.x {
-                    let p = Vec2::new(x as f32, y as f32) + 0.5;
-                    let u = (b - p).perp_dot(c - p) / det;
-                    let v = (c - p).perp_dot(a - p) / det;
-                    let q = 1. - u - v;
-                    if u.min(v).min(q) < 0. {
-                        continue;
-                    }
-                    let z = pts[i].z * u + pts[j].z * v + pts[k].z * q;
-                    let h = &mut hit[y as usize * w + x as usize];
-                    if z <= h.z {
-                        continue;
-                    }
-                    if soil && m.pos[i].y * u + m.pos[j].y * v + m.pos[k].y * q < 0. {
-                        continue;
-                    }
-                    h.z = z;
-                    let uv = m.uv[i] * u + m.uv[j] * v + m.uv[k] * q;
-                    let at = (uv * t.size as f32)
-                        .clamp(Vec2::ZERO, Vec2::splat((t.size - 1) as f32))
-                        .as_uvec2();
-                    let o = 4 * (at.y * t.size + at.x) as usize;
-                    h.c =
-                        Vec3::from_array([0, 1, 2].map(|k| hex((t.mips[0][o + k] as u32) << 16).x));
-                    if picture {
-                        let n = (self.rot * (m.nrm[i] * u + m.nrm[j] * v + m.nrm[k] * q))
-                            .normalize_or(Vec3::Z);
-                        h.n = if n.z < 0. { -n } else { n };
-                    }
-                }
+            if soil && m.pos[i].y * u + m.pos[j].y * v + m.pos[k].y * q < 0. {
+                return;
             }
-        }
+            h.z = z;
+            let uv = m.uv[i] * u + m.uv[j] * v + m.uv[k] * q;
+            let at = (uv * t.size as f32)
+                .clamp(Vec2::ZERO, Vec2::splat((t.size - 1) as f32))
+                .as_uvec2();
+            let o = 4 * (at.y * t.size + at.x) as usize;
+            h.c = Vec3::from_array([0, 1, 2].map(|k| hex((t.mips[0][o + k] as u32) << 16).x));
+            if picture {
+                let n =
+                    (self.rot * (m.nrm[i] * u + m.nrm[j] * v + m.nrm[k] * q)).normalize_or(Vec3::Z);
+                h.n = if n.z < 0. { -n } else { n };
+            }
+        });
+        let shadow = soil.then(|| self.contact(m));
         let mut lights = [Vec::new(), Vec::new()];
         let mut mask = vec![0.; s * s];
         let mut total = [0f64; 3];
@@ -143,8 +199,8 @@ impl View {
             *alpha /= samples;
             if picture {
                 for k in 0..2 {
-                    let ground = if soil {
-                        hex(0x675443)
+                    let ground = if let Some(mask) = &shadow {
+                        hex(0x675443) * (1. - mask[i])
                     } else {
                         Vec3::splat(0.055)
                     };
@@ -262,13 +318,42 @@ fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
     let footprint = match name {
         "Fern" => 0.43,
         "Clover" => 0.17,
+        "Heather" => 0.24,
+        "DryGrass" => 0.26,
         "Daisy" | "Cranesbill" => 0.105,
         _ => 0.21,
     };
+    let tips = std::env::var_os("C5").is_some();
+    if tips && !matches!(name, "Dandelion" | "Cranesbill") {
+        return;
+    }
+    let polish = std::env::var_os("C4").is_some();
+    if polish && !matches!(name, "Cranesbill" | "Dandelion" | "Heather") {
+        return;
+    }
+    let round = if tips {
+        "c5"
+    } else if polish {
+        "c4"
+    } else {
+        "c3"
+    };
     for group in [false, true] {
+        if tips && group {
+            continue;
+        }
         let mut scene = MeshData::default();
         let poses = [
-            (if name == "Daisy" { 0 } else { 1 }, 0., 0., 2.15),
+            (
+                if matches!(name, "Daisy" | "Plantain") {
+                    0
+                } else {
+                    1
+                },
+                0.,
+                0.,
+                2.15,
+            ),
             (2, -1.05, 0.45, 0.7),
             (0, 1.05, 0.42, 3.3),
             (1, -0.57, -0.8, 4.5),
@@ -285,13 +370,21 @@ fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
         let (kind, dist, size) = match (group, fern) {
             (true, false) if matches!(name, "Daisy" | "Cranesbill") => ("group", 1.5, 380),
             (false, false) if matches!(name, "Daisy" | "Cranesbill") => ("near", 0.40, 570),
+            (true, false) if matches!(name, "Heather" | "DryGrass" | "Plantain") => {
+                ("group", 1.5, 940)
+            }
+            (false, false) if matches!(name, "Heather" | "DryGrass" | "Plantain") => {
+                ("near", 0.55, 1240)
+            }
             (true, true) => ("group", 1.5, 1420),
             (true, false) => ("group", 1.5, 680),
             (false, true) => ("near", 0.60, 1520),
             (false, false) => ("near", 0.40, 1000),
         };
         let height = match name {
-            "Fern" => 0.075,
+            "Fern" | "Heather" => 0.075,
+            "Plantain" => 0.135,
+            "DryGrass" => 0.12,
             "Clover" | "Cranesbill" | "Daisy" => 0.03,
             _ => 0.045,
         };
@@ -310,9 +403,12 @@ fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
         };
         let image = view.raster(&scene, &a.tex.albedo, true, true);
         for (light, bytes) in ["sun", "cloud"].into_iter().zip(image.lights) {
+            if (tips || polish) && group != (light == "cloud") {
+                continue;
+            }
             let tex = Tex::new(size as u32, size as u32, TexKind::Color, bytes);
             fs::write(
-                format!("{dir}/../c2_{name}_{kind}_{light}_{stage}.png"),
+                format!("{dir}/../{round}_{name}_{kind}_{light}_{stage}.png"),
                 png(&tex),
             )
             .unwrap();

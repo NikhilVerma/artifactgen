@@ -285,7 +285,7 @@ fn wind_respects_the_plant() {
 }
 
 #[test]
-fn close_plants_keep_their_budget_and_fern_stems_share_a_crown() {
+fn close_plants_keep_their_budget_and_stems_share_a_crown() {
     // Default variants at level zero in 7f78459.
     for (species, counts) in [
         (Species::Fern, [36248, 29648, 31848]),
@@ -293,6 +293,9 @@ fn close_plants_keep_their_budget_and_fern_stems_share_a_crown() {
         (Species::Clover, [40160, 57768, 40160]),
         (Species::Cranesbill, [8432; 3]),
         (Species::Daisy, [2040, 1040, 2040]),
+        (Species::Heather, [34256, 35682, 35272]),
+        (Species::Plantain, [1808, 1248, 1816]),
+        (Species::DryGrass, [4176, 4524, 4176]),
     ] {
         let asset = generate_cover(&CoverParams { species, variants: 3, ..Default::default() });
         for (levels, before) in asset.variants.iter().zip(counts) {
@@ -300,13 +303,13 @@ fn close_plants_keep_their_budget_and_fern_stems_share_a_crown() {
             // The flowering variants have a separate allowance for the toothed florets.
             let limit = if species == Species::Dandelion && before == 5174 { 1500 } else { before / 10 };
             assert!(tris.abs_diff(before) <= limit, "{species:?} {before} to {tris}");
-            if species == Species::Fern {
+            if matches!(species, Species::Fern | Species::Heather | Species::Cranesbill) {
                 for m in levels {
-                    // Each independently moving frond must reach the central
-                    // four millimetres at soil level. The knob itself is fixed.
+                    // Each moving stem must reach the crown at soil level.
+                    let radius = if species == Species::Cranesbill { 0.003 } else { 0.004 };
                     let mut rooted = [false; 64];
                     for (p, a) in m.pos.iter().zip(&m.aux) {
-                        if p.length() < 0.004 {
+                        if p.length() < radius {
                             rooted[a.x as usize] = true;
                         }
                     }
