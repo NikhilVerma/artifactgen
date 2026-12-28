@@ -172,7 +172,7 @@ impl Builder {
     pub fn fern_leaflet(&mut self, mut st: Vec<Station>, slot: usize, upright: bool) {
         let n = st.len() - 1;
         // Teeth peak at odd stations. Reserve two spans for the taper.
-        let spans = (n as f32 * if upright { 0.94 } else { 0.60 }) as usize | 1;
+        let spans = (n as f32 * if upright { 0.94 } else { 0.52 }) as usize | 1;
         let peak = spans - 2;
         // Average the peak and the two adjacent valleys in the smooth taper.
         let i = (peak + n) / 2;
@@ -536,6 +536,12 @@ impl Builder {
     pub fn surface(&mut self, cols: usize, rows: usize, slot: usize, out: Vec3, at: &dyn Fn(f32, f32) -> (Vec3, Vec2, f32)) {
         self.surface_grid(cols, rows, slot, out, false, at);
     }
+    /// Give a surface the current stem's motion without replacing its sky exposure.
+    pub fn attach_surface(&mut self, from: usize) {
+        for i in from..self.m.pos.len() {
+            self.m.aux[i].x = self.aux(self.m.pos[i]).x;
+        }
+    }
     /// A radial grid starts with a fan. Its first ring is one point.
     pub fn surface_grid(&mut self, cols: usize, rows: usize, slot: usize, out: Vec3, fan: bool, at: &dyn Fn(f32, f32) -> (Vec3, Vec2, f32)) {
         let first = self.m.pos.len();
@@ -669,7 +675,9 @@ impl Builder {
             let m = |f: &dyn Fn(usize) -> Vec3| f(a).lerp(f(b), u.fract()).lerp(f(c).lerp(f(d), u.fract()), v.fract());
             let (p, n) = (m(&|i| self.m.pos[i]), m(&|i| self.m.nrm[i]).normalize_or(Vec3::Y));
             let n = if n.y < 0.0 { -n } else { n };
-            let sway = self.m.aux[a];
+            // Both rows carry the same strand key. Use the longitudinal
+            // position on the mesh, independent of the blade texture.
+            let sway = lerp(self.m.aux[a].x, self.m.aux[c].x, v.fract());
             let size = r.log_normal(0.00045, 0.38).min(0.0010) * grow;
             let (x, y) = basis(n);
             let first = self.m.pos.len() as u32;
@@ -678,9 +686,9 @@ impl Builder {
                 let e = j as f32 / 5.0 * std::f32::consts::TAU;
                 let d = x * e.cos() + y * e.sin();
                 let nn = (d + n * 0.35).normalize();
-                self.m.push(p + d * size, nn, slot_uv(self.cols, (self.page, self.pages), slot, 0.0, 0.5), basis(nn).0.extend(1.0), Vec2::new(sway.x, 1.0));
+                self.m.push(p + d * size, nn, slot_uv(self.cols, (self.page, self.pages), slot, 0.0, 0.5), basis(nn).0.extend(1.0), Vec2::new(sway, 1.0));
             }
-            self.m.push(p + n * size * 0.95, n, slot_uv(self.cols, (self.page, self.pages), slot, 0.0, 0.6), x.extend(1.0), Vec2::new(sway.x, 1.0));
+            self.m.push(p + n * size * 0.95, n, slot_uv(self.cols, (self.page, self.pages), slot, 0.0, 0.6), x.extend(1.0), Vec2::new(sway, 1.0));
             for j in 0..5 {
                 self.m.idx.extend([first + j, first + (j + 1) % 5, first + 5]);
             }
@@ -720,5 +728,61 @@ impl Builder {
             self.m.push(p, nn, slot_uv(self.cols, (self.page, self.pages), slot, u, v), t.extend(w), a);
         }
         self.m.idx.extend([first, first + 1, first + 3, first, first + 3, first + 2]);
+    }
+}
+
+#[cfg(test)]
+mod wind_attachments {
+    use super::*;
+    use crate::cover::{CoverParams, Species, generate_cover};
+
+    #[test]
+    fn cranesbill_leaves_follow_the_end_of_their_stalk() {
+        let plant = generate_cover(&CoverParams { species: Species::Cranesbill, variants: 1, ..Default::default() });
+        let topology = [(6, 4, 56, 4), (3, 3, 42, 3), (2, 3, 14, 2), (1, 3, 10, 1)];
+        for (m, (spans, sides, cols, rows)) in plant.variants[0].iter().zip(topology) {
+            let first = (spans + 1) * (sides + 1);
+            let stride = first + (cols + 1) * (rows + 1);
+            assert_eq!(m.pos.len(), stride * 17);
+            for start in (0..m.pos.len()).step_by(stride) {
+                let leaf = start + first;
+                // Ignore the duplicated seam vertex in the last stalk ring.
+                let ring = leaf - sides - 1..leaf - 1;
+                let tip = m.aux[ring.clone()].iter().map(|a| a.x).sum::<f32>() / sides as f32;
+                let centre = m.pos[ring].iter().copied().sum::<Vec3>() / sides as f32;
+                assert!((m.aux[leaf].x - tip).abs() < 0.00002, "leaf {} vs stalk {tip}", m.aux[leaf].x);
+                assert!(m.pos[leaf].distance(centre) < 1e-6);
+                assert!(m.aux[leaf..start + stride].iter().all(|a| a.x.floor() == tip.floor()));
+            }
+        }
+    }
+
+    #[test]
+    fn dew_follows_the_blade_between_rows_even_near_the_tip() {
+        // Horizontal strip with deliberately non-uniform sway and a short UV range.
+        for detail in [1.0, 0.60] {
+            let mut near_tip = false;
+            for seed in 0..8 {
+                let mut b = Builder::new(detail, 0.2, 1.0);
+                let travel = [0.0, 0.025, 0.12];
+                for (j, x) in travel.iter().enumerate() {
+                    for k in 0..3 {
+                        let p = Vec3::new(k as f32 * 0.002, 0.0, j as f32 * 0.1);
+                        b.m.push(p, Vec3::Y, Vec2::new(k as f32, 0.03 * j as f32), Vec3::X.extend(1.0), Vec2::new(7.0 + x, 1.0));
+                    }
+                }
+                b.beads(0, 1.0, 1.0, 0, seed);
+                for i in (9..b.m.pos.len()).step_by(6) {
+                    let row = b.m.pos[i + 5].z / 0.1;
+                    near_tip |= row > 1.8;
+                    let j = row as usize;
+                    let expected = 7.0 + lerp(travel[j], travel[j + 1], row.fract());
+                    for a in &b.m.aux[i..i + 6] {
+                        assert!((a.x - expected).abs() < 1e-6, "row {row}, {} vs {expected}", a.x);
+                    }
+                }
+            }
+            assert!(near_tip);
+        }
     }
 }

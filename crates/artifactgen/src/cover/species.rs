@@ -516,7 +516,8 @@ impl Look {
                     self.veins[k].at(u, v)
                 };
                 let mut t = Tissue::green(self.chl * (0.72 + 0.5 * r0) * (1.0 + 0.16 * blot + 0.05 * fine));
-                t.chl *= 1.0 - if p.species == Species::Clover { 0.42 } else { 0.30 } * vein;
+                let contrast = match p.species { Species::Clover => 0.42, Species::Dandelion => 0.14, _ => 0.30 };
+                t.chl *= 1.0 - contrast * vein;
                 // The blade puffs up between veins.
                 t.height = 0.013 * (1.0 - vein) + 0.010 * blot + 0.003 * fine;
                 t.rough = shine + 0.10 * fine.abs();
@@ -534,8 +535,8 @@ impl Look {
                 }
                 if p.species == Species::Dandelion {
                     let rib = (-(u / 0.055).powi(2)).exp();
-                    t.chl *= 1.0 - 0.70 * rib;
-                    t.pale = 0.35 * rib;
+                    t.chl *= 1.0 - 0.40 * rib;
+                    t.pale = 0.15 * rib;
                     t.height += 0.03 * rib;
                 }
                 if p.species == Species::Oxtongue {
@@ -652,7 +653,7 @@ impl Look {
                 t.paint_w = smoothstep(0.08, 0.78, v);
                 t
             }
-            Species::Fern => Tissue::paint(hex(0x69442a).lerp(hex(0xad783e), 0.55 * v + 0.35 * r0), 0.84),
+            Species::Fern => Tissue::paint(hex(0x392519).lerp(hex(0x79502f), 0.55 * v + 0.35 * r0), 0.84),
             Species::Heather if slot < STEM => {
                 let mut t = Tissue::green(self.chl * (0.7 + 0.5 * r0));
                 t.brown = if slot >= OLD { 0.6 } else { 0.08 * r1 };
@@ -666,11 +667,17 @@ impl Look {
                 t.height = 0.10 * ridge;
                 t
             }
+            Species::Cranesbill if slot < PETAL => {
+                let mut t = stem(self.chl * (0.51 + 0.20 * r0));
+                t.paint = hex(0x884833);
+                t.paint_w = (0.26 + 0.42 * r1) * smoothstep(0.64, 0.0, v);
+                t
+            }
             Species::Clover if slot < PETAL => {
                 // Anthocyanin is strongest in the creeping stem and at the
                 // base of each petiole, fading towards the leaf.
-                let mut t = stem(self.chl * (0.95 + 0.35 * r1));
-                let red = if slot == STEM + 1 { 0.78 } else { 0.48 * smoothstep(0.52, 0.0, v) };
+                let mut t = stem(self.chl * (0.61 + 0.18 * r1));
+                let red = if slot == STEM + 1 { 0.78 } else { 0.32 * smoothstep(0.46, 0.0, v) };
                 t.paint = hex(0x793d35).lerp(hex(0xa6654e), r0);
                 t.paint_w = (red + 0.12 * blot).clamp(0.0, 1.0);
                 t
@@ -694,6 +701,7 @@ impl Look {
             }
             _ if slot < BUD => {
                 let c = match p.species {
+                    Species::Daisy => hex(0xe3980b).lerp(hex(0xffda30), 0.38 * r0 + 0.62 * v),
                     Species::Plantain => hex(0x4a3a24).lerp(hex(0x6b5a35), v),
                     _ => hex(0xd19a12).lerp(hex(0xe6bd2a), v),
                 };
@@ -749,19 +757,30 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 }
                 curve
             };
-            // The ends dive into the soil. A shallow arch between rooted
-            // nodes leaves just the back of a runner showing through.
+            // Three runners from one root, then branches from their middle
+            // nodes. Even the coarsest curve passes through every fork.
             let mut nodes: Vec<Vec3> = vec![];
+            let mut heading = Vec::new();
+            let mut root_angle = 0.0;
             for i in 0..7 {
                 let mut r = rng.fork();
-                let at = r.disc() * s.radius();
-                let (mut q, mut t) = (Vec3::new(at.x, 0.0, at.y), r.range(0.0, TAU));
-                let points: Vec<_> = (0..9).map(|j| {
-                    q += Vec3::new(t.cos(), 0.0, t.sin()) * r.range(0.010, 0.018);
-                    t += r.normal() * 0.35;
-                    let rise = r.range(0.0002, 0.0015);
-                    Vec3::new(q.x, if j == 0 || j == 8 { -0.0015 } else if j % 2 == 0 { 0.0 } else { rise }, q.z)
-                }).collect();
+                let parent = (i as usize).saturating_sub(3) % 3;
+                let start = if i < 3 { Vec3::ZERO } else { nodes[parent * 9 + 4] };
+                let mut turn = match i {
+                    0 => r.range(0.0, TAU),
+                    1 | 2 => root_angle + i as f32 * TAU / 3.0 + r.range(-0.35, 0.35),
+                    _ => heading[parent] + if i == 6 { -1.12 } else { 1.12 },
+                };
+                if i == 0 { root_angle = turn; }
+                let mut points = vec![start];
+                for j in 1..=8 {
+                    let step = r.range(0.010, 0.018) * if i < 3 { 0.83 } else { 0.68 };
+                    let q = points[j - 1] + Vec3::new(turn.cos(), 0.0, turn.sin()) * step;
+                    if j == 4 { heading.push(turn); }
+                    turn += r.normal() * 0.24;
+                    let rise = if j == 8 { -0.00045 } else if j % 2 == 0 { 0.0 } else { r.range(0.0003, 0.0016) };
+                    points.push(Vec3::new(q.x, rise, q.z));
+                }
                 let path = smooth(&points);
                 nodes.extend(&path);
                 if far || b.keep(i) {
@@ -777,7 +796,11 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
             };
             for i in 0..n(30.0) {
                 let mut r = rng.fork();
-                let node = nodes[r.int(nodes.len())];
+                // End a runner at a rooted leaf rather than leaving a bare stub.
+                let node = if i < 28 {
+                    let j = [8, 3, 6, 1][i / 7];
+                    nodes[9 * (i % 7) + j]
+                } else { nodes[r.int(nodes.len())] };
                 let h = r.log_normal(0.052, 0.38) * p.height;
                 let (turn, lean, bend) = (r.range(0.0, TAU), r.range(0.35, 1.25), r.range(-1.7, -0.2));
                 let path = rooted(b.stem_path(node, turn, lean, h, bend, 7, &mut r));
@@ -786,7 +809,7 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 }
                 b.flip(i as u32);
                 b.stand(i as u32);
-                let radius = r.range(0.00062, 0.00078);
+                let radius = r.range(0.00069, 0.00083);
                 let stalk = sample(&path, if distant { 8 } else if far { 2 } else { 1 });
                 let radius = if distant { radius * 1.12 } else if far { radius * 1.20 } else { radius };
                 b.tube(&stalk, radius, radius * 0.68, STEM, 4);
@@ -979,7 +1002,8 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
         }
         Species::Fern => {
             let mut b = maker(p, detail, full, 0.30 * p.height, 1.1);
-            let fronds = n(8.0);
+            let mature = n(8.0);
+            let fronds = mature + n(2.0);
             let turn0 = rng.range(0.0, TAU);
             // A mound of old leaf bases under the emerging stipes.
             let (cols, rings, scales) = if detail > 0.9 { (14, 4, 48) }
@@ -987,28 +1011,31 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 else if detail > 0.2 { (8, 2, 12) } else { (6, 2, 0) };
             b.surface_grid(cols, rings, BUD, Vec3::Y, true, &|u, v| {
                 let a = TAU * u;
-                let radius = 0.013 * (v * PI * 0.5).sin();
-                let y = 0.015 * (v * PI * 0.5).cos() - 0.002;
+                let radius = 0.009 * (v * PI * 0.5).sin();
+                let y = 0.011 * (v * PI * 0.5).cos() - 0.0055;
                 (Vec3::new(radius * a.cos(), y, radius * a.sin()), Vec2::new(u * 2.0 - 1.0, 1.0 - v), 1.0)
             });
             for k in 0..scales {
                 let a = turn0 + k as f32 * GOLDEN;
                 let ray = Vec3::new(a.cos(), 0.0, a.sin());
                 let q = (k as f32 + 0.5) / scales as f32;
-                let base = ray * (0.011 * (1.0 - q * q).sqrt()) + Vec3::Y * (0.013 * q - 0.002);
-                b.scale(base, (Vec3::Y + ray * (1.1 - q)).normalize(), ray, 0.010 + 0.003 * a.sin(), 0.005, BUD + k % 4, 0.1);
+                let base = ray * (0.008 * (1.0 - q * q).sqrt()) + Vec3::Y * (0.010 * q - 0.0055);
+                b.scale(base, (Vec3::Y + ray * (1.1 - q)).normalize(), ray, 0.007 + 0.002 * a.sin(), 0.0035, BUD + k % 4, 0.1);
             }
             let paths: Vec<_> = (0..fronds).map(|i| {
                 let mut r = rng.fork();
                 let turn = turn0 + i as f32 * GOLDEN;
-                let len = r.log_normal(0.33, 0.18) * p.height;
-                let old = r.chance(p.dryness * 0.35);
-                let mut path = b.stem_path(Vec3::new(turn.cos(), 0.0, turn.sin()) * 0.0015, turn, r.range(0.25, 0.65) + if old { 0.7 } else { 0.0 }, len, r.range(0.4, 1.6) * p.droop, 22, &mut r);
+                // Younger fronds rise through the mature canopy at different heights.
+                let young = i >= mature;
+                let length = if !young { 0.33 } else if i == mature { 0.21 } else { 0.145 };
+                let len = r.log_normal(length, 0.18) * p.height;
+                let old = !young && r.chance(p.dryness * 0.35);
+                let mut path = b.stem_path(Vec3::new(turn.cos(), 0.0, turn.sin()) * 0.0015, turn, if young { r.range(0.18, 0.40) } else { r.range(0.25, 0.65) + if old { 0.7 } else { 0.0 } }, len, r.range(0.4, 1.6) * p.droop, 22, &mut r);
                 if old {
                     // A dry tip rolls back up from the litter.
                     for (j, point) in path.iter_mut().enumerate() {
                         let q = j as f32 / 22.0;
-                        point.y += len * (0.025 * q + 0.10 * smoothstep(0.74, 1.0, q));
+                        point.y += len * (0.015 * q + 0.080 * q.powi(3));
                     }
                 }
                 let peak = path.iter().map(|p| p.y).fold(0.0, f32::max);
@@ -1024,8 +1051,12 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 let ribbon = LOD_DETAIL[1..].contains(&detail);
                 let stem = if old { MID } else { STEM } + r.int(2);
                 let upright = peak >= heights[2.min(fronds - 1)];
+                let young = i >= mature;
                 if detail == LOD_DETAIL[3] {
                     let coarse = [0, 4, 8, 12, 16, 19, 22].map(|j| path[j]);
+                    b.tube(&coarse, 0.0016, 0.0004, stem, 3);
+                } else if young && detail == LOD_DETAIL[2] {
+                    let coarse = [0, 3, 6, 9, 12, 14, 16, 18, 20, 22].map(|j| path[j]);
                     b.tube(&coarse, 0.0016, 0.0004, stem, 3);
                 } else if ribbon {
                     let coarse: Vec<_> = path.iter().step_by(2).copied().collect();
@@ -1033,9 +1064,11 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 } else {
                     b.tube(&path, 0.0016, 0.0004, stem, 5);
                 }
-                let pinnae = if ribbon { 30 } else { (30.0 * b.share.powf(0.6)) as usize };
+                let pairs = if young { 11 } else { 30 };
+                let pinnae = if ribbon { pairs } else { (pairs as f32 * b.share.powf(0.6)) as usize };
                 for k in 0..pinnae {
-                    let v = 0.20 + 0.79 * (k as f32 + 0.5) / pinnae as f32;
+                    let offset = unit(hash3(i as i32, k as i32, 0, p.seed as u32));
+                    let v = 0.20 + 0.79 * (k as f32 + 0.18 + 0.64 * offset) / pinnae as f32;
                     let f = v * 22.0;
                     let j = (f as usize).min(21);
                     let c = path[j].lerp(path[j + 1], f - j as f32);
@@ -1043,7 +1076,7 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                     let side = d.cross(Vec3::Y).normalize_or(Vec3::X);
                     let up = side.cross(d).normalize();
                     let x = (v - 0.20) / 0.80;
-                    let plen = len * 0.26 * ((x * 1.05 + 0.22).min(1.0) * PI * 0.5).sin() * (1.0 - x).powf(0.72) * r.range(0.82, 1.10) + 0.002;
+                    let plen = len * 0.26 * ((x * 1.05 + 0.22).min(1.0) * PI * 0.5).sin() * (1.0 - x).powf(0.72) * r.range(0.73, 1.18) + 0.002;
                     for sg in [-1.0f32, 1.0] {
                         if r.chance(0.03 * p.damage) {
                             continue;
@@ -1052,27 +1085,39 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                         // Leaflets sit slightly apart on the two sides.
                         let c = c + d * (sg * 0.0022);
                         let slot = if old { OLD + (x * 3.5 + r.f() - 0.4).clamp(0.0, 3.0) as usize } else { r.int(12) };
-                        let teeth = (plen / 0.0046).clamp(4.0, 17.0).round();
+                        let vary = |salt| unit(hash3(i as i32, k as i32, salt, slot as u32)) - 0.5;
+                        let plen = plen * (1.0 + 0.26 * vary(0));
+                        let teeth = (plen / 0.0047).clamp(4.0, 17.0).round();
                         let w = (0.0175 * (plen / 0.08).clamp(0.30, 1.05) * r.range(0.92, 1.08)) * p.width * if ribbon { 1.0 } else { b.fat().min(1.3) };
                         // Three spans inscribe less of the curved outline than five.
                         let (steps, breadth) = if !ribbon || detail == LOD_DETAIL[1] {
                             ((teeth * 2.0) as usize, 0.85)
                         } else if detail == LOD_DETAIL[2] {
-                            (5, 0.82)
+                            if young { (4, 0.85) } else { (5, 0.82) }
                         } else {
-                            (3, 0.88)
+                            if young { (2, 1.02) } else { (3, 0.88) }
                         };
-                        let bend = 0.35 * p.droop + r.normal() * 0.12 - if old { 0.65 + x * 0.45 } else { 0.0 };
+                        let bend = 0.40 * p.droop + r.normal() * 0.19 - if old { 0.55 + x * 0.18 } else { 0.0 };
+                        let up = Quat::from_axis_angle(pd, 0.85 * vary(1)) * up;
+                        let taper = 0.80 + 0.58 * vary(2);
                         let fold = r.range(-0.12, 0.05);
                         let outline = |q: f32| {
                             // Lobes cut most of the way to the midrib and lean towards the tip.
                             let t = q * teeth;
                             let l = (t - t.floor() - 0.42).abs() * 2.0;
                             let lobe = if detail > 0.5 { 1.0 - 0.62 * smoothstep(0.45, 1.05, l) } else { breadth };
-                            lobe * (1.0 - q.powf(1.9)).max(0.0).powf(0.8) * smoothstep(-0.10, 0.06, q)
+                            lobe * (1.0 - q.powf(1.9)).max(0.0).powf(taper) * smoothstep(-0.10, 0.06, q)
                         };
                         let seed = r.u32();
                         let mut st = b.leaf_stations(c, pd, up, plen, w, bend, fold, 0.10, steps, &outline, seed);
+                        // Sweep each leaflet independently towards the tip.
+                        for (j, pt) in st.iter_mut().enumerate() {
+                            let q = j as f32 / steps as f32;
+                            let sweep = 0.12 + 0.34 * vary(3);
+                            pt.p += d * (plen * sweep * q * q);
+                            pt.along = (pt.along + d * (2.0 * sweep * q)).normalize_or(pd);
+                            pt.side = (pt.side - pt.along * pt.side.dot(pt.along)).normalize_or(side);
+                        }
                         if detail > 0.5 {
                             // Move shoulders and notches together along the blade,
                             // keeping both endpoints and the original tooth count.
@@ -1517,13 +1562,12 @@ fn cranesbill(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshDa
             let q = y * edge;
             let d = out * a.cos() + side * a.sin();
             // Each lobe folds along its vein.
-            let z = cup * q * q + 0.10 * k * q + 0.10 * noise(Vec3::new(a.cos() * q * 1.6, a.sin() * q * 1.6, sd), 459);
-            (top + (d * q + face * z) * size, Vec2::new(a.sin() * q * 0.95, 0.5 + 0.475 * a.cos() * q), 1.0)
+            let z = cup * q * q + 0.10 * k * q + 0.10 * q * noise(Vec3::new(a.cos() * q * 1.6, a.sin() * q * 1.6, sd), 459);
+            let pos = top + (d * q + face * z) * size;
+            let sky = lerp(0.25, 1.0, smoothstep(0.0, 0.04 * p.height, pos.y));
+            (pos, Vec2::new(a.sin() * q * 0.95, 0.5 + 0.475 * a.cos() * q), sky)
         });
-        for k in from..b.m.pos.len() {
-            let y = b.m.pos[k].y;
-            b.m.aux[k].y = lerp(0.25, 1.0, smoothstep(0.0, 0.04 * p.height, y));
-        }
+        b.attach_surface(from);
     }
     b.m
 }
@@ -1644,43 +1688,73 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
                     let (steps, ribs) = if small { (3, 0) } else { (4, 1) };
                     b.leaf(top + d * 0.0028, (d + ax * tilt).normalize(), ax, (if last { 0.0084 } else { 0.0082 }) * r.range(0.88, 1.08), if last { 0.0022 } else { 0.0021 }, 0.25, 0.1, 0.1, PETAL + r.int(6), steps, ribs, &|v| (0.55 + 0.6 * v).min(1.0) * (1.0 - v.powi(6)).max(0.05), r.u32());
                 }
-                for i in 0..(110.0 * b.share) as usize {
-                    let q = (i as f32 / (110.0 * b.share)).sqrt();
+                // A continuous receptacle under the disc florets keeps the
+                // middle closed even where the scales turn edge-on.
+                let (cols, rings, florets) = if last { (8, 2, 20) }
+                    else if small { (10, 2, 50) } else { (14, 3, 106) };
+                let from = b.m.pos.len();
+                b.surface_grid(cols, rings, MID, ax, true, &|u, v| {
+                    let d = fx * (TAU * u).cos() + fz * (TAU * u).sin();
+                    let at = top + d * (0.0039 * v) + ax * (0.0033 - 0.0032 * v * v);
+                    (at, Vec2::new(u * 2.0 - 1.0, 0.96 - 0.47 * v), 1.0)
+                });
+                b.attach_surface(from);
+                for i in 0..florets {
+                    let q = ((i as f32 + 0.5) / florets as f32).sqrt();
                     let a = i as f32 * GOLDEN;
                     let d = fx * a.cos() + fz * a.sin();
-                    let at = top + d * q * 0.0034 + ax * (0.0022 * (1.0 - q * q));
-                    b.scale(at, (ax + d * q * 0.7).normalize(), d, 0.0013, 0.0009, MID + r.int(4), 0.0);
+                    let at = top + d * q * 0.00365 + ax * (0.0031 - 0.00285 * q * q);
+                    let dir = (ax + d * q * 0.92).normalize();
+                    b.scale(at, dir, d, 0.00075 + 0.00013 * a.cos(), 0.00084, MID + i % 4, 0.0);
                 }
             }
             Species::Dandelion => {
-                // Five staggered rows of strap-shaped florets. Short, tightly
-                // furled inner tongues stand above the spreading outer ones.
-                let mut index = 0;
-                for (row, count) in [14, 22, 30, 38, 46].into_iter().enumerate() {
-                    let q = row as f32 / 4.0;
-                    let count = (count as f32 * b.share).round() as usize;
+                // A convex bed of unopened florets fills the gaps between
+                // rings, including the pole where the tongues stand upright.
+                let (cols, rings) = if distant { (8, 2) } else if reduce { (10, 2) } else { (14, 3) };
+                let from = b.m.pos.len();
+                b.surface_grid(cols, rings, PETAL, ax, true, &|u, v| {
+                    let a = u * TAU;
+                    let radial = fx * a.cos() + fz * a.sin();
+                    let at = top + radial * (0.010 * v) + ax * (0.0105 - 0.006 * v * v);
+                    (at, Vec2::new(2.0 * u - 1.0, 1.0 - v), 1.0)
+                });
+                b.attach_surface(from);
+                let counts = if distant { [5, 8, 11, 14, 18, 22, 26] }
+                    else if reduce { [8, 13, 19, 25, 30, 36, 44] }
+                    else { [16, 26, 36, 46, 56, 68, 82] };
+                for (row, count) in counts.into_iter().enumerate() {
+                    let q = row as f32 / 6.0;
+                    let phase = r.range(0.0, TAU);
                     for i in 0..count {
-                        let jitter = |salt| unit(hash3(index, h as i32, salt, 471)) - 0.5;
-                        let a = (i as f32 + 0.32 * jitter(0)) * TAU / count as f32 + row as f32 * GOLDEN;
+                        let jitter = |salt| unit(hash3(i, row as i32, salt, 471 + h as u32)) - 0.5;
+                        let a = (i as f32 + 0.48 * jitter(0)) * TAU / count as f32 + phase;
                         let d = fx * a.cos() + fz * a.sin();
-                        let open = 0.04 + 1.46 * q + 0.45 * jitter(1);
+                        let open = 0.09 + 1.24 * q + 0.22 * jitter(1);
                         let dir = d * open.sin() + ax * open.cos();
-                        let up = Quat::from_axis_angle(dir, (3.1 - 1.7 * q) * jitter(2)) * (ax * open.sin() - d * open.cos());
-                        let base = top + d * (0.0006 + 0.0032 * q) + ax * (0.0045 * (1.0 - q));
-                        let (steps, ribs) = if reduce { (if distant { 2 } else { 3 }, 0) } else { (3, 1) };
-                        let len = lerp(0.0085, 0.016, q) * r.range(0.87, 1.12);
-                        b.leaf(base, dir, up, len, (0.00155 + 0.0008 * q) * b.fat(), 0.58 - 0.51 * q + 0.7 * jitter(3), 0.24, 0.24, PETAL + r.int(6), steps, ribs, &|v| (0.48 + v).min(1.0) * (1.0 - 0.22 * v.powi(6)), r.u32());
-                        index += 1;
+                        let up = Quat::from_axis_angle(dir, (2.4 - q) * jitter(2)) * (ax * open.sin() - d * open.cos());
+                        let base = top + d * (0.0008 + 0.004 * q) + ax * (0.006 - 0.005 * q);
+                        let len = lerp(0.007, 0.0145, q) * (1.0 + 0.14 * jitter(4));
+                        let width = (0.0010 + 0.00066 * q) * if distant { 1.93 } else if reduce { 1.50 } else { 1.0 };
+                        let slot = PETAL + i as usize % 6;
+                        let steps = if detail > 0.9 { 3 } else if distant { 1 } else { 2 };
+                        let bend = 0.24 + 0.40 * jitter(3);
+                        let st = b.leaf_stations(base, dir, up, len, width, bend, 0.21, 0.16, steps, &|v| (0.38 + v).min(1.0), hash3(i, row as i32, 0, 673));
+                        b.strip(&st, slot, 0, false);
+                        if detail > 0.9 {
+                            let end = st[steps];
+                            // The last two strip vertices define the real
+                            // edge after wear, twist and folding.
+                            let count = b.m.pos.len();
+                            let left = b.m.pos[count - 2];
+                            let right = b.m.pos[count - 1];
+                            let face = (right - left).cross(end.along).normalize_or(up);
+                            for j in 0..3 {
+                                let at = left.lerp(right, (j as f32 + 0.5) / 3.0);
+                                b.pointed(at, end.along, face, width * (0.24 + 0.15 * jitter(8 + j)), left.distance(right) / 3.0, slot, 0.0);
+                            }
+                        }
                     }
-                }
-                // The unopened core fills the throat between the inner tongues.
-                let buds = if distant { 5 } else { 16 };
-                for i in 0..buds {
-                    let a = i as f32 * GOLDEN;
-                    let d = fx * a.cos() + fz * a.sin();
-                    let radius = ((i as f32 + 0.5) / buds as f32).sqrt();
-                    let at = top + ax * 0.008 + d * (0.0016 * radius);
-                    b.scale(at, (ax + d * (0.18 * radius)).normalize(), d, 0.006 + 0.001 * a.cos(), 0.0014, PETAL + i % 6, 0.16);
                 }
                 for i in 0..13 {
                     let a = i as f32 / 13.0 * TAU;

@@ -262,12 +262,13 @@ fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
     let footprint = match name {
         "Fern" => 0.43,
         "Clover" => 0.17,
+        "Daisy" | "Cranesbill" => 0.105,
         _ => 0.21,
     };
     for group in [false, true] {
         let mut scene = MeshData::default();
         let poses = [
-            (1, 0., 0., 2.15),
+            (if name == "Daisy" { 0 } else { 1 }, 0., 0., 2.15),
             (2, -1.05, 0.45, 0.7),
             (0, 1.05, 0.42, 3.3),
             (1, -0.57, -0.8, 4.5),
@@ -282,6 +283,8 @@ fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
             );
         }
         let (kind, dist, size) = match (group, fern) {
+            (true, false) if matches!(name, "Daisy" | "Cranesbill") => ("group", 1.5, 380),
+            (false, false) if matches!(name, "Daisy" | "Cranesbill") => ("near", 0.40, 570),
             (true, true) => ("group", 1.5, 1420),
             (true, false) => ("group", 1.5, 680),
             (false, true) => ("near", 0.60, 1520),
@@ -289,7 +292,7 @@ fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
         };
         let height = match name {
             "Fern" => 0.075,
-            "Clover" => 0.03,
+            "Clover" | "Cranesbill" | "Daisy" => 0.03,
             _ => 0.045,
         };
         let view = View {
@@ -309,7 +312,7 @@ fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
         for (light, bytes) in ["sun", "cloud"].into_iter().zip(image.lights) {
             let tex = Tex::new(size as u32, size as u32, TexKind::Color, bytes);
             fs::write(
-                format!("{dir}/../c1_{name}_{kind}_{light}_{stage}.png"),
+                format!("{dir}/../c2_{name}_{kind}_{light}_{stage}.png"),
                 png(&tex),
             )
             .unwrap();
