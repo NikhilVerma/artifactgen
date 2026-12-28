@@ -772,7 +772,7 @@ fn single(m: &MeshData, p: &SingleParams, laws: &Laws, tex: &PbrTextures, place:
 pub fn singles(p: &SingleParams, covers: &[Arc<CoverAsset>]) -> Singles {
     let t0 = Clock::start();
     let p = &p.checked();
-    let laws = Laws { near: p.near, crowd: p.full, fall: THIN.0, full: p.full, thin: THIN.1, fade: p.fade, lost: (0.6, 0.8) };
+    let laws = Laws { near: p.near, crowd: p.full, fall: THIN.0, full: p.full, thin: THIN.1, spare: (1.0, 0.0), fade: p.fade, lost: (0.6, 0.8) };
     let (tex, side) = sheet(covers, p.texture_size);
     let kinds = covers.iter().enumerate().map(|(l, c)| {
         let place = |uv: Vec2| (Vec2::new((l % side) as f32, (l / side) as f32) + uv) / side as f32;

@@ -28,6 +28,13 @@ fn broad(p: vec2<f32>, d: f32, seed: u32) -> vec2<f32> {
     let c = patches(p, d, 40.0, 13u, seed);
     return vec2(0.5 * a + 0.6 * b + 0.6 * c, 0.8 * b - 0.7 * a);
 }
+// Tufts and drifts of a far meadow, about -1 to 1. They are half a metre wide at 20 m and grow with distance, so one sees them as large
+// everywhere. None close by, where one sees the plants themselves.
+fn tufts(p: vec2<f32>, d: f32, seed: u32) -> f32 {
+    let l = max(log2(max(d, 1.0) / 40.0), -1.0);
+    let k = floor(l);
+    return mix(patches(p, 0.0, exp2(k), 41u, seed), patches(p, 0.0, exp2(k + 1.0), 41u, seed), l - k) * smoothstep(12.0, 50.0, d);
+}
 // How one plant differs from the next. Groups of about a metre stand tall. Between them the same plants stay short and young and lie
 // over, so there is a low layer and no bare floor.
 struct Own {
@@ -48,7 +55,8 @@ fn own(root: vec2<f32>, away: f32, one: f32, uneven: f32, seed: u32, low: f32, w
     let c = fract(one * 317.9);
     let u = min(uneven / 0.6, 1.5);
     // Under and between the tall ones stand short ones, upright and wide enough to close the floor.
-    let short = min(u * smoothstep(0.5, 0.6, c + 0.15 * group * waves), 1.0);
+    // Far off they would be wider than tall, and look like fallen leaves.
+    let short = min(u * smoothstep(0.5, 0.6, c + 0.15 * group * waves), 1.0) * (1.0 - smoothstep(25.0, 80.0, away));
     let way = 6.2832 * (0.5 * patches(root, away, 3.1, 24u, seed) + 0.35 * (b - 0.5));
     let straw = 0.8 * smoothstep(0.92, 1.0, a) + 0.35 * b * smoothstep(0.0, 0.9, dry);
     return Own((1.0 + u * (0.3 * waves * group + 0.25 * (a - 0.4))) * mix(1.0, 0.32 + 0.16 * b, short), 1.0 + low * short,

@@ -11,7 +11,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import bevy_artifactgen::blades::{Blade, stand, laws, density_at, root_of, own_of, merged, slope_at};
-import bevy_artifactgen::field::{broad, broad_tint, aged};
+import bevy_artifactgen::field::{broad, broad_tint, aged, tufts};
 
 @if(ENVIRONMENT_MAP)
 import bevy_artifactgen::leaf::sky_through_leaf;
@@ -41,8 +41,10 @@ fn vertex(v: Blade) -> Placed {
         let root = root_of(v, m);
         let d = distance(root, view.world_position);
         out.uv_b.x = own_of(v, root, d).age;
-        let far = merged(d);
-        if far > 0.0 { out.world_normal = normalize(mix(out.world_normal, slope_at(root.xz), far)); }
+        // Its face to the eye first: turned the other way it would pull the shared normal away from the light. Blades too thin to see one by
+        // one shade like the field they make.
+        let leaf = out.world_normal * select(-1.0, 1.0, dot(out.world_normal, view.world_position - out.world_position.xyz) > 0.0);
+        out.world_normal = normalize(mix(leaf, slope_at(root.xz), max(laws.ground.y * smoothstep(1.0, 6.0, d), merged(d))));
     }
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = v.instance_index;
@@ -68,10 +70,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr.material.base_color = vec4(mix(pbr.material.base_color.rgb, aged(pbr.material.base_color.rgb, in.uv_b.x), smoothstep(0.8, 1.6, d)) * broad_tint(broad(in.world_position.xz, d, u32(laws.c.w)).x, laws.b.w * smoothstep(1.0, 4.0, d)), 1.0);
     }
     if laws.b.w > 0.0 {
-        // Blades too thin to see one by one shade like the field they make.
         let d = distance(in.world_position.xyz, view.world_position);
         let soft = laws.ground.y * smoothstep(1.0, 6.0, d);
-        pbr.N = normalize(mix(pbr.N, vec3(0.0, 1.0, 0.0), soft));
+        pbr.N = normalize(in.world_normal);
         // Leaves that face all ways are no mirror together. With one normal and their own gloss they would shine like a sheet.
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, laws.matter.x, soft);
     }
@@ -85,13 +86,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // A field from afar is one surface, and the ground lies there with this same colour: so blades can end without a line.
         let d = distance(in.world_position.xyz, view.world_position);
         let far = merged(d);
-        pbr.material.base_color = vec4(mix(pbr.material.base_color.rgb, laws.far.rgb, far), 1.0);
+        pbr.material.base_color = vec4(mix(pbr.material.base_color.rgb, laws.far.rgb, far) * (1.0 + laws.b.w / 0.6 * tufts(in.world_position.xz, d, u32(laws.c.w)) * vec3(0.55, 0.45, 0.25)), 1.0);
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, laws.matter.x, far);
         pbr.material.diffuse_transmission = mix(pbr.material.diffuse_transmission, laws.matter.y, far);
         pbr.diffuse_occlusion = mix(pbr.diffuse_occlusion, vec3(laws.far.w), far);
         pbr.specular_occlusion = mix(pbr.specular_occlusion, 1.0, far);
-        let slope = in.world_normal * sign(in.world_normal.y);
-        pbr.N = normalize(mix(pbr.N, normalize(slope), far));
     }
     if laws.c.z > 0.5 { pbr.directional_shadow_factor = pow(sky, laws.c.x * pow(max(sun_height(), 0.08), -laws.c.y)); }
     var out: FragmentOutput;

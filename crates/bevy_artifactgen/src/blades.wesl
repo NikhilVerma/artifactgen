@@ -1,7 +1,7 @@
 // Where a meadow's blades stand and how wide they are. `artifactgen::cover::meadow::Laws` has the same few lines.
 import bevy_pbr::render::{mesh_functions, mesh_view_bindings::view};
 import bevy_artifactgen::wind::bend_at;
-import bevy_artifactgen::field::{broad, own, Own};
+import bevy_artifactgen::field::{broad, own, tufts, Own};
 
 struct Laws {
     // near, fall, thin, full. A negative `near` draws blades right up to the eye
@@ -18,6 +18,8 @@ struct Laws {
     // What the ground comes to from afar: colour and occlusion; roughness, light that passes, from where to where blades turn into it.
     far: vec4<f32>,
     matter: vec4<f32>,
+    // From how many metres on fewer and wider blades stand, and how fast that goes.
+    spare: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> laws: Laws;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var density_map: texture_2d<f32>;
@@ -41,9 +43,11 @@ fn density_at(p: vec2<f32>) -> f32 {
 }
 fn width(d: f32, rank: f32) -> f32 {
     let near = abs(laws.a.x);
-    let share = min(pow(laws.b.z / max(d, 1e-3), laws.a.y), 1.0);
+    var wider = 1.0;
+    if d > laws.spare.x && laws.spare.y > 0.0 { wider = pow(d / laws.spare.x, laws.spare.y); }
+    let share = min(pow(laws.b.z / max(d, 1e-3), laws.a.y), 1.0) / wider;
     let here = select(1.0, smoothstep(near * 0.85, near * 1.15, d), laws.a.x > 0.0);
-    return clamp((share - rank) / (0.2 * share), 0.0, 1.0) * pow(max(d / laws.a.w, 1.0), laws.a.z) * here;
+    return clamp((share - rank) / (0.2 * share), 0.0, 1.0) * pow(max(d / laws.a.w, 1.0), laws.a.z) * wider * here;
 }
 fn grown(d: f32, density: f32, plant: f32) -> f32 {
     let stand = density * (1.0 - smoothstep(laws.b.x, laws.b.y, d));
@@ -61,7 +65,7 @@ fn height_at(p: vec2<f32>) -> f32 {
 }
 // 0 where one sees blades, near 1 where one sees a field. A little of them stays, or the field would look like cloth.
 fn merged(d: f32) -> f32 {
-    return 0.88 * smoothstep(laws.matter.z, laws.matter.w, d);
+    return 0.65 * smoothstep(laws.matter.z, laws.matter.w, d);
 }
 // The way the ground faces.
 fn slope_at(p: vec2<f32>) -> vec3<f32> {
@@ -95,7 +99,7 @@ fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
         let b = broad(root.xz, away, u32(laws.c.w)) * laws.b.w;
         up = grown(away * (1.0 + 0.5 * max(0.4 * laws.b.w - b.y, 0.0)), density_at(root.xz), v.rank.y);
         // The last ones sink into the ground's grain.
-        tall = (1.0 + 0.6 * b.y) * mine.tall * mix(1.0, 0.25, smoothstep(laws.b.y * 0.25, laws.b.y, away));
+        tall = (1.0 + 0.6 * b.y) * (1.0 + 0.6 * laws.b.w / 0.6 * tufts(root.xz, away, u32(laws.c.w))) * mine.tall * mix(1.0, 0.25, smoothstep(laws.b.y * 0.6, laws.b.y, away));
     } else {
         up = grown(away, density_at(root.xz), v.rank.y);
     }

@@ -34,6 +34,8 @@ pub struct LawsUniform {
     pub far: Vec4,
     /// Its roughness and the light that passes a leaf. From where to where blades take all of that on.
     pub matter: Vec4,
+    /// `Laws::spare`.
+    pub spare: Vec4,
 }
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
 pub struct Bladed {
@@ -152,7 +154,7 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
     let matter = m.above.iter().map(|t| { let last = t.orm.mips.last().unwrap(); [last[0] as f32, last[1] as f32] }).fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]).map(|v| v / 255.0 / m.above.len().max(1) as f32);
     let l = m.laws;
     let uneven = m.params.uneven.clamp(0.0, 1.0);
-    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, uneven), c: Vec4::new(l.lost.0, l.lost.1, 0.0, (m.params.site.seed & 0xffff) as f32), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y), ground: LOOK, far: mean.extend(matter[0]), matter: Vec4::new(matter[1], m.far.through, MERGE.0, MERGE.1) };
+    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, uneven), c: Vec4::new(l.lost.0, l.lost.1, 0.0, (m.params.site.seed & 0xffff) as f32), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y), ground: LOOK, far: mean.extend(matter[0]), matter: Vec4::new(matter[1], m.far.through, MERGE.0, MERGE.1), spare: Vec4::new(l.spare.0, l.spare.1, 0.0, 0.0) };
     let base = blade_base(&m.tex, images);
     let mut heights = Image::new(Extent3d { width: HEIGHTS as u32, height: HEIGHTS as u32, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (HEIGHTS * HEIGHTS * 4) as usize], TextureFormat::R32Float, RenderAssetUsages::all());
     heights.sampler = ImageSampler::nearest();

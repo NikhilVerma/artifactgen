@@ -38,7 +38,7 @@ pub struct MeadowParams {
 }
 impl Default for MeadowParams {
     fn default() -> Self {
-        MeadowParams { site: Site { gaps: 0.0, ..Site::default() }, variants: 4, per_100m2: 300_000.0, near: 1.1, fade: (88.0, 220.0), texture_size: 512, uneven: 0.6 }
+        MeadowParams { site: Site { gaps: 0.0, ..Site::default() }, variants: 4, per_100m2: 300_000.0, near: 1.1, fade: (212.0, 400.0), texture_size: 512, uneven: 0.6 }
     }
 }
 /// Side of a tile in metres.
@@ -60,6 +60,8 @@ pub struct Laws {
     /// Up to this many metres blades have their real width. Beyond, they are `(d / full) ^ thin` times as wide.
     pub full: f32,
     pub thin: f32,
+    /// Beyond the first, in metres, `(first / d) ^ second` of the blades stand, each wider by as much: the same cover with fewer corners.
+    pub spare: (f32, f32),
     pub fade: (f32, f32),
     /// How much sun the blades of a plant that stands alone take from each other, as `Laws::sunlit` uses it. In a meadow blades cast
     /// ordinary shadows, so there it is 0 and `sunlit` is 1.
@@ -71,13 +73,16 @@ impl Laws {
     pub fn sunlit(&self, sky: f32, sun_height: f32) -> f32 {
         sky.powf(self.lost.0 * sun_height.max(0.08).powf(-self.lost.1))
     }
+    fn wider(&self, d: f32) -> f32 {
+        (d / self.spare.0).max(1.0).powf(self.spare.1)
+    }
     pub fn share(&self, d: f32) -> f32 {
-        (self.crowd / d.max(1e-3)).powf(self.fall).min(1.0)
+        (self.crowd / d.max(1e-3)).powf(self.fall).min(1.0) / self.wider(d)
     }
     /// How wide a blade of this rank is at `d` metres, against its width in the mesh. 0 means gone.
     pub fn width(&self, d: f32, rank: f32) -> f32 {
         let s = self.share(d);
-        ((s - rank) / (0.2 * s)).clamp(0.0, 1.0) * (d / self.full).max(1.0).powf(self.thin) * smoothstep(self.near * 0.85, self.near * 1.15, d)
+        ((s - rank) / (0.2 * s)).clamp(0.0, 1.0) * (d / self.full).max(1.0).powf(self.thin) * self.wider(d) * smoothstep(self.near * 0.85, self.near * 1.15, d)
     }
     /// How far a plant has come up, 0 to 1, where the meadow is `density` dense. Multiply the width by it and lower the plant with it.
     pub fn grown(&self, d: f32, density: f32, plant: f32) -> f32 {
@@ -469,6 +474,8 @@ impl Density {
 /// The first ranks stand far off too, so they are as plain as can be: blades of one triangle, leaves of two. A rank keeps its shape at
 /// every distance, or one would see it change.
 const PLAIN: (f32, f32) = (0.05, 0.04);
+/// In meshes for this many metres and more no blade bows: there a bow is a pixel or two.
+const FLAT: f32 = f32::MAX;
 /// Up to this rank blades bow. The many others fill in as single triangles.
 const BOWED: f32 = 0.35;
 /// Blades are this much wider than real ones, since there are fewer. Some stand for others and are wider still, up to `WIDEST`.
@@ -481,11 +488,11 @@ const HIDDEN: f32 = 0.05;
 /// How much more likely petals are to stay than leaves of the same size.
 const FLOWERS: f32 = 6.0;
 /// Triangles that a piece takes.
-fn triangles(s: &Part, rank: f32) -> usize {
+fn triangles(s: &Part, rank: f32, from: f32) -> usize {
     match (s.rim.is_some(), s.broad) {
         (true, _) => 6,
-        (_, true) => if rank < PLAIN.1 { 2 } else { 4 },
-        _ => if (PLAIN.0..BOWED).contains(&rank) { 3 } else { 1 },
+        (_, true) => if rank < PLAIN.1 || from > FLAT { 2 } else { 4 },
+        _ => if from < FLAT && (PLAIN.0..BOWED).contains(&rank) { 3 } else { 1 },
     }
 }
 /// One blade or leaf, boiled down.
@@ -655,7 +662,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
     let place = |l: usize, uv: Vec2| (Vec2::new((l % side) as f32, (l / side) as f32) + uv) / side as f32;
 
     let near = p.near.max(0.3);
-    let laws = Laws { near, crowd: near.max(1.5), fall: 1.4, full: 4.0, thin: 0.9, fade: p.fade, lost: (0.0, 1.0) };
+    let laws = Laws { near, crowd: near.max(1.5), fall: 1.4, full: 4.0, thin: 0.9, spare: (8.0, 0.12), fade: p.fade, lost: (0.0, 1.0) };
     let mut starts = vec![0.0, laws.crowd + SLACK];
     while starts.last().unwrap() * 1.35 < p.fade.1 * 0.8 { starts.push(starts.last().unwrap() * 1.35) }
     let holds = |from: f32| laws.share((from - SLACK).max(1e-3));
@@ -721,7 +728,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
         let kinds: Vec<&Part> = all.iter().map(|k| { let q = &plants[k.plant]; &shapes[q.layer][q.variant % shapes[q.layer].len()].0[k.part] }).collect();
         let cost = |count: usize| starts.iter().zip(&covers_m2).map(|(from, m2)| {
             let stand = ((count as f32 * holds(*from)).ceil() as usize).min(count);
-            kinds[..stand].iter().enumerate().map(|(r, s)| triangles(s, r as f32 / count as f32)).sum::<usize>() as f32 / (TILE * TILE) * m2
+            kinds[..stand].iter().enumerate().map(|(r, s)| triangles(s, r as f32 / count as f32, *from)).sum::<usize>() as f32 / (TILE * TILE) * m2
         }).sum::<f32>();
         let (mut blades, mut over) = (0, all.len() + 1);
         while over - blades > 1 {
@@ -743,7 +750,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
                 if rank >= most { break }
                 let q = &plants[k.plant];
                 let s = &shapes[k.layer][q.variant % shapes[k.layer].len()].0[k.part];
-                let plain = triangles(s, rank) == 1;
+                let plain = triangles(s, rank, from) == 1;
                 let turn = |v: Vec3| q.rot * v;
                 // One knows the size of a fallen leaf, so only small things grow.
                 let large = s.rim.is_some();
@@ -779,7 +786,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
                         // Lobes and notches run on to the same place on the picture.
                         let [l, r] = [&rim[0], &rim[1]].map(|side| side.map(|(off, uv)| { let mut off = turn(off * q.scale); off.y *= LAID; put(c, off, nrm, uv, s.aux[1]) }));
                         m.idx.extend([a, r[0], l[0], l[0], r[0], r[1], l[0], r[1], l[1], l[1], r[1], r[2], l[1], r[2], l[2], l[2], r[2], b]);
-                    } else if triangles(s, rank) == 4 {
+                    } else if triangles(s, rank, from) == 4 {
                         // Close by a leaf has six corners, and those keep the area of the whole.
                         let k = 2.0 / (1.0 + s.shape[0] + s.shape[1]).max(1.2);
                         let mut rim = |t: f32, wide: f32, sign: f32| {

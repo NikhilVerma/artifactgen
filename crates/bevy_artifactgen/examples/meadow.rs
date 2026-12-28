@@ -87,6 +87,9 @@ fn thick(p: Vec2) -> f32 {
 struct Plan { out: String, shots: Vec<(String, Transform, String)>, at: usize, frame: usize, target: Handle<Image>, last: Instant, took: Vec<f32>, set: usize }
 #[derive(Component)]
 struct Sun;
+/// Triangles of each mesh. Once it is on the card, nobody can count them any more.
+#[derive(Resource)]
+struct Corners(std::collections::HashMap<AssetId<Mesh>, usize>);
 
 fn main() {
     let mut app = App::new();
@@ -113,7 +116,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let soil: Ground = generate_ground(&GroundParams { texture_size: 1024, ..default() });
     println!("plants and soil: {:.1} s", t.elapsed().as_secs_f32());
     let num = |k: &str, d: f32| word(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let p = MeadowParams { per_100m2: num("budget", MeadowParams::default().per_100m2), near: num("near", 1.1), fade: (num("fade", 220.0) * 0.4, num("fade", 220.0)), uneven: num("uneven", MeadowParams::default().uneven), ..default() };
+    let p = MeadowParams { per_100m2: num("budget", MeadowParams::default().per_100m2), near: num("near", 1.1), fade: (num("fade", 400.0) * 0.53, num("fade", 400.0)), uneven: num("uneven", MeadowParams::default().uneven), ..default() };
     let m = Arc::new(meadow(&p, &layers, &covers, &soil));
     println!("meadow: {:.0} ms, {:?}, {:?}", m.ms, m.laws, m.far);
     for (i, t) in m.tiles.iter().enumerate() { println!("tile {i}: {} plants, levels {:?}", t.plants.len(), t.levels.iter().map(|(d, b)| (*d, b.tris())).collect::<Vec<_>>()) }
@@ -157,6 +160,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     if gb(worst) > most { eprintln!("that is above {most} GB: nothing drawn. Try a smaller half="); std::process::exit(3) }
     if asked("plan") { std::process::exit(0) }
     let h = upload_meadow(&m, &density, &mut meshes, &mut blades, &mut images);
+    cmd.insert_resource(Corners(meshes.iter().filter_map(|(id, g)| Some((id, g.indices()?.len() / 3))).collect()));
     // To try: how soft, how closed, how wavy.
     for (_, b) in blades.iter_mut() { let g = &mut b.extension.laws.ground; (g.y, g.z, g.w) = (num("soft", g.y), num("low", g.z), num("waves", g.w)); }
     let up: Vec<_> = covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect();
@@ -291,7 +295,7 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Trans
 }
 /// Turn about, twice: the ground alone; blades narrowed to nothing, which costs all but pixels; blades.
 #[allow(clippy::type_complexity)]
-fn clock(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Transform), (With<Walker>, Without<Sun>)>, sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>, mut images: ResMut<Assets<Image>>, mut blades: ResMut<Assets<BladeMaterial>>, mut field: Query<&mut Visibility, (With<MeshMaterial3d<BladeMaterial>>, Without<Sun>)>, mut exit: MessageWriter<AppExit>, mut all: Local<[Vec<f32>; 3]>) {
+fn clock(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Transform), (With<Walker>, Without<Sun>)>, sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>, mut images: ResMut<Assets<Image>>, mut blades: ResMut<Assets<BladeMaterial>>, mut field: Query<&mut Visibility, (With<MeshMaterial3d<BladeMaterial>>, Without<Sun>)>, stands: Query<(&Mesh3d, &GlobalTransform), With<MeshMaterial3d<BladeMaterial>>>, corners: Res<Corners>, mut exit: MessageWriter<AppExit>, mut all: Local<[Vec<f32>; 3]>) {
     const WHAT: [&str; 3] = ["ground", "blades without pixels", "blades"];
     let (e, mut t) = cam.into_inner();
     if p.frame == 0 && p.set == 0 { light("day", &mut cmd, e, &mut sun.into_inner(), &mut images); *t = view(&word("see").unwrap_or("30".into()), 0.0) }
@@ -300,12 +304,12 @@ fn clock(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Trans
     p.last = now;
     p.frame += 1;
     let what = p.set % 3;
-    let fade = word("fade").and_then(|v| v.parse().ok()).unwrap_or(220.0);
+    let fade = word("fade").and_then(|v| v.parse().ok()).unwrap_or(400.0);
     // The first tiles come a frame late, so ask each time.
     let show = if what > 0 { Visibility::Inherited } else { Visibility::Hidden };
     for mut v in &mut field { if *v != show { *v = show } }
     if p.frame == 1 {
-        for (_, m) in blades.iter_mut() { m.extension.laws.b.y = if what == 1 { 0.01 } else { fade }; m.extension.laws.b.x = if what == 1 { 0.0 } else { fade * 0.4 } }
+        for (_, m) in blades.iter_mut() { m.extension.laws.b.y = if what == 1 { 0.01 } else { fade }; m.extension.laws.b.x = if what == 1 { 0.0 } else { fade * 0.53 } }
     }
     let settle = if p.set == 0 { 120 } else { 25 };
     if p.frame > settle { p.took.push(dt) }
@@ -316,6 +320,16 @@ fn clock(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Trans
     p.frame = 0;
     p.set += 1;
     if p.set == 6 {
+        // All blades that stand, by the distance of the middle of their piece, and those a camera that looks along -z may see.
+        let mut sum = [[0usize; 2]; 5];
+        for (g, at) in &stands {
+            let Some(n) = corners.0.get(&g.0.id()) else { continue };
+            let d = at.translation().xz() - t.translation.xz();
+            let ring = [6.0, 12.0, 45.0, 100.0].iter().filter(|r| d.length() > **r).count();
+            sum[ring][0] += n;
+            if d.y < 0.0 && d.x.abs() < -d.y * 0.86 + 4.0 { sum[ring][1] += n }
+        }
+        println!("triangles to 6, 12, 45, 100 m and beyond, [all, in front]: {sum:?}, together {} and {}", sum.iter().map(|s| s[0]).sum::<usize>(), sum.iter().map(|s| s[1]).sum::<usize>());
         for (w, a) in WHAT.iter().zip(all.iter()) { println!("{w}: {a:.2?} ms") }
         exit.write(AppExit::Success);
     }
