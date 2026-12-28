@@ -358,3 +358,37 @@ fn far_ground_is_neither_darker_nor_tinted() {
         for (k, mip) in t.orm.mips.iter().enumerate() { assert!((mean(mip, &|x| x as f32 / 255.0)[0] - sky).abs() < 0.02, "occlusion of picture {k}") }
     } }
 }
+/// In a thin meadow, and at the edge of a drift, a flower in a piece grows just as the plant itself does close to the eye.
+#[test]
+fn flowers_of_a_piece_grow_as_the_plants_do() {
+    let m = &flowers().0.meadow;
+    let mut partly = 0;
+    for density in [0.15, 0.4, 0.5, 0.75, 1.0] { for x in -6..6 { for z in -6..6 {
+        let (tile, turns) = m.at(x, z);
+        let b = m.flowers(x, z, 1, 0.0, |_| density);
+        let spin = artifactgen::glam::Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
+        let mut there = std::collections::HashMap::new();
+        for (r, k) in b.root.iter().zip(&b.rank) { there.insert((*r * 1000.0).round().as_ivec2().to_array(), k.y); }
+        let drawn: std::collections::HashSet<u32> = m.tiles[tile].flowers[0].1.owner.iter().map(|o| o.0).collect();
+        for (i, q) in m.tiles[tile].plants.iter().enumerate().filter(|q| drawn.contains(&(q.0 as u32))) {
+            let p = spin * q.pos;
+            let world = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * TILE + Vec2::new(p.x, p.z);
+            let plant = m.laws.grown(0.0, density * m.drift(q.layer, world), m.tiles[tile].rank(i));
+            let blade = there.get(&(Vec2::new(p.x, p.z) * 1000.0).round().as_ivec2().to_array()).map_or(0.0, |rank| m.laws.grown(0.0, density, *rank));
+            assert!((plant - blade).abs() < 2e-3, "plant {plant}, its blades {blade}, density {density}");
+            if plant > 0.01 && plant < 0.99 { partly += 1 }
+        }
+    } } }
+    assert!(partly > 100, "only {partly} plants at an edge");
+}
+/// A meadow that ends after a few metres has the same flowers.
+#[test]
+fn a_short_meadow_has_flowers_too() {
+    let layer = |species, height| Layer { amount: 1.0, plant: CoverParams { species, height, flowers: 1.0, texture_size: 256, variants: 2, ..Default::default() } };
+    let layers = [layer(Species::Daisy, 2.4), layer(Species::Dandelion, 1.6)];
+    let covers: Vec<_> = layers.iter().map(|l| Arc::new(generate_cover(&l.plant))).collect();
+    let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..Default::default() });
+    let [short, long] = [(2.0, 4.0), (212.0, 400.0)].map(|fade| meadow(&MeadowParams { variants: 2, fade, ..Default::default() }, &layers, &covers, &soil));
+    assert!(short.has_drifts() && long.has_drifts());
+    for k in 0..2 { assert!(short.bloom[k] > 0.0 && (short.bloom[k] / long.bloom[k] - 1.0).abs() < 0.02, "{:?} and {:?}", short.bloom, long.bloom) }
+}

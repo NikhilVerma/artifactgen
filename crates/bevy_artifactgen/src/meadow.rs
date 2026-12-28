@@ -165,7 +165,7 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
     let mut heights = Image::new(Extent3d { width: HEIGHTS as u32, height: HEIGHTS as u32 * 2, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (HEIGHTS * HEIGHTS * 8) as usize], TextureFormat::R32Float, RenderAssetUsages::all());
     heights.sampler = ImageSampler::nearest();
     let heights = images.add(heights);
-    let wide = if m.bloom == [0.0; 2] { 1 } else { HEIGHTS as u32 };
+    let wide = if !m.has_drifts() { 1 } else { HEIGHTS as u32 };
     let mut blooms = Image::new(Extent3d { width: wide, height: wide, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (wide * wide * 2) as usize], TextureFormat::Rg8Unorm, RenderAssetUsages::all());
     blooms.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { address_mode_u: ImageAddressMode::Repeat, address_mode_v: ImageAddressMode::Repeat, ..ImageSamplerDescriptor::linear() });
     let blooms = images.add(blooms);
@@ -560,13 +560,14 @@ fn place(helper: &TransformHelper, (e, last): (Entity, &GlobalTransform)) -> Vec
     helper.compute_global_transform(e).as_ref().unwrap_or(last).translation()
 }
 fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Entity, &GlobalTransform), With<Walker>>, helper: TransformHelper, mut new: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut mats: ResMut<Assets<BladeMaterial>>, high: Res<Heights>, mut now: Local<Beds>, old: Query<Entity, With<Bed>>) {
-    let f = field.filter(|f| f.meadow.bloom != [0.0; 2]);
+    let f = field.filter(|f| f.meadow.has_drifts());
     if now.eye.is_some() && f.as_ref().is_none_or(|f| f.is_changed()) {
         old.iter().for_each(|e| cmd.entity(e).despawn());
         *now = default();
     }
     let (Some(f), Ok(eye)) = (f, eye.single()) else { return };
     let (m, e, now) = (&f.meadow, place(&helper, eye), &mut *now);
+    let reach = HEADS[2].min(m.laws.fade.1);
     let cell = (Vec2::new(e.x, e.z) / BLOOM_STEP).round().as_ivec2();
     if now.middle.is_none_or(|o| (o - cell).abs().max_element() >= 8) {
         let half = HEIGHTS / 2;
@@ -599,13 +600,13 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
             ((Vec2::new(e.x, e.z) - mid).abs() - half).max(Vec2::ZERO).extend((e.y - (f.ground)(mid)).max(0.0) * 0.7).length()
         };
         let wide = BEDS[0].0 as f32 * TILE;
-        let (lo, hi) = (((Vec2::new(e.x, e.z) - HEADS[2]) / wide).floor().as_ivec2(), ((Vec2::new(e.x, e.z) + HEADS[2]) / wide).floor().as_ivec2());
+        let (lo, hi) = (((Vec2::new(e.x, e.z) - reach) / wide).floor().as_ivec2(), ((Vec2::new(e.x, e.z) + reach) / wide).floor().as_ivec2());
         let mut want: Vec<(f32, i32, IVec2)> = vec![];
         let mut open: Vec<(usize, IVec2)> = (lo.x..=hi.x).flat_map(|x| (lo.y..=hi.y).map(move |z| (0, IVec2::new(x, z)))).collect();
         while let Some((k, c)) = open.pop() {
             let (n, from) = BEDS[k];
             let d = from_eye(n, c);
-            if d >= HEADS[2] { continue }
+            if d >= reach { continue }
             if d >= from { want.push((d, n, c)); continue }
             let parts = n / BEDS[k + 1].0;
             open.extend((0..parts).flat_map(|x| (0..parts).map(move |z| (k + 1, c * parts + IVec2::new(x, z)))));

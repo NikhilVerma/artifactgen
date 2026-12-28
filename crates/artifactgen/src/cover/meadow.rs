@@ -493,6 +493,10 @@ impl Meadow {
     pub fn drift(&self, layer: usize, p: Vec2) -> f32 {
         drift(p, drift_of(self.species[layer]), self.params.site.seed & 0xffff)
     }
+    /// Are there flowers that stand in drifts? Only then is there anything in `flowers`.
+    pub fn has_drifts(&self) -> bool {
+        self.tiles.iter().any(|t| t.flowers.iter().any(|l| !l.1.idx.is_empty()))
+    }
     /// How much of a full drift's flowers stand round `p`, white and yellow, clumps and gaps taken together. Times `bloom` it is the share of
     /// the ground they cover there: far off, where nobody sees them one by one, give the field so much of their colour.
     pub fn blooms(&self, p: Vec2) -> [f32; 2] {
@@ -528,7 +532,8 @@ impl Meadow {
                 let here = self.drift(q.layer, p);
                 if here * most <= rank { continue }
                 let shift = all.pos.len() as u32;
-                let lack = Vec4::Y * 1.15 * (1.0 - here);
+                // So that `Laws::grown` at this density lets it grow as it would at `density * here`.
+                let lack = Vec4::Y * most * (1.0 - here);
                 all.pos.extend(b.pos[c.clone()].iter().map(|v| spin * *v + mid));
                 all.spread.extend(b.spread[c.clone()].iter().map(|v| spin * *v));
                 all.nrm.extend(b.nrm[c.clone()].iter().map(|v| spin * *v));
@@ -934,7 +939,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
         all
     }).collect();
     let tiles = own.into_iter().zip(&picked).map(|(plants, kept)| {
-        let bake = |flowers: bool| -> Vec<(f32, Blades)> { let mut levels: Vec<(f32, Blades)> = fine.iter().filter(|f| !flowers || **f < HEADS[2]).map(|&from| {
+        let one = |from: f32, flowers: bool| -> (f32, Blades) {
             let most = holds(from);
             let mut m = Blades::default();
             let mut of = vec![];
@@ -1088,14 +1093,26 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
             // Renderers turn the normal of a face seen from behind. So faces must look the way their normals do.
             m.face_normals();
             (from, if flowers { by_plant(&m, &of) } else { m })
-        }).collect();
+        };
+        let bake = |flowers: bool| -> Vec<(f32, Blades)> {
+        let mut levels: Vec<(f32, Blades)> = fine.iter().filter(|f| !flowers || **f < HEADS[2]).map(|&from| one(from, flowers)).collect();
         // Close by all blades stand, whichever the step.
         levels.dedup_by(|b, a| b.1.tris() == a.1.tris());
         levels };
         let levels = bake(false);
-        let flowers = if layers.iter().any(|l| drift_of(l.plant.species) > 0) { bake(true) } else { vec![] };
-        Tile { plants, levels, flowers }
+        if !layers.iter().any(|l| drift_of(l.plant.species) > 0) { return (Tile { plants, levels, flowers: vec![] }, [0.0; 2]) }
+        let flowers = bake(true);
+        // How much ground heads cover from above, measured on plain ones, which hide nothing of themselves. Heads lean, so about half of what
+        // they have shows, and two tenths of a head is its middle. A meadow that ends at a few metres has the same heads.
+        let (_, b) = one(8.0, true);
+        let heads = [1.0, 2.0].map(|kind| b.idx.chunks_exact(3).filter(|t| { let w = b.rank[t[0] as usize].w; (w / 2.0).floor() == kind && (w % 2.0 - HEAD).abs() < 0.01 }).map(|t| {
+            let [a, b, c] = [0, 1, 2].map(|k| b.spread[t[k] as usize]);
+            (b - a).cross(c - a).length() * 0.25
+        }).sum::<f32>() / (TILE * TILE));
+        (Tile { plants, levels, flowers }, heads)
     }).collect::<Vec<_>>();
+    let bloom = [0, 1].map(|k| tiles.iter().map(|t| t.1[k]).sum::<f32>() / tiles.len().max(1) as f32);
+    let tiles: Vec<Tile> = tiles.into_iter().map(|t| t.0).collect();
 
     // Each part counts by how much of it one sees.
     let (mut far, mut sum) = (Far { color: Vec3::ZERO, rough: 0.0, through: 0.0, sky: 0.0, tall: 0.0 }, 0f32);
@@ -1119,11 +1136,6 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
     let real = |tile: &Tile, level: usize| facets(tile, covers, level, &place);
     // Seedlings have the colour of the plants above them. They look dark because little sky reaches them, and that is in the occlusion.
     let (above, ground) = from_above(&tiles.iter().map(|t| real(t, 2)).collect::<Vec<_>>(), &tex, far.color, far.tall);
-    // Two tenths of a head is the middle, and heads lean, so about half of what they have shows from above.
-    let bloom = [1.0, 2.0].map(|kind| tiles.iter().filter_map(|t| t.flowers.iter().find(|l| l.0 > 6.0)).map(|(_, b)| b.idx.chunks_exact(3).filter(|t| { let w = b.rank[t[0] as usize].w; (w / 2.0).floor() == kind && (w % 2.0 - HEAD).abs() < 0.01 }).map(|t| {
-        let [a, b, c] = [0, 1, 2].map(|k| b.spread[t[k] as usize]);
-        (b - a).cross(c - a).length() * 0.25
-    }).sum::<f32>()).sum::<f32>() / (tiles.len().max(1) as f32 * TILE * TILE));
     Meadow { params: p.clone(), tiles, laws, tex, far, above, ground, bloom, species: layers.iter().map(|l| l.plant.species).collect(), ms: t0.ms() }
 }
 /// A leaf's green as it is on average in a field of many kinds and ages: less yellow and less pure than that of one fresh leaf. Straw and
