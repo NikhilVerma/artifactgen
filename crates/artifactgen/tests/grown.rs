@@ -769,7 +769,8 @@ fn smaller_leaf_pictures_keep_colour_and_share() {
             };
             let n = t.size as usize;
             let (full, area) = look(&t.mips[0], n);
-            for i in 1..=5 {
+            assert_eq!(n >> (t.mips.len() - 1), 32, "the maps end at 8 pixels a picture, before neighbours touch");
+            for i in 1..t.mips.len() {
                 let cell = (n >> i) / 4;
                 let (mean, share) = look(&t.mips[i], n >> i);
                 for k in 0..3 {
@@ -786,19 +787,27 @@ fn smaller_leaf_pictures_keep_colour_and_share() {
 /// The turning picture fades in over level 1. If the two show different tufts, the fade looks like a screen door.
 #[test]
 fn a_turning_pine_shows_the_level_it_replaces() {
-    let t = generate_tree(&TreeParams { texture_size: 512, ..TreeParams::fit(TreeKind::Pine, 16., 2) });
-    let l = &t.lods[1];
-    let mut near = Turning::draw(&[(&l.wood, &t.bark.tex), (&l.leaves, t.leaves.as_ref().unwrap())], 1024, t.turning.give, t.turning.from).tex.albedo;
-    let mut far = t.turning.tex.albedo.clone();
-    near.unpack();
-    far.unpack();
-    let (mut both, mut any) = (0, 0);
-    for (a, b) in near.mips[0].chunks_exact(4).zip(far.mips[0].chunks_exact(4)) {
-        both += (a[3] > 127 && b[3] > 127) as usize;
-        any += (a[3] > 127 || b[3] > 127) as usize;
+    for leaves in [1.0, 0.25] {
+        let p = TreeParams { texture_size: 512, leaves, ..TreeParams::fit(TreeKind::Pine, 16., 2) };
+        let t = generate_tree(&p);
+        assert!(t.turning.tex.albedo.mips == generate_tree(&p).turning.tex.albedo.mips, "not the same bytes twice");
+        let l = &t.lods[1];
+        let mut near = Turning::draw(&[(&l.wood, &t.bark.tex), (&l.leaves, t.leaves.as_ref().unwrap())], 1024, t.turning.give, t.turning.from).tex.albedo;
+        let mut far = t.turning.tex.albedo.clone();
+        near.unpack();
+        far.unpack();
+        let (mut both, mut any, mut off) = (0, 0, 0.);
+        for (a, b) in near.mips[0].chunks_exact(4).zip(far.mips[0].chunks_exact(4)) {
+            if a[3] > 127 && b[3] > 127 {
+                both += 1;
+                off += (0..3).map(|k| a[k].abs_diff(b[k]) as f64).sum::<f64>() / 3.;
+            }
+            any += (a[3] > 127 || b[3] > 127) as usize;
+        }
+        let (same, off) = (both as f64 / any as f64, off / both as f64);
+        assert!(same > 0.95, "leaves {leaves}: only {same:.2} of the two crowns agree");
+        assert!(off < 4., "leaves {leaves}: the colour is {off:.1} of 255 apart");
     }
-    let same = both as f64 / any as f64;
-    assert!(same > 0.95, "only {same:.2} of the two crowns agree");
 }
 
 /// A far card is large. A picture made for close by would show one tuft or leaf blown up on it.

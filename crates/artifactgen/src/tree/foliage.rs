@@ -477,11 +477,9 @@ fn strokes(kind: Leafage, i: usize, spray: &[Leaf], cell: usize) -> Vec<(f32, u1
             }
         }
     }
-    // A stroke must not touch the next picture when the engine blends pixels. Keep a rim free while there is room.
-    if cell >= 8 {
-        for (o, v) in out.iter_mut().enumerate() {
-            if o % cell == 0 || o % cell + 1 == cell || o / cell == 0 || o / cell + 1 == cell { *v = (-100.0, NONE) }
-        }
+    // A stroke must not touch the next picture when the engine blends pixels. Keep a rim free.
+    for (o, v) in out.iter_mut().enumerate() {
+        if o % cell == 0 || o % cell + 1 == cell || o / cell == 0 || o / cell + 1 == cell { *v = (-100.0, NONE) }
     }
     out
 }
@@ -492,6 +490,9 @@ fn spray_mips(tex: &mut PbrTextures, kind: Leafage, sprays: &[Vec<Leaf>], owner:
     let side = tex.albedo.size as usize;
     let whole = side / SIDE;
     let lut: Vec<f32> = (0..256).map(|i| hex(i as u32).z).collect();
+    // The maps end where a picture is 8 pixels wide. In smaller ones there is no room for a rim, and neighbours run into each other.
+    let last = (whole / 8).ilog2() as usize;
+    for m in [&mut tex.albedo.mips, &mut tex.normal.mips, &mut tex.orm.mips] { m.truncate(last + 1) }
     let (a, b, c) = (&mut tex.albedo.mips, &mut tex.normal.mips, &mut tex.orm.mips);
     let ((base, small), (bump, bumps), (pack, packs)) = (a.split_first_mut().unwrap(), b.split_first_mut().unwrap(), c.split_first_mut().unwrap());
     let (base, bump, pack) = (&*base, &*bump, &*pack);
@@ -505,36 +506,29 @@ fn spray_mips(tex: &mut PbrTextures, kind: Leafage, sprays: &[Vec<Leaf>], owner:
     };
     let through = to_u8(kind.colors().2);
     // What each stroke looks like as a whole, for the places where the full picture hides it.
-    let own: Vec<(Vec<Sum>, usize)> = (0..SLOTS).into_par_iter().map(|i| {
+    let own: Vec<(Vec<Sum>, Sum)> = (0..SLOTS).into_par_iter().map(|i| {
         let mut sums = vec![(Vec3::ZERO, Vec3::ZERO, 0f32, 0f32); sprays[i].len()];
-        let mut lit = 0;
+        // The mean of the picture counts only what one sees, so it comes before the stand-ins below.
+        let mut seen: Sum = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0);
         for y in 0..whole {
             for x in 0..whole {
                 let o = (i / SIDE * whole + y) * side + i % SIDE * whole + x;
-                if owner[o] != NONE { add(&mut sums[owner[o] as usize], o * 4); lit += 1 }
+                if owner[o] != NONE { add(&mut sums[owner[o] as usize], o * 4); add(&mut seen, o * 4) }
             }
         }
         for (t, l) in sums.iter_mut().zip(&sprays[i]).filter(|(t, _)| t.3 == 0.0) {
             *t = (l.color * tint * if l.line { FLAT } else { 1.0 }, l.lean.extend(if l.line { 0.7 } else { 1.0 }).normalize(), if l.line { 178.0 } else { 140.0 }, 1.0);
         }
-        (sums, lit)
+        (sums, seen)
     }).collect();
     for (level, ((colors, bumps), packs)) in small.iter_mut().zip(bumps).zip(packs).enumerate() {
         let step = 2usize << level;
         let n = side / step;
         let cell = n / SIDE;
-        if cell == 0 {
-            // Less than a pixel for each picture. The fullest pixels stay lit, so the tree doesn't vanish.
-            let take = (own.iter().map(|o| o.1).sum::<usize>() as f64 / (step * step) as f64).round() as usize;
-            let mut order: Vec<usize> = (0..n * n).collect();
-            order.sort_by_key(|&o| (std::cmp::Reverse(colors[o * 4 + 3]), o));
-            for (rank, o) in order.into_iter().enumerate() { let a = &mut colors[o * 4 + 3]; *a = if rank < take { (*a).max(128) } else { (*a).min(127) } }
-            continue
-        }
         // How many pixels each picture gets. What rounding leaves over goes to the next one, so the sum stays true.
         let mut due = 0f64;
-        let share: Vec<usize> = own.iter().map(|(_, lit)| {
-            due += *lit as f64 / (step * step) as f64;
+        let share: Vec<usize> = own.iter().map(|(_, seen)| {
+            due += seen.3 as f64 / (step * step) as f64;
             let take = due.round();
             due -= take;
             take as usize
@@ -543,12 +537,12 @@ fn spray_mips(tex: &mut PbrTextures, kind: Leafage, sprays: &[Vec<Leaf>], owner:
         type Dot = (Option<(Vec3, [u8; 3], u8)>, u8);
         let pictures: Vec<Vec<Dot>> = (0..SLOTS).into_par_iter().map(|i| {
             let corner = |o: usize| ((i / SIDE * cell + o / cell) * step * side) + (i % SIDE * cell + o % cell) * step;
-            // Pixels of the full picture under pixel `o`, of one stroke or of all.
-            let under = |o: usize, j: Option<u16>| {
+            // Pixels of the full picture under pixel `o` that show stroke `j`.
+            let under = |o: usize, j: u16| {
                 let mut t: Sum = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0);
                 for y in 0..step {
                     let row = corner(o) + y * side;
-                    for q in row..row + step { if owner[q] != NONE && j.is_none_or(|j| owner[q] == j) { add(&mut t, q * 4) } }
+                    for q in row..row + step { if owner[q] == j { add(&mut t, q * 4) } }
                 }
                 t
             };
@@ -556,20 +550,15 @@ fn spray_mips(tex: &mut PbrTextures, kind: Leafage, sprays: &[Vec<Leaf>], owner:
                 let bump = t.1.normalize_or(Vec3::Z) * 0.5 + 0.5;
                 (t.0 / t.3, bump.to_array().map(to_u8), (t.2 / t.3).round() as u8)
             };
-            let (score, mut looks): (Vec<f32>, Vec<_>) = if cell >= 4 {
-                strokes(kind, i, &sprays[i], cell).into_iter().enumerate().map(|(o, (value, j))| (value, (j != NONE).then(|| {
-                    let t = under(o, Some(j));
-                    look(if t.3 > 0.0 { t } else { own[i].0[j as usize] })
-                }))).unzip()
-            } else {
-                // Too small for strokes: keep the densest places.
-                (0..cell * cell).map(|o| { let t = under(o, None); (t.3 / (step * step) as f32, (t.3 > 0.0).then(|| look(t))) }).unzip()
-            };
+            let (score, mut looks): (Vec<f32>, Vec<_>) = strokes(kind, i, &sprays[i], cell).into_iter().enumerate().map(|(o, (value, j))| (value, (j != NONE).then(|| {
+                let t = under(o, j);
+                look(if t.3 > 0.0 { t } else { own[i].0[j as usize] })
+            }))).unzip();
             let mut alpha = vec![0u8; cell * cell];
             let take = share[i];
             if take >= alpha.len() { alpha.fill(255) } else if take > 0 {
                 // Exactly the nearest area one can show. The slope lets the engine blend on both sides of the cut.
-                let gain = if cell < 4 { 4.0 } else if kind == Leafage::Pine { 1.85 } else { 1.4 };
+                let gain = if kind == Leafage::Pine { 1.85 } else { 1.4 };
                 let mut order: Vec<usize> = (0..alpha.len()).collect();
                 let edge = { let (_, pivot, _) = order.select_nth_unstable_by(take, |&a, &b| score[b].total_cmp(&score[a]).then(a.cmp(&b))); score[*pivot] };
                 for (rank, o) in order.into_iter().enumerate() {
@@ -578,10 +567,10 @@ fn spray_mips(tex: &mut PbrTextures, kind: Leafage, sprays: &[Vec<Leaf>], owner:
                 }
             }
             // A few strokes stand for all of them. Even out what they are brighter or darker than the full picture.
-            let whole = own[i].0.iter().fold((Vec3::ZERO, 0.0), |t, s| if own[i].1 > 0 { (t.0 + s.0, t.1 + s.3) } else { t });
+            let seen = own[i].1;
             let shown = looks.iter().zip(&alpha).filter(|(_, a)| **a >= 128).filter_map(|(l, _)| l.as_ref()).fold((Vec3::ZERO, 0.0), |t, l| (t.0 + l.0, t.1 + 1.0));
-            if whole.1 > 0.0 && shown.1 > 0.0 {
-                let even = (whole.0 / whole.1 / (shown.0 / shown.1).max(Vec3::splat(1e-4))).clamp(Vec3::splat(0.75), Vec3::splat(1.33));
+            if seen.3 > 0.0 && shown.1 > 0.0 {
+                let even = (seen.0 / seen.3 / (shown.0 / shown.1).max(Vec3::splat(1e-4))).clamp(Vec3::splat(0.75), Vec3::splat(1.33));
                 for l in looks.iter_mut().flatten() { l.0 *= even }
             }
             looks.into_iter().zip(alpha).collect()
