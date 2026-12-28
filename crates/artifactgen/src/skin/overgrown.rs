@@ -74,9 +74,8 @@ impl Host<'_> {
         if ![&t.albedo, &t.normal, &t.orm].iter().all(|o| whole(o) && o.size == t.albedo.size && o.height == t.albedo.height) || !self.mask.is_none_or(whole) { return Err(GrowError::Maps) }
         for t in m.idx.chunks_exact(3) {
             let (p, u) = ([0, 1, 2].map(|k| m.pos[t[k] as usize]), [0, 1, 2].map(|k| m.uv[t[k] as usize]));
-            // Faces without a size of their own grow nothing, so they need no place.
-            let real = (p[1] - p[0]).cross(p[2] - p[0]).length();
-            if real < 1e-8 || real < 1e-4 * (p[1] - p[0]).length().max((p[2] - p[1]).length()).max((p[0] - p[2]).length()) { continue }
+            // Faces on which nothing grows need no place.
+            if !grows((p[1] - p[0]).cross(p[2] - p[0])) { continue }
             // Thinner than UVs can be told apart.
             let long = (u[1] - u[0]).length().max((u[2] - u[1]).length()).max((u[0] - u[2]).length());
             if (u[1] - u[0]).perp_dot(u[2] - u[0]).abs() <= long * 3e-7 { return Err(GrowError::Collapsed) }
@@ -397,6 +396,11 @@ impl GrowthField {
         Habitat::mix(b.nodes.map(|i| &self.places[i as usize]), w)
     }
 }
+/// Whether a face is large enough to count, by the cross product of two sides. The check of the host and the field both ask here: a face that
+/// can carry plants needs a place in the picture.
+fn grows(cross: Vec3) -> bool {
+    cross.length_squared() >= 1e-16
+}
 /// Cuts a mesh until no edge is longer than the spacing. Corners in one place share a point, unless the faces there look apart.
 fn split(mesh: &MeshData, limit: usize) -> (Vec<Vec3>, Vec<Vec3>, Vec<Bit>, f32) {
     let mut ids: HashMap<[i32; 3], u32> = HashMap::new();
@@ -409,7 +413,7 @@ fn split(mesh: &MeshData, limit: usize) -> (Vec<Vec3>, Vec<Vec3>, Vec<Bit>, f32)
     let mut nodes: HashMap<(u32, [i32; 3]), u32> = HashMap::new();
     for (i, t) in tris.iter().enumerate() {
         let f = face(t);
-        if f.length_squared() < 1e-16 { continue }
+        if !grows(f) { continue }
         let one = f.normalize();
         let own = t.map(|v| {
             let w = weld[v];

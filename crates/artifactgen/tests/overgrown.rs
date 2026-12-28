@@ -252,6 +252,18 @@ fn a_collapsed_picture_is_refused() {
     m.uv[b] = m.uv[a];
     assert!(overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(1.0)).is_err(), "one collapsed face went through");
 }
+/// A panel of strips 0.08 mm high, all on one spot of the picture. Thin faces carry plants like any others.
+#[test]
+fn thin_faces_need_a_place_too() {
+    let mut m = MeshData::default();
+    let rows = 12_500u32;
+    for i in 0..=rows { for x in [0.0, 1.0] { m.push(Vec3::new(x, 1.0, i as f32 / rows as f32), Vec3::Y, Vec2::splat(0.5), Vec3::X.extend(1.0), Vec2::ONE); } }
+    for a in (0..rows).map(|i| i * 2) { m.idx.extend([a, a + 2, a + 1, a + 1, a + 2, a + 3]) }
+    match overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(1.0)) {
+        Err(e) => assert!(matches!(e, GrowError::Collapsed), "{e}"),
+        Ok(g) => panic!("went through, with {} plants", g.stands.len()),
+    }
+}
 /// Bunches hang from pads. A bunch that finds no place among the others must not leave its pad behind: nobody paints moss there.
 #[test]
 fn every_pad_has_its_bunch() {
