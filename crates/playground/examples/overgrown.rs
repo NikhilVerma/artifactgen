@@ -4,7 +4,9 @@
 //! leave those plants out, and noshadow for a sun without shadows.
 //! The view "walk" goes from 20 m to 1.5 m in 40 pictures, to see whether plants jump where their levels change.
 use bevy::camera::{Exposure, Hdr, RenderTarget};
-use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::core_pipeline::{core_3d::{AlphaMask3d, Opaque3d}, prepass::{AlphaMask3dPrepass, Opaque3dPrepass}, tonemapping::Tonemapping};
+use bevy::pbr::Shadow;
+use bevy::render::render_phase::ViewBinnedRenderPhases;
 use bevy::camera::visibility::{RenderLayers, VisibilityRange};
 use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster, GeneratedEnvironmentMapLight, Skybox};
 use bevy::prelude::*;
@@ -14,8 +16,16 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy_artifactgen::artifactgen::{glam, rock::{self, RockKind}, skin::{self, *}};
 use bevy_artifactgen::{hdri::Hdri, sky::Sky, *};
 
-/// Width and height of the cliff in metres.
-const WHOLE: glam::Vec2 = glam::Vec2::new(16.0, 12.0);
+/// Width and height of the cliff in metres. WIDE=30 makes it longer.
+fn whole() -> glam::Vec2 { glam::Vec2::new(std::env::var("WIDE").map_or(16.0, |v| v.parse().unwrap()), 12.0) }
+/// Draw calls in the last frame. A call that draws many meshes at once counts as one.
+static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn calls<P: bevy::render::render_phase::BinnedPhaseItem>(p: &ViewBinnedRenderPhases<P>) -> u32 {
+    p.values().map(|p| p.multidrawable_meshes.len() + p.batchable_meshes.len() + p.unbatchable_meshes.values().map(|u| u.entities.len()).sum::<usize>()).sum::<usize>() as u32
+}
+fn count(a: Res<ViewBinnedRenderPhases<Opaque3d>>, b: Res<ViewBinnedRenderPhases<AlphaMask3d>>, c: Res<ViewBinnedRenderPhases<Opaque3dPrepass>>, d: Res<ViewBinnedRenderPhases<AlphaMask3dPrepass>>, e: Res<ViewBinnedRenderPhases<Shadow>>) {
+    CALLS.store(calls(&a) + calls(&b) + calls(&c) + calls(&d) + calls(&e), std::sync::atomic::Ordering::Relaxed);
+}
 
 /// Pictures on the way from far to close.
 const WALK: u32 = 40;
@@ -52,7 +62,7 @@ fn main() {
         .add_systems(Startup, setup)
         .add_systems(Update, drive);
     // A frame ends when the graphics card is done with it, so the time between frames is what it costs.
-    if timing() { app.sub_app_mut(RenderApp).add_systems(Render, (|d: Res<RenderDevice>| { let _ = d.poll(PollType::wait_indefinitely()); }).in_set(RenderSystems::Cleanup)); }
+    if timing() { app.sub_app_mut(RenderApp).add_systems(Render, (|d: Res<RenderDevice>| { let _ = d.poll(PollType::wait_indefinitely()); }).in_set(RenderSystems::Cleanup)).add_systems(Render, count.in_set(RenderSystems::Render)); }
     app.run();
 }
 fn timing() -> bool { std::env::var("TEST").is_ok_and(|t| t.split(',').any(|t| t == "time")) }
@@ -63,17 +73,17 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     let has = |n: &str| test.split(',').any(|t| t == n);
     let through: Option<f32> = test.split(',').find_map(|t| t.parse().ok());
     let clock = std::time::Instant::now();
-    let p = SheetParams { material: skin::Material::Cliff(Cliff::of(plan.kind)), metres: WHOLE, texture_size: std::env::var("TEX").map_or(4096, |v| v.parse().unwrap()), seed: plan.seed, growth: Growth { moss: 0.0, ..Growth::NONE }, ..default() };
+    let p = SheetParams { material: skin::Material::Cliff(Cliff::of(plan.kind)), metres: whole(), texture_size: std::env::var("TEX").map_or(4096, |v| v.parse().unwrap()), seed: plan.seed, growth: Growth { moss: 0.0, ..Growth::NONE }, ..default() };
     let sheet = generate_sheet(&p);
-    let mesh = sheet.relief(320, 240);
+    let mesh = sheet.relief((whole().x * 20.0) as u32, 240);
     println!("bare cliff: {:.1} s, {} triangles", clock.elapsed().as_secs_f32(), mesh.tris());
     let clock = std::time::Instant::now();
     let bare = to_material(&sheet.tex, &mut images, false);
-    let grown = overgrow(Host { mesh: &mesh, tex: sheet.tex.clone(), mask: Some(&sheet.mask) }, &Overgrown { amount: plan.amount, seed: plan.seed, ..default() });
+    let grown = overgrow(Host { mesh: &mesh, tex: sheet.tex.clone(), mask: Some(&sheet.mask) }, &Overgrown { amount: plan.amount, seed: plan.seed, ..default() }).unwrap();
     println!("grown over: {:.1} s", clock.elapsed().as_secs_f32());
     // Where ferns and hanging moss stand closest together: "rich" looks at it from 2 m.
-    let big: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind >= 2 && s.pos.y > 1.2).collect();
-    tour.spot = big.iter().max_by_key(|a| big.iter().filter(|b| b.pos.distance(a.pos) < 0.8).map(|b| if b.kind == 2 { 3 } else { 1 }).sum::<u32>()).map_or(Vec3::Y * 4.0, |s| s.pos);
+    let big: Vec<&Stand> = grown.stands.iter().filter(|s| grown.kinds[s.kind as usize].light.is_none() && s.pos.y > 1.2).collect();
+    tour.spot = big.iter().max_by_key(|a| big.iter().filter(|b| b.pos.distance(a.pos) < 0.8).map(|b| if grown.kinds[b.kind as usize].cutout { 1 } else { 3 }).sum::<u32>()).map_or(Vec3::Y * 4.0, |s| s.pos);
     // SPOT=x,y,z looks there instead, so that two versions show the same place.
     if let Ok(s) = std::env::var("SPOT") { let v: Vec<f32> = s.split(',').map(|v| v.parse().unwrap()).collect(); tour.spot = Vec3::from_slice(&v) }
     println!("spot {},{},{}", tour.spot.x, tour.spot.y, tour.spot.z);
@@ -85,7 +95,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         // "even": the grain on a sheet without bumps of its own, to see which of the two a mark comes from.
         let mut tex = sheet.tex.clone();
         if has("even") { tex.normal.mips.iter_mut().for_each(|m| m.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[128, 128, 255, 255]))) }
-        let grained = upload_grained(&tex, &sheet.mask, &detail, WHOLE.x * 1000.0 / sheet.tex.albedo.size as f32, 5.0, &mut stones, &mut images);
+        let grained = upload_grained(&tex, &sheet.mask, &detail, whole().x * 1000.0 / sheet.tex.albedo.size as f32, 5.0, &mut stones, &mut images);
         cmd.spawn((Side(true), Mesh3d(shape.clone()), MeshMaterial3d(grained)));
     }
     if has("plain") {
@@ -99,37 +109,37 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
             m
         });
         let detail = upload_detail(&rock::generate_detail(plan.kind, plan.seed, 1024), &mut images);
-        let over = upload_grained(&grown.tex, mask.as_ref().unwrap_or(&sheet.mask), &detail, WHOLE.x * 1000.0 / grown.tex.albedo.size as f32, 5.0, &mut stones, &mut images);
+        let over = upload_grained(&grown.tex, mask.as_ref().unwrap_or(&sheet.mask), &detail, whole().x * 1000.0 / grown.tex.albedo.size as f32, 5.0, &mut stones, &mut images);
         cmd.spawn((Side(true), Mesh3d(shape), MeshMaterial3d(over)));
     }
     // What the plants take on the graphics card: 56 bytes a corner, 4 an index, and their maps unpacked.
-    let shapes: usize = grown.kinds.iter().flat_map(|k| k.variants.iter().flatten().chain(k.shadows.iter().flatten())).map(|m| m.pos.len() * 56 + m.idx.len() * 4).sum();
-    let maps: usize = grown.kinds.iter().flat_map(|k| [Some(&k.tex), k.light.as_ref()]).flatten().map(|t| t.albedo.bytes() + t.normal.bytes() + t.orm.bytes()).sum();
-    for k in &grown.kinds { for (what, t) in [("maps", Some(&k.tex)), ("light maps", k.light.as_ref())] { if let Some(t) = t { println!("  {} {what}: 3 of {} x {}, {:.1} MB", k.name, t.albedo.size, t.albedo.height, (t.albedo.bytes() + t.normal.bytes() + t.orm.bytes()) as f32 / 1e6) } } }
+    let shapes: usize = grown.kinds.iter().flat_map(|k| k.variants.iter().flatten().chain(&k.shadows)).map(|m| m.pos.len() * 56 + m.idx.len() * 4).sum();
+    let maps: usize = grown.kinds.iter().flat_map(|k| [Some(&k.tex), k.light.as_ref().map(|l| &l.tex)]).flatten().map(|t| t.albedo.bytes() + t.normal.bytes() + t.orm.bytes()).sum();
+    for k in &grown.kinds { for (what, t) in [("maps", Some(&k.tex)), ("light maps", k.light.as_ref().map(|l| &l.tex))] { if let Some(t) = t { println!("  {} {what}: 3 of {} x {}, {:.1} MB", k.name, t.albedo.size, t.albedo.height, (t.albedo.bytes() + t.normal.bytes() + t.orm.bytes()) as f32 / 1e6) } } }
     println!("memory: shapes {:.1} MB, maps {:.1} MB", shapes as f32 / 1e6, maps as f32 / 1e6);
     for (i, k) in grown.kinds.iter().enumerate() {
         let mine: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind == i as u32 && !has("grain") && !has(if k.light.is_some() { "nomoss" } else if k.cutout { "nobeard" } else { "nofern" })).collect();
         println!("{}: {}", k.name, mine.len());
-        println!("  triangles by level: {:?}, shadows {:?}", k.variants[0].iter().map(|m| m.tris()).collect::<Vec<_>>(), k.shadows.first().map(|s| s.each_ref().map(|m| m.tris())));
+        println!("  triangles by level: {:?}, shadows {:?}", k.variants[0].iter().map(|m| m.tris()).collect::<Vec<_>>(), k.shadows.first().map(|m| m.tris()));
         // Our leaf material, or a plain one.
-        let mut paint = |tex: &bevy_artifactgen::artifactgen::PbrTextures, cutout: bool, light: bool| {
+        let mut paint = |tex: &bevy_artifactgen::artifactgen::PbrTextures, through_all: f32, cutout: bool, light: bool| {
             let base = to_material(tex, &mut images, false);
             let occlusion_texture = base.occlusion_texture.clone().filter(|_| light);
             let cull_mode = light.then_some(bevy::render::render_resource::Face::Back);
             let alpha_mode = if cutout { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque };
-            if has("plain") { return Err(mats.add(StandardMaterial { double_sided: !light, cull_mode, occlusion_texture, diffuse_transmission: through.unwrap_or(k.transmission), alpha_mode, ..base })) }
+            if has("plain") { return Err(mats.add(StandardMaterial { double_sided: !light, cull_mode, occlusion_texture, diffuse_transmission: through.unwrap_or(through_all), alpha_mode, ..base })) }
             Ok(covers.add(CoverMaterial { base: StandardMaterial { diffuse_transmission: 1.0, double_sided: !light, cull_mode, reflectance: 0.45, occlusion_texture, alpha_mode, ..base }, extension: default() }))
         };
-        let full = paint(&k.tex, k.cutout, false);
-        let light = k.light.as_ref().map(|t| paint(t, true, true));
+        let full = paint(&k.tex, k.transmission, k.cutout, false);
+        let light = k.light.as_ref().map(|t| if has("plain") { paint(&t.plain(), t.transmission, true, true) } else { paint(&t.tex, t.transmission, true, true) });
         let mut mesh = |m: &bevy_artifactgen::artifactgen::MeshData| meshes.add(to_mesh(m, !has("plain")));
         let all: Vec<Vec<Handle<Mesh>>> = k.variants.iter().map(|v| v.iter().map(&mut mesh).collect()).collect();
-        let shadows: Vec<[Handle<Mesh>; 2]> = k.shadows.iter().map(|s| s.each_ref().map(&mut mesh)).collect();
+        let shadows: Vec<Handle<Mesh>> = k.shadows.iter().map(&mut mesh).collect();
         let last = k.ends.len() - 1;
         for s in mine {
             let v = s.variant as usize;
             let at = Transform { translation: s.pos, rotation: s.rot, scale: Vec3::splat(s.scale) };
-            let edge = |i: usize| if i == 0 { 0.0..0.0 } else { let d = k.ends[i - 1] * s.scale; d..d * 1.15 };
+            let edge = |i: usize| if i == 0 { 0.0..0.0 } else { let d = k.end(i - 1, s.scale); d..d * 1.15 };
             let put = |cmd: &mut Commands, m: &Handle<Mesh>, light_one: bool, from: usize, to: usize| {
                 let mut e = cmd.spawn((Side(true), Part(i), at, Mesh3d(m.clone()), VisibilityRange { start_margin: edge(from), end_margin: edge(to), use_aabb: false }));
                 match if light_one { light.as_ref().unwrap() } else { &full } { Ok(own) => { e.insert(MeshMaterial3d(own.clone())); } Err(plain) => { e.insert(MeshMaterial3d(plain.clone())); } }
@@ -139,11 +149,13 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
                 if k.variants[v][l].idx.is_empty() { continue }
                 let small = light.is_some() && l == last;
                 let e = put(&mut cmd, &all[v][l], small, l, l + 1);
-                // Light tufts cast no shadow, and ferns leave theirs to two light meshes that only lights see.
-                if small || !shadows.is_empty() { cmd.entity(e).insert(NotShadowCaster); }
+                // Ferns leave their shadow to one light mesh that only lights see, so it never jumps. "bare_tufts": what the shadows of light
+                // tufts cost.
+                if !shadows.is_empty() || small && has("bare_tufts") { cmd.entity(e).insert(NotShadowCaster); }
             }
-            if let Some([near, far]) = shadows.get(v) {
-                for e in [put(&mut cmd, near, false, 0, 2), put(&mut cmd, far, false, 2, last + 1)] { cmd.entity(e).insert(RenderLayers::layer(SHADOW_ONLY)); }
+            if let Some(m) = shadows.get(v) {
+                let e = put(&mut cmd, m, false, 0, last + 1);
+                cmd.entity(e).insert(RenderLayers::layer(SHADOW_ONLY));
             }
         }
     }
@@ -207,7 +219,7 @@ fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query
         if t.frame > if t.step < 3 { 200 } else { 60 } { t.times.push(time.delta_secs() * 1000.0) }
         if t.times.len() == 150 {
             t.times.sort_by(f32::total_cmp);
-            println!("{v} {l} {state}: {:.2} ms (middle half {:.2} to {:.2})", t.times[75], t.times[37], t.times[112]);
+            println!("{v} {l} {state}: {:.2} ms (middle half {:.2} to {:.2}), {} draw calls", t.times[75], t.times[37], t.times[112], CALLS.load(std::sync::atomic::Ordering::Relaxed));
             t.times.clear();
             (t.step, t.frame) = (t.step + 1, 0);
         }

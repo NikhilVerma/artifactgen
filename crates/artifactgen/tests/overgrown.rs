@@ -2,7 +2,8 @@
 use artifactgen::glam::{Vec2, Vec3};
 use artifactgen::rock::RockKind;
 use artifactgen::skin::*;
-use artifactgen::{MeshData, PbrTextures, Tex, TexKind};
+use rayon::prelude::*;
+use artifactgen::{MeshData, PbrTextures, Tex, TexFormat, TexKind};
 use std::sync::OnceLock;
 
 /// A wall `wide` metres along x with this outline from the foot up: (out, high). Its picture is laid along the outline.
@@ -50,7 +51,7 @@ fn cliff() -> &'static Cliff1 {
     ONE.get_or_init(|| {
         let sheet = generate_sheet(&SheetParams { material: Material::Cliff(Cliff::of(RockKind::Limestone)), metres: Vec2::new(8.0, 6.0), texture_size: 512, seed: 7, growth: Growth::NONE, ..Default::default() });
         let mesh = sheet.relief(120, 90);
-        let grown = overgrow(Host { mesh: &mesh, tex: sheet.tex.clone(), mask: Some(&sheet.mask) }, &much(0.7));
+        let grown = grow(Host { mesh: &mesh, tex: sheet.tex.clone(), mask: Some(&sheet.mask) }, &much(0.7));
         Cliff1 { mesh, sheet, grown }
     })
 }
@@ -75,16 +76,206 @@ fn meets(m: &MeshData, a: Vec3, b: Vec3) -> bool {
 fn same(a: &Tex, b: &Tex) -> bool {
     a.mips == b.mips && a.size == b.size && a.format == b.format && a.srgb == b.srgb
 }
+fn grow(host: Host, p: &Overgrown) -> Grown {
+    overgrow(host, p).unwrap()
+}
 fn of<'a>(g: &'a Grown, name: &str) -> Vec<&'a Stand> {
-    let k = g.kinds.iter().position(|k| k.name == name).unwrap() as u32;
+    let Some(k) = g.kinds.iter().position(|k| k.name == name) else { return vec![] };
+    let k = k as u32;
     g.stands.iter().filter(|s| s.kind == k).collect()
 }
 
+/// How far along the way from `a` to `b` the mesh is first met, in metres.
+fn first(m: &MeshData, a: Vec3, b: Vec3) -> Option<f32> {
+    let d = b - a;
+    m.idx.chunks_exact(3).filter_map(|t| {
+        let [p, q, r] = [0, 1, 2].map(|k| m.pos[t[k] as usize]);
+        let (e, f) = (q - p, r - p);
+        let h = d.cross(f);
+        let det = e.dot(h);
+        if det.abs() < 1e-14 { return None }
+        let s = (a - p) / det;
+        let (u, g) = (s.dot(h), s.cross(e));
+        let (v, t) = (d.dot(g), f.dot(g));
+        (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && t < 1.0).then_some(t * d.length())
+    }).min_by(f32::total_cmp)
+}
+/// Real corners of the finest mesh of a plant, where they stand on the cliff, about `n` of those that `pick` takes.
+fn standing(g: &Grown, s: &Stand, n: usize, pick: impl Fn(Vec3) -> bool) -> Vec<Vec3> {
+    let all: Vec<Vec3> = g.kinds[s.kind as usize].variants[s.variant as usize][0].pos.iter().copied().filter(|p| pick(*p)).collect();
+    all.iter().step_by((all.len() / n).max(1)).map(|p| s.pos + s.rot * (*p * s.scale)).collect()
+}
+/// The cliff, and a small wall with shelves for each of four seeds.
+fn places() -> &'static Vec<(MeshData, Grown)> {
+    static ALL: OnceLock<Vec<(MeshData, Grown)>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let c = cliff();
+        let sheet = grow(Host { mesh: &c.mesh, tex: c.sheet.tex.clone(), mask: Some(&c.sheet.mask) }, &much(1.0));
+        let mut all = vec![(c.mesh.clone(), sheet)];
+        for seed in 5..9 { all.push((shelves(), grow(Host { mesh: &shelves(), tex: maps(256), mask: None }, &Overgrown { seed, ..much(1.0) }))) }
+        all
+    })
+}
+/// Share of the plants of one kind for which `bad` is above `most`, and a line that says how they spread.
+fn spread(name: &str, most: f32, bad: impl Fn(&MeshData, &Grown, &Stand) -> f32 + Sync) -> f32 {
+    let mut all: Vec<f32> = places().iter().flat_map(|(m, g)| of(g, name).into_par_iter().map(|s| bad(m, g, s)).collect::<Vec<_>>()).collect();
+    assert!(all.len() > 5, "only {} {name}", all.len());
+    all.sort_by(f32::total_cmp);
+    let at = |p: f32| all[((all.len() - 1) as f32 * p) as usize];
+    let over = all.iter().filter(|v| **v > most).count() as f32 / all.len() as f32;
+    println!("{name}: {} plants, middle {:.3}, 90 % {:.3}, 99 % {:.3}, worst {:.3}, {:.1} % over {most}", all.len(), at(0.5), at(0.9), at(0.99), at(1.0), over * 100.0);
+    over
+}
+/// Share of these points with more than `gap` metres of air below them.
+fn in_air(m: &MeshData, up: Vec3, feet: &[Vec3], gap: f32) -> f32 {
+    feet.iter().filter(|p| first(m, **p + up * 0.03, **p - up * gap).is_none()).count() as f32 / feet.len().max(1) as f32
+}
+#[test]
+fn stems_of_moss_reach_the_rock() {
+    for name in ["star moss", "feather moss"] {
+        let over = spread(name, 0.34, |m, g, s| in_air(m, s.rot * Vec3::Y, &standing(g, s, 9, |p| p.y < 0.001), 0.012));
+        assert!(over < 0.005, "{name}: {:.1} % stand with a third of their stems in the air", over * 100.0);
+    }
+}
+#[test]
+fn moss_does_not_grow_through_rock() {
+    for name in ["star moss", "feather moss"] {
+        let over = spread(name, 0.34, |m, g, s| {
+            let from = s.pos + s.rot * Vec3::Y * 0.012;
+            let tips = standing(g, s, 9, |p| p.y > 0.008);
+            tips.iter().filter(|p| first(m, from, **p).is_some()).count() as f32 / tips.len().max(1) as f32
+        });
+        assert!(over < 0.005, "{name}: {:.1} % have a third of their tips behind rock", over * 100.0);
+    }
+}
+#[test]
+fn ferns_stand_on_rock_and_not_in_it() {
+    let over = spread("fern", 0.34, |m, g, s| in_air(m, s.rot * Vec3::Y, &standing(g, s, 12, |p| p.y.abs() < 0.004 && p.length() < 0.012), 0.012));
+    assert!(over == 0.0, "{:.1} % of the ferns stand with a third of their foot in the air", over * 100.0);
+    let over = spread("fern", 0.15, |m, g, s| {
+        let from = s.pos + s.rot * Vec3::Y * 0.03;
+        let leaves = standing(g, s, 60, |p| p.y > 0.04);
+        leaves.iter().filter(|p| first(m, from, **p).is_some()).count() as f32 / leaves.len() as f32
+    });
+    assert!(over == 0.0, "{:.1} % of the ferns have more than 15 % of their leaves behind rock", over * 100.0);
+}
+#[test]
+fn threads_hang_in_the_open() {
+    // The first 5 cm grow out of the rock. Below that each thread has air in front, and nothing between it and its root.
+    let over = spread("beard moss", 0.05, |m, g, s| {
+        let out = s.rot * Vec3::NEG_Z;
+        let low = standing(g, s, 60, |p| p.y < -0.05);
+        low.iter().filter(|p| {
+            let top = Vec3::new(p.x, s.pos.y - 0.05, p.z);
+            first(m, **p + out * 0.12, **p).is_some() || first(m, top, **p).is_some()
+        }).count() as f32 / low.len().max(1) as f32
+    });
+    assert!(over == 0.0, "{:.1} % of the bunches run through rock", over * 100.0);
+}
+/// A plant is culled by its box, so all it ever draws has to be inside.
+#[test]
+fn boxes_hold_every_level() {
+    let (_, g) = &places()[0];
+    let mut worst = 0f32;
+    for s in &g.stands {
+        let k = &g.kinds[s.kind as usize];
+        let v = s.variant as usize;
+        for m in k.variants[v].iter().chain(k.shadows.get(v)) {
+            for p in &m.pos {
+                let p = s.pos + s.rot * (*p * s.scale);
+                worst = worst.max((s.low - p).max_element()).max((p - s.high).max_element());
+            }
+        }
+    }
+    assert!(worst < 1e-4, "a plant reaches {worst} m out of its box");
+}
+/// Two triangles that share a side, and only one of them has a longer one. Both have to cut the shared side in the same point, or
+/// water stops there.
+#[test]
+fn unequal_neighbours_share_their_points() {
+    let mut m = MeshData::default();
+    for (x, y) in [(0.0, 0.0), (0.12, 0.0), (0.06, 0.05), (0.06, -0.9)] { m.push(Vec3::new(x, y, 0.0), Vec3::Z, Vec2::new(x, 0.5 - 0.5 * y), Vec3::X.extend(1.0), Vec2::ONE) ; }
+    m.idx.extend([0, 1, 2, 1, 0, 3]);
+    let f = GrowthField::new(&m, None, 5);
+    for (i, p) in f.points.iter().enumerate() {
+        for q in &f.points[..i] { assert!(p.distance(*q) > 1e-5, "two points at {p}") }
+    }
+}
+#[test]
+fn hosts_that_cannot_work_are_refused() {
+    let good = wall(&[(0.5, 0.0), (0.5, 1.0), (0.0, 1.05), (0.0, 2.0)], 2.0, false);
+    let grow = |m: &MeshData, t: PbrTextures, k: Option<&Tex>| overgrow(Host { mesh: m, tex: t, mask: k }, &much(0.8)).map(|_| ());
+    assert_eq!(grow(&good, maps(128), None), Ok(()));
+    let mut wide = good.clone();
+    wide.uv.iter_mut().for_each(|u| u.x *= 2.0);
+    assert_eq!(grow(&wide, maps(128), None), Err(GrowError::Repeats));
+    let mut twice = good.clone();
+    twice.append(&good, |p| p + Vec3::X * 3.0, |n| n);
+    assert!(matches!(grow(&twice, maps(128), None), Err(GrowError::Overlaps(s)) if s > 0.9));
+    let mut torn = good.clone();
+    torn.uv.pop();
+    assert_eq!(grow(&torn, maps(128), None), Err(GrowError::Mesh));
+    let mut lost = good.clone();
+    lost.pos[3].y = f32::NAN;
+    assert_eq!(grow(&lost, maps(128), None), Err(GrowError::Mesh));
+    let mut packed = maps(128);
+    packed.normal.compress(TexFormat::Bc5);
+    assert_eq!(grow(&good, packed, None), Err(GrowError::Maps));
+    let mut mask = maps(128).orm;
+    mask.compress(TexFormat::Bc7);
+    assert_eq!(grow(&good, maps(128), Some(&mask)), Err(GrowError::Maps));
+    let odd = PbrTextures { orm: maps(64).orm, ..maps(128) };
+    assert_eq!(grow(&good, odd, None), Err(GrowError::Maps));
+    // Nothing asked, nothing checked.
+    assert!(overgrow(Host { mesh: &wide, tex: maps(16), mask: None }, &much(0.0)).is_ok());
+}
+/// The same wall in one piece, and cut in two that lie apart in the picture. Moss has to meet at the cut, in small copies as well.
+#[test]
+fn a_split_picture_shows_no_seam() {
+    let mut m = shelves();
+    // The lower half of the picture goes to the left, the upper half to the right, with a gap of 1/16 between.
+    let (mut a, mut b) = (MeshData::default(), MeshData::default());
+    for t in m.idx.chunks_exact(3) {
+        let low = t.iter().map(|i| m.uv[*i as usize].x).sum::<f32>() / 3.0 < 0.5;
+        let part = if low { &mut a } else { &mut b };
+        for i in t { let i = *i as usize; let n = part.push(m.pos[i], m.nrm[i], m.uv[i], m.tan[i], Vec2::ONE); part.idx.push(n) }
+    }
+    let gap = 1.0 / 32.0;
+    a.uv.iter_mut().for_each(|u| *u = Vec2::new(gap + u.x * (1.0 - 4.0 * gap), u.y));
+    b.uv.iter_mut().for_each(|u| *u = Vec2::new(3.0 * gap + u.x * (1.0 - 4.0 * gap), u.y));
+    let edge = (gap + 0.5 * (1.0 - 4.0 * gap), 3.0 * gap + 0.5 * (1.0 - 4.0 * gap));
+    m = a;
+    m.append(&b, |p| p, |n| n);
+    let px = 1024u32;
+    let g = overgrow(Host { mesh: &m, tex: maps(px), mask: None }, &much(1.0)).unwrap();
+    for (what, t, most) in [("moss", g.moss.as_ref().unwrap(), 0.03), ("colour", &g.tex.albedo, 0.03), ("bumps", &g.tex.normal, 0.05)] {
+        for l in 0..4usize {
+            let n = (px >> l) as usize;
+            // The mean of the two pixels round the line, as a graphics card reads it.
+            let read = |u: f32, y: usize| { let x = u * n as f32 - 0.5; let (i, f) = (x.floor() as usize, x.fract()); let at = |i: usize| Vec3::from([0, 1, 2].map(|k| t.mips[l][(y * n + i) * 4 + k] as f32 / 255.0)); at(i).lerp(at(i + 1), f) };
+            let off = (0..n).map(|y| (read(edge.0, y) - read(edge.1, y)).abs().max_element()).sum::<f32>() / n as f32;
+            println!("{what}, copy {l}: {off:.4} apart");
+            assert!(off < most, "{what}, copy {l}: the two sides of a cut are {off} apart");
+        }
+    }
+}
+/// A square kilometre takes no more places than a big cliff, and an app that rounds sizes keeps a short table of distances.
+#[test]
+fn a_huge_cliff_stays_in_its_budget() {
+    let m = wall(&[(400.0, 0.0), (0.0, 900.0)], 1000.0, false);
+    let g = grow(Host { mesh: &m, tex: maps(256), mask: None }, &Overgrown { most: 500, ..much(1.0) });
+    assert!(g.kinds.iter().enumerate().all(|(i, _)| (1..=500).contains(&g.stands.iter().filter(|s| s.kind == i as u32).count())), "a kind that stands nowhere");
+    let mut ends: Vec<u32> = places().iter().flat_map(|(_, g)| g.stands.iter().flat_map(|s| { let k = &g.kinds[s.kind as usize]; (0..k.ends.len()).map(|l| k.end(l, s.scale).to_bits()).collect::<Vec<_>>() })).collect();
+    let all = ends.len();
+    ends.sort_unstable();
+    ends.dedup();
+    assert!(ends.len() < 100, "{} distances for {all} plants", ends.len());
+}
 #[test]
 fn zero_changes_nothing() {
     let c = cliff();
     for p in [Overgrown::default(), much(0.0), much(-1.0), much(f32::NAN)] {
-        let g = overgrow(Host { mesh: &c.mesh, tex: c.sheet.tex.clone(), mask: Some(&c.sheet.mask) }, &p);
+        let g = grow(Host { mesh: &c.mesh, tex: c.sheet.tex.clone(), mask: Some(&c.sheet.mask) }, &p);
         assert!(same(&g.tex.albedo, &c.sheet.tex.albedo) && same(&g.tex.normal, &c.sheet.tex.normal) && same(&g.tex.orm, &c.sheet.tex.orm));
         assert!(g.stands.is_empty() && g.kinds.is_empty() && g.moss.is_none());
     }
@@ -92,7 +283,7 @@ fn zero_changes_nothing() {
 #[test]
 fn any_number_of_workers_gives_the_same() {
     let m = shelves();
-    let run = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap().install(|| overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(0.8)));
+    let run = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap().install(|| grow(Host { mesh: &m, tex: maps(256), mask: None }, &much(0.8)));
     let (a, b) = (run(1), run(5));
     assert!(!a.stands.is_empty());
     assert!(a.kinds.iter().flat_map(|k| k.variants.iter()).all(|v| v[0].tris() > 0), "a plant without a mesh");
@@ -101,7 +292,7 @@ fn any_number_of_workers_gives_the_same() {
 }
 #[test]
 fn every_stem_is_held() {
-    for (g, m) in [(&cliff().grown, &cliff().mesh), (&overgrow(Host { mesh: &shelves(), tex: maps(256), mask: None }, &much(0.8)), &shelves())] {
+    for (g, m) in [(&cliff().grown, &cliff().mesh), (&grow(Host { mesh: &shelves(), tex: maps(256), mask: None }, &much(0.8)), &shelves())] {
         assert!(g.stands.len() > 100, "only {}", g.stands.len());
         for s in &g.stands {
             assert!(s.pos.is_finite() && s.scale > 0.0 && (s.rot.length() - 1.0).abs() < 1e-3);
@@ -120,7 +311,7 @@ fn every_stem_is_held() {
 fn hanging_moss_clears_what_is_below() {
     let shelf = shelves();
     // It hangs only where a pad of moss holds it, so one shelf has few.
-    let all = [5, 6, 7, 8].map(|seed| overgrow(Host { mesh: &shelf, tex: maps(256), mask: None }, &Overgrown { seed, ..much(1.0) }));
+    let all = [5, 6, 7, 8].map(|seed| grow(Host { mesh: &shelf, tex: maps(256), mask: None }, &Overgrown { seed, ..much(1.0) }));
     let mut seen = 0;
     for (g, m) in all.iter().map(|g| (g, &shelf)).chain([(&cliff().grown, &cliff().mesh)]) {
         let k = g.kinds.iter().find(|k| k.name == "beard moss").unwrap();
@@ -144,7 +335,7 @@ fn hanging_moss_clears_what_is_below() {
 #[test]
 fn ferns_have_room_over_them() {
     let shelf = shelves();
-    let g = overgrow(Host { mesh: &shelf, tex: maps(256), mask: None }, &much(1.0));
+    let g = grow(Host { mesh: &shelf, tex: maps(256), mask: None }, &much(1.0));
     let mut seen = 0;
     for (g, m) in [(&g, &shelf), (&cliff().grown, &cliff().mesh)] {
         for s in of(g, "fern") {
@@ -180,7 +371,7 @@ fn bare_rock_stays_between() {
     assert!((0.03..0.6).contains(&share), "moss covers {share}");
     // A smooth dry upright face offers nothing.
     let slab = wall(&[(0.0, 0.0), (0.02, 6.0)], 4.0, false);
-    let g = overgrow(Host { mesh: &slab, tex: maps(256), mask: None }, &much(0.6));
+    let g = grow(Host { mesh: &slab, tex: maps(256), mask: None }, &much(0.6));
     assert!(of(&g, "fern").is_empty() && of(&g, "beard moss").is_empty(), "{} ferns and {} tufts on a bare slab", of(&g, "fern").len(), of(&g, "beard moss").len());
 }
 #[test]
@@ -193,7 +384,7 @@ fn seams_and_turns_change_nothing() {
     // Looked at from another side of the world it holds as well.
     let mut m = wall(&line, 5.0, false);
     m.pos.iter_mut().chain(&mut m.nrm).for_each(|p| *p = Vec3::new(p.z, p.y, -p.x));
-    let g = overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(0.8));
+    let g = grow(Host { mesh: &m, tex: maps(256), mask: None }, &much(0.8));
     assert!(!of(&g, "fern").is_empty() && !of(&g, "beard moss").is_empty());
 }
 /// Green and old ferns share one sheet on a cliff. That holds only while dryness picks leaves and does not paint them.
@@ -207,7 +398,7 @@ fn dryness_does_not_paint_a_fern() {
 /// What all the plants of a cliff take on the graphics card, unpacked.
 #[test]
 fn maps_stay_small() {
-    let all: usize = cliff().grown.kinds.iter().flat_map(|k| [Some(&k.tex), k.light.as_ref()]).flatten().map(|t| t.albedo.bytes() + t.normal.bytes() + t.orm.bytes()).sum();
+    let all: usize = cliff().grown.kinds.iter().flat_map(|k| [Some(&k.tex), k.light.as_ref().map(|l| &l.tex)]).flatten().map(|t| t.albedo.bytes() + t.normal.bytes() + t.orm.bytes()).sum();
     assert!(all < 60_000_000, "{} MB", all / 1_000_000);
 }
 /// A cliff carries thousands of tufts, so what one of them costs is part of the promise.
@@ -217,7 +408,13 @@ fn tufts_stay_light() {
         assert!(k.ends.windows(2).all(|e| e[0] < e[1]), "{}: a level ends before the one in front of it", k.name);
         assert!(k.variants.iter().all(|v| v.len() == k.ends.len()), "{}: every level needs its distance", k.name);
         assert!(k.shadows.is_empty() || k.shadows.len() == k.variants.len(), "{}: a shadow for each variant", k.name);
-        let Some(maps) = &k.light else { continue };
+        let Some(light) = &k.light else { continue };
+        // A plain material gets all the sky shade in the picture, and nothing else changes.
+        let (maps, plain) = (&light.tex, light.plain());
+        assert!(light.transmission > 0.02 && light.transmission < 0.5 * k.transmission, "{}: {} against {}", k.name, light.transmission, k.transmission);
+        let sky = |m: &PbrTextures| m.orm.mips[0].chunks(4).map(|p| p[0] as f64).sum::<f64>();
+        assert!((0.3..0.95).contains(&(sky(&plain) / sky(maps))), "{}: {}", k.name, sky(&plain) / sky(maps));
+        assert!(same(&plain.albedo, &maps.albedo) && plain.orm.mips[0].chunks(4).zip(maps.orm.mips[0].chunks(4)).all(|(a, b)| a[1..] == b[1..] && a[0] <= b[0]));
         for v in &k.variants {
             let (full, light) = (&v[0], v.last().unwrap());
             assert!(full.tris() <= 5000, "{}: {} triangles close by", k.name, full.tris());
