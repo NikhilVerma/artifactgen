@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+# Its test of the shadows runs with all the others.
+[[example]]
+name = "overgrown"
+test = true
+
 [dependencies]
 artifactgen = { path = "../artifactgen" }
 bevy_artifactgen = { path = "../bevy_artifactgen" }

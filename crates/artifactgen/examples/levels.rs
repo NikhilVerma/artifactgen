@@ -50,25 +50,14 @@ impl View {
         }
     }
     fn draw(&self, m: &MeshData, t: &Tex, picture: bool) -> Image {
-        let s = self.size;
-        // Resolve even subpixel blades before comparing covered fractions.
-        let ss = (3500. / self.scale).ceil().clamp(1., 32.) as usize;
-        let w = s * ss;
-        assert!(w <= 6400, "oversized CPU view");
-        let project = |p: Vec3| {
-            let v = self.rot * p;
-            ((v.truncate() - self.origin) * Vec2::new(1., -1.) * (self.scale * ss as f32)
-                + w as f32 * 0.5)
-                .extend(v.z)
-        };
-        let pts: Vec<_> = m.pos.iter().copied().map(project).collect();
-        let mut hit: Vec<_> = (0..w * w)
-            .map(|_| Hit {
-                z: f32::MIN,
-                c: Vec3::ZERO,
-                n: Vec3::ZERO,
-            })
-            .collect();
+        self.raster(m, t, picture, false)
+    }
+    fn fragments(
+        m: &MeshData,
+        pts: &[Vec3],
+        w: usize,
+        mut visit: impl FnMut([usize; 3], [f32; 3], f32, usize),
+    ) {
         for tri in m.idx.chunks_exact(3) {
             let [i, j, k] = [0, 1, 2].map(|n| tri[n] as usize);
             let [a, b, c] = [i, j, k].map(|n| pts[n].truncate());
@@ -88,26 +77,100 @@ impl View {
                         continue;
                     }
                     let z = pts[i].z * u + pts[j].z * v + pts[k].z * q;
-                    let h = &mut hit[y as usize * w + x as usize];
-                    if z <= h.z {
-                        continue;
-                    }
-                    h.z = z;
-                    let uv = m.uv[i] * u + m.uv[j] * v + m.uv[k] * q;
-                    let at = (uv * t.size as f32)
-                        .clamp(Vec2::ZERO, Vec2::splat((t.size - 1) as f32))
-                        .as_uvec2();
-                    let o = 4 * (at.y * t.size + at.x) as usize;
-                    h.c =
-                        Vec3::from_array([0, 1, 2].map(|k| hex((t.mips[0][o + k] as u32) << 16).x));
-                    if picture {
-                        let n = (self.rot * (m.nrm[i] * u + m.nrm[j] * v + m.nrm[k] * q))
-                            .normalize_or(Vec3::Z);
-                        h.n = if n.z < 0. { -n } else { n };
-                    }
+                    visit([i, j, k], [u, v, q], z, y as usize * w + x as usize);
                 }
             }
         }
+    }
+
+    // Comparison stage only. Project onto soil, fading with clearance.
+    fn contact(&self, m: &MeshData) -> Vec<f32> {
+        let w = self.size;
+        let pts: Vec<_> = m
+            .pos
+            .iter()
+            .map(|p| {
+                let v = self.rot * Vec3::new(p.x, 0., p.z);
+                ((v.truncate() - self.origin) * Vec2::new(1., -1.) * self.scale + w as f32 * 0.5)
+                    .extend(p.y)
+            })
+            .collect();
+        let mut mask = vec![0f32; w * w];
+        Self::fragments(m, &pts, w, |_, _, h, i| {
+            if h >= 0. {
+                mask[i] = mask[i].max((-h / 0.045).exp());
+            }
+        });
+        let blur = |mut a: Vec<f32>, radius: f32| {
+            let mut tmp = vec![0.; w * w];
+            // Two separable box passes. Transpose on write.
+            for scale in [1., 0.57, 1., 0.57] {
+                let r = (radius * self.scale * scale).round().max(1.) as usize;
+                for (y, row) in a.chunks_exact(w).enumerate() {
+                    let mut sum = row[..r].iter().sum::<f32>();
+                    for x in 0..w {
+                        if x + r < w {
+                            sum += row[x + r];
+                        }
+                        if x > r {
+                            sum -= row[x - r - 1];
+                        }
+                        tmp[x * w + y] = sum / (2 * r + 1) as f32;
+                    }
+                }
+                std::mem::swap(&mut a, &mut tmp);
+            }
+            a
+        };
+        blur(mask.clone(), 0.0025)
+            .into_iter()
+            .zip(blur(mask, 0.016))
+            .map(|(a, b)| 0.55 * a + 0.38 * b)
+            .collect()
+    }
+    fn raster(&self, m: &MeshData, t: &Tex, picture: bool, soil: bool) -> Image {
+        let s = self.size;
+        // Resolve even subpixel blades before comparing covered fractions.
+        let ss = (3500. / self.scale).ceil().clamp(1., 32.) as usize;
+        let ss = if soil && s > 1280 { ss.min(4) } else { ss };
+        let w = s * ss;
+        assert!(w <= 6400, "oversized CPU view");
+        let project = |p: Vec3| {
+            let v = self.rot * p;
+            ((v.truncate() - self.origin) * Vec2::new(1., -1.) * (self.scale * ss as f32)
+                + w as f32 * 0.5)
+                .extend(v.z)
+        };
+        let pts: Vec<_> = m.pos.iter().copied().map(project).collect();
+        let mut hit: Vec<_> = (0..w * w)
+            .map(|_| Hit {
+                z: f32::MIN,
+                c: Vec3::ZERO,
+                n: Vec3::ZERO,
+            })
+            .collect();
+        Self::fragments(m, &pts, w, |[i, j, k], [u, v, q], z, index| {
+            let h = &mut hit[index];
+            if z <= h.z {
+                return;
+            }
+            if soil && m.pos[i].y * u + m.pos[j].y * v + m.pos[k].y * q < 0. {
+                return;
+            }
+            h.z = z;
+            let uv = m.uv[i] * u + m.uv[j] * v + m.uv[k] * q;
+            let at = (uv * t.size as f32)
+                .clamp(Vec2::ZERO, Vec2::splat((t.size - 1) as f32))
+                .as_uvec2();
+            let o = 4 * (at.y * t.size + at.x) as usize;
+            h.c = Vec3::from_array([0, 1, 2].map(|k| hex((t.mips[0][o + k] as u32) << 16).x));
+            if picture {
+                let n =
+                    (self.rot * (m.nrm[i] * u + m.nrm[j] * v + m.nrm[k] * q)).normalize_or(Vec3::Z);
+                h.n = if n.z < 0. { -n } else { n };
+            }
+        });
+        let shadow = soil.then(|| self.contact(m));
         let mut lights = [Vec::new(), Vec::new()];
         let mut mask = vec![0.; s * s];
         let mut total = [0f64; 3];
@@ -136,7 +199,12 @@ impl View {
             *alpha /= samples;
             if picture {
                 for k in 0..2 {
-                    let c = col[k] / samples + Vec3::splat(0.055) * (1. - *alpha);
+                    let ground = if let Some(mask) = &shadow {
+                        hex(0x675443) * (1. - mask[i])
+                    } else {
+                        Vec3::splat(0.055)
+                    };
+                    let c = col[k] / samples + ground * (1. - *alpha);
                     lights[k].extend(c.to_array().map(to_srgb8));
                     lights[k].push(255);
                 }
@@ -236,7 +304,149 @@ fn row(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
         }
         let tex = Tex::new(width as u32, height as u32, TexKind::Color, bytes);
         let round = if name == "Fern" { "r3" } else { "r2" };
-        fs::write(format!("{dir}/../{round}_{name}_{light}_{stage}.png"), png(&tex)).unwrap();
+        fs::write(
+            format!("{dir}/../{round}_{name}_{light}_{stage}.png"),
+            png(&tex),
+        )
+        .unwrap();
+    }
+}
+
+// Keep the same world frame across revisions, including the soil plane at y=0.
+fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
+    let fern = name == "Fern";
+    let footprint = match name {
+        "Fern" => 0.43,
+        "Clover" => 0.17,
+        "Heather" => 0.24,
+        "DryGrass" => 0.26,
+        "Daisy" | "Cranesbill" => 0.105,
+        "Lawn" | "Fescue" | "StarMoss" | "FeatherMoss" => 0.085,
+        "Meadow" | "RoughGrass" | "Oxtongue" => 0.15,
+        _ => 0.21,
+    };
+    let tips = std::env::var_os("C5").is_some();
+    if tips && !matches!(name, "Dandelion" | "Cranesbill") {
+        return;
+    }
+    let polish = std::env::var_os("C4").is_some();
+    if polish && !matches!(name, "Cranesbill" | "Dandelion" | "Heather") {
+        return;
+    }
+    let round = if std::env::var_os("F1").is_some() {
+        "f1"
+    } else if std::env::var_os("D1").is_some() {
+        "d1"
+    } else if tips {
+        "c5"
+    } else if polish {
+        "c4"
+    } else {
+        "c3"
+    };
+    for group in [false, true] {
+        if tips && group {
+            continue;
+        }
+        let mut scene = MeshData::default();
+        let poses = [
+            (
+                if matches!(name, "Daisy" | "Plantain") {
+                    0
+                } else {
+                    1
+                },
+                0.,
+                0.,
+                2.15,
+            ),
+            (2, -1.05, 0.45, 0.7),
+            (0, 1.05, 0.42, 3.3),
+            (1, -0.57, -0.8, 4.5),
+            (2, 0.6, -0.85, 5.2),
+        ];
+        for &(i, x, z, angle) in &poses[..if group { 5 } else { 1 }] {
+            let r = Mat3::from_rotation_y(angle);
+            scene.append(
+                &a.variants[i][group as usize],
+                |p| r * p + Vec3::new(x, 0., z) * footprint,
+                |v| r * v,
+            );
+        }
+        let (kind, dist, size) = match (group, fern) {
+            (true, false) if matches!(name, "Daisy" | "Cranesbill") => ("group", 1.5, 380),
+            (false, false) if matches!(name, "Daisy" | "Cranesbill") => ("near", 0.40, 570),
+            (true, false) if matches!(name, "Heather" | "DryGrass" | "Plantain") => {
+                ("group", 1.5, 940)
+            }
+            (false, false) if matches!(name, "Heather" | "DryGrass" | "Plantain") => {
+                ("near", 0.55, 1240)
+            }
+            (false, _) if matches!(name, "StarMoss" | "FeatherMoss") => ("near", 0.20, 900),
+            (false, _) if name == "Lawn" => ("near", 0.35, 1150),
+            (false, _) if name == "Fescue" => ("near", 0.55, 1320),
+            (false, _) if matches!(name, "Gravel" | "Cones" | "LeafLitter") => ("near", 0.14, 860),
+            (false, _) if matches!(name, "Meadow" | "RoughGrass") => ("near", 0.45, 1280),
+            (true, _) if name == "Fescue" => ("group", 1.5, 850),
+            (true, _) if matches!(name, "Meadow" | "RoughGrass") => ("group", 1.5, 900),
+            (true, true) => ("group", 1.5, 1420),
+            (true, false) => ("group", 1.5, 680),
+            (false, true) => ("near", 0.60, 1520),
+            (false, false) => ("near", 0.40, 1000),
+        };
+        let height = match name {
+            "Fern" | "Heather" => 0.075,
+            "Plantain" => 0.135,
+            "DryGrass" => 0.12,
+            "Clover" | "Cranesbill" | "Daisy" => 0.03,
+            "Meadow" => 0.11,
+            "Fescue" => 0.09,
+            "LeafLitter" | "Gravel" | "Cones" => 0.01,
+            "RoughGrass" => 0.09,
+            "Lawn" | "StarMoss" | "FeatherMoss" | "Oxtongue" => 0.015,
+            _ => 0.045,
+        };
+        let view = View {
+            rot: Mat3::from_rotation_x(0.61),
+            origin: Vec2::new(
+                if !group && name == "Dandelion" {
+                    0.030
+                } else {
+                    0.
+                },
+                height,
+            ),
+            size,
+            scale: F / dist,
+        };
+        let view = if !group && matches!(name, "Gravel" | "Cones" | "LeafLitter") {
+            let (lo, hi) = scene
+                .pos
+                .iter()
+                .map(|p| (view.rot * *p).truncate())
+                .fold((Vec2::MAX, Vec2::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+            View {
+                origin: (lo + hi) * 0.5,
+                scale: size as f32 * 0.8 / (hi - lo).max_element(),
+                ..view
+            }
+        } else {
+            view
+        };
+        let image = view.raster(&scene, &a.tex.albedo, true, true);
+        for (light, bytes) in ["sun", "cloud"].into_iter().zip(image.lights) {
+            if (round == "f1" && !group && light == "cloud")
+                || ((tips || polish) && group != (light == "cloud"))
+            {
+                continue;
+            }
+            let tex = Tex::new(size as u32, size as u32, TexKind::Color, bytes);
+            fs::write(
+                format!("{dir}/../{round}_{name}_{kind}_{light}_{stage}.png"),
+                png(&tex),
+            )
+            .unwrap();
+        }
     }
 }
 
@@ -279,7 +489,9 @@ fn main() {
             println!("{name} {variant}: {:?}", lods.each_ref().map(|m| m.tris()));
         }
         fs::write(format!("{dir}/{name}.csv"), rows).unwrap();
-        if let Ok(stage) = std::env::var("ROW") {
+        if let Ok(stage) = std::env::var("CLOSE") {
+            closeup(&a, &dir, &name, &stage);
+        } else if let Ok(stage) = std::env::var("ROW") {
             row(&a, &dir, &name, &stage);
         } else if !only.is_empty() && std::env::var_os("TABLE_ONLY").is_none() {
             for d in [1, 2, 4, 8] {
@@ -483,6 +695,25 @@ mod tests {
                 for (i, limit) in (1..LEVELS).zip(limits) {
                     let cost = levels[i].tris();
                     assert!(cost * 100 <= limit * percent, "{:?} L{i}: {cost}, before {limit}", p.species);
+                }
+            }
+        }
+    }
+    /// Scales follow the height of heather. Triangles of the taller shrub it replaced (52394f8), and at height 3 at most
+    /// half as many again as at height 1.
+    #[test]
+    fn low_and_tall_heather_fit_their_budget() {
+        let at = |height| generate_cover(&CoverParams { species: Species::Heather, height, variants: 3, ..Default::default() }).variants;
+        let normal = at(1.0);
+        for (height, limits) in [
+            (0.3, [[19872, 10559, 5129, 3743], [20206, 10841, 5304, 3806], [20202, 10794, 5293, 3778]]),
+            (3.0, [[74278, 47960, 24829, 10021], [79924, 51947, 26925, 10821], [79964, 52085, 26850, 10749]]),
+        ] {
+            for (v, levels) in at(height).iter().enumerate() {
+                for (i, m) in levels.iter().enumerate() {
+                    let (cost, one) = (m.tris(), normal[v][i].tris());
+                    assert!(cost * 10 <= limits[v][i] * 11, "height {height}, {v} L{i}: {cost}, before {}", limits[v][i]);
+                    assert!(cost * 2 <= one * 3, "height {height}, {v} L{i}: {cost}, at height 1 {one}");
                 }
             }
         }
