@@ -497,20 +497,26 @@ Run it yourself: `cargo run --release -p artifactgen --example cost`.
 
 A meadow without end, on an M3 Pro at 1920 x 1080, seen from 1.5 m (`cargo run --release -p bevy_artifactgen --example meadow -- x time`):
 
-| | triangles | memory |
-|---|---|---|
-| plants close to the eye, below 1.3 m only | up to 6,480 each | as in the table above |
-| blades, on the 100 m² round the eye | 188,000 | see what the example prints |
-| ground | none of its own | the same |
+| | triangles |
+|---|---|
+| plants close to the eye, below 1.3 m only | up to 6,480 each |
+| blades in view, to 400 m | 570,000 |
+| flowers in view, on top of that | 190,000 |
+| ground | none of its own |
 
-What blades and their shadows add to a plain ground:
+The example prints the memory of your mix.
 
-| blades to | shadows to | ms |
-|---|---|---|
-| 60 m | almost none | 3.2 |
-| 60 m | 15 m | 4.5 |
-| 60 m | 40 m | 4.8 |
-| 120 m (default) | 15 m | 4.5 |
+What blades and their shadows add to a plain ground. Each number is the mean of two to four runs, which differ by up to 0.8 ms:
+
+| | shadows to | grass | grass and flowers |
+|---|---|---|---|
+| no smoothing | 15 m | 5.9 ms | 7.1 ms |
+| four samples | 15 m | 7.6 ms | 9.0 ms |
+| four samples | 40 m | 7.7 ms | 10.0 ms |
+
+**To save time, turn down the budget first.** `per_100m2: 150_000`, half the blades, saves about a third (3.3 of 9.9 ms on a slower day, four samples and flowers). The field gets thinner, so look at it in your game. After that: no smoothing saves 1.9 ms, blades to 200 m instead of 400 save 1.2, no flowers 1.2 to 1.4, and shadows to 15 m instead of 40 save 1.0 where flowers stand.
+
+On a walk over hills, with four samples and trees, 99 of 100 frames stay below 21.2 ms with flowers and 19.6 without, against 19.1 and 17.5 in the middle. The slowest frames are those that lay new tiles of grass (`-- x time rolling walk=40:600`).
 
 Start with rocks at `texture_size: 1024` and a small planted area. Clover, Fern, Heather and FeatherMoss cost the most triangles.
 
