@@ -817,6 +817,53 @@ mod tests {
         assert_eq!(roots, 0, "entities stay when the meadow goes");
     }
     /// Through the seam a plant is drawn twice, in the seam one real level only, and one mesh casts its shadow all the way.
+    /// Flowers come a few in a frame, go when the eye leaves, and are the same when it comes back.
+    #[test]
+    fn flowers_come_a_few_at_a_time_and_go_again() {
+        use artifactgen::cover::Species;
+        let layers = [Layer { amount: 1.0, plant: CoverParams { species: Species::Dandelion, flowers: 1.0, texture_size: 256, variants: 1, ..Default::default() } }];
+        let covers = [Arc::new(generate_cover(&layers[0].plant))];
+        let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..Default::default() });
+        let m = Arc::new(meadow(&MeadowParams { variants: 1, fade: (60.0, 100.0), ..Default::default() }, &layers, &covers, &soil));
+        assert!(m.bloom[1] > 0.0);
+        let mut app = App::new();
+        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Busy>().add_systems(Update, stand_flowers);
+        let density = Density::full();
+        let (mut meshes, mut images) = (Assets::<Mesh>::default(), Assets::<Image>::default());
+        let h = upload_meadow(&m, &density, &mut meshes, &mut app.world_mut().resource_mut::<Assets<BladeMaterial>>(), &mut images);
+        let eye = app.world_mut().spawn((Walker, GlobalTransform::from_xyz(0.0, 1.5, 0.0))).id();
+        app.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: vec![], density, ground: Box::new(|_| 0.0) });
+        // Each square is a mesh with a place.
+        let stand = |app: &mut App| {
+            let mut all: Vec<[i32; 3]> = app.world_mut().query_filtered::<&Transform, With<Bed>>().iter(app.world()).map(|t| (t.translation * 10.0).round().as_ivec3().to_array()).collect();
+            all.sort();
+            all
+        };
+        app.update();
+        let first = stand(&mut app);
+        assert!((20..400).contains(&first.len()), "{} squares", first.len());
+        let mut last: std::collections::HashSet<Entity> = app.world_mut().query_filtered::<Entity, With<Bed>>().iter(app.world()).collect();
+        let mut go = |app: &mut App, x: f32| {
+            *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() = GlobalTransform::from_xyz(x, 1.5, 0.0);
+            app.update();
+            let now: std::collections::HashSet<Entity> = app.world_mut().query_filtered::<Entity, With<Bed>>().iter(app.world()).collect();
+            let new = now.difference(&last).count();
+            assert!(new <= BEDS_A_FRAME, "{new} new squares in one frame");
+            last = now;
+        };
+        for i in 0..=300 { go(&mut app, i as f32 * 0.1) }
+        for i in (0..=300).rev() { go(&mut app, i as f32 * 0.1) }
+        for _ in 0..400 { go(&mut app, 0.0) }
+        assert_eq!(stand(&mut app), first, "there and back again");
+        // An eye that jumps finds all of them at once.
+        *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() = GlobalTransform::from_xyz(5000.0, 1.5, 0.0);
+        app.update();
+        let there = stand(&mut app).len();
+        assert!(there > first.len() / 4, "{there} squares after a jump");
+        app.world_mut().remove_resource::<MeadowField>();
+        app.update();
+        assert!(stand(&mut app).is_empty());
+    }
     #[test]
     fn a_single_plant_is_never_missing_and_keeps_its_shadow() {
         use artifactgen::cover::{Species, single::{SingleParams, singles}};
@@ -929,8 +976,10 @@ mod tests {
         let strip = Density::new(Vec2::splat(-10.0), Vec2::splat(20.0), (200, 200), |p| if (0.3..0.7).contains(&p.x) { 1.0 } else { 0.0 });
         let (mut app, ..) = world(strip, 0.0, false);
         app.update();
-        let n = app.world_mut().query::<&Patch>().iter(app.world()).count();
+        let n = app.world_mut().query_filtered::<(), (With<Patch>, Without<RenderLayers>)>().iter(app.world()).count();
         assert!((10..=12).contains(&n), "{n} tiles stand on a strip 40 cm wide");
+        // Each has a second mesh for its shadow.
+        assert_eq!(app.world_mut().query_filtered::<(), (With<Patch>, With<RenderLayers>)>().iter(app.world()).count(), n);
     }
     #[test]
     fn blades_reach_the_eye_where_no_plants_take_over() {

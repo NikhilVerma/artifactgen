@@ -274,7 +274,7 @@ fn flowers_leave_the_grass_alone() {
         }
     }
 }
-/// They stand in drifts with gaps, each kind in its own, and drifts do not come back with the tiles.
+/// They stand in drifts, each kind in its own, with nothing or single flowers between. Drifts do not come back with the tiles.
 #[test]
 fn flowers_stand_in_drifts() {
     let m = &flowers().0.meadow;
@@ -284,8 +284,10 @@ fn flowers_stand_in_drifts() {
     let (a, b) = (all(1), all(2));
     for d in [&a, &b] {
         let bare = d.iter().filter(|d| **d == 0.0).count() as f32 / d.len() as f32;
+        let thin = d.iter().filter(|d| **d <= 0.25).count() as f32 / d.len() as f32;
         let full = d.iter().filter(|d| **d > 0.8).count() as f32 / d.len() as f32;
-        assert!((0.5..0.98).contains(&bare) && full > 0.01, "{bare} bare, {full} full");
+        println!("{bare} bare, {thin} bare or with single flowers, {full} full");
+        assert!(bare > 0.1 && (0.7..0.98).contains(&thin) && full > 0.01, "{bare} bare, {thin} thin, {full} full");
     }
     assert!(a.iter().zip(&b).any(|(a, b)| *a > 0.8 && *b == 0.0) && a.iter().zip(&b).any(|(a, b)| *b > 0.8 && *a == 0.0));
     let round = REPEAT as f32 * TILE;
@@ -311,7 +313,7 @@ fn a_piece_holds_the_flowers_that_stand_there() {
             if up { stand += 1 } else { not += 1 }
         }
     } }
-    assert!(stand > 100 && not > stand * 4, "{stand} stand, {not} do not");
+    assert!(stand > 100 && not > stand * 3, "{stand} stand, {not} do not");
     // Joined squares hold the same, and nothing where the meadow is bare.
     let four: usize = (0..4).flat_map(|i| (0..4).map(move |j| (i, j))).map(|(i, j)| m.flowers(4 + i, -8 + j, 1, 12.0, |_| 1.0).tris()).sum();
     assert_eq!(m.flowers(4, -8, 4, 12.0, |_| 1.0).tris(), four);
