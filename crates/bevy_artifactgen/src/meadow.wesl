@@ -10,13 +10,14 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import bevy_artifactgen::blades::{Blade, SOUTH, head_strength, stood, laws, merged, slope_at, pack, unpack};
+import bevy_artifactgen::blades::{Blade, SOUTH, head_strength, stood, laws, merged, slope_at, share_at, bloom_at, pack, unpack};
 import bevy_artifactgen::field::{broad_tint, aged};
 
 @if(ENVIRONMENT_MAP)
 import bevy_artifactgen::leaf::sky_through_leaf;
 
-// Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes.
+// Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes, and how much of a far drift's white and
+// yellow lies here.
 struct Placed {
     @invariant @builtin(position) position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
@@ -25,6 +26,7 @@ struct Placed {
     @location(3) uv_b: vec2<f32>,
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     @location(6) @interpolate(flat) instance_index: u32,
+    @location(8) bloom: vec2<f32>,
 }
 @vertex
 fn vertex(v: Blade) -> Placed {
@@ -35,6 +37,9 @@ fn vertex(v: Blade) -> Placed {
     out.position = position_world_to_clip(out.world_position.xyz);
     out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, v.instance_index);
     out.uv = v.uv;
+    out.bloom = vec2(0.0);
+    // Blades that are gone have no pixels to colour.
+    if laws.c.z < 0.5 && s.away > 40.0 && v.rank.x < share_at(s.away - 2.0) { out.bloom = bloom_at(s.root.xz, s.away, normalize(view.world_position - s.p).y); }
     // Where few plants stand, they take little light from each other.
     out.uv_b = vec2<f32>(v.aux.x, pow(v.aux.y, s.density));
     // How a blade sways is of no use to its colour. How old its plant is, is.
@@ -63,7 +68,15 @@ fn sun_height() -> f32 {
     return y;
 }
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+fn fragment(got: Placed, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    var in: VertexOutput;
+    in.position = got.position;
+    in.world_position = got.world_position;
+    in.world_normal = got.world_normal;
+    in.uv = got.uv;
+    in.uv_b = got.uv_b;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    in.instance_index = got.instance_index;
     var pbr = pbr_input_from_standard_material(in, is_front);
     pbr.material.base_color.a = 1.0;
     var plant = vec3(0.0);
@@ -94,6 +107,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let d = distance(in.world_position.xyz, view.world_position);
         let far = merged(d);
         pbr.material.base_color = vec4(mix(pbr.material.base_color.rgb, laws.far.rgb, far) * (1.0 + laws.b.w / 0.6 * plant.z * vec3(0.55, 0.45, 0.25)), 1.0);
+        // The blades hide the ground there, so they carry the colour of the drifts as it does.
+        pbr.material.base_color = vec4(mix(mix(pbr.material.base_color.rgb, vec3(0.8, 0.79, 0.75), got.bloom.x), vec3(0.85, 0.57, 0.02), got.bloom.y), 1.0);
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, laws.matter.x, far);
         pbr.material.diffuse_transmission = mix(pbr.material.diffuse_transmission, laws.matter.y, far);
         pbr.diffuse_occlusion = mix(pbr.diffuse_occlusion, vec3(laws.far.w), far);

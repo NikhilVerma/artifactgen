@@ -1,7 +1,7 @@
 // Where a meadow's blades stand and how wide they are. `artifactgen::cover::meadow::Laws` has the same few lines.
 import bevy_pbr::render::{mesh_functions, mesh_view_bindings::view};
 import bevy_artifactgen::wind::bend_at;
-import bevy_artifactgen::field::{broad, own, tufts, Own};
+import bevy_artifactgen::field::{broad, own, tufts, spot, Own};
 
 struct Laws {
     // near, fall, thin, full. A negative `near` draws blades right up to the eye
@@ -18,13 +18,17 @@ struct Laws {
     // What the ground comes to from afar: colour and occlusion; roughness, light that passes, from where to where blades turn into it.
     far: vec4<f32>,
     matter: vec4<f32>,
-    // From how many metres on fewer and wider blades stand, and how fast that goes.
+    // From how many metres on fewer and wider blades stand, and how fast that goes. z, w: how much of the ground white and yellow heads cover
+    // in a full drift.
     spare: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> laws: Laws;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var density_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var density_way: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var height_map: texture_2d<f32>;
+// How much of a full drift stands round a place, white and yellow. A cell is 2 m wide. The map repeats, and holds what lies round the eye.
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var bloom_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var bloom_way: sampler;
 
 struct Blade {
     @builtin(instance_index) instance_index: u32,
@@ -74,6 +78,20 @@ fn head_width(d: f32, rank: f32) -> f32 {
 // How much of its own colour a head still has. The rest is the field's.
 fn head_strength(d: f32) -> f32 {
     return min(3025.0 / (d * d), 1.0) * (1.0 - smoothstep(65.0, 90.0, d));
+}
+// How much white and yellow the flowers give a blade of a field where one no longer sees them one by one. Heads get fewer from 45 m on and
+// end at 90 m: what they lose, this gives back, so there is no line. `down`: how steeply one looks at it, 1 from above. A low look meets more
+// heads.
+fn bloom_at(root: vec2<f32>, d: f32, down: f32) -> vec2<f32> {
+    if d < 40.0 || laws.ground.x == 0.0 || laws.spare.z + laws.spare.w <= 0.0 { return vec2(0.0); }
+    // Heads stand in flecks, and a flat wash would look like frost. The mean of all flecks is 1.
+    let c = vec2<i32>(floor(root / 0.7));
+    let spots = 2.67 * smoothstep(vec2(0.0), vec2(0.5), vec2(spot(c, 51u, u32(laws.c.w)), spot(c, 52u, u32(laws.c.w))));
+    if spots.x + spots.y <= 0.0 { return vec2(0.0); }
+    let lost = 1.0 - min(45.0 / d, 1.0) * (1.0 - smoothstep(60.0, 90.0, d));
+    // Further off a pixel holds many drifts, and sees their mean.
+    let here = mix(textureSampleLevel(bloom_map, bloom_way, (root * 0.5 + 0.5) / vec2<f32>(textureDimensions(bloom_map)), 0.0).rg, vec2(0.12, 0.2), smoothstep(120.0, 240.0, d));
+    return min(vec2(0.8, 4.0) * laws.spare.zw * lost * min(1.0 / max(down, 0.05), 10.0) * spots * here, vec2(0.35, 0.5));
 }
 fn grown(d: f32, density: f32, plant: f32) -> f32 {
     let stand = density * (1.0 - smoothstep(laws.b.x, laws.b.y, d));

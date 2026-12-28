@@ -118,21 +118,53 @@ fn wide_drift(p: Vec2, kind: u32, seed: u32) -> f32 {
     let long = Vec2::new(0.94 * p.x + 0.34 * p.y, (0.94 * p.y - 0.34 * p.x) / 3.0);
     smoothstep(0.25, 0.7, 0.6 * patches(long, 0.0, 6.0, k, seed) + 0.7 * patches(p, 0.0, 23.0, k + 1, seed) + 0.25 * patches(p, 0.0, 3.1, k + 3, seed))
 }
+/// Small loose groups beside the drifts, and where single flowers stand between them. Each 0 to 1.
+fn loose_drift(p: Vec2, kind: u32, seed: u32) -> (f32, f32) {
+    let k = if kind == 1 { 325 } else { 233 };
+    let near = |size: f32, i: i32| patches(p, 0.0, size, k + i, seed);
+    (0.8 * smoothstep(0.4, 0.9, near(4.5, 0) + 0.3 * near(1.9, 1)), smoothstep(-0.2, 0.5, near(9.0, 2)))
+}
+/// How dense single flowers stand. Dandelions sow themselves further.
+const LONE: [f32; 2] = [0.1, 0.25];
 /// How dense drift `kind` is at `p`, 0 to 1. The world decides and not the tile, so drifts don't repeat with the tiles.
 fn drift(p: Vec2, kind: u32, seed: u32) -> f32 {
     if kind == 0 { return 1.0 }
     let k = if kind == 1 { 155 } else { 107 };
     // A drift is no carpet: it falls apart into clumps with gaps between them.
     let near = |size: f32, i: i32| patches(p, 0.0, size, k + i, seed);
+    let (loose, lone) = loose_drift(p, kind, seed);
+    let lone = LONE[kind as usize - 1] * lone;
+    let wide = wide_drift(p, kind, seed).max(loose);
+    if wide <= 0.0 { return lone }
     // Its edge is loose: the clumps get smaller and rarer, and do not all end at one line.
-    let (wide, clump) = (wide_drift(p, kind, seed), near(1.7, 2) + 0.5 * near(0.8, 3));
-    if wide <= 0.0 { return 0.0 }
-    wide * smoothstep(0.0, 0.5, clump + 0.45 * wide - 0.12)
+    (wide * smoothstep(0.0, 0.5, near(1.7, 2) + 0.5 * near(0.8, 3) + 0.45 * wide - 0.12)).max(lone)
 }
 /// Shaders know the head of a flower in a drift by this number in `rank.w`.
 const HEAD: f32 = 0.4;
 /// And the stem that carries it by this one.
 const STALK: f32 = 0.9;
+/// The same mesh, one plant after the other. `of`: the plant of each corner.
+fn by_plant(m: &Blades, of: &[u32]) -> Blades {
+    let mut order: Vec<u32> = (0..of.len() as u32).collect();
+    order.sort_by_key(|i| of[*i as usize]);
+    let mut to = vec![0; of.len()];
+    for (new, old) in order.iter().enumerate() { to[*old as usize] = new as u32 }
+    let mut tris: Vec<[u32; 3]> = m.idx.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+    tris.sort_by_key(|t| of[t[0] as usize]);
+    fn pick<T: Copy>(v: &[T], order: &[u32]) -> Vec<T> { order.iter().map(|i| v[*i as usize]).collect() }
+    let mut owner: Vec<(u32, u32, u32)> = vec![];
+    for (n, i) in order.iter().enumerate() {
+        let plant = of[*i as usize];
+        match owner.last_mut() { Some(l) if l.0 == plant => l.1 = n as u32 + 1, _ => owner.push((plant, n as u32 + 1, 0)) }
+    }
+    let mut at = 0;
+    for o in &mut owner {
+        while at < tris.len() && of[tris[at][0] as usize] == o.0 { at += 1 }
+        o.2 = at as u32 * 3;
+    }
+    Blades { pos: pick(&m.pos, &order), spread: pick(&m.spread, &order), nrm: pick(&m.nrm, &order), uv: pick(&m.uv, &order), aux: pick(&m.aux, &order), root: pick(&m.root, &order), rank: pick(&m.rank, &order),
+        idx: tris.iter().flatten().map(|i| to[*i as usize]).collect(), owner }
+}
 /// Metres up to which all heads stand, up to which one is larger than a pixel, and from which on none are drawn: there the ground has
 /// their colour.
 pub const HEADS: [f32; 3] = [45.0, 55.0, 90.0];
@@ -167,8 +199,8 @@ pub struct Blades {
     /// for the first kind and 4 more for the second. Their heads, 0.4, keep their own colour however far off.
     pub rank: Vec<Vec4>,
     pub idx: Vec<u32>,
-    /// Which plant of its tile a corner belongs to. Only for flowers of a drift, empty otherwise.
-    pub owner: Vec<u32>,
+    /// Which plant of its tile comes next, and up to where its corners and its `idx` go. Only for flowers of a drift, empty otherwise.
+    pub owner: Vec<(u32, u32, u32)>,
 }
 impl Blades {
     pub fn tris(&self) -> usize {
@@ -466,6 +498,16 @@ impl Meadow {
     pub fn drift(&self, layer: usize, p: Vec2) -> f32 {
         drift(p, drift_of(self.species[layer]), self.params.site.seed & 0xffff)
     }
+    /// How much of a full drift's flowers stand round `p`, white and yellow, clumps and gaps taken together. Times `bloom` it is the share of
+    /// the ground they cover there: far off, where nobody sees them one by one, give the field so much of their colour.
+    pub fn blooms(&self, p: Vec2) -> [f32; 2] {
+        let seed = self.params.site.seed & 0xffff;
+        [1, 2].map(|kind| {
+            let (loose, lone) = loose_drift(p, kind, seed);
+            let w = wide_drift(p, kind, seed).max(loose);
+            (w * lerp(0.35, 0.85, w)).max(LONE[kind as usize - 1] * lone)
+        })
+    }
     /// The flowers of the drifts on `n` x `n` tiles from the tile `x`, `z` on, as one mesh for `from` metres and further. Places are from the
     /// middle of the piece. Unlike the tiles this does not repeat: it holds only the plants that stand at this place in the world, a few of
     /// a hundred, so make it when the eye comes near. `density` is how dense the meadow is at a place. Blades of a flower at the edge of its
@@ -479,28 +521,27 @@ impl Meadow {
             let spin = Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
             let world = Vec2::new((x + i) as f32 + 0.5, (z + j) as f32 + 0.5) * TILE;
             let mid = Vec3::new(i as f32 + 0.5 - n as f32 * 0.5, 0.0, j as f32 + 0.5 - n as f32 * 0.5) * TILE;
-            // How much of its place each plant lacks. None for grass, and for flowers that do not stand here.
-            let lacks: Vec<Option<f32>> = t.plants.iter().enumerate().map(|(k, q)| {
-                if drift_of(self.species[q.layer]) == 0 { return None }
+            // A plant at the edge lacks some of its place.
+            let mut from = (0, 0);
+            for (plant, corners, idx) in &b.owner {
+                let (c, i) = (from.0..*corners as usize, from.1..*idx as usize);
+                from = (c.end, i.end);
+                let (q, rank) = (&t.plants[*plant as usize], t.rank(*plant as usize));
                 let p = world + (spin * q.pos).xz();
+                let most = density(p) * 1.15;
+                if most <= rank { continue }
                 let here = self.drift(q.layer, p);
-                (here > 0.0 && here * density(p) * 1.15 > t.rank(k)).then_some(1.15 * (1.0 - here))
-            }).collect();
-            if lacks.iter().all(|l| l.is_none()) { continue }
-            let mut to = vec![u32::MAX; b.pos.len()];
-            for c in b.idx.iter().map(|c| *c as usize) {
-                let Some(lack) = lacks[b.owner[c] as usize] else { continue };
-                if to[c] == u32::MAX {
-                    to[c] = all.pos.len() as u32;
-                    all.pos.push(spin * b.pos[c] + mid);
-                    all.spread.push(spin * b.spread[c]);
-                    all.nrm.push(spin * b.nrm[c]);
-                    all.uv.push(b.uv[c]);
-                    all.aux.push(b.aux[c]);
-                    all.root.push((spin * Vec3::new(b.root[c].x, 0.0, b.root[c].y) + mid).xz());
-                    all.rank.push(b.rank[c] + Vec4::Y * lack);
-                }
-                all.idx.push(to[c]);
+                if here * most <= rank { continue }
+                let shift = all.pos.len() as u32;
+                let lack = Vec4::Y * 1.15 * (1.0 - here);
+                all.pos.extend(b.pos[c.clone()].iter().map(|v| spin * *v + mid));
+                all.spread.extend(b.spread[c.clone()].iter().map(|v| spin * *v));
+                all.nrm.extend(b.nrm[c.clone()].iter().map(|v| spin * *v));
+                all.uv.extend_from_slice(&b.uv[c.clone()]);
+                all.aux.extend_from_slice(&b.aux[c.clone()]);
+                all.root.extend(b.root[c.clone()].iter().map(|r| (spin * Vec3::new(r.x, 0.0, r.y) + mid).xz()));
+                all.rank.extend(b.rank[c.clone()].iter().map(|r| *r + lack));
+                all.idx.extend(b.idx[i].iter().map(|k| k - c.start as u32 + shift));
             }
         }
         all
@@ -901,6 +942,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
         let bake = |flowers: bool| -> Vec<(f32, Blades)> { let mut levels: Vec<(f32, Blades)> = fine.iter().filter(|f| !flowers || **f < HEADS[2]).map(|&from| {
             let most = holds(from);
             let mut m = Blades::default();
+            let mut of = vec![];
             for k in kept {
                 if (drift_of(layers[k.layer].plant.species) > 0) != flowers { continue }
                 let rank = k.rank;
@@ -932,7 +974,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
                     m.aux.push(aux);
                     m.root.push(Vec2::new(q.pos.x, q.pos.z));
                     m.rank.push(row);
-                    if flowers { m.owner.push(k.plant as u32) }
+                    of.push(k.plant as u32);
                     m.pos.len() as u32 - 1
                 };
                 let u = Vec2::new(s.half_u, 0.0);
@@ -1050,7 +1092,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
             }
             // Renderers turn the normal of a face seen from behind. So faces must look the way their normals do.
             m.face_normals();
-            (from, m)
+            (from, if flowers { by_plant(&m, &of) } else { m })
         }).collect();
         // Close by all blades stand, whichever the step.
         levels.dedup_by(|b, a| b.1.tris() == a.1.tris());

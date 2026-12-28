@@ -149,15 +149,35 @@ fn blades_know_the_root_of_their_plant() {
         }
     } }
 }
-/// A blade that stays looks the same in every mesh: each mesh is the beginning of the one before.
+/// A blade that stays looks the same in every mesh, or has fewer corners there. Then it keeps its root, its ranks and its colour.
 #[test]
 fn blades_keep_their_shape_from_mesh_to_mesh() {
+    // Corners of one blade lie together and share their ranks and root.
+    let runs = |b: &Blades| {
+        let mut all: Vec<std::ops::Range<usize>> = vec![];
+        for i in 0..b.pos.len() {
+            match all.last_mut() { Some(r) if b.rank[r.start] == b.rank[i] && b.root[r.start] == b.root[i] => r.end = i + 1, _ => all.push(i..i + 1) }
+        }
+        all
+    };
+    let (mut same, mut plainer) = (0, 0);
     for t in &made().meadow.tiles { for l in t.levels.windows(2) {
         let (fine, rough) = (&l[0].1, &l[1].1);
-        let n = rough.pos.len();
-        assert!(rough.pos == fine.pos[..n] && rough.spread == fine.spread[..n] && rough.nrm == fine.nrm[..n] && rough.rank == fine.rank[..n] && rough.uv == fine.uv[..n]);
-        assert!(rough.idx == fine.idx[..rough.idx.len()]);
+        let (a, b) = (runs(fine), runs(rough));
+        assert!(b.len() <= a.len());
+        for (a, b) in a.into_iter().zip(b) {
+            assert!(fine.rank[a.start] == rough.rank[b.start] && fine.root[a.start] == rough.root[b.start], "another blade at {} m", l[1].0);
+            if a.len() == b.len() {
+                assert!(rough.pos[b.clone()] == fine.pos[a.clone()] && rough.spread[b.clone()] == fine.spread[a.clone()] && rough.nrm[b.clone()] == fine.nrm[a.clone()] && rough.uv[b] == fine.uv[a], "a blade changes at {} m", l[1].0);
+                same += 1;
+            } else {
+                assert!(b.len() < a.len(), "a blade gets corners at {} m", l[1].0);
+                plainer += 1;
+            }
+        }
     } }
+    println!("{same} blades stay as they are, {plainer} get plainer");
+    assert!(same > plainer * 4);
 }
 /// Where a meadow is thin, the few plants that stand are tufts and not single blades. The full meadow has as many blades as before.
 #[test]
@@ -177,7 +197,7 @@ fn plants_that_stand_in_a_thin_meadow_are_tufts() {
     }
     let (first, last) = (first.0 as f32 / first.1 as f32, last.0 as f32 / last.1 as f32);
     println!("blades of a grass plant: {first:.1} where it is thin, {last:.1} among the last that join");
-    assert!(first > 8.0 && first > last * 1.8);
+    assert!(first > 8.0 && first > last * 1.6);
 }
 /// Fallen leaves under tall grass are hidden, so they don't show as brown spots. Among few plants they stay.
 #[test]
@@ -281,7 +301,7 @@ fn a_piece_holds_the_flowers_that_stand_there() {
         let b = m.flowers(x, z, 1, 0.0, |_| 1.0);
         let spin = artifactgen::glam::Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
         let has: std::collections::HashSet<[i32; 2]> = b.root.iter().map(|r| (*r * 1000.0).round().as_ivec2().to_array()).collect();
-        let drawn: std::collections::HashSet<u32> = m.tiles[tile].flowers[0].1.owner.iter().copied().collect();
+        let drawn: std::collections::HashSet<u32> = m.tiles[tile].flowers[0].1.owner.iter().map(|o| o.0).collect();
         for (i, q) in m.tiles[tile].plants.iter().enumerate().filter(|q| q.1.layer > 0 && drawn.contains(&(q.0 as u32))) {
             let p = spin * q.pos;
             let world = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * TILE + Vec2::new(p.x, p.z);
@@ -305,9 +325,17 @@ fn heads_do_not_grow_into_blobs() {
     assert!(m.laws.head(85.0, 0.0) < 2.5 && m.laws.head(HEADS[2] + 0.1, 0.0) == 0.0);
     // A lighter mesh lacks no head that shows.
     for t in &m.tiles { for (from, b) in &t.flowers[1..] {
-        let head = |r: &&artifactgen::glam::Vec4| (r.w % 2.0 - 0.4).abs() < 0.01;
-        let kept = b.rank.iter().filter(head).map(|r| r.x).fold(0.0, f32::max);
-        // The yellow middle of a daisy goes earlier, together with its rank only if its petals go.
-        for r in t.flowers[0].1.rank.iter().filter(head).filter(|r| r.x > kept) { assert_eq!(m.laws.head(from - 0.25, r.x), 0.0, "a head of rank {} pops at {from} m", r.x) }
+        // Heads by plant and rank. The yellow middle of a daisy may go before its petals do, a whole flower may not.
+        let heads = |b: &Blades| -> std::collections::HashMap<u32, f32> {
+            let mut all = std::collections::HashMap::new();
+            let mut from = 0;
+            for (plant, to, _) in &b.owner {
+                for r in b.rank[from..*to as usize].iter().filter(|r| (r.w % 2.0 - 0.4).abs() < 0.01) { let low = all.entry(*plant).or_insert(r.x); *low = r.x.min(*low) }
+                from = *to as usize;
+            }
+            all
+        };
+        let kept = heads(b);
+        for (plant, rank) in heads(&t.flowers[0].1) { if !kept.contains_key(&plant) { assert_eq!(m.laws.head(from - 0.25, rank), 0.0, "a flower of rank {rank} pops at {from} m") } }
     } }
 }

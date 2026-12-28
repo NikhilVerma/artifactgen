@@ -19,17 +19,22 @@
 //! - `wind=0.5`  its strength
 //! - `windy`  with `walk`: in the wind, and each frame is a step, as in a game
 //! - `rolling`  with `time`: on the rolling ground with its trees, not on level ground
-//! - `time`  frame times: with nothing, ground, blades, and all
+//! - `time`  frame times: with nothing, ground, blades, and all. With `walk=40:600`: the times on a walk, and its slowest frames
 use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget, ShadowLodOrigin}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat, TextureUsages}, renderer::RenderDevice, view::screenshot::{Screenshot, save_to_disk}}};
 use bevy_artifactgen::artifactgen::{MeshData, cover::{CoverAsset, CoverParams, Ground, GroundParams, Species, ecology::Layer, generate_cover, generate_ground, meadow::*}};
 use bevy_artifactgen::*;
 use std::{sync::Arc, time::Instant};
 
+/// The words after the program's name. The ground asks for them at each place, so they are read once.
+fn words() -> &'static [String] {
+    static W: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    W.get_or_init(|| std::env::args().skip(1).collect())
+}
 fn word(k: &str) -> Option<String> {
-    std::env::args().find_map(|a| a.strip_prefix(&format!("{k}=")).map(String::from))
+    words().iter().find_map(|a| a.strip_prefix(k)?.strip_prefix('=').map(String::from))
 }
 fn asked(k: &str) -> bool {
-    std::env::args().any(|a| a == k)
+    words().iter().any(|a| a == k)
 }
 /// Pictures follow each other frame by frame, with wind.
 fn moves() -> bool {
@@ -111,6 +116,8 @@ fn thick(p: Vec2) -> f32 {
 }
 #[derive(Resource)]
 struct Plan { out: String, shots: Vec<(String, Transform, String)>, at: usize, frame: usize, target: Handle<Image>, last: Instant, took: Vec<f32>, set: usize }
+/// Microseconds the last frame waited for the card.
+static WAITED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 #[derive(Component)]
 struct Sun;
 /// Triangles of each mesh. Once it is on the card, nobody can count them any more.
@@ -123,9 +130,13 @@ fn main() {
         .insert_resource(Wind { strength: if let Some(w) = word("wind") { w.parse().unwrap() } else if asked("time") || moves() { 0.5 } else { 0.0 }, ..default() })
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(1.0 / 30.0)))
         .add_systems(Startup, setup)
-        .add_systems(Update, if asked("time") { clock.into_configs() } else { shoot.into_configs() });
+        .add_systems(Update, if asked("time") && word("walk").is_some() { stroll.into_configs() } else if asked("time") { clock.into_configs() } else { shoot.into_configs() });
     // Without a window nothing else waits for the card, and frames pile up.
-    app.sub_app_mut(RenderApp).add_systems(Render, (|gpu: Res<RenderDevice>| { gpu.poll(PollType::wait_indefinitely()).expect("the graphics card stopped answering"); }).in_set(RenderSystems::Cleanup));
+    app.sub_app_mut(RenderApp).add_systems(Render, (|gpu: Res<RenderDevice>| {
+        let start = Instant::now();
+        gpu.poll(PollType::wait_indefinitely()).expect("the graphics card stopped answering");
+        WAITED.store(start.elapsed().as_micros() as u32, std::sync::atomic::Ordering::Relaxed);
+    }).in_set(RenderSystems::Cleanup));
     app.run();
 }
 fn view(see: &str, z: f32) -> Transform {
@@ -147,6 +158,19 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     println!("meadow: {:.0} ms, {:?}, {:?}", m.ms, m.laws, m.far);
     for (i, t) in m.tiles.iter().enumerate() { println!("tile {i}: {} plants, levels {:?}", t.plants.len(), t.levels.iter().map(|(d, b)| (*d, b.tris())).collect::<Vec<_>>()) }
     if !m.tiles[0].flowers.is_empty() { println!("flowers of tile 0: {:?}, ground covered {:?}", m.tiles[0].flowers.iter().map(|(d, b)| (*d, b.tris())).collect::<Vec<_>>(), m.bloom) }
+    if m.bloom != [0.0; 2] {
+        // As the plugin lays them round an eye at the start: all, and those a camera that looks along -z may see.
+        let mut sum = [0; 2];
+        for x in -12..12 { for z in -12..12 {
+            let (n, at) = (4, (Vec2::new(x as f32, z as f32) + 0.5) * 8.0);
+            let d = (at.abs() - 4.0).max(Vec2::ZERO).extend(EYE).length();
+            if d >= HEADS[2] { continue }
+            let tris = m.flowers(x * n, z * n, n, d, |_| 1.0).tris();
+            sum[0] += tris;
+            if at.y < 0.0 && at.x.abs() < -at.y * 0.86 + 4.0 { sum[1] += tris }
+        } }
+        println!("triangles of flowers, all and in front: {sum:?}");
+    }
     println!("meshes {:.1} MB, texture {:.1} MB", m.tiles.iter().flat_map(|t| &t.levels).map(|l| l.1.bytes()).sum::<usize>() as f32 / 1e6, [&m.tex.albedo, &m.tex.orm].iter().map(|t| t.bytes()).sum::<usize>() as f32 / 1e6);
     let density = Density::new(Vec2::splat(-60.0), Vec2::splat(120.0), (480, 480), thick);
     let truth = asked("truth");
@@ -328,6 +352,34 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Trans
         p.at += 1;
         p.frame = if p.shots.get(p.at).is_some_and(|s| s.0.ends_with("_000")) { if asked("truth") { 6 } else { 20 } } else { 100 - if moves() { 0 } else { 99 } };
     }
+}
+/// Times on a walk. For the slowest frames it says how many meshes were made and how many things came to stand in them.
+fn stroll(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Transform), (With<Walker>, Without<Sun>)>, sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>, mut images: ResMut<Assets<Image>>, mut made: MessageReader<AssetEvent<Mesh>>, stood: Query<(), Added<Mesh3d>>, mut all: Local<Vec<(f32, usize, usize, usize, f32)>>, mut exit: MessageWriter<AppExit>) {
+    let (e, mut t) = cam.into_inner();
+    let see = word("see").unwrap_or("30".into());
+    if p.frame == 0 { light("day", &mut cmd, e, &mut sun.into_inner(), &mut images) }
+    let now = Instant::now();
+    let dt = (now - p.last).as_secs_f32() * 1e3;
+    p.last = now;
+    p.frame += 1;
+    let new = made.read().filter(|m| matches!(m, AssetEvent::Added { .. })).count();
+    let (m, n) = word("walk").and_then(|w| w.split_once(':').map(|w| (w.0.parse::<f32>().unwrap(), w.1.parse::<usize>().unwrap()))).unwrap();
+    const SETTLE: usize = 150;
+    let i = p.frame.saturating_sub(SETTLE);
+    *t = view(&see, -m * i as f32 / n as f32);
+    if i > 1 { all.push((dt, i, new, stood.iter().count(), WAITED.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1e3)) }
+    if i < n { return }
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let at = |q: f32| all[((all.len() - 1) as f32 * q) as usize].0;
+    println!("walk: {:.2} ms in the middle, 95 % below {:.2}, 99 % below {:.2}, slowest {:.2}", at(0.5), at(0.95), at(0.99), at(1.0));
+    let kinds: [(&str, fn(usize, usize) -> bool); 4] = [("with nothing new", |m, s| m == 0 && s == 0), ("with new things", |m, s| m == 0 && s > 0), ("with 1 or 2 new meshes", |m, _| m == 1 || m == 2), ("with more new meshes", |m, _| m > 2)];
+    for (what, is) in kinds {
+        let of: Vec<_> = all.iter().filter(|a| is(a.2, a.3)).collect();
+        let mean = |f: fn(&(f32, usize, usize, usize, f32)) -> f32| of.iter().map(|a| f(a)).sum::<f32>() / of.len().max(1) as f32;
+        println!("walk: {} frames {what}: {:.2} ms, {:.2} of them waiting for the card", of.len(), mean(|a| a.0), mean(|a| a.4));
+    }
+    for (dt, i, new, stood, wait) in all.iter().rev().take(6) { println!("slow: {dt:.2} ms at frame {i}, {wait:.2} waiting for the card, {new} meshes made, {stood} things new") }
+    exit.write(AppExit::Success);
 }
 /// Turn about, twice: the ground alone; blades narrowed to nothing, which costs all but pixels; blades.
 #[allow(clippy::type_complexity)]
