@@ -1,3 +1,4 @@
+use super::foliage::{SIDE, SLOTS};
 use crate::mesh::*;
 use glam::Vec3;
 use rayon::prelude::*;
@@ -28,8 +29,8 @@ fn corners(size: [usize; 3], q: Vec3) -> [(usize, f32); 8] {
     })
 }
 impl Shade {
-    /// `solid`: the share of a leaf card that is not cut away.
-    pub(super) fn of(leaves: &MeshData, solid: f32) -> Option<Shade> {
+    /// `solid`: the share of each leaf picture that is not cut away.
+    pub(super) fn of(leaves: &MeshData, solid: [f32; SLOTS]) -> Option<Shade> {
         // Down to the ground, for the trunk.
         let (a, b) = leaves.pos.iter().fold((Vec3::new(f32::INFINITY, 0.0, f32::INFINITY), Vec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
         if leaves.idx.is_empty() || !(b - a).is_finite() || (b - a).max_element() <= 0.0 { return None }
@@ -40,7 +41,9 @@ impl Shade {
         let mut thick = vec![0.0f32; size[0] * size[1] * size[2]];
         for t in leaves.idx.chunks_exact(3) {
             let [a, b, c] = [t[0], t[1], t[2]].map(|i| leaves.pos[i as usize]);
-            let area = (b - a).cross(c - a).length() * 0.5 * solid;
+            // Near and far cards use different pictures.
+            let uv = (leaves.uv[t[0] as usize] + leaves.uv[t[1] as usize] + leaves.uv[t[2] as usize]) / 3.0 * SIDE as f32;
+            let area = (b - a).cross(c - a).length() * 0.5 * solid[(uv.y as usize).min(SIDE - 1) * SIDE + (uv.x as usize).min(SIDE - 1)];
             for (i, w) in corners(size, ((a + b + c) / 3.0 - low) / cell) { thick[i] += w * area * 0.5 / cell.powi(3) }
         }
         let looks: Vec<Vec3> = (0..LOOKS).map(|i| {
@@ -71,10 +74,14 @@ impl Shade {
         for (p, aux) in m.pos.iter().zip(&mut m.aux) { aux.y = self.at(*p) }
     }
 }
-/// The share of a leaf picture that is not cut away.
-pub(super) fn solid(t: &Tex) -> f32 {
-    let all = &t.mips[0];
-    all.chunks_exact(4).filter(|c| c[3] >= 128).count() as f32 / (all.len() / 4).max(1) as f32
+/// The share of each leaf picture that is not cut away.
+pub(super) fn solid(t: &Tex) -> [f32; SLOTS] {
+    let cell = (t.size as usize / SIDE).max(1);
+    let mut all = [0.0; SLOTS];
+    for (i, c) in t.mips[0].chunks_exact(4).enumerate() {
+        if c[3] >= 128 { all[(i / t.size as usize / cell).min(SIDE - 1) * SIDE + (i % t.size as usize / cell).min(SIDE - 1)] += 1.0 / (cell * cell) as f32 }
+    }
+    all
 }
 
 #[cfg(test)]
@@ -100,13 +107,25 @@ mod tests {
     fn the_middle_of_a_ball_of_leaves_sees_as_much_sky_as_the_sums_say() {
         // From the middle every look passes one metre of leaves: exp(-half the area in a cubic metre).
         for area in [2.0, 6.0, 12.0] {
-            let (seen, sums) = (Shade::of(&ball(area), 1.0).unwrap().at(Vec3::ZERO), (-0.5 * area / (4.0 / 3.0 * std::f32::consts::PI)).exp());
+            let (seen, sums) = (Shade::of(&ball(area), [1.0; SLOTS]).unwrap().at(Vec3::ZERO), (-0.5 * area / (4.0 / 3.0 * std::f32::consts::PI)).exp());
             assert!((seen - sums).abs() < 0.05, "{area} m2: sees {seen:.2}, should see {sums:.2}");
         }
     }
     #[test]
+    fn a_picture_with_more_holes_lets_more_sky_in() {
+        let mut half = [1.0; SLOTS];
+        half[0] = 0.5;
+        // The ball's leaves all show picture 0.
+        let (full, holes) = (Shade::of(&ball(12.0), [1.0; SLOTS]).unwrap().at(Vec3::ZERO), Shade::of(&ball(12.0), half).unwrap().at(Vec3::ZERO));
+        assert!((holes - full.sqrt()).abs() < 0.05, "{holes} {full}");
+        let n = 64;
+        let t = Tex::new(n, n, TexKind::Color, (0..n * n).flat_map(|i| [0, 0, 0, if i / n < 16 && i % n >= 16 && i % n < 24 { 255 } else { 0 }]).collect());
+        let s = solid(&t);
+        assert!((s[1] - 0.5).abs() < 1e-4 && s.iter().sum::<f32>() == s[1], "{s:?}");
+    }
+    #[test]
     fn top_and_foot_see_what_the_sums_say_and_a_lone_leaf_sees_all() {
-        let s = Shade::of(&ball(12.0), 1.0).unwrap();
+        let s = Shade::of(&ball(12.0), [1.0; SLOTS]).unwrap();
         let (top, foot) = (s.at(Vec3::Y * 0.95), s.at(Vec3::Y * -0.95));
         assert!(top > 0.8, "{top}");
         // From the lowest point a look upwards passes two metres of leaves, one to the side none. All looks together:
@@ -115,7 +134,7 @@ mod tests {
         assert!((foot - sums).abs() < 0.05, "{foot} {sums}");
         let mut one = MeshData::default();
         for p in [Vec3::ZERO, Vec3::X, Vec3::Z * 1e-4] { one.idx.push(one.pos.len() as u32); one.push(p, Vec3::Y, Vec2::ZERO, Vec3::X.extend(1.0), Vec2::ONE); }
-        assert!(Shade::of(&one, 1.0).unwrap().at(Vec3::ZERO) > 0.98);
-        assert!(Shade::of(&MeshData::default(), 1.0).is_none());
+        assert!(Shade::of(&one, [1.0; SLOTS]).unwrap().at(Vec3::ZERO) > 0.98);
+        assert!(Shade::of(&MeshData::default(), [1.0; SLOTS]).is_none());
     }
 }

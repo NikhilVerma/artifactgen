@@ -1,6 +1,6 @@
 # Thank you to the photographers
 
-We learn how real things look from photos. These 263 are by 171 people. We look at them, measure them and compare our own work with them.
+We learn how real things look from photos. These 279 are by 181 people. We look at them, measure them and compare our own work with them.
 
 - The photos are not in this project and in no release. No asset holds any part of them.
 - Each photo belongs to its author and keeps its own licence. Follow the link for the terms.
@@ -340,6 +340,16 @@ We learn how real things look from photos. These 263 are by 171 people. We look 
 | [Macrolepiota-procera.jpg](https://commons.wikimedia.org/wiki/File:Macrolepiota-procera.jpg) | Chrumps | CC BY-SA 4.0 |
 | [Boeschepe.- Macrolepiota procera dans un pré en 2019.jpg](https://commons.wikimedia.org/wiki/File:Boeschepe.-_Macrolepiota_procera_dans_un_pr%C3%A9_en_2019.jpg) | Pierre André Leclercq | CC BY-SA 4.0 |
 
+## Pine crown
+
+| Photo | By | Licence |
+|---|---|---|
+| [Caledonian pine forest - geograph.org.uk - 1011064.jpg](https://commons.wikimedia.org/wiki/File:Caledonian_pine_forest_-_geograph.org.uk_-_1011064.jpg) | jeff collins | CC BY-SA 2.0 |
+| [Old Scots pine - geograph.org.uk - 234412.jpg](https://commons.wikimedia.org/wiki/File:Old_Scots_pine_-_geograph.org.uk_-_234412.jpg) | Lindsay Smith | CC BY-SA 2.0 |
+| [Scattered Scots Pines - geograph.org.uk - 7026824.jpg](https://commons.wikimedia.org/wiki/File:Scattered_Scots_Pines_-_geograph.org.uk_-_7026824.jpg) | Andy Waddington | CC BY-SA 2.0 |
+| [Scots Pine by the Gleann Eanaich path - geograph.org.uk - 7023866.jpg](https://commons.wikimedia.org/wiki/File:Scots_Pine_by_the_Gleann_Eanaich_path_-_geograph.org.uk_-_7023866.jpg) | Andy Waddington | CC BY-SA 2.0 |
+| [Scots pine by the path - geograph.org.uk - 1903215.jpg](https://commons.wikimedia.org/wiki/File:Scots_pine_by_the_path_-_geograph.org.uk_-_1903215.jpg) | Oliver Dixon | CC BY-SA 2.0 |
+
 ## Pinecone
 
 | Photo | By | Licence |
@@ -359,6 +369,22 @@ We learn how real things look from photos. These 263 are by 171 people. We look 
 | [Plantago lanceolata Babka lancetowata 2022-06-21 03.jpg](https://commons.wikimedia.org/wiki/File:Plantago_lanceolata_Babka_lancetowata_2022-06-21_03.jpg) | Agnieszka Kwiecień, Nova | CC BY-SA 4.0 |
 | [Plantago lanceolata Babka lancetowata 2022-06-21 04.jpg](https://commons.wikimedia.org/wiki/File:Plantago_lanceolata_Babka_lancetowata_2022-06-21_04.jpg) | Agnieszka Kwiecień, Nova | CC BY-SA 4.0 |
 | [Plantago lanceolata Babka lancetowata 2020-06-07 01.jpg](https://commons.wikimedia.org/wiki/File:Plantago_lanceolata_Babka_lancetowata_2020-06-07_01.jpg) | Agnieszka Kwiecień, Nova | CC BY-SA 4.0 |
+
+## Roots
+
+| Photo | By | Licence |
+|---|---|---|
+| [Oak tree near Millcombe Barn - geograph.org.uk - 1062566.jpg](https://commons.wikimedia.org/w/index.php?curid=13770803) | Derek Harper | CC BY-SA 2.0 |
+| [Oak Tree Base Ground Bench Moss Grass](https://www.flickr.com/photos/53313745@N00/4650486277) | cdsessums | CC BY 2.0 |
+| [Oak Tree Base Trunk Roots Ground Street](https://www.flickr.com/photos/53313745@N00/5019558250) | cdsessums | CC BY-SA 2.0 |
+| [Scots pine roots in the Caledonian Forest - geograph.org.uk - 7023435](https://commons.wikimedia.org/w/index.php?curid=155820615) | Andy Waddington | CC BY-SA 2.0 |
+| [Scots Pine Roots - geograph.org.uk - 1838366](https://commons.wikimedia.org/w/index.php?curid=102472324) | Iain Lees | CC BY-SA 2.0 |
+| [Abernethy Forest](https://www.geograph.org.uk/photo/4369) | Anne Burgess | CC BY-SA 2.0 |
+| [Pine woods, Oxshott Heath](https://www.geograph.org.uk/photo/2806331) | Stefan Czapski | CC BY-SA 2.0 |
+| [Beech tree roots - geograph.org.uk - 7055109](https://commons.wikimedia.org/w/index.php?curid=156452228) | Philip Halling | CC BY-SA 2.0 |
+| [Beech tree roots](https://www.geograph.org.uk/photo/1846713) | Stephen Craven | CC BY-SA 2.0 |
+| [Rack Hill beech tree roots](https://www.flickr.com/photos/28828272@N06/31576359594) | Odd Wellies | CC BY 2.0 |
+| [Old-Growth Forest (1)](https://www.flickr.com/photos/14922165@N00/5826240924) | Nicholas_T | CC BY 2.0 |
 
 ## Ruins
 
