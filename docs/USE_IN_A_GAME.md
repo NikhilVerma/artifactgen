@@ -287,6 +287,12 @@ spawn_thing(&mut commands, &handles, transform, 1.0);                           
 
 300 oaks add 4.5 ms a frame at 1920 x 1080 on an M3 Pro, and 300 pines 7.2 ms, with shadows on. If no two trees stand at the very same place, call `handles.cut_once(..)` after `upload_thing`: then it is 3.8 and 6.3. One oak close by adds about 1.2 ms. **Give your camera `DepthPrepass` and `Msaa::Off`**: Bevy does neither by itself, and leaves are lit once only after a prepass. A kind of tree takes 12.6 MB for its far picture, on top of its bark and leaves. `examples/forest300.rs` measures it on your machine. To pay less, pass a lower `quality` to `spawn_thing`: every switch to a lighter level then comes sooner.
 
+**Living oak and pine bark.** Keep each mesh with its own atlas. Pass external settings through `TreeParams::validate()` before calling `generate_tree`, which panics on invalid dimensions. For unusually tall trees the upper bark stretches after 32 pairs of strips per region. With `bark_size: None` the width defaults to twice `texture_size` up to 2048. Use `Some(width)` to change bark alone. Width rounds up to a power of two between 256 and 4096. Read the actual width from `tree.bark.params.texture_size`.
+
+At width 2048 the three compressed material maps with mips take 9.75 MiB. At 4096 the foot pass alone needs about 510 MiB of temporary and output buffers before worker scratch and leaf generation. Bake one at a time on small machines. Use the supplied mip chain to keep adjacent strips separate. Once the filtering margin would shrink below a texel, all strips share the same distant material. GLB carries only the largest PNGs. Importers that rebuild mips across the whole atlas lose this protection.
+
+Split choices use integer identifiers. Floating-point growth and thresholds can still differ across processors. For identical assets across devices, distribute one bake and pin its generator version.
+
 **Trees in your own engine.** Two things save most of the time:
 
 - **Draw a depth prepass, then light only where the depth is equal.** Write no depth in that second pass. Keep the alpha test in it. You may leave it out, for a sixth less time, if no two cards ever lie in one plane: no two trees at the very same place, and no flat (orthographic) camera. Mark the position `@invariant` in both passes. Otherwise you light every hole in every leaf card.

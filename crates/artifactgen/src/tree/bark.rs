@@ -26,6 +26,7 @@ fn thickness(y: usize, yr: usize, oak: bool) -> f32 {
 }
 #[derive(Clone, Copy, Default)]
 struct Break {
+    id: u32,
     u: f32,
     row: usize,
     born: usize,
@@ -212,6 +213,7 @@ impl Trunk {
                     }
                     let tip = 1.;
                     arms.push(Break {
+                        id: self.cuts.len() as u32,
                         inner_pull: 0.,
                         seam: 0.,
                         u: (pos / N as f32).rem_euclid(1.),
@@ -292,7 +294,6 @@ impl Trunk {
 use rayon::prelude::*;
 #[derive(Clone, Copy, Default)]
 struct Skin {
-    profile: f32,
     weathering: f32,
     z: f32,
     colour: Vec3,
@@ -369,7 +370,14 @@ fn bundle_slope(at: Vec2, pitch: Vec2, lean: f32, scale: Vec2, id: u32) -> Vec2 
 }
 
 impl Trunk {
-    fn raster(&self, year: usize, w: usize, samples: &[f32], steps: &[f32]) -> Vec<Skin> {
+    fn raster(
+        &self,
+        year: usize,
+        w: usize,
+        samples: &[f32],
+        steps: &[f32],
+        limits: &[(usize, usize)],
+    ) -> Vec<Skin> {
         let height = samples.len();
         let mut cuts = vec![vec![]; ROWS];
         let mut layers = vec![vec![]; ROWS];
@@ -377,10 +385,7 @@ impl Trunk {
         // Reunite both arms at the point of rupture. Sideways tears can
         // run from a tip into the next weakened margin, across a ridge.
 
-        for path in self
-            .cuts
-            .chunk_by(|a, b| a.share == b.share && a.born == b.born)
-        {
+        for path in self.cuts.chunk_by(|a, b| a.id == b.id) {
             let mut arm = path.to_vec();
             arm.sort_by_key(|b| b.row);
 
@@ -393,8 +398,8 @@ impl Trunk {
         let mut bridges = Vec::new();
         for row in 1..ROWS - 4 {
             for (b, _) in &cuts[row] {
-                let seed = b.u.to_bits() ^ b.born as u32;
-                if unit(hash_u32(seed)) > 0.16 {
+                let seed = hash3(b.id as i32, row as i32, b.born as i32, 387);
+                if unit(hash_u32(seed)) > if self.oak { 0.51 } else { 0.16 } {
                     continue;
                 }
                 let rise = if self.oak {
@@ -403,13 +408,16 @@ impl Trunk {
                     1 + (unit(hash_u32(seed ^ 3)) * 3.) as usize
                 };
                 let end = row + rise;
-                let Some((c, _)) = cuts[end].iter().filter(|(c, _)| c.share != b.share).min_by(
-                    |(a, _), (c, _)| {
-                        (a.u - b.u)
-                            .rem_euclid(1.)
-                            .total_cmp(&(c.u - b.u).rem_euclid(1.))
-                    },
-                ) else {
+                let Some((c, _)) =
+                    cuts[end]
+                        .iter()
+                        .filter(|(c, _)| c.id != b.id)
+                        .min_by(|(a, _), (c, _)| {
+                            (a.u - b.u)
+                                .rem_euclid(1.)
+                                .total_cmp(&(c.u - b.u).rem_euclid(1.))
+                        })
+                else {
                     continue;
                 };
                 let span = (c.u - b.u).rem_euclid(1.) * self.girth;
@@ -422,7 +430,7 @@ impl Trunk {
                 }
                 let blocked = cuts[row..=end].iter().flatten().any(|(d, _)| {
                     let f = (d.u - b.u).rem_euclid(1.) * self.girth;
-                    d.share != b.share && d.share != c.share && f < span
+                    d.id != b.id && d.id != c.id && f < span
                 });
                 if !blocked {
                     bridges.push((born, row, seed, b.u, span, rise, b.depth.min(c.depth)))
@@ -437,14 +445,20 @@ impl Trunk {
             if (first..=first + len).any(|x| taken[index(x, row)]) {
                 continue;
             }
-            let free = if self.oak { 8 } else { 10 };
+            // Short oak blocks shrink across the grain. Leave an unbroken
+            // length on each side before another cross crack can open.
+            let free = if self.oak {
+                2 + (hash_u32(seed ^ 781) % 3) as usize
+            } else {
+                10
+            };
             for y in row.saturating_sub(free)..=(row + rise + free).min(ROWS - 1) {
                 for x in first + 1..first + len {
                     taken[index(x, y)] = true
                 }
             }
             let power =
-                (depth * (if self.oak { 0.48 } else { 0.72 })).min((year - born) as f32 * 0.17);
+                (depth * (if self.oak { 0.62 } else { 0.72 })).min((year - born) as f32 * 0.17);
             for r in row.saturating_sub(2)..=(row + rise + 2).min(ROWS - 1) {
                 transverse[r].push((u, span, row as f32, rise as f32, power, seed));
             }
@@ -453,7 +467,7 @@ impl Trunk {
         // faces. Grow into the least constrained neighbouring strip and stop
         // before meeting a margin or crossing a transverse tear.
         let mut rng = Rng::new(if self.oak { 6137 } else { 8416 });
-        for _ in 0..480 {
+        for late in 0..480 {
             let row = 2 + rng.int(241);
             let x = rng.int(N);
             let born = 98 + rng.int(22);
@@ -506,6 +520,7 @@ impl Trunk {
                     .max(0.);
                 let age = (year - born) as f32;
                 Break {
+                    id: u32::MAX - late,
                     u,
                     row,
                     share,
@@ -546,7 +561,7 @@ impl Trunk {
                     let u = b.u + ((c.u - b.u + 0.5).rem_euclid(1.) - 0.5) * fy.fract();
                     (
                         (u.rem_euclid(1.) * w as f32) as usize,
-                        unit(hash_u32(b.share.to_bits())) - 0.5,
+                        unit(hash_u32(b.id)) - 0.5,
                     )
                 })
                 .collect();
@@ -562,7 +577,6 @@ impl Trunk {
                     plate[j % w] = hue
                 }
             }
-            let mut wall = vec![0f32; w];
             let mut lost = vec![0f32; w];
             let mut chip = vec![0f32; w];
             let mut grain1 = vec![0f32; w];
@@ -592,14 +606,19 @@ impl Trunk {
                 let seam = lerp(b.seam, c.seam, t);
                 // Variable resistance along the two banks. A bank runs
                 // right to the cleft, including as the tip tapers out.
-                let key = b.share.to_bits();
+                let key = b.id;
                 let weak = grain(fy * 0.137, b.share, 4096, key);
                 let bias = grain(fy * 0.069, b.share, 4096, key ^ 49);
                 let opening = 0.38 + 1.04 * smoothstep(-0.39, 0.39, weak);
                 let reach =
-                    (width * 0.61 + depth * 0.56) * opening * if self.oak { 1.14 } else { 1. };
+                    (width * 0.61 + depth * 0.56) * opening * if self.oak { 1.39 } else { 1. };
                 let cx = u * w as f32;
-                let r = ((reach + 1.) * 2. / dx) as i32 + 6;
+                let shoulder = if self.oak {
+                    (depth * 0.82).min(12.)
+                } else {
+                    0.
+                };
+                let r = ((reach + shoulder + 1.) * 2. / dx) as i32 + 6;
                 for j in cx as i32 - r..=cx as i32 + r {
                     let x = j.rem_euclid(w as i32) as usize;
                     let across =
@@ -611,6 +630,15 @@ impl Trunk {
                         * depth
                         * (0.54 + opening * 0.41)
                         * if self.oak { 1.16 } else { 1. };
+                    // On an old oak a raised ridge rounds off towards each
+                    // split. Ease out the shoulder beyond the steep V.
+                    let face = if self.oak {
+                        let run = 0.68 + reach * bank;
+                        let d = across.abs() / (run + shoulder);
+                        face * 0.76 + depth * 0.31 * (1. - smoothstep(0., 1., d))
+                    } else {
+                        face
+                    };
                     let gap = cut_cover(
                         across.abs(),
                         0.,
@@ -618,7 +646,6 @@ impl Trunk {
                         footprint,
                     );
                     let tear = gap * depth * smoothstep(-0.43, 0.06, weak + 0.31 * grain2[x]);
-                    wall[x] = wall[x].max(face);
                     slit[x] = slit[x].max(tear);
                     lost[x] = lost[x].max(face + tear * 0.47);
                 }
@@ -812,7 +839,7 @@ impl Trunk {
                 let torn = smoothstep(0.4, 6.5, slit[x] * (1. - 0.98 * papery));
                 let grit = unit(hash3(x as i32, y as i32, 0, 141)) - 0.5;
                 let old = if self.oak {
-                    hex(0x7b7267).lerp(hex(0x89735e), chip[x])
+                    hex(0x666466).lerp(hex(0x79685d), chip[x])
                 } else {
                     hex(0x837467)
                 };
@@ -855,6 +882,31 @@ impl Trunk {
                     fibre = fibre * (0.28 + 0.48 * weak) + 0.69 * ends;
                     splinters[x] *= 0.32 * smoothstep(-0.34, 0.28, weak);
                 }
+                // Bundles of cork swell between the main splits. They follow
+                // the grain and break off where a transverse tear opens.
+                let (rib, c) = if self.oak {
+                    let drift = grain(a * 74., fy * 0.115, 74, 728);
+                    let strand = grain(
+                        a * 247. + 0.45 * drift + 0.15 * grain1[x],
+                        fy * 0.23,
+                        247,
+                        186,
+                    );
+                    let bundle = smoothstep(-0.31, 0.38, strand + 0.15 * fibre);
+                    let intact = weather * (1. - smoothstep(0.8, 8., furrow));
+                    let rib = intact * (bundle - 0.35) * (2.1 + 1.5 * crumble + drift);
+                    let dust = smoothstep(
+                        0.09,
+                        0.43,
+                        grain(a * 35., fy * 0.11, 35, 667) + 0.38 * grain2[x],
+                    );
+                    let pigment = c
+                        .lerp(hex(0x493930), smoothstep(4., 16., furrow) * 0.66)
+                        .lerp(hex(0x7b8070), dust * intact * (0.16 + 0.47 * bundle));
+                    (rib, pigment)
+                } else {
+                    (0., c)
+                };
                 let layer = if self.oak {
                     fibre + 0.25 * grain2[x]
                 } else {
@@ -877,7 +929,7 @@ impl Trunk {
                     ledges *= side;
                     if self.oak {
                         ledges *=
-                            0.55 * smoothstep(-0.27, 0.29, grain(a * 97., fy * 0.41, 97, 707));
+                            0.88 * smoothstep(-0.39, 0.29, grain(a * 97., fy * 0.41, 97, 707));
                     }
                 }
                 let z = (outer[x] + rim[x]) * (1. - side * 0.74) * if self.oak { 0.4 } else { 1. }
@@ -891,13 +943,10 @@ impl Trunk {
                     - fractured[x] * weather * 0.89;
                 // The densely sampled normal holds thin tears, fibres and
                 // steps. Keep only the slower change of depth on the mesh.
-                let z = z + splinters[x] * weather * (1. - 0.76 * side) + flakes[x] * (1. - side);
-                let profile = outer[x] * (1. - side * 0.75)
-                    - wall[x] * (1. - papery) * if self.oak { 1.14 } else { 0.76 }
-                    - fractured[x] * weather * 0.42;
+                let z =
+                    z + rib + splinters[x] * weather * (1. - 0.76 * side) + flakes[x] * (1. - side);
                 row[x] = Skin {
                     detail: detail[x] * (1. - 0.88 * side),
-                    profile,
                     weathering: plate[x],
                     z,
                     colour: c
@@ -928,7 +977,6 @@ impl Trunk {
                             + 0.09 * grain2[x];
                         let exposed = 1. - smoothstep(0.41, 0.73, d);
                         let ring = 1. - smoothstep(0., 0.84, (d - 1.).abs());
-                        row[x].profile += r * (0.32 * ring - 0.38 * exposed);
                         row[x].z += r * (0.32 * ring - 0.38 * exposed);
                         row[x].colour = row[x]
                             .colour
@@ -949,7 +997,8 @@ impl Trunk {
             for (x, p) in row.iter_mut().enumerate() {
                 let mut shade = 0.;
                 for j in -14i32..=14 {
-                    let yy = (y as i32 + j).clamp(0, height as i32 - 1) as usize;
+                    let (lo, hi) = limits[y];
+                    let yy = (y as i32 + j).clamp(lo as i32, hi as i32 - 1) as usize;
                     shade += patina[yy * w + x] * (15 - j.abs()) as f32 / 225.;
                 }
                 let tint = if self.oak {
@@ -970,7 +1019,7 @@ impl Trunk {
 const FOOT: usize = 126;
 const COLUMN: usize = 30;
 const ROWS_IN_MAP: usize = FOOT + COLUMN;
-const CHEST: f32 = 1.8;
+pub(super) const CHEST: f32 = 1.8;
 const DENSE: f32 = 107.;
 const FOOT_ROWS: f32 = 124.;
 
@@ -1010,9 +1059,142 @@ pub(super) fn uv(oak: bool, band: usize, u: f32, t: f32) -> Vec2 {
     Vec2::new(x, 1. - y / ROWS_IN_MAP as f32)
 }
 
+// Every boundary is a multiple of one guard width. Until the guard is
+// one pixel wide, every 2x2 reduction therefore belongs to one strip.
+// Reconcile the two edge rows at each scale, then use a shared distant
+// material before a footprint could cross columns or drop an odd row.
+fn atlas(width: usize, oak: bool, kind: TexKind, data: Vec<u8>) -> Tex {
+    let h = ROWS_IN_MAP * (width / 256);
+    let mut map = Tex::new(width as u32, h as u32, kind, data);
+    let last = (width / 256).ilog2() as usize;
+    // (band index, upper end). Each group meets at one growth ring.
+    let groups: &[&[(usize, bool)]] = if oak {
+        &[
+            &[(1, false), (2, true), (0, true)],
+            &[(1, true), (2, false)],
+        ]
+    } else {
+        &[
+            &[(1, false), (2, true), (3, false), (0, true)],
+            &[(1, true), (2, false)],
+            &[(3, true), (4, false), (5, true)],
+            &[(4, true), (5, false)],
+        ]
+    };
+    for level in 0..=last {
+        let w = width >> level;
+        let g = w / 256;
+        let n = 126 * g;
+        let pixels = &mut map.mips[level];
+        let edge = |(band, top): (usize, bool)| {
+            if band == 0 {
+                return (0, w, (ROWS_IN_MAP - FOOT + 1) * g);
+            }
+            let (a, len) = upper(oak)[band - 1];
+            let y = FOOT + a % COLUMN + if top { len } else { 0 };
+            ((1 + 128 * (a / COLUMN)) * g, n, (ROWS_IN_MAP - y) * g)
+        };
+        for &group in groups {
+            let (start, _, y) = edge(group[0]);
+            // Use the same slice on both sides. At the change in density
+            // smooth the common row before resampling it around the foot.
+            let mut line: Vec<[u8; 4]> = (0..n)
+                .map(|i| {
+                    let x = start + i;
+                    std::array::from_fn(|c| {
+                        let a = pixels[4 * ((y - 1) * w + x) + c] as u16;
+                        let b = pixels[4 * (y * w + x) + c] as u16;
+                        ((a + b + 1) / 2) as u8
+                    })
+                })
+                .collect();
+            if group.iter().any(|&(b, _)| b == 0) {
+                for _ in 0..12 {
+                    let src = line.clone();
+                    for (i, p) in line.iter_mut().enumerate() {
+                        *p = std::array::from_fn(|c| {
+                            ((src[(i + n - 1) % n][c] as u16
+                                + 2 * src[i][c] as u16
+                                + src[(i + 1) % n][c] as u16
+                                + 2)
+                                / 4) as u8
+                        });
+                    }
+                }
+            }
+            if kind == TexKind::Normal {
+                for p in &mut line {
+                    unit_normal(p)
+                }
+            }
+            for &band in group {
+                let (start, len, y) = edge(band);
+                let pad = if len == w { 0 } else { g };
+                for x in start - pad..start + len + pad {
+                    let mut value = if len == n {
+                        line[(x + n - start) % n]
+                    } else {
+                        let u = (x as f32 + 0.5) * n as f32 / w as f32 - 0.5;
+                        let i = (u.floor() as i32).rem_euclid(n as i32) as usize;
+                        std::array::from_fn(|c| {
+                            lerp(
+                                line[i][c] as f32,
+                                line[(i + 1) % n][c] as f32,
+                                u - u.floor(),
+                            )
+                            .round() as u8
+                        })
+                    };
+                    if kind == TexKind::Normal && len != n {
+                        unit_normal(&mut value)
+                    }
+                    for row in [y - 1, y] {
+                        let j = 4 * (row * w + x);
+                        pixels[j..j + 4].copy_from_slice(&value);
+                    }
+                }
+            }
+        }
+    }
+    let src = &map.mips[last];
+    let mut sum = [0f32; 4];
+    for p in src.chunks_exact(4) {
+        for c in 0..4 {
+            sum[c] += if kind == TexKind::Color && c < 3 {
+                hex(p[c] as u32).z
+            } else {
+                p[c] as f32 / 255.
+            };
+        }
+    }
+    let mut fallback = std::array::from_fn(|c| {
+        let v = sum[c] / (src.len() / 4) as f32;
+        if kind == TexKind::Color && c < 3 {
+            to_srgb8(v)
+        } else {
+            to_u8(v)
+        }
+    });
+    if kind == TexKind::Normal {
+        unit_normal(&mut fallback)
+    }
+    for level in &mut map.mips[last + 1..] {
+        for p in level.chunks_exact_mut(4) {
+            p.copy_from_slice(&fallback)
+        }
+    }
+    map
+}
+
+fn unit_normal(p: &mut [u8; 4]) {
+    let n = (Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) - Vec3::splat(127.5))
+        .normalize_or(Vec3::Z);
+    p[..3].copy_from_slice(&n.to_array().map(|x| to_u8(0.5 * x + 0.5)));
+}
+
 pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet {
     let clock = Clock::start();
-    let width = p.texture_size.clamp(256, 8192).next_power_of_two() as usize;
+    let width = p.texture_size as usize;
     let g = width / 256;
     let h = ROWS_IN_MAP * g;
     let mut trunk = Trunk::new(oak, p.seed, foot);
@@ -1033,6 +1215,9 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
         } else {
             [250., 349., 448., 826., 932., 1038.]
         };
+        // Half-open storage bounds of each physical continuation, including
+        // the filtering margins and each independently evaluated splice.
+        let mut limits = vec![(0, rows); rows];
         let mut samples = vec![0.; rows];
         let mut dy = vec![0.; rows];
         if below {
@@ -1044,7 +1229,9 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
         } else {
             for (i, &(a, n)) in bands.iter().enumerate() {
                 let pitch = (cm[i + 1] - cm[i]) / (n * g) as f32;
-                for y in (a - 1) * g..(a + n + 1) * g {
+                let bounds = ((a - 1) * g, (a + n + 1) * g);
+                limits[bounds.0..bounds.1].fill(bounds);
+                for y in bounds.0..bounds.1 {
                     samples[y] = cm[i] + (y as f32 + 0.5 - (a * g) as f32) * pitch;
                     dy[y] = pitch * 10.;
                 }
@@ -1065,6 +1252,7 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
             } else {
                 (bands[to].0 + bands[to].1) * g
             };
+            let first = samples.len();
             let origin = cm[from];
             let span = bands[to].1 * g / 4;
             for y in edge.saturating_sub(span).max((bands[to].0 - 1) * g)
@@ -1076,8 +1264,9 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
                 splices.push((y, samples.len(), edge, span));
                 samples.push(origin + (y as f32 + 0.5 - edge as f32) * dy[y] * 0.1);
             }
+            limits.resize(samples.len(), (first, samples.len()));
         }
-        let mut skin = trunk.raster(120, w, &samples, &dy);
+        let mut skin = trunk.raster(120, w, &samples, &dy, &limits);
         for (y, source, edge, span) in splices {
             for x in 0..w {
                 let q = skin[source * w + x];
@@ -1116,6 +1305,7 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
                     (1 + line % 2) * COLUMN * g - 1 - line / 2
                 };
                 let step = dy[y];
+                let (lo, hi) = limits[y];
                 for col in 0..stride {
                     let x = if below { col } else { (col + w - g) % w };
                     let i = y * w + x;
@@ -1131,7 +1321,8 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
                     let ix = x as i32;
                     let normal = Vec3::new(
                         (z(ix - 1, y) - z(ix + 1, y)) / (2. * dx) + a.detail.x,
-                        (z(ix, (y + 1).min(rows - 1)) - z(ix, y.saturating_sub(1))) / (2. * step)
+                        (z(ix, (y + 1).min(hi - 1)) - z(ix, y.saturating_sub(1).max(lo)))
+                            / (2. * step)
                             + a.detail.y,
                         1.,
                     )
@@ -1154,7 +1345,7 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
                                 break;
                             }
                             let j = (y as i32 + v * d) as usize;
-                            if j >= rows {
+                            if j < lo || j >= hi {
                                 break;
                             }
                             slope = slope.max((z(ix + u * d, j) - a.z) / (pitch * d as f32));
@@ -1186,7 +1377,7 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
                 }
             });
     }
-    let tex = |k, data| Tex::new(width as u32, h as u32, k, data);
+    let tex = |k, data| atlas(width, oak, k, data);
     Sheet {
         params: p.clone(),
         tex: PbrTextures {
@@ -1279,6 +1470,8 @@ pub(super) fn carve(
     }
     // Move radially, keeping every ring at the same height. The seam
     // and both ends of the unique strip keep the original surface.
+    #[cfg(test)]
+    let original = m.pos.clone();
     let mut radial = vec![Vec3::ZERO; m.pos.len()];
     for (i, p) in m.pos.iter_mut().enumerate() {
         let h = foot_y(m.uv[i]);
@@ -1308,6 +1501,22 @@ pub(super) fn carve(
         let short = m.pos[a].distance(m.pos[b]) * t.min(1. - t);
         let dip = (chord - m.pos[i]).dot(radial[i]);
         m.pos[i] += radial[i] * (dip - 0.16 * short).max(0.);
+    }
+    #[cfg(test)]
+    if detail {
+        // Compare to the undisplaced surface independently of lighting normals.
+        for tri in m.idx.chunks_exact(3) {
+            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|v| v as usize);
+            let face = |p: &[Vec3]| (p[b] - p[a]).cross(p[c] - p[a]);
+            let before = face(&original);
+            if before.length_squared() > 1e-16 {
+                assert!(
+                    before.dot(face(&m.pos)) > 0.,
+                    "reversed face {tri:?} at {:?}",
+                    original[a]
+                );
+            }
+        }
     }
     // A sharp hollow can turn through more than a right angle between
     // samples. Preserve winding and ease only the affected lighting normals.

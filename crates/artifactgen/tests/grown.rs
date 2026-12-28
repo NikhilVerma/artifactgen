@@ -750,15 +750,18 @@ fn pine_levels_share_bark_height() {
             }
             prev = (y, v);
         }
-        (chest.unwrap(), joins)
+        (chest.unwrap(), joins, prev.0)
     };
-    let (chest, reference) = sample(&tree.lods[0].wood);
+    let (chest, reference, top) = sample(&tree.lods[0].wood);
     assert!((chest - (1. - (1. + 107. * 1.5 / 1.8) / 156.)).abs() < 1e-4);
     assert!(reference.len() >= 5 && reference.iter().any(|j| j.1.x == 129. / 256. && ((1. - j.1.y) * 156. - 127.).abs() < 1e-4));
     for l in &tree.lods[1..] {
-        let (v, joins) = sample(&l.wood);
+        let (v, joins, end) = sample(&l.wood);
         assert!((v - chest).abs() < 1e-4);
-        for (a, b) in reference.iter().filter(|j| j.0 < 11.).zip(&joins) {
+        let shared = top.min(end) - 0.001;
+        let below = |j: &&(f32, Vec2)| j.0 < shared;
+        assert_eq!(reference.iter().filter(below).count(), joins.iter().filter(below).count());
+        for (a, b) in reference.iter().filter(below).zip(joins.iter().filter(below)) {
             assert!((a.0 - b.0).abs() < 0.001 && a.1 == b.1, "wrap moved {a:?} vs {b:?}");
         }
         assert!(joins.iter().any(|j| j.1.x == 129. / 256. && ((1. - j.1.y) * 156. - 127.).abs() < 1e-4));

@@ -270,6 +270,8 @@ pub(super) fn refine(m: &mut MeshData, foot: &Foot, rings: &[(Vec3, f32)], sides
         let mut half = |m: &mut MeshData, a: u32, b: u32, ring: usize| *made.entry((a, b)).or_insert_with(|| {
             let (p, n, t) = spot(foot, rings, x, (k as f32 + 0.5) / sides as f32, rings[ring].0.y);
             let uv = (m.uv[a as usize] + m.uv[b as usize]) * 0.5;
+            // The buried copy of the soil ring has V running downhill.
+            let t = t.truncate().extend(m.tan[a as usize].w);
             m.push(p, n, uv, t, Vec2::new(give(p), 1.0))
         });
         let a = half(m, a0, a1, ring);

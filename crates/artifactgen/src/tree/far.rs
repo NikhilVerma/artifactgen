@@ -7,6 +7,20 @@ use serde::{Deserialize, Serialize};
 
 /// Colour, normal and surface of one texel, and how far it stands out towards the eye.
 type Dot = ([u8; 4], [u8; 4], [u8; 4], f32);
+// The bark atlas is rectangular. Measure each edge in source texels.
+fn picture_mip(t: &Tex, a: Vec2, b: Vec2, px: f32) -> usize {
+    let size = Vec2::new(t.size as f32, t.height as f32);
+    let span = (a * size).length().max((b * size).length());
+    ((span / px.max(0.5)).max(1.).log2() as usize).min(t.mips.len() - 1)
+}
+
+#[test]
+fn rectangular_mip_uses_both_dimensions() {
+    let t = Tex::new(256, 156, TexKind::Linear, vec![0; 256 * 156 * 4]);
+    assert_eq!(picture_mip(&t, Vec2::Y, Vec2::ZERO, 64.), 1);
+    assert_eq!(picture_mip(&t, Vec2::ZERO, Vec2::X, 64.), 2);
+}
+
 /// Draws the parts into `n` x `n` texels, without perspective. The view is right, up and towards the eye; `mid` and `reach` frame it in metres.
 /// `true_sides` keeps the back of a leaf dark, as a renderer shows it. Otherwise every normal turns to the eye, for cards seen from both sides.
 #[allow(clippy::too_many_arguments)]
@@ -16,7 +30,6 @@ fn picture(parts: &[(&MeshData, &PbrTextures)], (x, y, z): (Vec3, Vec3, Vec3), m
     for (m, t) in parts {
         let leafy = t.albedo.mips[0].iter().skip(3).step_by(4).take(4096).any(|a| *a < 128);
         let to = |p: Vec3| Vec3::new((p.dot(x) - mid.x) / reach.x * s + n as f32 * 0.5, n as f32 * 0.5 - (p.dot(y) - mid.y) / reach.y * s, p.dot(z));
-        let level = |t: &Tex, uv: f32, px: f32| { let r = (uv * t.size as f32 / px.max(0.5)).max(1.0).log2(); (r as usize).min(t.mips.len() - 1) };
         for i in m.idx.chunks_exact(3) {
             let v = [0, 1, 2].map(|k| i[k] as usize);
             let q = v.map(|v| to(m.pos[v]));
@@ -24,7 +37,7 @@ fn picture(parts: &[(&MeshData, &PbrTextures)], (x, y, z): (Vec3, Vec3, Vec3), m
             if area.abs() < 1e-6 { continue }
             let back = true_sides && leafy && (m.pos[v[1]] - m.pos[v[0]]).cross(m.pos[v[2]] - m.pos[v[0]]).dot(z) < 0.0;
             let (a, b) = (q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]));
-            let l = level(&t.albedo, m.uv[v[0]].distance(m.uv[v[1]]).max(m.uv[v[0]].distance(m.uv[v[2]])), (b - a).truncate().length());
+            let l = picture_mip(&t.albedo, m.uv[v[0]] - m.uv[v[1]], m.uv[v[0]] - m.uv[v[2]], (b - a).truncate().length());
             let read = |t: &Tex, uv: Vec2| { let l = l.min(t.mips.len() - 1); let (w, h) = (((t.size >> l).max(1)) as f32, ((t.height >> l).max(1)) as f32); let o = ((uv.y.rem_euclid(1.0) * h) as usize).min(h as usize - 1) * w as usize + ((uv.x.rem_euclid(1.0) * w) as usize).min(w as usize - 1); std::array::from_fn::<u8, 4, _>(|c| t.mips[l][o * 4 + c]) };
             for py in (a.y.floor().max(0.0) as usize)..=(b.y.ceil().min(n as f32 - 1.0).max(0.0) as usize) {
                 for px in (a.x.floor().max(0.0) as usize)..=(b.x.ceil().min(n as f32 - 1.0).max(0.0) as usize) {
