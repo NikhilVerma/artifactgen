@@ -477,6 +477,7 @@ fn lie(f: &MeadowField, c: IVec2, turns: u32) -> (Transform, Transform) {
 }
 /// On all flowers, so they go with the meadow: how many tiles wide their square is, and which one.
 #[derive(Component)]
+#[cfg_attr(not(test), allow(dead_code))]
 struct Bed(i32, IVec2);
 /// Do two squares share ground? Each is a size in tiles and a place. Smaller ones lie whole in a larger one.
 fn share_ground(a: (i32, IVec2), b: (i32, IVec2)) -> bool {
