@@ -112,7 +112,7 @@ fn fragment(got: Placed, @builtin(front_facing) is_front: bool) -> FragmentOutpu
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, laws.matter.x, far);
         pbr.material.diffuse_transmission = mix(pbr.material.diffuse_transmission, laws.matter.y, far);
         pbr.diffuse_occlusion = mix(pbr.diffuse_occlusion, vec3(laws.far.w), far);
-        pbr.specular_occlusion = mix(pbr.specular_occlusion, 1.0, far);
+        pbr.specular_occlusion = mix(pbr.specular_occlusion, laws.far.w, far);
     }
     if laws.c.z > 0.5 { pbr.directional_shadow_factor = pow(sky, laws.c.x * pow(max(sun_height(), 0.08), -laws.c.y)); }
     var out: FragmentOutput;

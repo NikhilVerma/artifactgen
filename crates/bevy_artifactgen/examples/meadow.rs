@@ -262,7 +262,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     } }
     for j in 0..n { for i in 0..n { let a = j * (n + 1) + i; let b = a + n + 1; g.idx.extend([a, b, b + 1, a, b + 1, a + 1]) } }
     let soil = to_material(&soil.tex, &mut images, true);
-    let c = m.far.color * 0.3;
+    let c = m.far.color;
     let average = StandardMaterial { base_color: Color::linear_rgb(c.x, c.y, c.z), perceptual_roughness: 1.0, reflectance: 0.0, ..default() };
     let mut field = cmd.spawn((Mesh3d(meshes.add(to_mesh(&g, false))), NotShadowCaster));
     match (asked("plain"), asked("average")) {

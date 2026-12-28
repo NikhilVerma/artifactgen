@@ -341,3 +341,20 @@ fn heads_do_not_grow_into_blobs() {
         for (plant, rank) in heads(&t.flowers[0].1) { if !kept.contains_key(&plant) { assert_eq!(m.laws.head(from - 0.25, rank), 0.0, "a flower of rank {rank} pops at {from} m") } }
     } }
 }
+/// Colour is pigment at any distance: the smaller pictures of the ground are the mean of the large one, no darker and of no other hue. What
+/// leaves hide from each other is in the occlusion, and that too keeps its mean.
+#[test]
+fn far_ground_is_neither_darker_nor_tinted() {
+    let lin = |x: u8| (x as f32 / 255.0).powf(2.2);
+    for m in [&made().meadow, &flowers().0.meadow] { for t in &m.above {
+        let mean = |mip: &[u8], f: &dyn Fn(u8) -> f32| [0, 1, 2].map(|c| mip.chunks_exact(4).map(|p| f(p[c])).sum::<f32>() / (mip.len() / 4) as f32);
+        let near = mean(&t.albedo.mips[0], &lin);
+        let sky = mean(&t.orm.mips[0], &|x| x as f32 / 255.0)[0];
+        assert!((0.3..0.95).contains(&sky), "{sky} of the sky reaches the ground");
+        for (k, mip) in t.albedo.mips.iter().enumerate() {
+            let far = mean(mip, &lin);
+            for c in 0..3 { assert!((far[c] / near[c].max(1e-4) - 1.0).abs() < 0.12, "picture {k}: {far:?} against {near:?}") }
+        }
+        for (k, mip) in t.orm.mips.iter().enumerate() { assert!((mean(mip, &|x| x as f32 / 255.0)[0] - sky).abs() < 0.02, "occlusion of picture {k}") }
+    } }
+}
