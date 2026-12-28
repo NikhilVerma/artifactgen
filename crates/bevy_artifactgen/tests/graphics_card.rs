@@ -571,10 +571,22 @@ fn the_ground_answers_a_sun_that_turns() {
         if !shadows { assert!((0.6..1.6).contains(&(some / much)) && alike > 0.7, "the ground's drawing does not turn with the sun") }
     }
 }
-/// A cut to a place 5 km away, with the camera on a body that moves: the first picture there shows the meadow as it stays.
+/// A cut to a place 5 km away, and one of 30 m where much of the old meadow is still in reach. The camera sits on a body that moves. The first
+/// picture there is the one that a fresh start at that place shows.
 #[test]
 #[ignore = "needs a graphics card"]
 fn a_cut_shows_the_new_place_at_once() {
+    for to in [Vec3::new(5000.0, 0.0, -3000.0), Vec3::new(0.0, 0.0, -30.0)] {
+        let (cut, fresh) = (after_a_cut(Vec3::ZERO, to), after_a_cut(to, to));
+        let apart = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 24)).count() as f32 / a.len() as f32;
+        let (places, late) = (apart(&cut[0], &fresh[1]), apart(&cut[1], &fresh[1]));
+        println!("cut to {to}: {places:.4} of the picture differs between the places, {late:.5} between the first picture there and a fresh start");
+        assert!(places > 0.05, "both places look the same, so this says nothing");
+        assert!(late < 0.002, "the first picture after the cut differs on {late} of it");
+    }
+}
+/// Two pictures: the last one at `from`, and the first one at `to`.
+fn after_a_cut(from: Vec3, to: Vec3) -> Vec<Vec<[u8; 3]>> {
     use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
     #[derive(Component)]
     struct Body;
@@ -586,37 +598,32 @@ fn a_cut_shows_the_new_place_at_once() {
     let m = std::sync::Arc::new(meadow(&MeadowParams { variants: 2, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() })));
     let mut app = app(16);
     app.insert_resource(Wind { strength: 0.0, ..default() }).init_resource::<Photos>();
-    let far = Vec3::new(5000.0, 0.0, -3000.0);
     app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
         let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut leaves, &mut images);
-        for at in [Vec3::ZERO, far] { cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(900.0, 900.0))), MeshMaterial3d(plain.add(StandardMaterial { base_color: BLUE, unlit: true, ..default() })), Transform::from_translation(at))); }
+        for at in [Vec3::ZERO, Vec3::new(5000.0, 0.0, -3000.0)] { cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(900.0, 900.0))), MeshMaterial3d(plain.add(StandardMaterial { base_color: BLUE, unlit: true, ..default() })), Transform::from_translation(at))); }
         cmd.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: vec![], density: Density::full(), ground: Box::new(|_| 0.0) });
         let mut picture = Image::new_target_texture(600, 300, TextureFormat::Rgba8UnormSrgb, None);
         picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         let picture = images.add(picture);
-        cmd.spawn((Body, Transform::default(), Visibility::default())).with_child((Camera3d::default(), Walker, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 3.0, 0.0).looking_at(Vec3::new(0.0, 0.0, -14.0), Vec3::Y)));
+        cmd.spawn((Body, Transform::from_translation(from), Visibility::default())).with_child((Camera3d::default(), Walker, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 3.0, 0.0).looking_at(Vec3::new(0.0, 0.0, -14.0), Vec3::Y)));
         cmd.spawn((DirectionalLight { illuminance: 6000.0, ..default() }, Transform::from_xyz(0.2, 3.0, 0.3).looking_at(Vec3::ZERO, Vec3::Y)));
         cmd.insert_resource(Target(picture));
     });
     while app.plugins_state() != bevy::app::PluginsState::Ready { std::thread::sleep(std::time::Duration::from_millis(5)) }
     app.finish();
     app.cleanup();
-    for frame in 0..200 {
-        if frame == 60 { app.world_mut().query_filtered::<&mut Transform, With<Body>>().single_mut(app.world_mut()).unwrap().translation = far }
-        if [59, 60, 120].contains(&frame) {
+    for frame in 0..160 {
+        if frame == 60 { app.world_mut().query_filtered::<&mut Transform, With<Body>>().single_mut(app.world_mut()).unwrap().translation = to }
+        if [59, 60].contains(&frame) {
             let t = app.world().resource::<Target>().0.clone();
             app.world_mut().spawn(Screenshot::image(t)).observe(|shot: On<ScreenshotCaptured>, mut all: ResMut<Photos>| all.0.push(shot.image.clone().try_into_dynamic().unwrap().to_rgb8().pixels().map(|p| p.0).collect()));
         }
         app.update();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let all = &app.world().resource::<Photos>().0;
-    assert_eq!(all.len(), 3, "pictures missing");
-    let apart = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 24)).count() as f32 / a.len() as f32;
-    let (places, late) = (apart(&all[0], &all[2]), apart(&all[1], &all[2]));
-    println!("{places:.4} of the picture differs between the places, {late:.5} between the first picture and a later one");
-    assert!(places > 0.05, "both places look the same, so this says nothing");
-    assert!(late < 0.002, "the first picture after the cut differs on {late} of it");
+    let all = std::mem::take(&mut app.world_mut().resource_mut::<Photos>().0);
+    assert_eq!(all.len(), 2, "pictures missing");
+    all
 }
 /// Waves 8 m long and a metre high lie just between two heights of the far map. From 30 m above, plants show on the crests as much as in the
 /// hollows: none sank into the ground.
@@ -693,4 +700,56 @@ fn no_leaf_glows_behind_what_hides_the_sun() {
         println!("{what}: light {open:.4} in the open, {hidden:.5} below the roof");
         assert!(open > 0.02 && hidden < open * 0.02, "{what}: leaves glow below a roof");
     }
+}
+/// Mean light of a picture of a meadow and its ground, 1.5 m above it, for each colour. `suns` with their strength, a lamp with its own.
+/// `white`: a white sheet lies there instead.
+fn lit(suns: &'static [(Vec3, f32)], lamp: f32, white: bool) -> (Vec3, Vec3) {
+    use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
+    static M: std::sync::OnceLock<std::sync::Arc<Meadow>> = std::sync::OnceLock::new();
+    let m = M.get_or_init(|| {
+        let layers = [Layer { amount: 1.0, plant: CoverParams { species: Species::Meadow, texture_size: 256, variants: 2, ..default() } }];
+        let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
+        std::sync::Arc::new(meadow(&MeadowParams { variants: 2, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() })))
+    }).clone();
+    let leaf = m.far.color;
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() }).insert_resource(bevy::light::GlobalAmbientLight::NONE);
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut turfs: ResMut<Assets<TurfMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut leaves, &mut images);
+        let flat = StandardMaterial { reflectance: 0.0, perceptual_roughness: 1.0, ..default() };
+        let sheet = Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0).build().with_generated_tangents().unwrap()));
+        if white { cmd.spawn((sheet, MeshMaterial3d(plain.add(flat)))); } else {
+            cmd.spawn((sheet, MeshMaterial3d(turfs.add(h.turf(flat))), bevy::light::TransmittedShadowReceiver));
+            cmd.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: vec![], density: Density::full(), ground: Box::new(|_| 0.0) });
+        }
+        let mut picture = Image::new_target_texture(600, 300, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::BLACK.into(), ..default() }, Walker, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 0.0, -6.0), Vec3::Y)));
+        for (from, strong) in suns { cmd.spawn((DirectionalLight { illuminance: *strong, ..default() }, Transform::from_translation(*from).looking_at(Vec3::ZERO, Vec3::Y))); }
+        if lamp > 0.0 { cmd.spawn((PointLight { intensity: lamp, range: 100.0, ..default() }, Transform::from_xyz(1.0, 5.0, -6.0))); }
+        cmd.insert_resource(Target(picture));
+    });
+    let p = photo(app).expect("the device refused").0;
+    let lin = |x: u8| { let x = x as f32 / 255.0; if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) } };
+    (p.iter().map(|c| Vec3::from_array(c.map(lin))).sum::<Vec3>() / p.len() as f32, leaf)
+}
+/// The colour of the field is a colour and no light: twice the light is twice as bright, two suns are the sum of both, a lamp alone does the same,
+/// and no light is black. And the field never gives back more of any colour than its leaves leave over.
+#[test]
+#[ignore = "needs a graphics card"]
+fn the_field_answers_every_light_alike() {
+    const HIGH: Vec3 = Vec3::new(0.3, 3.0, 0.4);
+    const SIDE: Vec3 = Vec3::new(2.0, 2.0, 1.0);
+    let of = |suns: &'static [(Vec3, f32)], lamp: f32| lit(suns, lamp, false).0;
+    let near = |a: Vec3, b: Vec3, what: &str| { println!("{what}: {a:.4} and {b:.4}"); assert!((a / b - 1.0).abs().max_element() < 0.05, "{what}: {a} and not {b}") };
+    assert_eq!(of(&[], 0.0), Vec3::ZERO, "light without a light");
+    let high = of(&[(HIGH, 3000.0)], 0.0);
+    near(of(&[(HIGH, 6000.0)], 0.0), high * 2.0, "twice the sun");
+    let side = of(&[(SIDE, 3000.0)], 0.0);
+    near(of(&[(HIGH, 3000.0), (SIDE, 3000.0)], 0.0), high + side, "two suns");
+    near(of(&[], 400_000.0), of(&[], 200_000.0) * 2.0, "twice the lamp");
+    let (white, leaf) = lit(&[(HIGH, 3000.0)], 0.0, true);
+    println!("the field gives back {:.4}, a leaf leaves over {leaf:.4}", high / white);
+    assert!((high / white).cmplt(leaf).all(), "{} is more than a leaf leaves over, {leaf}", high / white);
 }

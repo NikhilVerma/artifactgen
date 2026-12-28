@@ -415,11 +415,20 @@ const BEDS: [(i32, f32); 3] = [(8, 26.1), (4, 6.8), (1, 0.0)];
 const BED_STEPS: [f32; 8] = [0.0, 3.2, 6.8, 10.6, 16.7, 26.1, 40.9, 64.2];
 /// Squares the eye leaves keep their finer mesh a little longer. So one who turns back and forth makes none.
 const BED_SLACK: f32 = 1.2;
-/// Making meshes stops for this frame after so many seconds or so many meshes, for the engine has work with each. The rest waits, nearest first, and the old meshes stand until then.
+/// Making meshes stops for this frame after so many seconds or so many meshes, for the engine has work with each. The rest waits and the old
+/// meshes stand until then: bare ground comes first, then what gets nearer, then what the eye leaves. Only a cut makes all at once.
 const BED_TIME: f32 = 0.0003;
 const BEDS_A_FRAME: usize = 2;
-/// Nearer than this no ground waits for its flowers.
-const BED_BARE: f32 = 60.0;
+/// When more than this many squares wait, flowers don't wait for the grass.
+const BEDS_WAIT: usize = 16;
+/// An eye that goes further than this in one frame runs or drives: 3.6 m a second at 60 frames. Sixteen small squares for each larger one would come too
+/// late for it. So the larger one stays whole, and each is made once for all steps of its size.
+const BED_FAST: f32 = 0.06;
+/// Squares are made this many metres before they come within reach, so that they stand when their first flower shows. An eye that moves further
+/// than this in one frame did not walk: that is a cut.
+const BED_AHEAD: f32 = 4.0;
+/// And their finer meshes this many metres before one needs them, about what one walks while a square falls apart into sixteen.
+const BED_LEAD: f32 = 1.2;
 /// Metres between two places in the map of `Meadow::blooms`, and how many it takes a frame.
 const BLOOM_STEP: f32 = 2.0;
 const BLOOMS_A_FRAME: usize = 200;
@@ -430,7 +439,7 @@ const FINE: f32 = 1.0;
 /// the eye.
 #[derive(Resource, Default)]
 struct Heights {
-    /// Did the grass change in this frame? Then flowers wait.
+    /// Did the grass change in this frame? Then flowers wait for the next one, but never twice in a row, and not at all when many are due.
     busy: bool,
     /// Metres between two heights, the cell in the middle, and the map. The far one, then the fine one.
     maps: [(f32, Option<IVec2>, Vec<f32>); 2],
@@ -483,9 +492,10 @@ fn slot(c: IVec2) -> usize {
 /// On all that must go when the meadow goes: tiles and plants, each with what hangs below it.
 #[derive(Component)]
 struct Root;
-/// What stands: its root, the entity with the mesh, the one for its shadow, which tile or piece, and its level.
+/// What stands: its root, the entity with the mesh, the one for its shadow, which tile or piece, its level, and the lowest and highest ground its
+/// bounds were made for.
 #[derive(Clone, Copy)]
-struct Stand { root: Entity, blades: Entity, shade: Option<Entity>, tile: usize, level: usize }
+struct Stand { root: Entity, blades: Entity, shade: Option<Entity>, tile: usize, level: usize, ground: (f32, f32) }
 #[derive(Default)]
 struct Standing {
     eye: Option<Vec3>,
@@ -527,10 +537,10 @@ fn lie(f: &MeadowField, c: IVec2, turns: u32) -> (Transform, Transform) {
     let normal = Vec3::new((h[2] - h[1]) / (2.0 * r), 1.0, (h[4] - h[3]) / (2.0 * r)).normalize();
     on_slope(Vec3::new(p.x, h.iter().sum::<f32>() / 5.0, p.y), normal, turns)
 }
-/// On all flowers, so they go with the meadow: how many tiles wide their square is, and which one.
+/// On all flowers, so they go with the meadow: how many tiles wide their square is, which one, and the step it was made for.
 #[derive(Component)]
 #[cfg_attr(not(test), allow(dead_code))]
-struct Bed(i32, IVec2);
+struct Bed(i32, IVec2, usize);
 /// Do two squares share ground? Each is a size in tiles and a place. Smaller ones lie whole in a larger one.
 fn share_ground(a: (i32, IVec2), b: (i32, IVec2)) -> bool {
     let (large, small) = if a.0 >= b.0 { (a, b) } else { (b, a) };
@@ -547,9 +557,13 @@ struct Beds {
     stand: HashMap<(i32, IVec2), Made>,
     /// Squares that are no longer wanted. They stand until all that takes their ground is made, or flowers would be gone for some frames.
     leaving: HashMap<(i32, IVec2), Made>,
-    /// Still to be made, the most urgent last. The last `bare` of them can't wait.
+    /// Still to be made, the most urgent last.
     todo: Vec<(i32, IVec2, usize)>,
-    bare: usize,
+    /// Where the eye was in the last frame, and whether it was fast at the last look.
+    last: Option<Vec3>,
+    fast: bool,
+    /// Did they wait for the grass in the last frame?
+    waited: bool,
     /// The middle of the map of blooms, the map, and what of it is still to be worked out.
     middle: Option<IVec2>,
     map: Vec<u8>,
@@ -591,15 +605,20 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
             mats.get_mut(&f.handles.far);
         }
     }
-    if now.eye.is_none_or(|o| o.distance(e) >= STEP) {
-        // The first look, or a cut. Nobody walks that far in one frame.
-        let cut = now.eye.replace(e).is_none_or(|o| o.distance(e) > 20.0);
+    let fast = now.last.replace(e).is_some_and(|o| o.distance(e) > BED_FAST);
+    // The first look, or a cut.
+    let cut = now.eye.is_none_or(|o| o.distance(e) > BED_AHEAD);
+    let fast = fast && !cut;
+    if fast != now.fast || now.eye.is_none_or(|o| o.distance(e) >= STEP) {
+        now.fast = fast;
+        now.eye = Some(e);
         let from_eye = |n: i32, c: IVec2| {
             let half = n as f32 * TILE * 0.5;
             let mid = (c.as_vec2() * 2.0 + 1.0) * half;
             ((Vec2::new(e.x, e.z) - mid).abs() - half).max(Vec2::ZERO).extend((e.y - (f.ground)(mid)).max(0.0) * 0.7).length()
         };
         let wide = BEDS[0].0 as f32 * TILE;
+        let reach = reach + BED_AHEAD;
         let (lo, hi) = (((Vec2::new(e.x, e.z) - reach) / wide).floor().as_ivec2(), ((Vec2::new(e.x, e.z) + reach) / wide).floor().as_ivec2());
         let mut want: Vec<(f32, i32, IVec2)> = vec![];
         let mut open: Vec<(usize, IVec2)> = (lo.x..=hi.x).flat_map(|x| (lo.y..=hi.y).map(move |z| (0, IVec2::new(x, z)))).collect();
@@ -607,7 +626,8 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
             let (n, from) = BEDS[k];
             let d = from_eye(n, c);
             if d >= reach { continue }
-            if d >= from { want.push((d, n, c)); continue }
+            let d = (d - BED_LEAD).max(0.0);
+            if d >= from || fast && k + 2 == BEDS.len() { want.push((d, n, c)); continue }
             let parts = n / BEDS[k + 1].0;
             open.extend((0..parts).flat_map(|x| (0..parts).map(move |z| (k + 1, c * parts + IVec2::new(x, z)))));
         }
@@ -616,6 +636,8 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
         let mut late: Vec<(f32, i32, IVec2, usize)> = vec![];
         for (d, n, c) in &want {
             let step = BED_STEPS.iter().rposition(|s| s <= d).unwrap();
+            let whole = BEDS.iter().find(|b| b.0 == *n).unwrap().1;
+            let step = if fast { BED_STEPS.iter().rposition(|s| *s <= if *d >= whole { whole } else { 0.0 }).unwrap() } else { step };
             let have = had.remove(&(*n, *c));
             if let Some(h) = have { now.stand.insert((*n, *c), h); }
             // Blades past their step have no width, so a finer mesh than needed looks the same.
@@ -626,18 +648,22 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
             // Nobody has seen a hidden one.
             match h.up { Some(e) if h.hidden => cmd.entity(e).despawn(), Some(_) => { now.leaving.insert(k, h); } None => {} }
         }
-        // Bare ground near the eye can't wait: at the start, and where the eye has jumped. Everything else has an older square on it, or lies
-        // so far off that heads have little colour left.
-        let bare = |l: &(f32, i32, IVec2, usize)| (cut || l.0 < BED_BARE) && !now.stand.contains_key(&(l.1, l.2)) && !now.leaving.keys().any(|k| share_ground(*k, (l.1, l.2)));
-        let mut late: Vec<(bool, (f32, i32, IVec2, usize))> = late.into_iter().map(|l| (bare(&l), l)).collect();
-        late.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.0.total_cmp(&a.1.0)));
-        now.bare = late.iter().filter(|l| l.0).count();
+        // Ground with nothing on it comes first, then squares that need more blades, then those that need fewer. An old square stands until all
+        // its parts are made, so its parts come one after the other, and the old square nearest the eye first.
+        let mut late: Vec<((u8, f32, i32, i32, f32), (f32, i32, IVec2, usize))> = late.into_iter().map(|l| {
+            let own = now.stand.get(&(l.1, l.2)).map(|h| ((l.1, l.2), h.step));
+            let old = own.into_iter().chain(now.leaving.iter().filter(|o| share_ground(*o.0, (l.1, l.2))).map(|o| (*o.0, o.1.step))).max_by_key(|o| (o.1, o.0.0));
+            let Some(((n, c), step)) = old else { return ((0, l.0, 0, 0, 0.0), l) };
+            ((if step > l.3 { 1 } else { 2 }, from_eye(n, c), c.x, c.y, l.0), l)
+        }).collect();
+        late.sort_by(|(a, _), (b, _)| (b.0, b.2, b.3).cmp(&(a.0, a.2, a.3)).then(b.4.total_cmp(&a.4)));
+        late.sort_by(|(a, _), (b, _)| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
         now.todo = late.into_iter().map(|(_, l)| (l.1, l.2, l.3)).collect();
     }
     let start = bevy::platform::time::Instant::now();
     let mut made = 0;
-    while (now.bare > 0 || !high.busy) && let Some((n, c, step)) = now.todo.pop() {
-        now.bare = now.bare.saturating_sub(1);
+    now.waited = high.busy && !cut && !now.waited && now.todo.len() <= BEDS_WAIT;
+    while !now.waited && let Some((n, c, step)) = now.todo.pop() {
         let before = now.stand.remove(&(n, c));
         if let Some(e) = before.and_then(|b| b.up) { cmd.entity(e).despawn() }
         let hidden = now.leaving.keys().any(|l| share_ground(*l, (n, c)));
@@ -649,19 +675,19 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
                 // It lies as the tile of grass does.
                 let (outer, inner) = lie(&f, c, 0);
                 let mat = MeshMaterial3d(f.handles.material.clone());
-                if inner == Transform::IDENTITY { return cmd.spawn((Bed(n, c), Patch, TransmittedShadowReceiver, mesh, mat, outer, sight)).id() }
-                return cmd.spawn((Bed(n, c), outer, sight)).with_child((Patch, TransmittedShadowReceiver, mesh, mat, inner)).id();
+                if inner == Transform::IDENTITY { return cmd.spawn((Bed(n, c, step), Patch, TransmittedShadowReceiver, mesh, mat, outer, sight)).id() }
+                return cmd.spawn((Bed(n, c, step), outer, sight)).with_child((Patch, TransmittedShadowReceiver, mesh, mat, inner)).id();
             }
             let half = n as f32 * TILE * 0.5;
             let mid = (c.as_vec2() * 2.0 + 1.0) * half;
             let (lo, hi, _) = high.span(mid - half, mid + half);
             let (lo, hi) = (lo - 0.5, hi + 1.5);
             let bounds = Aabb::from_min_max(Vec3::new(-half - 0.5, lo, -half - 0.5), Vec3::new(half + 0.5, hi, half + 0.5));
-            cmd.spawn((Bed(n, c), Patch, TransmittedShadowReceiver, mesh, MeshMaterial3d(f.handles.far.clone()), Transform::from_xyz(mid.x, 0.0, mid.y), sight, bounds, NoAutoAabb)).id()
+            cmd.spawn((Bed(n, c, step), Patch, TransmittedShadowReceiver, mesh, MeshMaterial3d(f.handles.far.clone()), Transform::from_xyz(mid.x, 0.0, mid.y), sight, bounds, NoAutoAabb)).id()
         });
         made += up.is_some() as usize;
         now.stand.insert((n, c), Made { step, up, hidden });
-        if now.bare == 0 && (made >= BEDS_A_FRAME || start.elapsed().as_secs_f32() > BED_TIME) { break }
+        if !cut && (made >= BEDS_A_FRAME || start.elapsed().as_secs_f32() > BED_TIME) { break }
     }
     // Old squares go in the frame in which the last of what takes their ground is there, and that shows itself.
     if !now.leaving.is_empty() {
@@ -751,6 +777,11 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Enti
     }
     // Shadows come from four in ten blades, as the shader has it. The mesh for 1.8 times the distance holds at least those.
     let shade_of = |levels: &[(f32, Handle<Mesh>)], l: usize| { let from = levels[l].0.max(1.5) * 1.8; levels.iter().rfind(|s| s.0 <= from).unwrap_or(&levels[0]).1.clone() };
+    // The mesh lies flat and the card lifts it, so Bevy must hear how high it goes. Blades hang over the edge a little.
+    let bounds = |k: usize, lo: f32, hi: f32| {
+        let (half, more) = (size(k) as f32 * TILE * 0.5 + 1.0, 0.3);
+        Aabb::from_min_max(Vec3::new(-half, lo - more, -half), Vec3::new(half, hi + more + m.far.tall * 2.0, half))
+    };
     let mut left = std::mem::take(&mut now.patches);
     for (k, c, lo, hi) in want {
         let levels = |tile: usize| if k == 0 { &f.handles.tiles[tile] } else { &f.handles.pieces[k - 1][tile] };
@@ -761,7 +792,9 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Enti
                 if let Ok(mut mesh) = meshes.get_mut(s.blades) { mesh.0 = levels(s.tile)[l].1.clone() }
                 if let Some(e) = s.shade && let Ok(mut mesh) = meshes.get_mut(e) { mesh.0 = shade_of(levels(s.tile), l) }
             }
-            now.patches.insert((k, c), Stand { level: l, ..s });
+            // Close by the ground has finer heights, and may go lower and higher than it seemed from afar.
+            if k > 0 && s.ground != (lo, hi) { for e in [Some(s.root), s.shade].into_iter().flatten() { cmd.entity(e).insert(bounds(k, lo, hi)); } }
+            now.patches.insert((k, c), Stand { level: l, ground: (lo, hi), ..s });
             continue;
         }
         let n = size(k);
@@ -772,16 +805,14 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Enti
             let l = level(tile);
             let half = n as f32 * TILE * 0.5;
             let mid = (c.as_vec2() * 2.0 + 1.0) * half;
-            // The mesh lies flat and the card lifts it, so Bevy must hear how high it goes. Blades hang over the edge a little.
-            let more = 0.3;
-            let bounds = Aabb::from_min_max(Vec3::new(-half - 1.0, lo - more, -half - 1.0), Vec3::new(half + 1.0, hi + more + m.far.tall * 2.0, half + 1.0));
+            let bounds = bounds(k, lo, hi);
             let root = cmd.spawn((Root, Patch, TransmittedShadowReceiver, Mesh3d(levels(tile)[l].1.clone()), MeshMaterial3d(f.handles.far.clone()), Transform::from_xyz(mid.x, 0.0, mid.y), bounds, NoAutoAabb)).id();
             // The largest pieces stand farther off than shadows usually reach, and cast their own.
             let shade = (k < top).then(|| {
                 cmd.entity(root).insert(NotShadowCaster);
                 cmd.spawn((Patch, Mesh3d(shade_of(levels(tile), l)), MeshMaterial3d(f.handles.far.clone()), Transform::IDENTITY, bounds, NoAutoAabb, RenderLayers::layer(crate::SHADOW_ONLY), ChildOf(root))).id()
             });
-            now.patches.insert((k, c), Stand { root, blades: root, shade, tile, level: l });
+            now.patches.insert((k, c), Stand { root, blades: root, shade, tile, level: l, ground: (lo, hi) });
             continue;
         }
         let (tile, turns) = m.at(c.x, c.y);
@@ -795,7 +826,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Enti
             (up, cmd.spawn((blades, inner, ChildOf(up))).id())
         };
         let shade = Some(cmd.spawn((shade, inner, ChildOf(root))).id());
-        now.patches.insert((k, c), Stand { root, blades, shade, tile, level: l });
+        now.patches.insert((k, c), Stand { root, blades, shade, tile, level: l, ground: (lo, hi) });
     }
     for s in left.into_values() { cmd.entity(s.root).despawn() }
 
@@ -937,11 +968,13 @@ mod tests {
         let m = Arc::new(meadow(&MeadowParams { variants: 1, fade: (60.0, 100.0), ..Default::default() }, &layers, &covers, &soil));
         assert!(m.bloom[1] > 0.0);
         let mut app = App::new();
-        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().add_systems(Update, stand_flowers);
+        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().add_systems(Update, (stand_up, stand_flowers).chain());
         let density = Density::full();
         let (mut meshes, mut images) = (Assets::<Mesh>::default(), Assets::<Image>::default());
         let h = upload_meadow(&m, &density, &mut meshes, &mut app.world_mut().resource_mut::<Assets<BladeMaterial>>(), &mut images);
-        let eye = app.world_mut().spawn((Walker, GlobalTransform::from_xyz(0.0, 1.5, 0.0))).id();
+        // The eye sits on a body, and the body moves.
+        let body = app.world_mut().spawn(Transform::default()).id();
+        app.world_mut().spawn((Walker, Transform::from_xyz(0.0, 1.5, 0.0), ChildOf(body)));
         app.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: vec![], density, ground: Box::new(|_| 0.0) });
         // Each square is a mesh with a place.
         let stand = |app: &mut App| {
@@ -954,15 +987,27 @@ mod tests {
         assert!((20..400).contains(&first.len()), "{} squares", first.len());
         let mut last: std::collections::HashSet<Entity> = app.world_mut().query_filtered::<Entity, With<Bed>>().iter(app.world()).collect();
         let mut grow: HashMap<IVec2, bool> = HashMap::default();
-        let mut go = |app: &mut App, x: f32, turn: f32, jump: bool| {
-            *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() = Transform::from_xyz(x, 1.5, 0.0).with_rotation(Quat::from_rotation_y(turn)).into();
+        let mut most: HashMap<i32, f32> = HashMap::default();
+        let mut go = |app: &mut App, x: f32, turn: f32, jump: bool, late: f32| {
+            *app.world_mut().get_mut::<Transform>(body).unwrap() = Transform::from_xyz(x, 0.0, 0.0).with_rotation(Quat::from_rotation_y(turn));
             app.update();
             let now: std::collections::HashSet<Entity> = app.world_mut().query_filtered::<Entity, With<Bed>>().iter(app.world()).collect();
             let new = now.difference(&last).count();
             assert!(jump || new <= BEDS_A_FRAME, "{new} new squares in one frame at {x}");
             last = now;
             // Whatever grows near the eye is there in every frame, and only once.
-            let seen: Vec<(i32, IVec2)> = app.world_mut().query::<(&Bed, &Visibility)>().iter(app.world()).filter(|b| *b.1 != Visibility::Hidden).map(|b| (b.0.0, b.0.1)).collect();
+            let beds: Vec<(i32, IVec2, usize)> = app.world_mut().query::<(&Bed, &Visibility)>().iter(app.world()).filter(|b| *b.1 != Visibility::Hidden).map(|b| (b.0.0, b.0.1, b.0.2)).collect();
+            // How many metres too near a mesh is, for the blades it left out. After a cut none is.
+            for (n, c, step) in &beds {
+                let half = *n as f32 * TILE * 0.5;
+                let mid = (c.as_vec2() * 2.0 + 1.0) * half;
+                let d = ((Vec2::new(x, 0.0) - mid).abs() - half).max(Vec2::ZERO).extend(1.5 * 0.7).length();
+                let lack = BED_STEPS[*step] - d;
+                assert!(lack <= late, "flowers for {} m at {d} m, for an eye at {x}", BED_STEPS[*step]);
+                let m = most.entry((late * 100.0) as i32).or_insert(0.0f32);
+                *m = m.max(lack);
+            }
+            let seen: Vec<(i32, IVec2)> = beds.iter().map(|b| (b.0, b.1)).collect();
             let mid = (x / TILE).floor() as i32;
             for i in mid - 14..=mid + 14 { for j in -14..=14 {
                 let c = IVec2::new(i, j);
@@ -972,22 +1017,100 @@ mod tests {
                 assert!(there == 1 || !grows, "no flowers on tile {c} for an eye at {x}");
             } }
         };
-        // There at a run, back again backwards, and once more while the head turns fast.
-        for i in 0..=300 { go(&mut app, i as f32 * 0.1, 0.0, false) }
-        for i in (0..=300).rev() { go(&mut app, i as f32 * 0.1, 0.0, false) }
-        for i in 0..=300 { go(&mut app, i as f32 * 0.07, i as f32 * 0.8, false) }
+        // The last number is how many metres late a mesh may be. A busy computer makes fewer in a frame, so there is room.
+        // There at a walk, back again backwards,
+        for i in 0..=300 { go(&mut app, i as f32 * 0.05, 0.0, false, 0.25) }
+        for i in (0..=300).rev() { go(&mut app, i as f32 * 0.05, 0.0, false, 0.25) }
+        // The same at a run, and once more while the head turns fast.
+        for i in 0..=300 { go(&mut app, i as f32 * 0.1, 0.0, false, 0.5) }
+        for i in (0..=300).rev() { go(&mut app, i as f32 * 0.1, 0.0, false, 0.5) }
+        for i in 0..=300 { go(&mut app, i as f32 * 0.07, i as f32 * 0.8, false, 0.5) }
+        // So fast that the grass changes in every frame, and flowers never find a quiet one.
+        for i in 0..=600 { go(&mut app, 21.0 - i as f32 * 0.25, 0.0, false, 3.0) }
+        for i in 0..=600 { go(&mut app, -129.0 + i as f32 * 0.25, 0.0, false, 3.0) }
         // As fast as a car.
-        for i in 0..=100 { go(&mut app, 21.0 + i as f32 * 0.5, 0.0, false) }
+        for i in 0..=100 { go(&mut app, 21.0 + i as f32 * 0.5, 0.0, false, 10.0) }
         // Jumps, short and long, also in the middle of the work for the one before.
         for x in [80.0, 95.0, 60.0, 0.0, 5000.0, 5030.0, 0.0] {
-            go(&mut app, x, 0.0, true);
-            for i in 1..4 { go(&mut app, x + i as f32 * 0.1, 0.0, false) }
+            go(&mut app, x, 0.0, true, 0.0);
+            for i in 1..4 { go(&mut app, x + i as f32 * 0.1, 0.0, false, 0.5) }
         }
-        for _ in 0..400 { go(&mut app, 0.0, 0.0, false) }
+        for _ in 0..400 { go(&mut app, 0.0, 0.0, false, 0.5) }
+        println!("allowed (cm) and real (m) delay of a mesh: {most:?}");
         assert_eq!(stand(&mut app), first, "there and back again");
         app.world_mut().remove_resource::<MeadowField>();
         app.update();
         assert!(stand(&mut app).is_empty());
+    }
+    /// Where a meadow ends after a few metres, whole rows of small squares come into reach together. They are made ahead, two in a frame.
+    #[test]
+    fn a_short_meadow_makes_two_squares_a_frame() {
+        use artifactgen::cover::Species;
+        let layers = [Layer { amount: 1.0, plant: CoverParams { species: Species::Dandelion, flowers: 1.0, texture_size: 256, variants: 1, ..Default::default() } }];
+        let covers = [Arc::new(generate_cover(&layers[0].plant))];
+        let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..Default::default() });
+        let m = Arc::new(meadow(&MeadowParams { variants: 1, fade: (2.0, 4.59), ..Default::default() }, &layers, &covers, &soil));
+        let mut app = App::new();
+        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().add_systems(Update, (stand_up, stand_flowers).chain());
+        let (mut meshes, mut images) = (Assets::<Mesh>::default(), Assets::<Image>::default());
+        let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut app.world_mut().resource_mut::<Assets<BladeMaterial>>(), &mut images);
+        let eye = app.world_mut().spawn((Walker, Transform::from_xyz(0.0, 1.5, 0.0))).id();
+        app.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: vec![], density: Density::full(), ground: Box::new(|_| 0.0) });
+        app.update();
+        let beds = |app: &mut App| app.world_mut().query::<(Entity, &Bed, &Visibility)>().iter(app.world()).map(|b| (b.0, b.1.0, b.1.1, *b.2 != Visibility::Hidden)).collect::<Vec<_>>();
+        let mut last: std::collections::HashSet<Entity> = beds(&mut app).iter().map(|b| b.0).collect();
+        assert!(!last.is_empty());
+        for i in 1..400 {
+            let x = i as f32 * 0.25;
+            app.world_mut().get_mut::<Transform>(eye).unwrap().translation.x = x;
+            app.update();
+            let all = beds(&mut app);
+            let now: std::collections::HashSet<Entity> = all.iter().map(|b| b.0).collect();
+            assert!(now.difference(&last).count() <= BEDS_A_FRAME, "{} new squares at {x}", now.difference(&last).count());
+            last = now;
+            // Each tile within the meadow's reach has its flowers.
+            let mid = (x / TILE).floor() as i32;
+            for i in mid - 3..=mid + 3 { for j in -3..=3 {
+                let c = IVec2::new(i, j);
+                let d = ((Vec2::new(x, 0.0) - (c.as_vec2() + 0.5) * TILE).abs() - TILE * 0.5).max(Vec2::ZERO).extend(1.5).length();
+                if d < 4.59 && m.flowers(i, j, 1, BED_STEPS[2], |_| 1.0).tris() > 0 { assert!(all.iter().any(|b| b.3 && share_ground((b.1, b.2), (1, c))), "tile {c} is bare for an eye at {x}") }
+            } }
+        }
+    }
+    /// A piece first seen from afar knows only every fourth metre of its ground. Once the eye is near, its bounds hold the hollows between too.
+    #[test]
+    fn bounds_follow_the_finer_heights() {
+        let (m, _) = baked();
+        let (layers, covers) = ([Layer { amount: 1.0, plant: CoverParams { texture_size: 256, variants: 1, ..Default::default() } }], [baked().1]);
+        let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..Default::default() });
+        let m = Arc::new(meadow(&MeadowParams { fade: (212.0, 400.0), ..m.params.clone() }, &layers, &covers, &soil));
+        let ground = |p: Vec2| 0.5 * (p.x * std::f32::consts::FRAC_PI_4).sin();
+        let mut app = App::new();
+        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).init_resource::<Heights>().add_systems(Update, stand_up);
+        let (mut meshes, mut images) = (Assets::<Mesh>::default(), Assets::<Image>::default());
+        let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut app.world_mut().resource_mut::<Assets<BladeMaterial>>(), &mut images);
+        let eye = app.world_mut().spawn((Walker, Transform::from_xyz(0.0, 1.5, 0.0))).id();
+        app.insert_resource(MeadowField { meadow: m, handles: h, covers: vec![], density: Density::full(), ground: Box::new(ground) });
+        // The bounds that each piece had when it came.
+        let mut first: HashMap<Entity, Aabb> = HashMap::default();
+        let mut stayed = 0;
+        for i in 0..=32 {
+            let x = i as f32 * 2.0;
+            app.world_mut().get_mut::<Transform>(eye).unwrap().translation.x = x;
+            app.update();
+            for (e, at, b) in app.world_mut().query_filtered::<(Entity, &Transform, &Aabb), With<Root>>().iter(app.world()) {
+                let old = *first.entry(e).or_insert(*b);
+                // All its ground up to 100 m off, where the card draws every metre of it.
+                let half = b.half_extents.x as i32 - 1;
+                let seen = (-half..=half).flat_map(|i| (-half..=half).map(move |j| Vec2::new(i as f32, j as f32))).map(|o| at.translation.xz() + o).filter(|p| p.distance(Vec2::new(x, 0.0)) < 100.0);
+                let (lo, hi) = seen.map(&ground).fold((f32::MAX, f32::MIN), |a, h| (a.0.min(h), a.1.max(h)));
+                if lo > hi { continue }
+                assert!(b.min().y <= lo && b.max().y >= hi, "ground from {lo} to {hi}, bounds from {} to {} at {}, for an eye at {x}", b.min().y, b.max().y, at.translation);
+                stayed += (old.min().y > lo) as usize;
+            }
+        }
+        println!("{stayed} looks at pieces whose first bounds were too small");
+        assert!(stayed > 0);
     }
     #[test]
     fn a_single_plant_is_never_missing_and_keeps_its_shadow() {

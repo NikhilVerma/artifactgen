@@ -12,8 +12,7 @@ import bevy_pbr::render::{
 import bevy_artifactgen::crown::own_shade;
 import bevy_artifactgen::wind::bend;
 
-@if(ENVIRONMENT_MAP)
-import bevy_artifactgen::leaf::sky_through_leaf;
+import bevy_artifactgen::leaf::hidden_sky_through_leaf;
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -85,8 +84,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.directional_shadow_factor = own_shade(depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index), in.world_position.xyz);
     var out: FragmentOutput;
     var color = apply_pbr_lighting(pbr);
-@if(ENVIRONMENT_MAP)
-    color = vec4(max(color.rgb - sky_through_leaf(pbr) * (1.0 - pbr.diffuse_occlusion), vec3(0.0)), color.a);
+    color = vec4(max(color.rgb - hidden_sky_through_leaf(pbr), vec3(0.0)), color.a);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }
