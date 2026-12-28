@@ -204,6 +204,9 @@ pub struct CoverAsset {
     pub variants: Vec<[MeshData; LEVELS]>,
     /// One light mesh per variant that stands in for the near levels when shadows are drawn.
     pub shadows: Vec<MeshData>,
+    /// The same for level 2, in a few dozen triangles. At level 3 the plant then needs no shadow. Only feather moss has these. For all
+    /// other plants this is empty, and levels 2 and 3 cast their own shadow.
+    pub far_shadows: Vec<MeshData>,
     pub tex: PbrTextures,
     pub transmission: f32,
     pub ms: f32,
@@ -213,6 +216,9 @@ pub const LEVELS: usize = 4;
 pub const LOD_DETAIL: [f32; LEVELS] = [1.0, 0.60, 0.36, 0.10];
 /// Metres at which each level hands over to the next, for a plant of normal size.
 pub const LOD_METRES: [f32; LEVELS - 1] = [0.9, 2.4, 6.0];
+
+/// Below every level: what a plant far off needs to cast a shadow.
+const FAR_SHADOW: f32 = 0.05;
 
 pub fn generate_cover(p: &CoverParams) -> CoverAsset {
     let t = Clock::start();
@@ -243,7 +249,14 @@ pub fn generate_cover(p: &CoverParams) -> CoverAsset {
             m
         })
         .collect();
-    CoverAsset { params: p.clone(), variants, shadows, tex: sheet.tex, transmission: sheet.transmission, ms: t.ms() }
+    let far_shadows = if p.species == Species::FeatherMoss {
+        (0..p.variants.max(1)).map(|i| {
+            let mut m = build(p, &mut Rng::new((p.seed as u64) << 8 | i as u64), FAR_SHADOW, true);
+            m.face_normals();
+            m
+        }).collect()
+    } else { vec![] };
+    CoverAsset { params: p.clone(), variants, shadows, far_shadows, tex: sheet.tex, transmission: sheet.transmission, ms: t.ms() }
 }
 
 // Slot plan. Grasses: 0-31 green blades, 32-39 drying, 40-47 dead, 48-51 stems, 52-59 seed scales.
@@ -967,6 +980,9 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
             let mut b = maker(p, detail, full, 0.016 * p.height, 3.4);
             let compressed = LOD_DETAIL[1..].contains(&detail);
             if compressed { b.share = 1.0; }
+            // From across the garden a whole spray is a few pixels wide: one tapered triangle.
+            let sprays = compressed && detail <= LOD_DETAIL[2];
+            let last = detail == LOD_DETAIL[3];
             for i in 0..n(95.0) {
                 let mut r = rng.fork();
                 let at = r.disc() * s.radius();
@@ -979,12 +995,21 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                     continue;
                 }
                 let up = Vec3::Y;
+                if detail == FAR_SHADOW {
+                    // Every second shoot, wide enough for its neighbour and all their sprays.
+                    if i % 2 == 0 {
+                        let to = path[6] - path[0];
+                        b.pointed(path[0], to.normalize_or(Vec3::X), up, to.length() + 0.004, 0.013, 0, 0.0);
+                    }
+                    continue;
+                }
                 // Keep pigment coherent along a shoot, with fresh growth at its end.
                 let growth = 0.36 * at.length() / s.radius() + 0.36 * unit(hash_u32(at.x.to_bits() ^ at.y.to_bits()));
                 let twig = |b: &mut Builder, a: Vec3, d: Vec3, len: f32, r: &mut Rng, scale: f32, progress: f32| {
                     // Leaves overlap like roof tiles and hook downwards.
                     let m = ((len / 0.0011) * b.share).max(3.0) as usize;
                     let side = d.cross(up).normalize_or(Vec3::X);
+                    let mut pick = 0;
                     for l in 0..m {
                         let v = l as f32 / m as f32;
                         let c = a + d * (len * v) - Vec3::Y * (v * v * len * 0.25);
@@ -994,6 +1019,11 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                         let fresh = growth + 0.32 * progress;
                         let band = if fresh < 0.44 { 0 } else if fresh < 0.67 { 4 } else { 8 };
                         let sl = if r.chance(0.12 + 0.3 * p.dryness) { OLD + r.int(4) } else { band + r.int(12) % 4 };
+                        if sprays {
+                            // Draw for every leaf, so the next spray stays put. One of them gives the spray its colour.
+                            if l == m / 2 { pick = sl; }
+                            continue;
+                        }
                         let length = 0.0035 * scale * (1.0 - 0.28 * v);
                         // Preserve the full close-up spray. Bias the sparse leaves
                         // toward the base so tips stay distinct in a group.
@@ -1001,25 +1031,34 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                         if !compressed || (detail == LOD_DETAIL[1] && l % 4 == 0) {
                             b.scale(c, q, up, length, 0.00105 * scale * b.fat() * taper, sl, -0.34);
                         } else {
-                            let (share, width) = if detail == LOD_DETAIL[1] { (1.0, 0.00105) }
-                                else if detail == LOD_DETAIL[2] { (0.65, 0.00112) } else { (0.35, 0.00118) };
-                            if unit(hash_u32(a.x.to_bits() ^ d.z.to_bits() ^ l as u32)) < share {
-                                b.pointed(c, q, up, length, width * scale * taper / share, sl, -0.34);
-                            }
+                            b.pointed(c, q, up, length, 0.00105 * scale * taper, sl, -0.34);
                         }
                     }
+                    pick
                 };
                 for k in 0..6 {
                     let (a, c) = (path[k], path[k + 1]);
                     let d = (c - a).normalize_or(Vec3::X);
                     let v = k as f32 / 6.0;
-                    twig(&mut b, a, d, (c - a).length(), &mut r, 1.0, v);
+                    let taper = 1.10 - 0.37 * v * v;
+                    let slot = twig(&mut b, a, d, (c - a).length(), &mut r, 1.0, v);
+                    if sprays && (!last || k % 3 == 0) {
+                        let to = path[if last { k + 3 } else { k + 1 }] - a;
+                        b.pointed(a, to.normalize_or(d), up, to.length() + 0.0026, if last { 0.0027 } else { 0.0022 } * taper, slot, -0.06);
+                    }
                     let side = d.cross(up).normalize_or(Vec3::X);
                     for sg in [-1.0, 1.0] {
                         for h in 0..2 {
                             let o = a.lerp(c, h as f32 * 0.5);
                             let l = 0.0085 * (1.0 - 0.75 * v) * r.range(0.7, 1.2);
-                            twig(&mut b, o, (d * 0.55 + side * sg + up * r.range(-0.1, 0.25)).normalize(), l, &mut r, 0.8, v);
+                            let out = (d * 0.55 + side * sg + up * r.range(-0.1, 0.25)).normalize();
+                            let slot = twig(&mut b, o, out, l, &mut r, 0.8, v);
+                            if sprays && (!last || h == 0) {
+                                // Leaves turn every way. Rolling the sprays keeps the mat as lively in low sun.
+                                let roll = Quat::from_axis_angle(out, 0.7 * (unit(hash_u32(o.x.to_bits() ^ l.to_bits())) - 0.5));
+                                let (from, width) = if last { (a.lerp(c, 0.25), 0.0026) } else { (o, 0.0013) };
+                                b.pointed(from, out, roll * up, l + 0.0022, width * taper, slot, -0.22);
+                            }
                         }
                     }
                 }
