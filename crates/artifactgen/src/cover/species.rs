@@ -410,7 +410,8 @@ impl Look {
                 let straw = hex(0xb8a578).lerp(hex(0x8f9a5a), if p.species == Species::DryGrass { 0.0 } else { 0.95 * (1.0 - r0 * 0.5) });
                 let mut t = Tissue::paint(straw * (0.85 + 0.1 * ribs + 0.12 * fine) * lerp(0.75, 1.1, v), 0.6);
                 t.height = 0.05 * ribs;
-                t.pass = 0.25;
+                // The husks of fescue are thin, and glow a little against the sun.
+                t.pass = if p.species == Species::Fescue { 0.36 } else { 0.25 };
                 return t;
             }
             // Parallel ribs over the vascular bundles, one strong midrib below.
@@ -1611,6 +1612,8 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 let j = (f as usize).min(11);
                 let c = path[j].lerp(path[j + 1], f - j as f32);
                 let ax = (path[j + 1] - path[j]).normalize();
+                // The spikelets of fescue stand all round its stem. In one plane they would all turn dark at once with the sun behind them.
+                let plane = if s == Species::Fescue { plane + (k / 2) as f32 * GOLDEN } else { plane };
                 let side = Quat::from_axis_angle(ax, plane) * basis(ax).0 * if k % 2 == 0 { 1.0 } else { -1.0 };
                 let face = side.cross(ax);
                 let l = 0.0135 * (1.0 - 0.35 * k as f32 / 18.0) * r.range(0.75, 1.15);
