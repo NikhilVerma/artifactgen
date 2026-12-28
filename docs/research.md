@@ -379,3 +379,7 @@ The passes below were traced before the last changes, at 3.5 and 5.8 ms.
 - **Cutting leaves a second time in the lighting pass** costs 0.7 to 0.9 ms for 300 trees. Trees at the very same place and flat cameras need it, so it is the default.
 - **Without a window, frames pile up.** The processor runs ahead of the card, and the next thing you measure pays. Wait for the card in each frame.
 - **Compare the files before you believe that two builds take the same time.** Once they were the same build.
+
+## Light through tree leaves (28 December 2026)
+
+Of the light a leaf passes on, how much goes through it? In green, medians, with 0.04 taken off for the gloss of its skin (a usual value, not measured here): ANGERS 0.66 (93 leaves with 35 to 70 micrograms of chlorophyll per cm2), LOPEX 0.61 and 0.65 (14 and 17 fresh leaves). With 0.03 or 0.05 for the gloss it is 0.58 to 0.72. Neither file names the species. We use 0.65 for oak, beech and birch. Sources: Jacquemoud et al. 2003 (ANGERS), Hosgood et al. 1993 (LOPEX93), both listed at https://data.ecosis.org. Only our averages are kept, not the tables.

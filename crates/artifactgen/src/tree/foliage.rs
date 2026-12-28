@@ -42,12 +42,13 @@ impl Leafage {
         }
     }
     fn colors(self) -> (Vec3, Vec3, f32) {
-        // Young, old, and how much light comes through.
+        // Young, old, and the share of the light a leaf passes on that goes through it; the rest it bounces. 0.65 for the broad leaves of
+        // trees is measured, in green and without gloss: ANGERS 0.66 (93 leaves), LOPEX 0.61 and 0.65 (31 leaves).
         match self {
             Self::Pine => (hex(0x677d49), hex(0x44583e), 0.10),
-            Self::Oak => (hex(0x5f7534), hex(0x3f5527), 0.30),
-            Self::Beech => (hex(0x64803a), hex(0x40602a), 0.38),
-            Self::Birch => (hex(0x71863c), hex(0x4f6a2e), 0.38),
+            Self::Oak => (hex(0x5f7534), hex(0x3f5527), 0.65),
+            Self::Beech => (hex(0x64803a), hex(0x40602a), 0.65),
+            Self::Birch => (hex(0x71863c), hex(0x4f6a2e), 0.65),
             Self::Hedge => (hex(0x55702f), hex(0x2f4a20), 0.20),
             Self::Ivy => (hex(0x4b662f), hex(0x263f1f), 0.14),
             Self::Reed => (hex(0x75803f), hex(0x9a8a5c), 0.25),
