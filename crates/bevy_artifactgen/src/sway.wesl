@@ -86,7 +86,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     sky *= in.uv_b.y;
     let past = past_shadow_maps(pbr, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
     var out: FragmentOutput;
-    let lit = light_leaf(pbr, sky, 0.1 * shape.y * length(mesh_functions::get_world_from_local(in.instance_index)[1].xyz));
+    let lit = light_leaf(pbr, sky);
     let color = vec4<f32>(max(lit.rgb + past, vec3<f32>(0.0)), lit.a);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;

@@ -317,7 +317,7 @@ fn leaves_pass_on_light_but_never_make_any() {
     let (roofed, free) = (white_oak(White { suns: high.to_vec(), roof: true, ..near.clone() }), white_oak(White { suns: high.to_vec(), ..near.clone() }));
     println!("roof: {:.4} of the light in the open", sums(&roofed) / sums(&free));
     assert!(sums(&free) > 500.0 && sums(&roofed) < 0.005 * sums(&free), "light leaks through the roof: {:.4}", sums(&roofed) / sums(&free));
-    // Two suns give what each gives alone, and a place gets at most its own sunlight and half as much again from its neighbours.
+    // Two suns give what each gives alone, and no leaf in a crown gets more of one than a leaf without neighbours.
     let [a, b, both] = [vec![LEFT], vec![RIGHT], vec![LEFT, RIGHT]].map(|suns| white_oak(White { suns, ..near.clone() }));
     let off = a.iter().zip(&b).zip(&both).filter(|((a, b), t)| **t < 0.98 && (**a + **b - **t).abs() > 0.03).count();
     // Bevy's dull surfaces give back more than a plain white wall where the light grazes them. Leaves without neighbours show how much.
@@ -325,5 +325,5 @@ fn leaves_pass_on_light_but_never_make_any() {
     let most = top(&a).max(top(&b));
     println!("suns: {:.3} + {:.3} = {:.3}, {off} places off; brightest {most:.3}, leaves without neighbours {alone:.3}, a white wall facing the sun {FULL:.3}", sums(&a) / 9e4, sums(&b) / 9e4, sums(&both) / 9e4);
     assert!(off < 50, "{off} places do not add up");
-    assert!(most <= alone + 0.5 * FULL + 0.01, "a leaf gives back more than it gets");
+    assert!(most <= alone + 0.01, "a leaf gives back more than it gets");
 }
