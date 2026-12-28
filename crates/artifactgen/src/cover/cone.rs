@@ -301,6 +301,9 @@ pub fn tissue(p: &CoverParams, full: usize, u: f32, v: f32) -> Tissue {
 /// Pine needles fall in pairs, still joined at the foot.
 pub fn needles(p: &CoverParams, rng: &mut Rng, b: &mut Builder, radius: f32) {
     b.sway = 0.0;
+    let simple = super::LOD_DETAIL[1..].contains(&b.detail);
+    let middle = b.detail == super::LOD_DETAIL[1];
+    if simple { b.share = 1.0; }
     for i in 0..(62.0 * p.density).round().max(1.0) as usize {
         let mut r = rng.fork();
         let at = r.disc() * radius * 1.1;
@@ -322,7 +325,7 @@ pub fn needles(p: &CoverParams, rng: &mut Rng, b: &mut Builder, radius: f32) {
         let k = b.fat();
         for j in 0..if single { 1 } else { 2 } {
             let sg = if j == 0 { 1.0 } else { -1.0 };
-            let m = if b.detail > 0.9 { 11 } else if b.detail > 0.3 { 4 } else { 2 };
+            let m = if b.detail > 0.9 { 11 } else if b.detail == super::LOD_DETAIL[2] { 6 } else if b.detail > 0.3 { 4 } else { 2 };
             let path: Vec<Vec3> = (0..=m)
                 .map(|s| {
                     let v = s as f32 / m as f32;
@@ -331,13 +334,26 @@ pub fn needles(p: &CoverParams, rng: &mut Rng, b: &mut Builder, radius: f32) {
                     Vec3::new(at.x + a.cos() * d - turn.cos() * len * 0.5, (y + tilt * d + 0.0010 * (v * 5.0 + twists[j]).sin()).max(0.0007), at.y + a.sin() * d - turn.sin() * len * 0.5)
                 })
                 .collect();
-            b.tube(&path[..m], 0.00050 * p.width * k, 0.00046 * p.width * k, slot, 5);
-            b.tube(&path[m - 1..], 0.00046 * p.width * k, 0.00006 * p.width, slot, 5);
+            if simple && !middle {
+                b.fallen_needle(&path, p.width, slot);
+            } else if simple {
+                // The last span now covers a quarter of the needle.
+                // Blunt the taper so the silhouette keeps its width.
+                b.tube(&path[..m], 0.00059 * p.width, 0.00055 * p.width, slot, 3);
+                b.tube(&path[m - 1..], 0.00055 * p.width, 0.00039 * p.width, slot, 3);
+            } else {
+                b.tube(&path[..m], 0.00050 * p.width * k, 0.00046 * p.width * k, slot, 5);
+                b.tube(&path[m - 1..], 0.00046 * p.width * k, 0.00006 * p.width, slot, 5);
+            }
         }
         if b.detail > 0.5 {
             // The papery sheath that holds a pair.
             let (c, d) = (Vec3::new(at.x - turn.cos() * len * 0.5, y, at.y - turn.sin() * len * 0.5), Vec3::new(turn.cos(), tilt, turn.sin()));
-            b.tube(&[c - d * 0.0026, c - d * 0.0010, c + d * 0.0030], 0.00030 * p.width, 0.00085 * p.width, 28 + slot % 4, 5);
+            if middle {
+                b.tube(&[c - d * 0.0026, c + d * 0.0030], 0.00035 * p.width, 0.00097 * p.width, 28 + slot % 4, 3);
+            } else {
+                b.tube(&[c - d * 0.0026, c - d * 0.0010, c + d * 0.0030], 0.00030 * p.width, 0.00085 * p.width, 28 + slot % 4, 5);
+            }
         }
     }
 }
