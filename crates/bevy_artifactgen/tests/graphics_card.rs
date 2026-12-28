@@ -108,7 +108,8 @@ fn every_material_draws_with_sixteen_textures() {
     assert!(draw(15).is_none(), "15 textures are enough now: lower the number in this test");
 }
 
-/// A near oak 70 m away, past every shadow map, in the light of these suns. `own`: with the shade it casts on itself.
+/// A near oak 70 m away, in the light of these suns, each with the range of its shadow maps. `own`: with the shade it casts on itself
+/// past them.
 fn oak_at_70_m(suns: &'static [(Vec3, f32)], own: bool) -> Vec<[u8; 3]> {
     let mut app = app(16);
     app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>| {
@@ -122,7 +123,8 @@ fn oak_at_70_m(suns: &'static [(Vec3, f32)], own: bool) -> Vec<[u8; 3]> {
         }
         let oak = Thing::Tree(TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Oak, 6.0, 1) }).bake();
         let h = upload_thing(&oak, &mut meshes, &mut leaves, &mut far, &mut images);
-        if !own { for (_, m) in leaves.iter_mut() { m.extension.shape = Vec4::ZERO } }
+        // A crown without width in its pictures has nothing to read. It must stay a tree, or its sky light would change too.
+        if !own { for (_, m) in leaves.iter_mut() { m.extension.shape.z = 0.0 } }
         spawn_thing(&mut cmd, &h, Transform::default(), 1000.0);
     });
     app.insert_resource(Wind { strength: 0.0, ..default() });
@@ -130,23 +132,26 @@ fn oak_at_70_m(suns: &'static [(Vec3, f32)], own: bool) -> Vec<[u8; 3]> {
 }
 #[test]
 #[ignore = "needs a graphics card"]
-fn a_tree_shades_itself_only_for_one_sun_above_the_ground() {
+fn past_the_shadow_maps_a_tree_keeps_its_shade_under_every_sun() {
     const LEFT: Vec3 = Vec3::new(-3.0, 2.0, 1.0);
-    let apart = |suns| {
-        let (a, b) = (oak_at_70_m(suns, true), oak_at_70_m(suns, false));
-        a.iter().zip(&b).filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 8)).count()
-    };
-    let one = apart(&[(LEFT, 40.0)]);
-    assert!(one > 2000, "the shade is missing: only {one} pixels changed");
     const RIGHT: Vec3 = Vec3::new(3.0, 2.0, 1.0);
-    const CASES: [(&str, &[(Vec3, f32)]); 3] = [
-        ("two suns", &[(LEFT, 40.0), (RIGHT, 150.0)]),
-        ("two suns the other way round", &[(RIGHT, 150.0), (LEFT, 40.0)]),
-        ("a sun below the ground", &[(Vec3::new(-3.0, -1.0, 1.0), 40.0)]),
+    let light = |p: &[[u8; 3]]| p.iter().map(|c| c.iter().map(|v| *v as f32).sum::<f32>()).sum::<f32>();
+    // The oak is 70 m away. Shadow maps that reach 150 m say how it should look.
+    const CASES: [(&str, &[(Vec3, f32)], &[(Vec3, f32)]); 3] = [
+        ("one sun", &[(LEFT, 40.0)], &[(LEFT, 150.0)]),
+        ("two suns", &[(LEFT, 40.0), (RIGHT, 40.0)], &[(LEFT, 150.0), (RIGHT, 150.0)]),
+        ("one of two past its maps", &[(LEFT, 40.0), (RIGHT, 150.0)], &[(LEFT, 150.0), (RIGHT, 150.0)]),
     ];
-    for (what, suns) in CASES {
-        let n = apart(suns);
-        println!("{what}: {n} pixels changed, one sun: {one}");
+    for (what, short, long) in CASES {
+        let (bare, own, maps) = (light(&oak_at_70_m(short, false)), light(&oak_at_70_m(short, true)), light(&oak_at_70_m(long, true)));
+        let kept = (bare - own) / (bare - maps);
+        println!("{what}: {kept:.2} of the shade that shadow maps give");
+        assert!((0.6..1.4).contains(&kept), "{what}: {kept:.2} of the shade that shadow maps give");
+    }
+    // Within the maps it must stay out of it, and nobody drew the tree from below.
+    const NONE: [(&str, &[(Vec3, f32)]); 2] = [("within the maps", &[(LEFT, 150.0)]), ("a sun below the ground", &[(Vec3::new(-3.0, -1.0, 1.0), 40.0)])];
+    for (what, suns) in NONE {
+        let n = oak_at_70_m(suns, true).iter().zip(&oak_at_70_m(suns, false)).filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 8)).count();
         assert!(n < 20, "{what}: {n} pixels changed");
     }
 }

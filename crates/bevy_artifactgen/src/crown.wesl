@@ -1,7 +1,13 @@
 // The shade a tree casts on itself, for where the sun's shadow maps end. Without it, every crown past that range lights up at once.
-// It reads the depth pictures of `artifactgen::tree::Turning` from the sun's real direction, so nothing about the light is baked.
+// A game that lets its shadow maps reach the last tree never needs it. It reads the depth pictures of `artifactgen::tree::Turning`
+// from each sun's real direction, so nothing about the light is baked.
 import bevy_pbr::render::{
-    mesh_view_bindings::lights,
+    mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
+    mesh_view_bindings::{lights, view},
+    pbr_functions::{calculate_diffuse_color, calculate_F0_dielectric},
+    pbr_lighting::{LightingInput, LAYER_BASE, F_AB, perceptualRoughnessToRoughness, directional_light},
+    pbr_types::PbrInput,
+    shadows::fetch_directional_shadow,
     view_transformations::position_world_to_view,
 };
 
@@ -31,19 +37,8 @@ fn half_depth(shape: vec4<f32>, eye: vec3<f32>) -> f32 {
     return shape.y * sqrt(max(1.0 - eye.y * eye.y, 0.0)) + shape.z * abs(eye.y);
 }
 
-// 1 in the sun, 0 behind other leaves. Inside the range of the shadow maps it is 1, since those do the work there.
-fn own_shade(depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<f32>, world: vec3<f32>) -> f32 {
-    if shape.y <= 0.0 { return 1.0; }
-    // Bevy takes one number for all suns that cast shadows. So with two of them this stays out of it.
-    var sun_at = 0u;
-    var suns = 0u;
-    for (var i = 0u; i < lights.n_directional_lights; i++) {
-        if lights.directional_lights[i].num_cascades > 0u { sun_at = i; suns += 1u; }
-    }
-    if suns != 1u { return 1.0; }
-    let cascades = lights.directional_lights[sun_at].num_cascades;
-    if -position_world_to_view(world).z < lights.directional_lights[sun_at].cascades[cascades - 1u].far_bound { return 1.0; }
-    let to = lights.directional_lights[sun_at].direction_to_light;
+// 1 in the light of a sun that stands towards `to`, 0 behind other leaves of the same tree.
+fn own_shade(to: vec3<f32>, depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<f32>, world: vec3<f32>) -> f32 {
     let d = world - m[3].xyz;
     let p = vec3<f32>(dot(m[0].xyz, d) / dot(m[0].xyz, m[0].xyz), dot(m[1].xyz, d) / dot(m[1].xyz, m[1].xyz), dot(m[2].xyz, d) / dot(m[2].xyz, m[2].xyz)) - vec3<f32>(0.0, shape.x, 0.0);
     var sun = normalize(vec3<f32>(dot(m[0].xyz, to), dot(m[1].xyz, to), dot(m[2].xyz, to)));
@@ -65,4 +60,49 @@ fn own_shade(depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<
         lit += w.x * w.y * (1.0 - smoothstep(0.02, 0.08, (h - dot(p, e)) / shape.y));
     }
     return mix(1.0, lit, up);
+}
+
+// What has to be added to Bevy's light so that each sun keeps its shade past its shadow maps, on both sides of a leaf. It fades in
+// over the last fifth of their range, from Bevy's shadow to the tree's own, so there is no edge to walk through.
+fn past_shadow_maps(pbr: PbrInput, depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    if shape.y * shape.z <= 0.0 || (pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u { return sum; }
+    let z = position_world_to_view(pbr.world_position.xyz).z;
+    for (var i = 0u; i < lights.n_directional_lights; i++) {
+        let cascades = lights.directional_lights[i].num_cascades;
+        if cascades == 0u { continue; }
+        let end = lights.directional_lights[i].cascades[cascades - 1u].far_bound;
+        if -z < 0.8 * end { continue; }
+        // The two sides of a leaf, set up as Bevy does it.
+        var front: LightingInput;
+        front.P = pbr.world_position.xyz;
+        front.V = pbr.V;
+        front.layers[LAYER_BASE].N = pbr.N;
+        front.layers[LAYER_BASE].R = reflect(-pbr.V, pbr.N);
+        front.layers[LAYER_BASE].NdotV = max(dot(pbr.N, pbr.V), 0.0001);
+        front.layers[LAYER_BASE].perceptual_roughness = pbr.material.perceptual_roughness;
+        front.layers[LAYER_BASE].roughness = perceptualRoughnessToRoughness(pbr.material.perceptual_roughness);
+        front.diffuse_color = calculate_diffuse_color(pbr.material.base_color.rgb, 0.0, 0.0, pbr.material.diffuse_transmission);
+        front.F0_dielectric = calculate_F0_dielectric(pbr.material.reflectance);
+        front.F_ab = F_AB(pbr.material.perceptual_roughness, front.layers[LAYER_BASE].NdotV);
+        var back: LightingInput;
+        back.P = pbr.world_position.xyz;
+        back.V = -pbr.V;
+        back.layers[LAYER_BASE].N = -pbr.N;
+        back.layers[LAYER_BASE].NdotV = 1.0;
+        back.layers[LAYER_BASE].perceptual_roughness = 1.0;
+        back.layers[LAYER_BASE].roughness = 1.0;
+        back.diffuse_color = pbr.material.base_color.rgb * pbr.material.diffuse_transmission;
+        back.F_ab = vec2<f32>(0.1);
+        // Past its maps Bevy takes everything for lit.
+        var there = vec2<f32>(1.0);
+        if -z < end {
+            there = vec2<f32>(fetch_directional_shadow(i, pbr.world_position, pbr.world_normal, z, pbr.frag_coord.xy),
+                fetch_directional_shadow(i, pbr.world_position, -pbr.world_normal, z, pbr.frag_coord.xy));
+        }
+        let own = own_shade(lights.directional_lights[i].direction_to_light, depths, way, shape, m, pbr.world_position.xyz);
+        let change = (vec2<f32>(own) - there) * smoothstep(0.8 * end, end, -z);
+        sum += directional_light(i, &front, true) * change.x + directional_light(i, &back, true) * change.y;
+    }
+    return sum * view.exposure;
 }

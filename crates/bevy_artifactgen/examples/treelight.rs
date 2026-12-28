@@ -1,7 +1,7 @@
 //! Our trees and ferns in Bevy's light: near, middle and far, under several skies.
 //! cargo run --release -p bevy_artifactgen --example treelight -- OUT TAG LIGHTS VIEWS [words]
 //! Lights: noon, low, cloud, colour (orange from one side, blue from the other, no sun), suns (two of them), or a SKY.hdr.
-//! Views: fern, near, canopy, middle, far.
+//! Views: fern, near, canopy, middle, far, floor and leaves (shadows on the ground), row, walk0 to walk9 (68 to 50 m from a tree).
 //! Words: `noao` without the engine's occlusion. `through` lets leaves shadow the sunlight that shines through other leaves.
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
@@ -97,6 +97,15 @@ fn through(mut cmd: Commands, plan: Res<Plan>, new: Query<Entity, Added<Mesh3d>>
 fn view(name: &str) -> (Transform, f32) {
     let (from, to, fov) = match name {
         "fern" => (Vec3::new(-0.7, 1.15, -0.9), Vec3::new(-1.0, 0.28, -3.0), 0.75),
+        // Shadows on the ground: a fern's from 3 m, the oak's from 12.
+        "floor" => (Vec3::new(1.4, 1.5, -0.6), Vec3::new(-0.6, 0.0, -2.8), 0.5),
+        "leaves" => (Vec3::new(1.0, 1.7, 0.0), Vec3::new(5.4, 0.0, -11.5), 0.35),
+        "row" => (Vec3::new(0.0, 1.7, 0.0), Vec3::new(-20.0, 5.0, -118.0), 0.45),
+        // Ten steps through the end of a shadow range of 60 m, towards the row.
+        w if w.starts_with("walk") => {
+            let far = 68.0 - 2.0 * w[4..].parse::<f32>().unwrap();
+            (Vec3::new(-52.0, 1.7, -112.0 + far), Vec3::new(-52.0, 5.5, -112.0), 0.26)
+        }
         "canopy" => (Vec3::new(4.9, 1.5, -10.6), Vec3::new(6.9, 7.0, -13.4), 1.0),
         "middle" => (Vec3::new(0.0, 1.7, 0.0), Vec3::new(-2.6, 5.4, -35.0), 0.40),
         "far" => (Vec3::new(0.0, 1.7, 0.0), Vec3::new(-51.0, 6.0, -114.0), 0.17),

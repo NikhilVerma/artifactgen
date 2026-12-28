@@ -8,6 +8,7 @@
 //!
 //! The camera draws depth first and takes one sample a pixel. `no_prepass` and `four_samples` undo that. `cut_once` calls
 //! `ThingHandles::cut_once`. `reach=300` lets the sun's shadow maps end at 300 m, not at Bevy's 150.
+//! `low` puts the sun 14 degrees high.
 use bevy::{app::ScheduleRunnerPlugin, camera::{RenderTarget, ShadowLodOrigin}, core_pipeline::prepass::DepthPrepass, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat}, renderer::RenderDevice}};
 use bevy_artifactgen::artifactgen::{skin::TreeKind, thing::Thing, tree::*};
 use bevy_artifactgen::*;
@@ -80,7 +81,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<A
     if !asked("four_samples") { cam.insert(Msaa::Off); }
     let reach = std::env::args().find_map(|a| a.strip_prefix("reach=")?.parse::<f32>().ok()).unwrap_or(150.0);
     let cascades = bevy::light::CascadeShadowConfigBuilder { maximum_distance: reach, ..default() }.build();
-    cmd.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, cascades, Transform::from_xyz(-2.0, 3.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y)));
+    cmd.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, cascades, Transform::from_translation(if asked("low") { Vec3::new(-3.0, 0.8, 1.0) } else { Vec3::new(-2.0, 3.0, 3.0) }).looking_at(Vec3::ZERO, Vec3::Y)));
 }
 /// Six stretches of 4 s, none and all turn about. The first 1.5 s of each do not count.
 fn tick(mut c: ResMut<Clock>, mut wood: Query<&mut Visibility, With<Wood>>, mut exit: MessageWriter<AppExit>) {

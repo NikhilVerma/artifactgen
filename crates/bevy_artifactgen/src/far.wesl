@@ -8,7 +8,7 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 import bevy_artifactgen::turn::{turn, give_at, find, is_leaf, color_at, normal_at, surface_at, shape};
-import bevy_artifactgen::crown::own_shade;
+import bevy_artifactgen::crown::past_shadow_maps;
 import bevy_artifactgen::wind::bend;
 
 import bevy_artifactgen::leaf::light_leaf;
@@ -67,9 +67,9 @@ fn fragment(in: Out) -> FragmentOutput {
     pbr.material.metallic = 0.0;
     pbr.material.perceptual_roughness = surface.y;
     pbr.material.diffuse_transmission = surface.w;
-    pbr.directional_shadow_factor = own_shade(metallic_roughness_texture, base_color_sampler, shape, m, v.world_position.xyz);
     var out: FragmentOutput;
-    let color = light_leaf(pbr, surface.x, true);
+    let past = past_shadow_maps(pbr, metallic_roughness_texture, base_color_sampler, shape, m);
+    let color = light_leaf(pbr, surface.x, true) + vec4<f32>(past, 0.0);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }

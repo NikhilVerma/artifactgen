@@ -9,7 +9,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
 };
-import bevy_artifactgen::crown::own_shade;
+import bevy_artifactgen::crown::past_shadow_maps;
 import bevy_artifactgen::wind::bend;
 
 import bevy_artifactgen::leaf::light_leaf;
@@ -80,9 +80,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var sky = 1.0;
 @if(VERTEX_UVS_B)
     sky = in.uv_b.y;
-    pbr.directional_shadow_factor = own_shade(depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index), in.world_position.xyz);
+    let past = past_shadow_maps(pbr, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
     var out: FragmentOutput;
-    let color = light_leaf(pbr, sky, shape.y > 0.0);
+    let color = light_leaf(pbr, sky, shape.y > 0.0) + vec4<f32>(past, 0.0);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }
