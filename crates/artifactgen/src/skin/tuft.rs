@@ -103,13 +103,15 @@ const SIDE: usize = 128;
 const FINE: usize = 3;
 /// Metres that one pixel of the screen covers where the light tuft takes over.
 const PIXEL: f32 = 0.0009;
+/// Share of the light through a leaf that leaves the cushion again.
+const OUT: f32 = 0.25;
 /// Quads along one side of a light tuft.
 const GRID: usize = 8;
 /// Upright pictures that stand in a light tuft, across and along, each with a front and a back.
 const CARDS: usize = 2;
 /// Tufts of about 120 triangles: a small relief with the shape of the cushion, and a few upright pictures for its ragged outline, all cut
 /// out by alpha. One set of maps serves four of them at most, baked from the leaves: colour, normal, roughness and how much sky a spot
-/// sees. No light is in the colour. Draw front faces only.
+/// sees, which `aux.y` and red share between them: use both. No light is in the colour. Draw front faces only.
 pub(super) fn light(tufts: &[&MeshData], tex: &PbrTextures) -> (Vec<MeshData>, PbrTextures) {
     assert!(tufts.len() <= 4, "one picture has room for four tufts");
     // A leaf is a few pixels on the screen, so a graphics card reads its picture from a small copy. The same copy is read here, or the
@@ -132,10 +134,10 @@ pub(super) fn light(tufts: &[&MeshData], tex: &PbrTextures) -> (Vec<MeshData>, P
         let (lo, hi) = m.bounds();
         let half = lo.x.abs().max(hi.x).max(lo.z.abs()).max(hi.z) * 1.04;
         let big = SIDE * FINE;
-        let above = picture(m, Vec3::X, Vec3::Z, Vec3::Y, Vec3::ZERO, half, big);
+        let above_seen = picture(m, Vec3::X, Vec3::Z, Vec3::Y, Vec3::ZERO, half, big);
         // Its foot is a little above the lower rim of the picture.
         let mid = half * 0.96;
-        let beside = picture(m, Vec3::X, Vec3::NEG_Y, Vec3::Z, Vec3::Y * mid, half, big);
+        let beside_seen = picture(m, Vec3::X, Vec3::NEG_Y, Vec3::Z, Vec3::Y * mid, half, big);
         let step = 2.0 * half / big as f32;
         let look = |seen: &[Seen], eye: Vec3| -> Vec<Dot> { let open = open(m, seen, eye, big, step); (0..SIDE * SIDE).into_par_iter().map(|o| {
             let mut d = Dot { cover: 0.0, color: Vec3::ZERO, normal: Vec3::ZERO, rough: 0.0, through: 0.0, sky: 0.0, high: 0.0 };
@@ -150,11 +152,14 @@ pub(super) fn light(tufts: &[&MeshData], tex: &PbrTextures) -> (Vec<MeshData>, P
                 let small = ((e.perp_dot(g).abs() * (tex.albedo.size * tex.albedo.height) as f32 / real).sqrt() * PIXEL).max(1.0).log2().round() as usize;
                 let (c, r) = (read(&tex.albedo, uv, small), read(&tex.orm, uv, small));
                 d.cover += 1.0;
-                d.color += Vec3::new(c[0], c[1], c[2]);
-                d.normal += if nrm.y < 0.0 { -nrm } else { nrm };
+                // Engines reflect what does not go through. Here that light stays in the cushion instead, so the colour takes it up.
+                d.color += Vec3::new(c[0], c[1], c[2]) * (1.0 - r[3]) / (1.0 - r[3] * OUT);
+                d.normal += if nrm.dot(eye) < 0.0 { -nrm } else { nrm };
                 d.rough += r[1];
-                d.through += r[3];
-                d.sky += open[at] * m.aux.get(v[0]).map_or(1.0, |_| m.aux[v[0]].y * w.x + m.aux[v[1]].y * w.y + m.aux[v[2]].y * w.z);
+                // What comes through a leaf in a cushion lands on the next one. Only a little finds its way out.
+                d.through += r[3] * OUT;
+                // The leaves know the shade of the cushion already, so the gaps between them count only where they are darker still.
+                d.sky += open[at].min(m.aux.get(v[0]).map_or(1.0, |_| m.aux[v[0]].y * w.x + m.aux[v[1]].y * w.y + m.aux[v[2]].y * w.z));
                 d.high += m.pos[v[0]].y * w.x + m.pos[v[1]].y * w.y + m.pos[v[2]].y * w.z;
             }
             if d.cover > 0.0 {
@@ -164,7 +169,22 @@ pub(super) fn light(tufts: &[&MeshData], tex: &PbrTextures) -> (Vec<MeshData>, P
             d.cover /= (FINE * FINE) as f32;
             d
         }).collect() };
-        let (mut dots, mut side) = (look(&above, Vec3::Y), look(&beside, Vec3::Z));
+        let (mut dots, mut side) = (look(&above_seen, Vec3::Y), look(&beside_seen, Vec3::Z));
+        // Leaves on one side lean every way. Seen from there, all of them turn to the eye, and as a whole they would catch the sun like a
+        // wall. So the lean that they share comes off, and the lean of each against the others stays.
+        for dots in [&mut dots, &mut side] {
+            let (s, w) = dots.iter().fold((Vec3::ZERO, 0.0), |(s, w), d| (s + d.normal * d.cover, w + d.cover));
+            let lean = s / f32::max(w, 1e-6) * Vec3::new(1.0, 0.0, 1.0);
+            dots.iter_mut().filter(|d| d.cover > 0.0).for_each(|d| d.normal -= lean);
+        }
+        // How much sky a spot sees goes to two places: what a whole picture has in common to `aux`, the rest to red. An engine that dims
+        // the shine by its own occlusion alone still hears of the first.
+        let [above, beside] = [&mut dots, &mut side].map(|dots| {
+            let (s, w) = dots.iter().fold((0.0, 0.0), |(s, w), d| (s + d.sky * d.cover, w + d.cover));
+            let most = (1.5 * s / f32::max(w, 1e-6)).clamp(0.05, 1.0);
+            dots.iter_mut().for_each(|d| d.sky = (d.sky / most).min(1.0));
+            most
+        });
         let whole = |f: fn(&Dot) -> Vec3| { let (s, w) = dots.iter().fold((Vec3::ZERO, 0.0), |(s, w), d| (s + f(d) * d.cover, w + d.cover)); s / w.max(1e-6) };
         let (color, more) = (whole(|d| d.color), whole(|d| Vec3::new(d.rough, d.through, d.sky)));
         // The relief. Its corners take the height of the leaves around them, and sink to the ground where there are none.
@@ -183,7 +203,7 @@ pub(super) fn light(tufts: &[&MeshData], tex: &PbrTextures) -> (Vec<MeshData>, P
             let uv = (Vec2::new((n % 2) as f32, (n / 2) as f32) + c / SIDE as f32) * Vec2::new(0.5, 0.25);
             let at = (c / SIDE as f32 * 2.0 - 1.0) * half;
             // The normals of the leaves are in the map, so the relief itself looks straight up.
-            mesh.push(Vec3::new(at.x, y, at.y), Vec3::Y, uv, Vec4::new(1.0, 0.0, 0.0, 1.0), Vec2::Y);
+            mesh.push(Vec3::new(at.x, y, at.y), Vec3::Y, uv, Vec4::new(1.0, 0.0, 0.0, 1.0), Vec2::new(0.0, above));
         } }
         for j in 0..GRID { for i in 0..GRID {
             let c = SIDE / GRID;
@@ -204,7 +224,7 @@ pub(super) fn light(tufts: &[&MeshData], tex: &PbrTextures) -> (Vec<MeshData>, P
                 let along = if back { -along } else { along };
                 let at = [(0.0, top), (1.0, top), (0.0, 0.98), (1.0, 0.98)].map(|(u, v): (f32, f32)| {
                     let p = off + along * (u * 2.0 - 1.0) * half + Vec3::Y * (mid - (v * 2.0 - 1.0) * half);
-                    mesh.push(p, Vec3::Y, (Vec2::new((n % 2) as f32, (n / 2 + 2) as f32) + Vec2::new(u, v)) * Vec2::new(0.5, 0.25), along.extend(1.0), Vec2::Y)
+                    mesh.push(p, Vec3::Y, (Vec2::new((n % 2) as f32, (n / 2 + 2) as f32) + Vec2::new(u, v)) * Vec2::new(0.5, 0.25), along.extend(1.0), Vec2::new(0.0, beside))
                 });
                 mesh.idx.extend([at[0], at[2], at[1], at[1], at[2], at[3]]);
             }

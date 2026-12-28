@@ -98,6 +98,10 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         let over = upload_grained(&grown.tex, mask.as_ref().unwrap_or(&sheet.mask), &detail, WHOLE.x * 1000.0 / grown.tex.albedo.size as f32, 5.0, &mut stones, &mut images);
         cmd.spawn((Side(true), Mesh3d(shape), MeshMaterial3d(over)));
     }
+    // What the plants take on the graphics card: 56 bytes a corner, 4 an index, and their maps unpacked.
+    let shapes: usize = grown.kinds.iter().flat_map(|k| k.variants.iter().flatten().chain(k.shadows.iter().flatten())).map(|m| m.pos.len() * 56 + m.idx.len() * 4).sum();
+    let maps: usize = grown.kinds.iter().flat_map(|k| [Some(&k.tex), k.light.as_ref()]).flatten().map(|t| t.albedo.bytes() + t.normal.bytes() + t.orm.bytes()).sum();
+    println!("memory: shapes {:.1} MB, maps {:.1} MB", shapes as f32 / 1e6, maps as f32 / 1e6);
     for (i, k) in grown.kinds.iter().enumerate() {
         let mine: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind == i as u32 && !has("grain") && !has(if k.light.is_some() { "nomoss" } else if k.cutout { "nobeard" } else { "nofern" })).collect();
         println!("{}: {}", k.name, mine.len());

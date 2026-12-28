@@ -196,6 +196,27 @@ fn seams_and_turns_change_nothing() {
     let g = overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(0.8));
     assert!(!of(&g, "fern").is_empty() && !of(&g, "beard moss").is_empty());
 }
+/// A cliff carries thousands of tufts, so what one of them costs is part of the promise.
+#[test]
+fn tufts_stay_light() {
+    for k in &cliff().grown.kinds {
+        assert!(k.ends.windows(2).all(|e| e[0] < e[1]), "{}: a level ends before the one in front of it", k.name);
+        assert!(k.variants.iter().all(|v| v.len() == k.ends.len()), "{}: every level needs its distance", k.name);
+        assert!(k.shadows.is_empty() || k.shadows.len() == k.variants.len(), "{}: a shadow for each variant", k.name);
+        let Some(maps) = &k.light else { continue };
+        for v in &k.variants {
+            let (full, light) = (&v[0], v.last().unwrap());
+            assert!(full.tris() <= 5000, "{}: {} triangles close by", k.name, full.tris());
+            assert!((60..=150).contains(&light.tris()), "{}: {} triangles further off", k.name, light.tris());
+            // The light one fills the same room, or it would jump where they swap.
+            let ((a, b), (c, d)) = (full.bounds(), light.bounds());
+            assert!(((b - a) - (d - c)).abs().max_element() < 0.3 * (b - a).max_element(), "{}: {} against {}", k.name, b - a, d - c);
+        }
+        let share = |i: usize| maps.albedo.mips[i].chunks(4).filter(|p| p[3] >= 128).count() as f32 / (maps.albedo.mips[i].len() / 4) as f32;
+        assert!(share(0) > 0.05 && (share(2) / share(0) - 1.0).abs() < 0.25, "{}: thins out in small copies, {} to {}", k.name, share(0), share(2));
+    }
+    assert_eq!(cliff().grown.kinds.iter().filter(|k| k.light.is_some()).count(), 2);
+}
 #[test]
 fn a_thin_wall_keeps_its_sides_apart() {
     // A plate 4 cm thick: a wet shelf in front, a dry face behind.

@@ -187,6 +187,9 @@ let grown = overgrow(Host { mesh: &mesh, tex: sheet.tex.clone(), mask: Some(&she
 - `amount` goes from 0, untouched, to 1, all that can live there. 0.3 looks like a dry place. There is no wetter setting than 1.
 - Draw the cliff with `grown.tex` in place of the old maps. They must not be packed or compressed yet.
 - `grown.stands` says where each plant stands: `kind` and `variant` pick a mesh from `grown.kinds[kind].variants[variant]`, finest level first. Draw them as instances. Kinds with `cutout` need an alpha cut at one half.
+- **Switch levels by distance, or it costs far too much.** `ends[level]` says up to how many metres a level shows, times the plant's `scale`. Fade over about a seventh of that. After the last one draw nothing: the moss in the maps carries on.
+- Small moss has its own maps for its last level, in `light`. Cut them at one half, draw front faces only, and dim sky light by red and by `aux.y`. Let that level cast no shadow.
+- If a kind has `shadows`, let those two light meshes cast the shadow in place of the plant: the first up to `ends[1]`, the second beyond.
 - Red in `grown.moss` is the moss. If you lay stone grain on the cliff, put that red into the alpha of the mask, so the grain stays off the moss.
 - It takes about two seconds for 16 by 12 metres with 4096 pixels, so do it while loading, not while playing.
 

@@ -93,8 +93,8 @@ pub struct Kind {
     /// Two light meshes for each variant that cast the shadow in place of the levels: one up to the second of `ends`, one beyond. Empty:
     /// every level casts its own.
     pub shadows: Vec<[MeshData; 2]>,
-    /// Maps of the last level, where it has its own. Cut them out by alpha at one half, draw front faces only, and use the occlusion in
-    /// red. Let this level cast no shadow: it is too small to see and costs more than the tuft.
+    /// Maps of the last level, where it has its own. Cut them out by alpha at one half, draw front faces only, and dim
+    /// sky light by red and by `aux.y`. Let this level cast no shadow: it is too small to see and costs more than the tuft.
     pub light: Option<PbrTextures>,
     pub tex: PbrTextures,
     /// Share of light that comes through a leaf.
