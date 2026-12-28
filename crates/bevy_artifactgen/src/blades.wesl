@@ -97,15 +97,23 @@ fn grown(d: f32, density: f32, plant: f32) -> f32 {
     let stand = density * (1.0 - smoothstep(laws.b.x, laws.b.y, d));
     return clamp((stand * 1.15 - plant) / 0.15, 0.0, 1.0);
 }
-// Height of the ground, for pieces so large that they cannot lie on it as a plane. The map repeats, and holds what lies round the eye.
-fn height_at(p: vec2<f32>) -> f32 {
-    let q = p / laws.ground.x;
+// Height of the ground, for pieces so large that they cannot lie on it as a plane. There are two maps in one picture: heights `ground.x` metres
+// apart for the whole meadow, and below them heights 1 m apart round the eye. Both repeat.
+fn height_in(p: vec2<f32>, step: f32, row: i32) -> f32 {
+    let q = p / step;
     let c = vec2<i32>(floor(q));
     let f = fract(q);
-    let last = vec2<i32>(textureDimensions(height_map)) - 1;
-    let a = mix(textureLoad(height_map, c & last, 0).r, textureLoad(height_map, (c + vec2(1, 0)) & last, 0).r, f.x);
-    let b = mix(textureLoad(height_map, (c + vec2(0, 1)) & last, 0).r, textureLoad(height_map, (c + vec2(1, 1)) & last, 0).r, f.x);
+    let last = vec2<i32>(textureDimensions(height_map)).xx - 1;
+    let o = vec2(0, row * (last.x + 1));
+    let a = mix(textureLoad(height_map, (c & last) + o, 0).r, textureLoad(height_map, ((c + vec2(1, 0)) & last) + o, 0).r, f.x);
+    let b = mix(textureLoad(height_map, ((c + vec2(0, 1)) & last) + o, 0).r, textureLoad(height_map, ((c + vec2(1, 1)) & last) + o, 0).r, f.x);
     return mix(a, b, f.y);
+}
+fn height_at(p: vec2<f32>) -> f32 {
+    let far = smoothstep(100.0, 118.0, distance(p, view.lod_view_world_position.xz));
+    if far <= 0.0 { return height_in(p, 1.0, 1); }
+    if far >= 1.0 { return height_in(p, laws.ground.x, 0); }
+    return mix(height_in(p, 1.0, 1), height_in(p, laws.ground.x, 0), far);
 }
 // 0 where one sees blades, near 1 where one sees a field. A little of them stays, or the field would look like cloth.
 fn merged(d: f32) -> f32 {

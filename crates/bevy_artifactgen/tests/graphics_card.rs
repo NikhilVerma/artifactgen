@@ -618,3 +618,40 @@ fn a_cut_shows_the_new_place_at_once() {
     assert!(places > 0.05, "both places look the same, so this says nothing");
     assert!(late < 0.002, "the first picture after the cut differs on {late} of it");
 }
+/// Waves 8 m long and a metre high lie just between two heights of the far map. From 30 m above, plants show on the crests as much as in the
+/// hollows: none sank into the ground.
+#[test]
+#[ignore = "needs a graphics card"]
+fn plants_far_off_stand_on_short_waves() {
+    use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
+    let layers = [Layer { amount: 1.0, plant: CoverParams { species: Species::Meadow, texture_size: 256, variants: 2, ..default() } }];
+    let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
+    let m = std::sync::Arc::new(meadow(&MeadowParams { variants: 2, uneven: 0.0, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() })));
+    let wave = |x: f32| 0.5 * (x * std::f32::consts::FRAC_PI_4).sin();
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() });
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut leaves, &mut images);
+        let mut sheet = Plane3d::default().mesh().size(100.0, 100.0).subdivisions(400).build();
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x3(all)) = sheet.attribute_mut(Mesh::ATTRIBUTE_POSITION) { for p in all { p[1] = wave(p[0]) } }
+        cmd.spawn((Mesh3d(meshes.add(sheet)), MeshMaterial3d(plain.add(StandardMaterial { base_color: BLUE, unlit: true, ..default() }))));
+        cmd.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: vec![], density: Density::full(), ground: Box::new(move |p| wave(p.x)) });
+        let mut picture = Image::new_target_texture(400, 400, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Walker, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(PerspectiveProjection { fov: 0.6, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 30.0, 0.0).looking_at(Vec3::ZERO, -Vec3::Z)));
+        cmd.spawn((DirectionalLight { illuminance: 6000.0, ..default() }, Transform::from_xyz(0.2, 3.0, 0.3).looking_at(Vec3::ZERO, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+    });
+    let p = photo(app).expect("the device refused").0;
+    let (mut crest, mut hollow) = ((0, 0), (0, 0));
+    for (i, c) in p.iter().enumerate() {
+        let x = ((i % 400) as f32 / 400.0 - 0.5) * 2.0 * 30.0 * 0.3f32.tan();
+        let plant = (c[2] < 200) as usize;
+        if wave(x) > 0.4 { crest = (crest.0 + plant, crest.1 + 1) }
+        if wave(x) < -0.4 { hollow = (hollow.0 + plant, hollow.1 + 1) }
+    }
+    let share = |a: (usize, usize)| a.0 as f32 / a.1 as f32;
+    println!("plants on {:.3} of the crests, on {:.3} of the hollows", share(crest), share(hollow));
+    assert!(share(hollow) > 0.05 && (0.7..1.4).contains(&(share(crest) / share(hollow))), "plants sink or float");
+}
