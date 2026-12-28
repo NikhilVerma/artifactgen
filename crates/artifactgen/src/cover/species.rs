@@ -1611,7 +1611,7 @@ fn cranesbill(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshDa
         let (cols, rows) = if !simple { if detail > 0.9 { (56, 4) } else { (14, 2) } }
             else if detail > 0.5 { (42, 3) } else if detail > 0.2 { (14, 2) } else { (10, 1) };
         let from = b.m.pos.len();
-        b.surface_grid(cols, rows, slot, face, simple, &|x, y| {
+        b.surface_grid(cols, rows, slot, face, true, &|x, y| {
             let a = (x * 2.0 - 1.0) * LOBE * 3.45;
             let l = a / LOBE;
             let k = (l - l.round()).abs() * 2.0;

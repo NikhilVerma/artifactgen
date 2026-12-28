@@ -362,7 +362,7 @@ Measured on an Apple M3 Pro with 18 GB, release build. Seconds are bake time. MB
 | Cones | 0.05 | 0.3 | [28120, 17250, 11164, 2578] | 64 |
 | Needles | 0.06 | 0.1 | [12680, 2868, 1248, 416] | 64 |
 | RoughGrass | 0.075 | 0.2 | [9000, 3396, 1343, 633] | 64 |
-| Cranesbill | 0.055 | 0.1 | [8440, 3884, 926, 280] | 64 |
+| Cranesbill | 0.055 | 0.1 | [7488, 3884, 926, 280] | 64 |
 | Oxtongue | 0.1 | 0.2 | [4624, 1428, 748, 221] | 64 |
 
 The last rock row is a family: ten stones in one 2048 texture, with the finest level of each. Packed means after `compress()`.

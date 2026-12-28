@@ -311,7 +311,8 @@ fn close_plants_keep_their_budget_and_stems_share_a_crown() {
         (Species::Fern, [36248, 29648, 31848]),
         (Species::Dandelion, [3240, 5174, 5174]),
         (Species::Clover, [40160, 57768, 40160]),
-        (Species::Cranesbill, [8432; 3]),
+        // Without the 952 triangles that had no area.
+        (Species::Cranesbill, [7480; 3]),
         (Species::Daisy, [2040, 1040, 2040]),
         (Species::Heather, [34256, 35682, 35272]),
         (Species::Plantain, [1808, 1248, 1816]),
@@ -320,6 +321,10 @@ fn close_plants_keep_their_budget_and_stems_share_a_crown() {
         let asset = generate_cover(&CoverParams { species, variants: 3, ..Default::default() });
         for (levels, before) in asset.variants.iter().zip(counts) {
             let tris = levels[0].tris();
+            if species == Species::Cranesbill {
+                let empty = |m: &MeshData| m.idx.chunks_exact(3).filter(|t| { let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.pos[i as usize]); (b - a).cross(c - a).length() < 2e-12 }).count();
+                assert!(levels.iter().all(|m| empty(m) == 0), "triangles without area");
+            }
             // The flowering variants have a separate allowance for the toothed florets.
             let limit = if species == Species::Dandelion && before == 5174 { 1500 } else { before / 10 };
             assert!(tris.abs_diff(before) <= limit, "{species:?} {before} to {tris}");
