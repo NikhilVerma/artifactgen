@@ -404,7 +404,7 @@ Start with rocks at `texture_size: 1024` and a small planted area. Clover, Fern,
 
 ## 6. Other ways to use it
 
-- **Files instead of code.** The `artifactgen` command writes `.glb` files with levels of detail, and dresses an `.obj` mesh of yours; `README.md` shows how. The playground's Export GLB button writes `.glb` files, and so does `artifactgen::export::write_glb`. Plants from GLB have no wind.
+- **Files instead of code.** The `artifactgen` command writes `.glb` files with levels of detail, and dresses an `.obj` mesh of yours; `README.md` shows how. The playground's Export GLB button writes `.glb` files, and so does `artifactgen::export::write_glb`. Plants from GLB have no wind. A GLB or PNG holds each texture at full size only. For pine and oak leaves the smaller copies in `Tex::mips` are drawn anew from the same needles and leaves, not averaged. If your engine can take them, upload them all: copies it makes itself can turn far pine tufts into lobes.
 - **A cache.** `generate_cached(&params, folder)` loads the rock, or bakes, packs and keeps it. New settings or new generator code bake again. Old files stay until you empty the folder. Plants and soil have no cache yet.
 - **Your own renderer.** `rock.save(path)` writes one plain file: a JSON list, then textures, vertices and indices. The layout is at the top of `crates/artifactgen/src/rock/store.rs`.
 - **Packed textures.** `rock.compress()` turns colour, roughness and mask into BC7, and normals into BC5. That is a quarter of the memory. BC5 holds x and y only: rebuild z in the shader, as Bevy's `StandardMaterial` does. Export GLB files before you compress.
@@ -461,6 +461,8 @@ Please do not spend time finding these again.
 - Thin parts of a broken shape, such as a rabbit's ear, can stand where a real one would have snapped.
 - **Big cliffs can show their tile at middle distance.** The wide layer hides the repeat from 10 m and from 300 m. At about 50 m a careful eye still finds it.
 - **Thatch edges have a few small dents** where two rows overlap.
+- **The leaf maps of pine and oak end at 32 x 32 pixels on purpose.** Sixteen pictures share them, and in smaller copies the neighbours run into each other. Upload `Tex::mips` as it is and let your engine make no smaller ones.
+- **Open: we have not checked the cut-out of pine and oak leaves after BC7.** Their smaller copies are drawn with an exact edge at one half, and compression may shift a few pixels across it.
 - **Far trees in exported files are three crossed cards.** From closer than their switch distance you see the cards. Bevy uses `Turning` instead.
 
 ## 8. Your task
