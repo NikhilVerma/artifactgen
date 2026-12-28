@@ -2,7 +2,7 @@
 //! cargo run --release -p bevy_artifactgen --example treelight -- OUT TAG LIGHTS VIEWS [words]
 //! Lights: noon, low, cloud, colour (orange from one side, blue from the other, no sun), suns (two of them), or a SKY.hdr.
 //! Views: fern, near, canopy, middle, far, floor and leaves (shadows on the ground), row, walk0 to walk9 (68 to 50 m from a tree).
-//! Words: `noao` without the engine's occlusion.
+//! Words: `noao` without the engine's occlusion. `seed=5` grows other trees, `pine` puts a pine where the near oak stands.
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
 //! `dull` takes the gloss off leaves. `faces` gives every leaf the direction of its own face, not the soft one of the crown.
@@ -73,7 +73,7 @@ fn main() {
 fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>) {
     let bare = plan.says("bare") || plan.says("truth");
     let trees = [TreeKind::Oak, TreeKind::Pine].map(|k| {
-        let mut t = Thing::Tree(TreeParams::fit(k, 11.0, 2)).bake();
+        let mut t = Thing::Tree(TreeParams::fit(k, 11.0, plan.number("seed=", 2.0) as u32)).bake();
         // The far picture holds the same shade as the mesh.
         if bare && let Some(far) = &mut t.turning {
             far.tex.orm.unpack();
@@ -100,7 +100,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     // The canopy shade that comes with the mesh. There is no wind here, which sits beside it.
     if bare { for (_, m) in meshes.iter_mut() { m.remove_attribute(Mesh::ATTRIBUTE_UV_1); } }
     let turned = |x: f32, z: f32| Transform::from_xyz(x, 0.0, z).with_rotation(Quat::from_rotation_y(x * 1.7 + z));
-    for (kind, x, z) in [(0, 6.5, -13.0), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)] { spawn_thing(&mut cmd, &trees[kind], turned(x, z), plan.number("quality=", 1.0)); }
+    for (kind, x, z) in [(plan.says("pine") as usize, 6.5, -13.0), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)] { spawn_thing(&mut cmd, &trees[kind], turned(x, z), plan.number("quality=", 1.0)); }
     for i in 0..14 { spawn_thing(&mut cmd, &trees[i % 2], turned(i as f32 * 8.0 - 52.0 + (i * 5 % 3) as f32, -112.0 - (i * 7 % 5) as f32 * 4.0), plan.number("quality=", 1.0)); }
     for i in 0..26 {
         let (a, r) = (i as f32 * 2.4, 0.26 * (i as f32).sqrt());
@@ -250,7 +250,7 @@ fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query
     if t.frame < wait { return }
     cmd.spawn(Screenshot::image(t.target.clone())).observe(move |shot: On<ScreenshotCaptured>, mut t: ResMut<Tour>, plan: Res<Plan>| {
         let one = shot.image.data.as_ref().unwrap();
-        if t.sum.is_empty() { t.sum = vec![0.0; (SIZE.0 * SIZE.1 * 4) as usize] }
+        if t.sum.is_empty() { t.sum = vec![0.0; one.len() / 2] }
         assert_eq!(one.len(), t.sum.len() * 2);
         for (s, b) in t.sum.iter_mut().zip(one.chunks_exact(2)) { *s += half([b[0], b[1]]) }
         t.batch += 1;
