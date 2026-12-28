@@ -56,7 +56,7 @@ impl Place {
     /// How well moss does here, 0..1. It wants water and something to hold on to, both. Total darkness kills it.
     pub fn fit(&self) -> f32 {
         let dry = 0.45 * smoothstep(0.45, 0.85, self.day) * (1.0 - self.shelter);
-        ((0.12 + 0.88 * self.hold()) * (self.damp + 0.25 * self.shelter * self.damp.sqrt() - dry * (1.0 - self.damp)) * smoothstep(0.0, 0.10, self.day)).clamp(0.0, 1.0)
+        ((0.16 + (1.0 - 0.16) * self.hold()) * (self.damp + 0.25 * self.shelter * self.damp.sqrt() - dry * (1.0 - self.damp)) * smoothstep(0.0, 0.10, self.day)).clamp(0.0, 1.0)
     }
 }
 /// One small triangle of the field.
@@ -106,7 +106,7 @@ pub struct Stand {
 }
 pub struct Grown {
     pub tex: PbrTextures,
-    /// Red: moss, 0..1. Green: damp. None where nothing was asked for.
+    /// Red: moss, 0..1. Green: how wet the stone is. None where nothing was asked for.
     pub moss: Option<Tex>,
     pub kinds: Vec<Kind>,
     pub stands: Vec<Stand>,
@@ -208,8 +208,8 @@ impl GrowthField {
         // A few joints weep all year. The rest is rain.
         let mut flow: Vec<f32> = (0..n).map(|i| {
             let (p, l) = (self.points[i], &self.places[i]);
-            let spring = smoothstep(0.30, 0.55, fbm(p * Vec3::new(0.45, 0.9, 0.45), 3, 0.6, seed ^ 0x5e9)) * smoothstep(0.2, 0.7, l.crack);
-            area[i] * (0.05 + l.slope.max(0.0) * smoothstep(0.05, 0.5, l.day) + 2.5 * spring)
+            let spring = rich(p, seed).powi(2) * smoothstep(0.10, 0.6, l.crack);
+            area[i] * (0.05 + l.slope.max(0.0) * smoothstep(0.05, 0.5, l.day) + 14.0 * spring)
         }).collect();
         let mut order: Vec<u32> = (0..n as u32).collect();
         order.par_sort_unstable_by(|a, b| self.points[*b as usize].y.total_cmp(&self.points[*a as usize].y).then(a.cmp(b)));
@@ -228,7 +228,7 @@ impl GrowthField {
             let run = flow[i] / area[i].max(1e-6).sqrt();
             let stay = smoothstep(0.05, 0.3, l.ledge) * (0.25 + 0.35 * l.shelter);
             let ground = 0.5 * smoothstep(0.9, 0.0, self.points[i].y - foot);
-            1.0 - (1.0 - smoothstep(0.15, 3.2, run.max(0.0).sqrt())) * (1.0 - stay) * (1.0 - ground) * (1.0 - 0.18 * l.shelter)
+            1.0 - (1.0 - smoothstep(0.15, 3.2, run.max(0.0).sqrt())) * (1.0 - stay) * (1.0 - ground) * (1.0 - 0.18 * l.shelter) * (1.0 - 0.48 * rich(self.points[i], seed).powi(2) * smoothstep(-0.5, 0.1, l.slope))
         }).collect();
         // Stone and soil draw it a little to the side.
         for _ in 0..4 {
@@ -287,13 +287,17 @@ fn split(mesh: &MeshData) -> (Vec<Vec3>, Vec<Vec3>, Vec<Bit>) {
     }
     (points, normals, bits)
 }
+/// How rich a stretch of wall is, 0..1. Life gathers in a few spots metres wide and leaves the rest nearly bare.
+fn rich(p: Vec3, seed: u32) -> f32 {
+    smoothstep(-0.14, 0.24, fbm(p * Vec3::new(0.38, 0.50, 0.38), 3, 0.55, seed ^ 0x30b))
+}
 /// Moss at one point, 0..1. The maps, the shoots and the ferns all ask here. Noise only frays the rims.
 fn moss(l: &Place, p: Vec3, amount: f32, seed: u32) -> f32 {
     let fit = l.fit();
     if fit <= 0.02 { return 0.0 }
-    let fray = 0.09 * fbm(p * 1.7, 4, 0.7, seed ^ 0x30c) + 0.07 * fbm(p * 14.0, 4, 0.6, seed ^ 0x30d);
-    let rim = lerp(0.62, 0.16, amount);
-    smoothstep(rim - 0.05, rim + 0.13, fit + fray)
+    let fray = 0.09 * fbm(p * 1.7, 4, 0.7, seed ^ 0x30c) + 0.10 * fbm(p * 14.0, 4, 0.7, seed ^ 0x30d);
+    let rim = lerp(0.46, 0.17, amount) + lerp(0.26, -0.11, rich(p, seed));
+    smoothstep(rim - 0.06, rim + 0.20, fit + fray)
 }
 /// Grows moss into the maps of `host` and finds the places of its plants.
 pub fn overgrow(host: Host, p: &Overgrown) -> Grown {
@@ -339,30 +343,34 @@ fn paint(f: &GrowthField, host: &Host, amount: f32, seed: u32) -> (PbrTextures, 
         let q = b.nodes.map(|i| f.points[i as usize]);
         Some((q[0] * k.x + q[1] * k.y + q[2] * k.z, f.place(b, k)))
     };
-    // Moss, the height of its cushions, how damp it is, and the colour's tone.
+    // Moss, the height of its cushions, how wet the stone looks, and the colour's tone.
     let grown: Vec<[f32; 4]> = (0..w * h).into_par_iter().map(|o| {
         let Some((q, l)) = spot(o) else { return [0.0; 4] };
         let m = moss(&l, q, amount, seed);
-        if m <= 0.0 { return [0.0, 0.0, l.damp, 0.0] }
+        // Water finds the same ways down for years, so what it wets are streaks.
+        let streak = fbm(q * Vec3::new(5.0, 0.55, 5.0), 4, 0.65, seed ^ 0x314);
+        let wet = smoothstep(0.16, 0.52, l.damp + 0.55 * streak * smoothstep(0.05, 0.25, l.damp));
+        if m <= 0.0 { return [0.0, 0.0, wet, 0.0] }
         let swell = 0.5 + 0.5 * fbm(q * 9.0, 3, 0.7, seed ^ 0x311);
         let shoot = fbm(q * 160.0, 2, 0.5, seed ^ 0x312);
         let tone = 0.5 + 0.5 * fbm(q * 4.0, 4, 0.6, seed ^ 0x313);
-        [m, m * (0.006 + 0.022 * swell + 0.0022 * shoot), l.damp, (0.65 * tone + 0.35 * (0.5 + 0.5 * shoot)).clamp(0.0, 1.0)]
+        [m, m * (0.006 + 0.022 * swell + 0.0022 * shoot), wet, (0.65 * tone + 0.35 * (0.5 + 0.5 * shoot)).clamp(0.0, 1.0)]
     }).collect();
     let (mut al, mut no, mut or, mut co) = (tex.albedo.mips[0].clone(), tex.normal.mips[0].clone(), tex.orm.mips[0].clone(), vec![0u8; w * h * 4]);
     al.par_chunks_mut(4).zip(no.par_chunks_mut(4)).zip(or.par_chunks_mut(4)).zip(co.par_chunks_mut(4)).enumerate().for_each(|(o, (((al, no), or), co))| {
-        let [m, _, damp, tone] = grown[o];
-        co.copy_from_slice(&[to_u8(m), to_u8(damp), 0, 255]);
+        let [m, _, wet, tone] = grown[o];
+        co.copy_from_slice(&[to_u8(m), to_u8(wet), 0, 255]);
         let Some(b) = f.bits.get(own[o] as usize) else { return };
         // Water darkens stone and makes it smoother. That is the stone itself, not a shadow.
-        let wet = amount * smoothstep(0.45, 0.95, damp) * (1.0 - m);
+        let wet = amount.sqrt() * wet * (1.0 - m);
         if m <= 0.0 && wet <= 0.0 { return }
         let old = Vec3::from([0, 1, 2].map(|k| hex((al[k] as u32) << 16).x));
-        let c = old * (1.0 - 0.38 * wet);
-        let green = hex(0x2f3a14).lerp(hex(0x6d7a2c), tone).lerp(hex(0x85733a), 0.45 * (1.0 - m) + 0.3 * smoothstep(0.55, 0.2, damp));
-        let c = c.lerp(green, smoothstep(0.1, 0.65, m));
+        let c = old * (1.0 - 0.50 * wet);
+        let green = hex(0x2f3a14).lerp(hex(0x6d7a2c), tone).lerp(hex(0x85733a), 0.3 * (1.0 - wet));
+        // It thins out into single cushions over a few centimetres.
+        let c = c.lerp(green, smoothstep(0.25, 0.75, m * 0.9 + 0.55 * (tone - 0.5) * (1.0 - m)));
         for k in 0..3 { al[k] = to_srgb8(c[k]) }
-        or[1] = to_u8(lerp(or[1] as f32 / 255.0 * (1.0 - 0.30 * wet), 0.96, m));
+        or[1] = to_u8(lerp(or[1] as f32 / 255.0 * (1.0 - 0.24 * wet), 0.96, m));
         if m > 0.0 {
             // Metres that one pixel spans here, so cushions are as steep on a stretched ledge as on a face.
             let (t, q) = (b.at.map(|a| f.uv(host.mesh, b, a) * size), b.nodes.map(|i| f.points[i as usize]));
@@ -395,10 +403,11 @@ fn kinds(seed: u32) -> Vec<Kind> {
         let c = generate_cover(&CoverParams { species, seed, variants, height, dryness: 0.15, ..Default::default() });
         Kind { name, variants: c.variants.into_iter().map(Vec::from).collect(), tex: c.tex, transmission: c.transmission, cutout: false }
     };
-    let tuft = |i: u32, pixels| hanging_moss(&[Vec3::X * -HALF, Vec3::X * HALF], BEARDS[(i / EACH) as usize], 0.9, seed ^ (i * 77 + 5), pixels);
+    // So short an edge now and then gets a single thread or none, so the fullest of a few is taken.
+    let tuft = |i: u32, turn: u32, pixels| hanging_moss(&[Vec3::X * -HALF, Vec3::X * HALF], BEARDS[(i / EACH) as usize], 1.5, seed ^ (i * 77 + 5 + turn * 1009), pixels);
     // All tufts share the pictures of the first.
-    let tex = tuft(0, 1024).tex;
-    let meshes: Vec<_> = (0..BEARDS.len() as u32 * EACH).map(|i| vec![tuft(i, 64).mesh]).collect();
+    let tex = tuft(0, 0, 1024).tex;
+    let meshes: Vec<_> = (0..BEARDS.len() as u32 * EACH).map(|i| vec![(0..8).map(|turn| tuft(i, turn, 64).mesh).max_by_key(|m| m.tris()).unwrap()]).collect();
     vec![plant("star moss", Species::StarMoss, 4, 1.0), plant("feather moss", Species::FeatherMoss, 4, 1.0), plant("fern", Species::Fern, 6, 1.0), Kind { name: "beard moss", variants: meshes, tex, transmission: 0.3, cutout: true }]
 }
 /// Keeps what comes first and drops what stands too close to it.
@@ -424,6 +433,7 @@ fn settle(f: &GrowthField, mesh: &MeshData, kinds: &[Kind], amount: f32, p: &Ove
     let boxes: Vec<Vec<(Vec3, Vec3)>> = kinds.iter().map(|k| k.variants.iter().map(|v| v[0].bounds()).collect()).collect();
     let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
     let free = |o: Vec3, d: Vec3, far: f32| f.bvh.hit(o, d, far).is_none();
+    let foot = f.points.iter().map(|p| p.y).fold(f32::MAX, f32::min);
     let found: Vec<Try> = f.bits.par_iter().enumerate().flat_map_iter(|(i, b)| {
         // Its own dice, so the order of work changes nothing.
         let mut r = Rng::new(((p.seed as u64) << 32) ^ i as u64 ^ 0x0b5e);
@@ -450,10 +460,12 @@ fn settle(f: &GrowthField, mesh: &MeshData, kinds: &[Kind], amount: f32, p: &Ove
             let away = flat(n).normalize_or_zero();
             // Ferns: rare, on a damp shelf or in a real crack, with room over them.
             let soil = (smoothstep(0.10, 0.28, l.ledge) * smoothstep(0.35, 0.6, l.slope)).max(0.8 * smoothstep(0.5, 0.9, l.crack) * smoothstep(0.35, 0.8, l.shelter) * smoothstep(-0.15, 0.1, l.slope));
-            let fern = soil * smoothstep(0.25, 0.6, l.damp) * smoothstep(0.03, 0.12, l.day) * smoothstep(0.1, 0.5, m);
-            if dice < 0.10 * amount && fern > 0.25 {
+            let lush = rich(at, p.seed);
+            let fern = soil * smoothstep(0.2, 0.5, l.damp) * smoothstep(0.03, 0.12, l.day) * smoothstep(0.1, 0.4, m) * lerp(0.35, 1.0, lush);
+            if dice < 0.16 * amount && fern > 0.2 {
                 let up = (Vec3::Y + away * 0.55 * (1.0 - l.slope.max(0.0) * 0.6)).normalize();
-                let mut size = big * lerp(0.55, 1.15, fern);
+                // A crown is 54 cm wide at size 1. Shelves in rich spots carry full ones, cracks and dry spots small ones.
+                let mut size = big * lerp(0.45, 1.25, smoothstep(0.25, 0.8, fern));
                 let (s, c) = basis(up);
                 while size > 0.4 {
                     // Leaves must not end up inside the rock. A few may touch the wall behind.
@@ -465,15 +477,17 @@ fn settle(f: &GrowthField, mesh: &MeshData, kinds: &[Kind], amount: f32, p: &Ove
                 continue;
             }
             // Beard moss: under a lip, where the rock draws back and there is air below.
-            if dice > 0.80 && l.slope < 0.45 && l.slope > -0.75 && l.damp > 0.25 && away != Vec3::ZERO {
+            if dice > 0.80 && l.slope < 0.45 && l.slope > -0.75 && l.damp > lerp(0.45, 0.14, rich(at, p.seed)) && away != Vec3::ZERO {
                 let side = away.cross(Vec3::Y);
                 let holds = |x: f32| !free(at + side * x + away * 0.05 + Vec3::Y * 0.02, -away, 0.11);
                 let back = |y: f32| free(at + away * 0.04 - Vec3::Y * y, -away, 0.04 + 0.5 * y);
                 if holds(-0.7 * HALF) && holds(0.7 * HALF) && back(0.07) && back(0.14) {
                     let pos = at - away * 0.004;
-                    // Swept over its whole width, with a hand's breadth to spare.
-                    let room = |far: f32| [-1.0, 0.0, 1.0].iter().all(|x| [0.0, 0.05].iter().all(|z| free(pos + side * (*x * HALF * 1.3) + away * (0.012 + z) - Vec3::Y * 0.03, Vec3::NEG_Y, far)));
-                    let first = (smoothstep(0.9, 0.35, l.damp) * 2.0) as usize + r.int(2);
+                    // Swept over its whole width and depth, down and across, so no edge slips through between. It ends above the ground.
+                    let room = |far: f32| pos.y - far > foot
+                        && [-1.3, -1.0, -0.5, 0.0, 0.5, 1.0, 1.3].iter().all(|x| [0.0, 0.018, 0.05].iter().all(|z| free(pos + side * (*x * HALF) + away * (0.012 + z) - Vec3::Y * 0.03, Vec3::NEG_Y, far)))
+                        && (0..=6).all(|k| free(pos - side * (1.3 * HALF) + away * 0.03 - Vec3::Y * (0.03 + (far - 0.03) * k as f32 / 6.0), side, 2.6 * HALF));
+                    let first = if rich(at, p.seed) > 0.4 { r.int(2) } else { 1 + r.int(3) };
                     if let Some(j) = (first..BEARDS.len()).find(|j| room(BEARDS[*j] * 1.1 + 0.05)) {
                         // Turned about the plumb line only, so it always hangs straight down.
                         add(BEARD, j as u32 * EACH + r.int(EACH as usize) as u32, pos, Quat::from_rotation_arc(Vec3::X, side), 1.0, sort);

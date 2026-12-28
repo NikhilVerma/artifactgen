@@ -16,17 +16,17 @@ fn wall(line: &[(f32, f32)], wide: f32, split: bool) -> MeshData {
         let d = (w[1] - w[0]).normalize();
         let n = Vec3::X.cross(d);
         let next = run + w[0].distance(w[1]);
-        let mut add = |i: u32| {
+        let add = |m: &mut MeshData, i: u32| {
             let x = i as f32 / across as f32;
             for (q, v) in [(w[0], run), (w[1], next)] { m.push(q + Vec3::X * (x - 0.5) * wide, n, Vec2::new(x, 1.0 - v / all), Vec3::X.extend(1.0), Vec2::ONE); }
             m.pos.len() as u32 - 2
         };
         // Cut apart, every square owns its corners, as at the seams of an atlas.
-        let mut last = add(0);
+        let mut last = add(&mut m, 0);
         for i in 1..=across {
             let a = last;
-            let b = add(i);
-            last = if split { add(i) } else { b };
+            let b = add(&mut m, i);
+            last = if split { add(&mut m, i) } else { b };
             m.idx.extend([a, b, a + 1, b, b + 1, a + 1]);
         }
         run = next;
@@ -95,6 +95,7 @@ fn any_number_of_workers_gives_the_same() {
     let run = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap().install(|| overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(0.8)));
     let (a, b) = (run(1), run(5));
     assert!(!a.stands.is_empty());
+    assert!(a.kinds.iter().flat_map(|k| k.variants.iter()).all(|v| v[0].tris() > 0), "a plant without a mesh");
     assert_eq!(a.stands, b.stands);
     assert!(same(&a.tex.albedo, &b.tex.albedo) && same(&a.tex.normal, &b.tex.normal) && same(&a.moss.unwrap(), &b.moss.unwrap()));
 }
@@ -126,13 +127,14 @@ fn hanging_moss_clears_what_is_below() {
             seen += 1;
             assert!(((s.rot * Vec3::Y) - Vec3::Y).length() < 1e-3, "it hangs askew");
             let low = k.variants[s.variant as usize][0].bounds().0.y;
+            assert!(s.pos.y + low > 0.0, "it hangs below the foot of the cliff");
             for x in [-0.07, 0.0, 0.07] {
                 let a = s.pos + s.rot * Vec3::new(x, 0.0, 0.0);
-                // A step in front of the rock it hangs from.
-                let out = s.rot * Vec3::Z;
-                let out = if meets(m, a + out * 0.012 + Vec3::Y * 0.02, a - out * 0.15 + Vec3::Y * 0.02) { out } else { -out };
+                // A step in front of the rock it hangs from: tufts turn their back, +Z, to it.
+                let out = s.rot * Vec3::NEG_Z;
+                assert!(x != 0.0 || meets(m, a + out * 0.05 + Vec3::Y * 0.02, a - out * 0.15 + Vec3::Y * 0.02), "no rock behind it");
                 let from = a + out * 0.03 - Vec3::Y * 0.03;
-                assert!(!meets(m, from, from + Vec3::Y * (low + 0.03)), "it hangs into a shelf");
+                assert!(!meets(m, from, from + Vec3::Y * (low + 0.03)), "it hangs into a shelf at {from}, {low} m long");
             }
         }
     }
@@ -178,7 +180,7 @@ fn bare_rock_stays_between() {
     // A smooth dry upright face offers nothing.
     let slab = wall(&[(0.0, 0.0), (0.02, 6.0)], 4.0, false);
     let g = overgrow(Host { mesh: &slab, tex: maps(256), mask: None }, &much(0.6));
-    assert!(of(&g, "fern").is_empty() && of(&g, "beard moss").is_empty());
+    assert!(of(&g, "fern").is_empty() && of(&g, "beard moss").is_empty(), "{} ferns and {} tufts on a bare slab", of(&g, "fern").len(), of(&g, "beard moss").len());
 }
 #[test]
 fn seams_and_turns_change_nothing() {

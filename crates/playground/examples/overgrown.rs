@@ -1,5 +1,5 @@
 //! One bounded cliff, bare and grown over, in Bevy's plain standard materials and Bevy's own light.
-//! cargo run --release -p playground --example overgrown -- FOLDER [limestone|granite] [SEED] [near,far,close] [low,cloud,back,SKY.hdr] [AMOUNT]
+//! cargo run --release -p playground --example overgrown -- FOLDER [limestone|granite] [SEED] [near,far,all,close,rich] [low,high,back,cloud,SKY.hdr] [AMOUNT]
 use bevy::camera::{Exposure, Hdr, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, Skybox};
@@ -15,7 +15,7 @@ const WHOLE: glam::Vec2 = glam::Vec2::new(16.0, 12.0);
 #[derive(Resource, Clone)]
 struct Plan { folder: String, name: String, kind: RockKind, seed: u32, amount: f32, shots: Vec<(String, String)> }
 #[derive(Resource, Default)]
-struct Tour { step: usize, frame: u32, target: Handle<Image> }
+struct Tour { step: usize, frame: u32, target: Handle<Image>, spot: Vec3 }
 /// False: only before. True: only after.
 #[derive(Component)]
 struct Side(bool);
@@ -42,7 +42,7 @@ fn main() {
 }
 fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     let clock = std::time::Instant::now();
-    let p = SheetParams { material: skin::Material::Cliff(Cliff::of(plan.kind)), metres: WHOLE, texture_size: 4096, seed: plan.seed, growth: Growth { moss: 0.0, ..Growth::NONE }, ..default() };
+    let p = SheetParams { material: skin::Material::Cliff(Cliff::of(plan.kind)), metres: WHOLE, texture_size: std::env::var("TEX").map_or(4096, |v| v.parse().unwrap()), seed: plan.seed, growth: Growth { moss: 0.0, ..Growth::NONE }, ..default() };
     let sheet = generate_sheet(&p);
     let mesh = sheet.relief(320, 240);
     println!("bare cliff: {:.1} s, {} triangles", clock.elapsed().as_secs_f32(), mesh.tris());
@@ -50,6 +50,9 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     let bare = to_material(&sheet.tex, &mut images, false);
     let grown = overgrow(Host { mesh: &mesh, tex: sheet.tex.clone(), mask: Some(&sheet.mask) }, &Overgrown { amount: plan.amount, seed: plan.seed, ..default() });
     println!("grown over: {:.1} s", clock.elapsed().as_secs_f32());
+    // Where ferns and hanging moss stand closest together: "rich" looks at it from 2 m.
+    let big: Vec<&Stand> = grown.stands.iter().filter(|s| s.kind >= 2 && s.pos.y > 1.2).collect();
+    tour.spot = big.iter().max_by_key(|a| big.iter().filter(|b| b.pos.distance(a.pos) < 0.8).map(|b| if b.kind == 2 { 3 } else { 1 }).sum::<u32>()).map_or(Vec3::Y * 4.0, |s| s.pos);
     let shape = meshes.add(to_mesh(&mesh, false));
     cmd.spawn((Side(false), Mesh3d(shape.clone()), MeshMaterial3d(mats.add(bare))));
     let over = to_material(&grown.tex, &mut images, false);
@@ -64,6 +67,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
             let at = Transform { translation: s.pos, rotation: s.rot, scale: Vec3::splat(s.scale) };
             let levels = &all[s.variant as usize];
             for (l, m) in levels.iter().enumerate() {
+                if k.variants[s.variant as usize][l].idx.is_empty() { continue }
                 let mut e = cmd.spawn((Side(true), at, Mesh3d(m.clone()), MeshMaterial3d(mat.clone())));
                 if levels.len() == 4 { e.insert(cover_ranges(2.5 * s.scale)[l].clone()); }
             }
@@ -78,10 +82,12 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     tour.target = images.add(Image::new_target_texture(1600, 1100, TextureFormat::Rgba8UnormSrgb, None));
     cmd.spawn((Camera3d::default(), Hdr, Tonemapping::AgX, RenderTarget::Image(tour.target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.75, far: 500.0, ..default() })));
 }
-fn view(name: &str) -> Transform {
+fn view(name: &str, spot: Vec3) -> Transform {
     let (from, to) = match name {
         "far" => (Vec3::new(-9.0, 5.0, 29.0), Vec3::new(0.0, 5.6, 0.0)),
+        "rich" => (spot + Vec3::new(0.6, 0.15, 1.9), spot),
         "close" => (Vec3::new(1.2, 4.6, 2.6), Vec3::new(0.2, 4.4, 0.0)),
+        "teeth" => (Vec3::new(4.0, 9.2, 6.0), Vec3::new(3.6, 11.0, 0.0)),
         "all" => (Vec3::new(-4.0, 5.5, 14.5), Vec3::new(0.0, 5.8, 0.0)),
         _ => (Vec3::new(-2.8, 5.0, 5.2), Vec3::new(0.0, 5.0, 0.0)),
     };
@@ -90,10 +96,10 @@ fn view(name: &str) -> Transform {
 #[allow(clippy::type_complexity)]
 fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query<(Entity, &mut Transform), With<Camera3d>>, mut sun: Query<(&mut Transform, &mut DirectionalLight), (With<Sun>, Without<Camera3d>)>, mut sides: Query<(&Side, &mut Visibility)>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>) {
     let (Ok((eye, mut cam)), Ok((mut at, mut light))) = (cam.single_mut(), sun.single_mut()) else { return };
-    let Some((v, l)) = plan.shots.get(t.step / 2) else { t.frame += 1; if t.frame > 40 { exit.write(AppExit::Success); } return };
+    let Some((v, l)) = plan.shots.get(t.step / 2) else { t.frame += 1; if t.frame > 200 { exit.write(AppExit::Success); } return };
     let after = t.step % 2 == 1;
     if t.frame == 0 {
-        *cam = view(v);
+        *cam = view(v, t.spot);
         for (s, mut show) in &mut sides { *show = if s.0 == after { Visibility::Inherited } else { Visibility::Hidden } }
         if t.step == 0 || (!after && plan.shots[t.step / 2 - 1].1 != *l) {
             let (map, dir, color, lux, ev) = if l.ends_with(".hdr") {
@@ -106,7 +112,7 @@ fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query
                 let (height, turn, cloud) = match l.as_str() { "cloud" => (45.0, 40.0, 1.0), "back" => (18.0, 65.0, 0.2), "high" => (62.0, -30.0, 0.2), _ => (18.0, -60.0, 0.2) };
                 let s = Sky { sun_height: height, sun_turn: turn, cloud, ..default() };
                 let (c, lux) = s.sun();
-                (s.cubemap(256), s.sun_dir(), c, lux, if cloud == 1.0 { 12.6 } else { 13.6 })
+                (s.cubemap(256), s.sun_dir(), c, lux, if cloud == 1.0 { 11.2 } else { 13.6 })
             };
             let map = images.add(map);
             *at = Transform::from_translation(dir).looking_at(Vec3::ZERO, Vec3::Y);
