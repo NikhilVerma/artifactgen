@@ -8,6 +8,7 @@ mod low;
 mod shade;
 
 pub use climb::{Climber, Ivy, hanging_moss};
+pub(crate) use climb::hanging_threads;
 pub use far::{FarTree, TURNS, Turning};
 pub use foliage::Leafage;
 pub use grow::{TreeAsset, TreeLod, TreeParams, generate_tree};

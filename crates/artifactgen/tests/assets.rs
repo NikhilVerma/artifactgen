@@ -388,3 +388,18 @@ fn shadows_stay_light() {
         }
     }
 }
+/// Feather moss covers whole floors, so what it costs from across the garden counts. Its far shadow needs a few dozen triangles.
+#[test]
+fn far_feather_moss_is_cheap() {
+    let c = generate_cover(&CoverParams { species: Species::FeatherMoss, variants: 3, ..Default::default() });
+    assert_eq!(c.far_shadows.len(), 3);
+    for (v, s) in c.variants.iter().zip(&c.far_shadows) {
+        assert!(v[2].tris() <= 2900 && v[3].tris() <= 1400, "{} and {}", v[2].tris(), v[3].tris());
+        clean(s, "far shadow");
+        assert!(s.tris() <= 60);
+        // The shadow keeps the size of the plant.
+        let ((a, b), (p, q)) = (v[2].bounds(), s.bounds());
+        assert!(((q - p) / (b - a)).x > 0.8 && ((q - p) / (b - a)).z > 0.8 && q.x < b.x + 0.01 && q.z < b.z + 0.01);
+    }
+    assert!(generate_cover(&CoverParams { species: Species::StarMoss, variants: 1, ..Default::default() }).far_shadows.is_empty());
+}

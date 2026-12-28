@@ -715,7 +715,12 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
                     let mesh = m.variants[v][1].clone();
                     cmd.spawn((Content, Mesh3d(mesh.clone()), MeshMaterial3d(m.material.clone()), tf, RaytracingMesh3d(mesh)));
                 } else {
-                    cmd.spawn((Content, Mesh3d(mh.variants[v][0].clone()), MeshMaterial3d(mh.material.clone()), tf));
+                    cover_parts(&mh, v, 1.0, |part, casts| {
+                        let mut e = cmd.spawn((Content, part, tf));
+                        if !casts {
+                            e.insert(bevy::light::NotShadowCaster);
+                        }
+                    });
                 }
             }
         }
