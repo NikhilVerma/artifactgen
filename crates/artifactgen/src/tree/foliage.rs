@@ -29,7 +29,7 @@ impl Leafage {
     pub(super) fn span(self) -> Vec2 {
         match self {
             Self::Pine => Vec2::new(0.20, 0.30),
-            Self::Oak => Vec2::new(0.34, 0.40),
+            Self::Oak => Vec2::new(0.47, 0.46),
             Self::Beech => Vec2::new(0.28, 0.38),
             Self::Birch => Vec2::new(0.22, 0.34),
             Self::Hedge => Vec2::new(0.13, 0.17),
@@ -41,7 +41,7 @@ impl Leafage {
     fn colors(self) -> (Vec3, Vec3, f32) {
         // Young, old, and how much light comes through.
         match self {
-            Self::Pine => (hex(0x4f6338), hex(0x33472f), 0.10),
+            Self::Pine => (hex(0x658561), hex(0x405f50), 0.10),
             Self::Oak => (hex(0x5f7534), hex(0x3f5527), 0.30),
             Self::Beech => (hex(0x64803a), hex(0x40602a), 0.38),
             Self::Birch => (hex(0x71863c), hex(0x4f6a2e), 0.38),
@@ -71,7 +71,18 @@ struct Leaf {
 fn shape(k: Leafage, v: f32, side: f32, seed: u32) -> f32 {
     let bell = |peak: f32, a: f32| { let x = if v < peak { v / peak } else { (1.0 - v) / (1.0 - peak) }; (x.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin().powf(a) };
     match k {
-        Leafage::Oak => bell(0.62, 0.62) * (0.72 + 0.28 * (1.7 * (v * 23.0 - 0.8 + side * 0.5 + (seed % 7) as f32 * 0.1).sin()).clamp(-1.0, 1.0)),
+        Leafage::Oak => {
+            let (peak, lobes, depth) = match seed % 6 {
+                0 => (0.55, 3.0, 0.18),
+                1 => (0.63, 4.0, 0.24),
+                2 => (0.49, 5.0, 0.19),
+                3 => (0.68, 3.5, 0.28),
+                4 => (0.58, 4.5, 0.30),
+                _ => (0.65, 5.0, 0.15),
+            };
+            let phase = v * std::f32::consts::TAU * lobes + side * 0.48 + unit(seed) * 2.0;
+            bell(peak, 0.65) * (1.0 - depth + depth * (1.35 * phase.sin()).clamp(-1.0, 1.0))
+        }
         Leafage::Birch => bell(0.28, 0.85) * (0.94 + 0.06 * (v * 60.0).sin()),
         Leafage::Beech => bell(0.45, 0.72),
         Leafage::Hedge => bell(0.55, 0.60),
@@ -92,20 +103,73 @@ fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
     let grown = |r: &mut Rng| { let t = r.f(); young.lerp(old, t) * r.range(0.82, 1.18) };
     match k {
         Leafage::Pine => {
-            for s in 0..8 { line(&mut out, spine(s as f32 / 9.0), spine((s + 1) as f32 / 9.0), 0.0022, twig) }
-            let n = 230;
-            for j in 0..n {
-                let v = 0.02 + 0.80 * j as f32 / n as f32;
-                let side = if j % 2 == 0 { 1.0 } else { -1.0 };
-                // Needles point forward and splay out, less so near the tip.
-                let a = side * r.range(0.10, 1.15) * lerp(1.0, 0.5, v);
-                let len = r.range(0.045, 0.070) * (1.0 - 0.3 * v);
-                let c = if r.chance(0.02) { hex(0x8a6a3c) } else { grown(r) };
-                line(&mut out, spine(v), spine(v) + Vec2::new(a.sin(), a.cos()) * len, 0.0009, c);
+            // Three short shoots, each ending in a spray of paired needles.
+            let fork = spine(r.range(0.19, 0.31));
+            line(&mut out, Vec2::ZERO, fork, 0.0024, twig);
+            for side in [-1.0f32, 0.0, 1.0] {
+                let tip = if side == 0.0 {
+                    Vec2::new(r.range(-0.022, 0.022), r.range(0.188, 0.219))
+                } else {
+                    Vec2::new(side * r.range(0.028, 0.044), r.range(0.115, 0.177))
+                };
+                line(&mut out, fork, tip, 0.0016, twig);
+                let axis = (tip - fork).normalize_or(Vec2::Y);
+                let flush = grown(r);
+                for _ in 0..38 {
+                    let v = r.range(0.35, 1.0);
+                    let at = fork.lerp(tip, v);
+                    let a = r.range(-1.42, 1.42) * (1.22 - v * 0.53);
+                    let len = r.range(0.042, 0.077);
+                    let c = flush.lerp(grown(r), 0.45);
+                    for delta in [0.0, r.range(0.06, 0.24)] {
+                        let d = axis.rotate(Vec2::from_angle(a + delta));
+                        let end = at + d * len;
+                        if end.x.abs() < span.x * 0.48 && end.y < span.y * 0.99 {
+                            line(&mut out, at, end, 0.00088, c);
+                        }
+                    }
+                }
             }
         }
-        Leafage::Oak | Leafage::Beech | Leafage::Birch | Leafage::Hedge => {
-            let (len, wide, n) = match k { Leafage::Oak => (0.105, 0.032, 14), Leafage::Beech => (0.078, 0.024, 17), Leafage::Birch => (0.055, 0.020, 20), _ => (0.030, 0.0095, 30) };
+        Leafage::Oak => {
+            // A short fork with a loose rosette at the end of each shoot.
+            let fork = spine(r.range(0.12, 0.25));
+            line(&mut out, Vec2::ZERO, fork, 0.002, twig);
+            let mut blades = Vec::new();
+            let age = r.f();
+            for side in [-1.0f32, 0.0, 1.0] {
+                let y = if side == 0.0 { r.range(0.27, 0.34) } else { r.range(0.17, 0.27) };
+                let tip = Vec2::new(side * r.range(0.079, 0.122) + fork.x * 0.25, y);
+                line(&mut out, fork, tip, 0.0013, twig);
+                let flush = if i == 0 && side == 1.0 { hex(0x968143) } else {
+                    young.lerp(old, (age + r.range(-0.22, 0.22)).clamp(0.0, 1.0))
+                };
+                let n = 5 + r.int(3);
+                for j in 0..n {
+                    let a = side * 0.65 + 3.8 * ((j as f32 + r.f()) / n as f32 - 0.5);
+                    let dir = Vec2::new(a.sin(), a.cos());
+                    let base = fork.lerp(tip, r.range(0.72, 1.0));
+                    let at = base + dir * 0.009;
+                    line(&mut out, base, at, 0.00075, twig);
+                    let size = r.range(0.60, 1.20);
+                    let half = size * r.range(0.025, 0.037);
+                    let mut len = size * 0.105;
+                    // Allow for the leaf's width even when it turns almost sideways.
+                    let pad = dir.perp().abs() * half;
+                    let room = Vec2::new(span.x * 0.5, span.y) - pad - at;
+                    let lower = Vec2::new(-span.x * 0.5, 0.0) + pad - at;
+                    for axis in 0..2 {
+                        if dir[axis] > 0.0 { len = len.min(room[axis] / dir[axis]) }
+                        if dir[axis] < 0.0 { len = len.min(lower[axis] / dir[axis]) }
+                    }
+                    blades.push(Leaf { at, dir, len, half, color: flush * r.range(0.85, 1.17),
+                        lean: Vec2::new(r.normal(), r.normal()) * 0.32, seed: r.u32(), line: false });
+                }
+            }
+            out.extend(blades);
+        }
+        Leafage::Beech | Leafage::Birch | Leafage::Hedge => {
+            let (len, wide, n) = match k { Leafage::Beech => (0.078, 0.024, 17), Leafage::Birch => (0.055, 0.020, 20), _ => (0.030, 0.0095, 30) };
             let mut blades = vec![];
             for s in 0..8 { line(&mut out, spine(s as f32 / 9.0), spine((s + 1) as f32 / 9.0), lerp(0.0020, 0.0009, s as f32 / 8.0) * if k == Leafage::Hedge { 0.6 } else { 1.0 }, twig) }
             for j in 0..n {
@@ -232,6 +296,10 @@ pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures
                     // Each half of the blade folds up a little from the midrib and puffs between its veins.
                     let across = Vec2::new(l.dir.y, -l.dir.x);
                     let tilt = across * (-s.signum() * 0.28 * (1.0 - mid)) + l.dir * (0.12 * (along * 2.0 - 1.0) + 0.06 * (rib + 1.0).sin()) + l.lean;
+                    let tilt = if k == Leafage::Oak {
+                        let curl = unit(l.seed) - 0.5;
+                        tilt + l.dir * (curl * 1.6 * along.powi(3)) + across * (curl * s * s + 0.18 * s)
+                    } else { tilt };
                     let c = l.color * (1.0 + 0.10 * noise(Vec3::new(p.x * 90.0, p.y * 90.0, i as f32), seed)) * (1.0 - 0.12 * smoothstep(0.7, 1.0, along));
                     hit = Some((c.lerp(c * 1.5 + 0.02, vein * 0.5), tilt.extend(1.0).normalize(), if k == Leafage::Hedge { 0.42 } else { 0.55 }));
                 }
