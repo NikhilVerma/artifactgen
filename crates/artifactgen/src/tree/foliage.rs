@@ -157,7 +157,7 @@ fn far_twig(k: Leafage, i: usize, r: &mut Rng, out: &mut Vec<Leaf>) {
                 let len = small * r.range(0.036, 0.056) * lerp(1.0, 0.8, v);
                 let at = root.lerp(tip, v);
                 if at.y > 0.0 && edge(at, d, len) {
-                    line(&mut blades, at, at + d * len, 0.00095, flush * r.range(0.84, 1.16));
+                    line(&mut blades, at, at + d * len, 0.00095, flush * r.range(0.79, 1.08));
                     // Needles stand all round the shoot, so each side faces its own way.
                     let round = axis.perp() * side * r.range(0.35, 1.25) + Vec2::new(r.normal(), r.normal()) * 0.25;
                     if let Some(l) = blades.last_mut() { l.lean = round }

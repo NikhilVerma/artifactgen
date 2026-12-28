@@ -810,6 +810,34 @@ fn a_turning_pine_shows_the_level_it_replaces() {
     }
 }
 
+/// Old pines have a flat, broad top on a long bare trunk, young ones a point. In between nothing jumps.
+#[test]
+fn pines_grow_old_step_by_step() {
+    let grow = |height: f32, seed: u32, age: Option<f32>| { let p = TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, height, seed) }; generate_tree(&match age { Some(a) => p.aged(a), None => p }) };
+    let mut top = vec![];
+    for age in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let (mut wide, mut low) = (0.0, 0.0);
+        for seed in 1..=6 {
+            let t = grow(16., seed, Some(age));
+            clean(&t.lods[0].wood, "wood");
+            clean(&t.lods[0].leaves, "needles");
+            let m = &t.lods[0].leaves;
+            let high = m.bounds().1.y;
+            assert!((14.5..18.5).contains(&high), "seed {seed} at age {age} is {high} m tall");
+            let reach: Vec<f32> = m.pos.iter().filter(|p| p.y > high * 0.85).map(|p| p.x.hypot(p.z)).collect();
+            wide += reach.iter().sum::<f32>() / reach.len() as f32 / 6.;
+            low += m.bounds().0.y / 6.;
+        }
+        top.push((wide, low));
+    }
+    assert!(top[4].0 > top[0].0 * 1.6, "the top of an old pine is not broad: {top:?}");
+    assert!(top[4].1 > top[0].1 + 0.5, "the trunk of an old pine is not bare: {top:?}");
+    assert!(top.windows(2).all(|w| (w[1].0 - w[0].0).abs() < 1.2), "the crown jumps with age: {top:?}");
+    // The height tells the age unless one asks for another.
+    assert!(grow(7., 3, None).lods[0].wood.pos == grow(7., 3, Some(0.)).lods[0].wood.pos);
+    assert!(grow(15., 3, None).lods[0].wood.pos == grow(15., 3, Some(1.)).lods[0].wood.pos);
+}
+
 /// A far card is large. A picture made for close by would show one tuft or leaf blown up on it.
 #[test]
 fn far_cards_show_whole_twigs() {
