@@ -141,7 +141,7 @@ fn height_step(m: &Meadow) -> f32 {
 const LOOK: Vec4 = Vec4::new(0.0, 0.85, 0.8, 1.2);
 /// Between these distances blades turn into the field that they make: its colour, slope and occlusion. After that they may go, and nobody
 /// sees where.
-const MERGE: (f32, f32) = (12.0, 70.0);
+const MERGE: (f32, f32) = (6.0, 150.0);
 pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, mats: &mut Assets<BladeMaterial>, images: &mut Assets<Image>) -> MeadowHandles {
     // Where nothing can grow, the ground is all there is.
     let nothing = Density { data: vec![0], ..Density::full() };
@@ -494,8 +494,8 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
         }
         want.push((k, c, lo, hi));
     }
-    // Shadows come from three in ten blades, as the shader has it. The mesh for twice the distance holds at least those.
-    let shade_of = |levels: &[(f32, Handle<Mesh>)], l: usize| { let from = levels[l].0.max(1.5) * 2.2; levels.iter().rfind(|s| s.0 <= from).unwrap_or(&levels[0]).1.clone() };
+    // Shadows come from four in ten blades, as the shader has it. The mesh for 1.8 times the distance holds at least those.
+    let shade_of = |levels: &[(f32, Handle<Mesh>)], l: usize| { let from = levels[l].0.max(1.5) * 1.8; levels.iter().rfind(|s| s.0 <= from).unwrap_or(&levels[0]).1.clone() };
     let mut left = std::mem::take(&mut now.patches);
     for (k, c, lo, hi) in want {
         let levels = |tile: usize| if k == 0 { &f.handles.tiles[tile] } else { &f.handles.pieces[k - 1][tile] };

@@ -38,7 +38,7 @@ pub struct MeadowParams {
 }
 impl Default for MeadowParams {
     fn default() -> Self {
-        MeadowParams { site: Site { gaps: 0.0, ..Site::default() }, variants: 4, per_100m2: 300_000.0, near: 1.1, fade: (160.0, 300.0), texture_size: 512, uneven: 0.6 }
+        MeadowParams { site: Site { gaps: 0.0, ..Site::default() }, variants: 4, per_100m2: 300_000.0, near: 1.1, fade: (212.0, 400.0), texture_size: 512, uneven: 0.6 }
     }
 }
 /// Side of a tile in metres.
@@ -666,7 +666,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
     let place = |l: usize, uv: Vec2| (Vec2::new((l % side) as f32, (l / side) as f32) + uv) / side as f32;
 
     let near = p.near.max(0.3);
-    let laws = Laws { near, crowd: near.max(1.5), fall: 1.4, full: 4.0, thin: 0.9, spare: (8.0, 0.25), fade: p.fade, lost: (0.0, 1.0) };
+    let laws = Laws { near, crowd: near.max(1.5), fall: 1.4, full: 4.0, thin: 0.9, spare: (8.0, 0.12), fade: p.fade, lost: (0.0, 1.0) };
     let mut starts = vec![0.0, laws.crowd + SLACK];
     while starts.last().unwrap() * 1.35 < p.fade.1 * 0.8 { starts.push(starts.last().unwrap() * 1.35) }
     let holds = |from: f32| laws.share((from - SLACK).max(1e-3));

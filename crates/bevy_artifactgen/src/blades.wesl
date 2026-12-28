@@ -49,9 +49,9 @@ fn wider(d: f32) -> f32 {
 fn is_shade() -> bool {
     return laws.c.z < 0.5 && view.clip_from_view[3][3] == 1.0;
 }
-// The share of all ranks that stands at `d` metres. Shadows come from three in ten of them, each wider.
+// The share of all ranks that stands at `d` metres. Shadows come from four in ten of them, each twice as wide.
 fn share_at(d: f32) -> f32 {
-    return min(pow(laws.b.z / max(d, 1e-3), laws.a.y), 1.0) / wider(d) * select(1.0, 0.3, is_shade());
+    return min(pow(laws.b.z / max(d, 1e-3), laws.a.y), 1.0) / wider(d) * select(1.0, 0.4, is_shade());
 }
 fn width(d: f32, rank: f32) -> f32 {
     let near = abs(laws.a.x);
@@ -75,7 +75,8 @@ fn height_at(p: vec2<f32>) -> f32 {
 }
 // 0 where one sees blades, near 1 where one sees a field. A little of them stays, or the field would look like cloth.
 fn merged(d: f32) -> f32 {
-    return 0.65 * smoothstep(laws.matter.z, laws.matter.w, d);
+    // In doublings of distance: so it is one long slope on the screen, and no hilltop shows a step.
+    return 0.5 * smoothstep(log2(laws.matter.z), log2(laws.matter.w), log2(max(d, 1e-3)));
 }
 // The way the ground faces.
 fn slope_at(p: vec2<f32>) -> vec3<f32> {
@@ -144,7 +145,7 @@ fn stood(v: Blade, m: mat4x4<f32>, back: f32) -> Stood {
         d = away / length(m[1].xyz);
         rank += bitcast<f32>(mesh_functions::get_tag(v.instance_index));
     }
-    let shade = select(1.0, 2.7, is_shade());
+    let shade = select(1.0, 2.0, is_shade());
     let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up) * tall, v.position.z);
     var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), v.rank.w) * mine.wide * shade * up, 1.0)).xyz;
     if laws.ground.x > 0.0 { p.y += root.y; }

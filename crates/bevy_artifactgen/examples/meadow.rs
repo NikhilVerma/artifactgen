@@ -116,7 +116,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let soil: Ground = generate_ground(&GroundParams { texture_size: 1024, ..default() });
     println!("plants and soil: {:.1} s", t.elapsed().as_secs_f32());
     let num = |k: &str, d: f32| word(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let p = MeadowParams { per_100m2: num("budget", MeadowParams::default().per_100m2), near: num("near", 1.1), fade: (num("fade", 300.0) * 0.53, num("fade", 300.0)), uneven: num("uneven", MeadowParams::default().uneven), ..default() };
+    let p = MeadowParams { per_100m2: num("budget", MeadowParams::default().per_100m2), near: num("near", 1.1), fade: (num("fade", 400.0) * 0.53, num("fade", 400.0)), uneven: num("uneven", MeadowParams::default().uneven), ..default() };
     let m = Arc::new(meadow(&p, &layers, &covers, &soil));
     println!("meadow: {:.0} ms, {:?}, {:?}", m.ms, m.laws, m.far);
     for (i, t) in m.tiles.iter().enumerate() { println!("tile {i}: {} plants, levels {:?}", t.plants.len(), t.levels.iter().map(|(d, b)| (*d, b.tris())).collect::<Vec<_>>()) }
@@ -304,7 +304,7 @@ fn clock(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Trans
     p.last = now;
     p.frame += 1;
     let what = p.set % 3;
-    let fade = word("fade").and_then(|v| v.parse().ok()).unwrap_or(300.0);
+    let fade = word("fade").and_then(|v| v.parse().ok()).unwrap_or(400.0);
     // The first tiles come a frame late, so ask each time.
     let show = if what > 0 { Visibility::Inherited } else { Visibility::Hidden };
     for mut v in &mut field { if *v != show { *v = show } }
