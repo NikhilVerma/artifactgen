@@ -95,21 +95,42 @@ impl Stem {
             })
             .collect();
         let mut events = vec![];
-        for i in 0..7 {
-            let at = Site {
-                u: (0.43 + i as f32 * 0.382 + rng.range(-0.08, 0.08)).fract(),
-                y: 580. + i as f32 * 385. + rng.range(-135., 135.),
+        // Branches are lost at different ages. Keep a few heavy old limb
+        // scars among many smaller traces of shoots shed early.
+        let count = 6 + hash3(0, 0, 0, seed) % 5;
+        for i in 0..count {
+            let id = rng.u32();
+            let mut branch = Rng::new(id as u64);
+            let radius = if i == 0 {
+                branch.range(53., 82.)
+            } else {
+                10. + 53. * branch.f().powi(2)
             };
-            let born = 2 + i;
-            events.push(Event {
-                at,
-                born,
-                id: rng.u32(),
-                mark: Mark::Collar {
-                    radius: rng.range(15., 56.),
-                    drop: born + 6 + rng.int(26) as u32,
-                },
-            });
+            for _ in 0..16 {
+                let at = Site {
+                    u: branch.f(),
+                    y: branch.range(280., 2840.),
+                };
+                if events.iter().any(|e: &Event| {
+                    let Mark::Collar { radius: r, .. } = e.mark else {
+                        return false;
+                    };
+                    (wrap(e.at.u - at.u) * 1050.).hypot(e.at.y - at.y) < 1.7 * (radius + r)
+                }) {
+                    continue;
+                }
+                let born = (at.y / 480.).ceil() as u32 + branch.int(3) as u32;
+                events.push(Event {
+                    at,
+                    born,
+                    id,
+                    mark: Mark::Collar {
+                        radius,
+                        drop: born + 3 + (radius * branch.range(0.29, 0.78)) as u32,
+                    },
+                });
+                break;
+            }
         }
         Self {
             birch,
@@ -258,7 +279,7 @@ impl Stem {
                     width,
                     life,
                 } if age <= life => (length / 2. + 6., width + 16.),
-                Mark::Split { up, down, open, .. } => (open * 2. + 95., up.max(down) + 8.),
+                Mark::Split { up, down, open, .. } => (open * 3. + 110., up.max(down) + 8.),
                 _ => continue,
             };
             let a = ((e.at.y - ry) / DY) as usize;
@@ -275,9 +296,17 @@ impl Stem {
             let mut bend = [0f32; W];
             for (x, p) in row.iter_mut().enumerate() {
                 let u = (x as f32 + 0.5) / W as f32;
-                let broad = noise(u, y / 305., 9, self.seed);
+                // Drift the pigment with the skin. Two independent, periodic
+                // offsets keep the axes of the colour field from showing.
+                let wobble = noise(u, y / 164., 12, self.seed ^ 762);
+                let drift = noise(u, y / 105., 17, self.seed ^ 43);
+                let v = u + 0.045 * wobble + 0.009 * drift;
+                let h = y + 98. * drift + 29. * wobble;
+                let broad = 0.68 * noise(v, h / 305., 8, self.seed)
+                    + 0.42 * noise(v + 0.00015 * h, h / 183., 13, 707);
                 let fine = noise(u, y / 5.3, 325, self.seed ^ 123);
-                let mottled = noise(u + 0.007 * broad, y / 48., 36, 473);
+                let mottled = 0.58 * noise(v + 0.007 * broad, h / 68., 27, 473)
+                    + 0.42 * noise(v - h * 0.00035, h / 34., 47, 198);
                 grain[x] = fine;
                 let mut gathering = 0.;
                 for r in &self.roots {
@@ -300,7 +329,7 @@ impl Stem {
                     p.profile = fold * 8.;
                     p.z = p.profile + crease * (0.39 + gathering * 1.6) + 0.115 * fine;
                 }
-                p.colour *= 1. + 0.29 * broad + 0.23 * mottled + 0.086 * fine + 0.07 * crease;
+                p.colour *= 1. + 0.24 * broad + 0.15 * mottled + 0.086 * fine + 0.07 * crease;
             }
             for &(e, stretch, rx) in &rows[j] {
                 let age = (self.year - e.born) as f32;
@@ -361,7 +390,8 @@ impl Stem {
                             let radius = radius * smoothstep(-6., 13., age);
                             let a = d / radius;
                             let b = (dy + rag * 2.) / radius;
-                            let ellipse = a.hypot(b * 1.24);
+                            let ellipse = (a + b * (unit(e.id) - 0.5) * 0.48)
+                                .hypot(b * (1.05 + 0.63 * unit(e.id ^ 0x7582_51fc)));
                             let lean = unit(e.id) - 0.5;
                             let opening = 1. - closed * (0.66 + 0.24 * lean);
                             let rim = 1. - smoothstep(0., 0.48, (ellipse - opening).abs());
@@ -386,8 +416,8 @@ impl Stem {
                             if self.birch {
                                 cracks[x] = cracks[x].max(
                                     1. - smoothstep(
-                                        0.18,
-                                        0.95,
+                                        0.57,
+                                        0.72,
                                         (a + b * lean * 0.57).abs()
                                             + b.abs() * (0.78 + 0.25 * lean)
                                             + rag * 0.48,
@@ -409,14 +439,32 @@ impl Stem {
                                 + rag * 7.
                                 + 0.31 * bend[x]
                                 + 11. * noise(0., dy / 45., 1, e.id);
+                            // Old paper tears away in strips. A crack opens
+                            // inside a much broader pair of banks. Each bank
+                            // loses layers independently, often at a lenticel.
                             let width = open * taper;
-                            let cover = 1. - smoothstep(0., width + dx, centre.abs());
-                            cracks[x] = cracks[x].max(cover);
-                            // A strip of old exposed cork widens on both banks.
-                            // Adjacent strips can join without joining the cuts.
-                            let spread = open * (1.6 + 1.15 * (1. - smoothstep(0., 900., y)));
-                            let bank = (1. - smoothstep(0., spread, centre.abs())) * taper.sqrt();
-                            weathered[x] = (weathered[x] + bank).min(1.);
+                            let flank = if centre > 0. { e.id } else { e.id ^ 725 };
+                            let pull = noise(0., dy / 34., 1, flank);
+                            let strip = noise(0., dy / 13., 1, flank ^ 67);
+                            let lip = width * (0.31 + 0.36 * pull + 0.14 * strip);
+                            let torn = 2.8 * grain[x] + 3.9 * rag;
+                            let edge = centre.abs() + torn;
+                            let fissure = 1. - smoothstep(-dx, dx, edge - lip);
+                            let depth = (1. - centre.abs() / (lip + dx)).max(0.);
+                            cracks[x] =
+                                cracks[x].max(fissure * (0.32 + 0.68 * depth) * taper.sqrt());
+                            let spread = open * (1.28 + 0.76 * (1. - smoothstep(0., 900., y)));
+                            // A strip of outer paper can hang on after its neighbour
+                            // has torn free. Follow the grain up the stem, with
+                            // abrupt stops where the strip tears across.
+                            let sheet = noise((centre + 2. * rag) / 260., dy / 53., 18, flank ^ 72);
+                            let bank = spread
+                                * smoothstep(0., 0.59, taper)
+                                * (0.91 + 0.36 * pull + 0.105 * strip);
+                            let margin =
+                                edge + 4. * rag + 2. * grain[x] - bank * (1. + 0.77 * sheet);
+                            let old = 1. - smoothstep(-dx, dx, margin);
+                            weathered[x] = weathered[x].max(old);
                         }
                     }
                 }
@@ -427,16 +475,22 @@ impl Stem {
                     let u = x as f32 / W as f32;
                     let coarse = noise(u, y / 38., 95, 702);
                     let broken = noise(u, y / 13., 222, self.seed);
-                    let broken_edge = noise(u, y / 87., 39, self.seed ^ 913);
-                    let old = smoothstep(
-                        0.06,
-                        0.26,
-                        weathered[x] * (1. + broken_edge + 0.72 * coarse),
-                    );
-                    let plate =
-                        hex(0x665748) * (1. + 0.86 * coarse + 0.56 * broken + 0.36 * grain[x]);
+                    // Short side splits break the old banks into ridges.
+                    // Only the hard outer margin separates paper and cork.
+                    let old = weathered[x];
+                    let grain_u = u + 0.003 * coarse + 0.001 * grain[x];
+                    let split = noise(grain_u, y / 64., 78, 819);
+                    let cross = noise(u + 0.008 * broken, y / 26., 32, 541);
+                    let cut = (1. - smoothstep(0.012, 0.105, split.abs()))
+                        * smoothstep(-0.18, 0.18, cross + 0.18 * coarse);
+                    let bite = (1. - smoothstep(0.018, 0.092, cross.abs()))
+                        * smoothstep(0.01, 0.24, split);
+                    let tear = cut.max(bite) * old;
+                    let plate = hex(0x665b53)
+                        * (1. + 0.86 * coarse + 0.56 * broken + 0.36 * grain[x])
+                        * (1. - 0.58 * tear);
                     p.colour = p.colour.lerp(plate, old);
-                    p.z += old * (2.7 * coarse + 1.9 * broken + grain[x]);
+                    p.z += old * (1.3 + 3.8 * coarse + 2.3 * broken + grain[x]) - 3.2 * tear;
                     p.rough = lerp(p.rough, 0.88, old);
                     let colour = hex(0x352f2a) * (1. + 0.67 * coarse + 0.48 * grain[x]);
                     p.colour = p.colour.lerp(colour, smoothstep(0., 0.25, q));

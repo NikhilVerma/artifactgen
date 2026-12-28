@@ -839,7 +839,7 @@ impl Trunk {
                 let torn = smoothstep(0.4, 6.5, slit[x] * (1. - 0.98 * papery));
                 let grit = unit(hash3(x as i32, y as i32, 0, 141)) - 0.5;
                 let old = if self.oak {
-                    hex(0x666466).lerp(hex(0x79685d), chip[x])
+                    hex(0x68645f).lerp(hex(0x79685d), chip[x])
                 } else {
                     hex(0x837467)
                 };
