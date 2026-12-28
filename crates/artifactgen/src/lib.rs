@@ -7,6 +7,7 @@ pub mod export;
 #[cfg(feature = "job")]
 pub mod job;
 pub mod mesh;
+mod moss;
 pub mod cover;
 pub mod rock;
 pub mod skin;

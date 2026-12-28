@@ -64,6 +64,17 @@ fn print(w: &Piece) -> u64 {
     }
     h
 }
+/// The same for all but the colour: shape, normals, occlusion, roughness and mask of every level.
+fn calm(w: &Piece) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    let mut eat = |b: &[u8]| for x in b { h = (h ^ *x as u64).wrapping_mul(0x100000001b3) };
+    for l in &w.lods {
+        for v in &l.mesh.pos { v.to_array().iter().for_each(|f| eat(&f.to_le_bytes())) }
+        for i in &l.mesh.idx { eat(&i.to_le_bytes()) }
+        for t in [&l.tex.normal, &l.tex.orm, &l.mask] { t.mips.iter().for_each(|m| eat(m)) }
+    }
+    h
+}
 /// The same, for every byte of every level. Only where the numbers were taken, since another machine rounds sines its own way.
 /// First the shape of walls as they come. Then all of it, colours too, without moss and with stones as mixed as `vary: 1.0` has them.
 /// Last all of it as walls come today, with their moss and calm stones.
@@ -73,11 +84,19 @@ fn whole_walls_stay_byte_for_byte() {
     use rayon::prelude::*;
     // Plain, with battlements, with an arch, with both.
     let was: [(Style, [[u64; 3]; 4]); 5] = [
-        (Style::Rubble, [[0x300ee254fbec0339, 0x109993be125885ee, 0x781b849089a4ac11], [0x88d68d92911eb045, 0xa4f65b6c4a54fc60, 0xe4c34cacea0676d3], [0x297c2cb941e24dfe, 0x103622bb6d1acc6d, 0xc55d531cad68a398], [0xe3a2c90fde59e5ad, 0x8d1e96cbdd207cb5, 0x391c699c062ff292]]),
-        (Style::Slates, [[0x7912d95c3cee2a93, 0xef82d968a9d2411b, 0xbbb7083cf01bc5ad], [0x7dca30ae0e6e1901, 0x37ab67508cea506c, 0x582d9ce2df2ce407], [0xab7976640948828f, 0x3cff28a40c778a9d, 0x2327a0fec559f102], [0xec3a1deffe592426, 0x6ff01261a5563edd, 0x51b9981d861142b6]]),
-        (Style::Cut, [[0x4554cff3be458d12, 0xaa2722bf1b203ed0, 0xbe5a0ee18994db99], [0xce8bf1a3bfba8553, 0x14d8606bd0cf5a7f, 0x1c47bda20ba6c438], [0xe6e14176675a84a6, 0x83e4e1bd19bfcf16, 0xb1c1f47b0ed95022], [0x72832786691435c9, 0x175ccbcb53188c96, 0xa5b903a757c6b141]]),
-        (Style::Ashlar, [[0xd2f3e56e1c9407f3, 0x029b892e5035e4a0, 0x1c12c8b1d05f0a4a], [0x98a5f61375298824, 0xc869df0bc217de2f, 0xa8c73a9a2564359b], [0x5724ed6c3f1033d1, 0x100d2c41aa806bf7, 0xa9cfd43fe02e3630], [0x64a1deca0ace8ee4, 0x7653d232dbe8f9ad, 0xd37f4c28f391bb0e]]),
-        (Style::Brick, [[0x9d06d13c4296969f, 0xd6d4a718d238273a, 0xf3fde547ad07de68], [0xa14df33682e64e20, 0x887d6c3d61431ac0, 0x43d69f9fda4e4e73], [0x09510e505d6295aa, 0xa5ca9a5713e1f0f8, 0x7e46c8e14ea0c6c7], [0xadf9b1e8005b4171, 0xe010d364d0022688, 0x93fbec510739ea47]]),
+        (Style::Rubble, [[0x300ee254fbec0339, 0x109993be125885ee, 0x4999ab04b2d916df], [0x88d68d92911eb045, 0xa4f65b6c4a54fc60, 0x536e9efab86cc031], [0x297c2cb941e24dfe, 0x103622bb6d1acc6d, 0x2e2fd7a51fe03a9a], [0xe3a2c90fde59e5ad, 0x8d1e96cbdd207cb5, 0x9b2fc31d06ee6f88]]),
+        (Style::Slates, [[0x7912d95c3cee2a93, 0xef82d968a9d2411b, 0xf8bb26ed855686ed], [0x7dca30ae0e6e1901, 0x37ab67508cea506c, 0xf8c7c57a9bf52d64], [0xab7976640948828f, 0x3cff28a40c778a9d, 0x8e0e1aa550868e41], [0xec3a1deffe592426, 0x6ff01261a5563edd, 0x603ea7e1e454a72e]]),
+        (Style::Cut, [[0x4554cff3be458d12, 0xaa2722bf1b203ed0, 0xd8e5362982498ed4], [0xce8bf1a3bfba8553, 0x14d8606bd0cf5a7f, 0x843df58900166813], [0xe6e14176675a84a6, 0x83e4e1bd19bfcf16, 0xdb441b7a2e9e8b5e], [0x72832786691435c9, 0x175ccbcb53188c96, 0x02a88fdf2c5b8d9f]]),
+        (Style::Ashlar, [[0xd2f3e56e1c9407f3, 0x029b892e5035e4a0, 0x17bbc2bc802aa68b], [0x98a5f61375298824, 0xc869df0bc217de2f, 0xc8ab4037e17e69af], [0x5724ed6c3f1033d1, 0x100d2c41aa806bf7, 0x1da20aaf742f7954], [0x64a1deca0ace8ee4, 0x7653d232dbe8f9ad, 0x6aaf8586f4abfa9c]]),
+        (Style::Brick, [[0x9d06d13c4296969f, 0xd6d4a718d238273a, 0x476658910dcb2b35], [0xa14df33682e64e20, 0x887d6c3d61431ac0, 0xda29212ebdfb3004], [0x09510e505d6295aa, 0xa5ca9a5713e1f0f8, 0xf633035fc798b7a7], [0xadf9b1e8005b4171, 0xe010d364d0022688, 0x32b90ba5dd55eddf]]),
+    ];
+    // All but the colour of walls as they come today.
+    let calms: [(Style, [u64; 4]); 5] = [
+        (Style::Rubble, [0xcd49b8a619672f5a, 0x6f87ed739b139189, 0x74ed45820f6bd489, 0x79412c524f59728c]),
+        (Style::Slates, [0xe9f79e4b89ebc74a, 0x1d072a325c79db80, 0xf54e71dacebb69db, 0xe6e42c3bbcfa0ec5]),
+        (Style::Cut, [0xd74bb79c652b1029, 0x2783a12f83a10e46, 0x3dc2694ba6dd0e5d, 0x18b2234d3b3f90b0]),
+        (Style::Ashlar, [0xeea31255cc2d1fe3, 0xe2b882a84dc1ead2, 0xd8ef7099871a3d05, 0x569f040fd499a48c]),
+        (Style::Brick, [0xfb7b2defc4ea599d, 0x6ec51a6e79c01599, 0x991eefb30c2ff7ad, 0xe2d485bdf027cb92]),
     ];
     was.into_par_iter().for_each(|(style, was)| {
         for (k, was) in was.into_iter().enumerate() {
@@ -89,6 +108,8 @@ fn whole_walls_stay_byte_for_byte() {
                 v.chain(m.idx.iter().copied()).fold(h, |h, v| (h ^ v as u64).wrapping_mul(0x100_0000_01b3))
             });
             let old = generate_wall(&WallParams { masonry: Masonry { vary: 1.0, ..p.masonry.clone() }, growth: artifactgen::skin::Growth { moss: 0.0, ..p.growth.clone() }, ..p });
+            // Asked first, so a change of colour alone can't hide a change of shape.
+            assert_eq!(calm(&now), calms.iter().find(|c| c.0 == style).unwrap().1[k], "{style:?} {k}: more than the colour changed");
             assert_eq!([shape, print(&old), print(&now)], was, "{style:?} {k}");
         }
     });
@@ -235,6 +256,75 @@ fn snow_lies_on_top_only() {
     assert!(rim < 0.03, "the drift ends {rim} m high");
     clean(&icicles(&[Vec3::Y, Vec3::new(1.0, 1.0, 0.0)], 0.3, 0.5, 1), "icicles");
 }
+#[test]
+fn tree_guard_pine_strips_close_without_sliding() {
+    for height in [3., 9., 25.] {
+        let tree = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, height, 4) });
+        for lod in &tree.lods {
+            let m = &lod.wood;
+            for tri in m.idx.chunks_exact(3) {
+                let strip = |i: u32| [26., 42., 58.].partition_point(|&u| u <= m.uv[i as usize].x * 64.);
+                assert!(tri.iter().all(|&i| strip(i) == strip(tri[0])), "triangle crosses bark strips at {height} m");
+            }
+        }
+        // At either end of each wrap the two texels under a linear sampler
+        // must be the same, including the gutter on the far side.
+        for map in [&tree.bark.tex.albedo, &tree.bark.tex.normal, &tree.bark.tex.orm, &tree.bark.mask] {
+            let n = map.size as usize;
+            for row in map.mips[0].chunks_exact(n * 4) {
+                for (strip, width) in [(1, 24), (27, 14), (43, 14), (59, 4)] {
+                    let a = (strip * n / 64 - 1) * 4;
+                    let b = a + width * n / 64 * 4;
+                    assert_eq!(&row[a..a + 8], &row[b..b + 8], "open strip {strip} at {height} m");
+                }
+            }
+        }
+        for row in tree.bark.tex.normal.mips[0].chunks_exact(256 * 4) {
+            assert!(row[416..672] == row[672..928], "stem relief changed at {height} m");
+        }
+    }
+}
+
+#[test]
+fn tree_guard_pine_moss_stays_green() {
+    for height in [3., 9., 25.] {
+        let p = TreeParams { moss: 1., texture_size: 256, ..TreeParams::fit(TreeKind::Pine, height, 4) };
+        let bark = generate_tree(&p).bark;
+        let mut moss = 0;
+        let mut green = 0;
+        for (pixel, mask) in bark.tex.albedo.mips[0].chunks_exact(4).zip(bark.mask.mips[0].chunks_exact(4)) {
+            if mask[3] > 190 {
+                moss += 1;
+                if pixel[1] > pixel[0] { green += 1 }
+            }
+        }
+        assert!(moss > 100 && moss < 49152, "expected patches of moss at {height} m, got {moss} pixels");
+        assert!(green * 2 > moss, "{green} of {moss} moss pixels green at {height} m");
+    }
+}
+
+#[test]
+fn tree_guard_triangle_limits() {
+    // Wood and leaves together, seed 4. Each pair covers levels zero and one.
+    for (kind, limits) in [
+        (TreeKind::Pine, [[46000, 4600], [48000, 6300], [77000, 11500]]),
+        (TreeKind::Oak, [[43000, 5600], [56000, 9500], [74000, 12700]]),
+        (TreeKind::Beech, [[35000, 4800], [41000, 7000], [67000, 11700]]),
+        (TreeKind::Birch, [[19500, 1850], [18500, 2800], [54000, 9200]]),
+    ] {
+        for (height, pair) in [3., 9., 25.].into_iter().zip(limits) {
+            let t = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(kind, height, 4) });
+            for (level, limit) in pair.into_iter().enumerate() {
+                let lod = &t.lods[level];
+                clean(&lod.wood, "wood");
+                clean(&lod.leaves, "leaves");
+                let count = lod.wood.tris() + lod.leaves.tris();
+                assert!(count <= limit, "{kind:?} at {height} m level {level} has {count} triangles, limit {limit}");
+            }
+        }
+    }
+}
+
 #[test]
 fn trees_get_light_enough_for_the_distance() {
     for kind in TreeKind::ALL {
@@ -598,4 +688,170 @@ fn roots_keep_to_the_asked_triangles() {
         }
     }
     assert!(make(0, 9).len() == 1);
+}
+
+#[test]
+fn pine_levels_share_bark_height() {
+    let tree = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, 16., 2) });
+    // Average a ring without its repeated seam vertex to recover its axis.
+    // Sample V at chest height and find both sides of the colour change.
+    let sample = |wood: &MeshData| {
+        let sides = wood.uv.iter().position(|uv| uv.x == 25. / 64.).unwrap();
+        let rings: Vec<_> = wood.uv.chunks_exact(sides + 1).enumerate()
+            .take_while(|(_, row)| row[0].x < 58. / 64.)
+            .map(|(i, row)| {
+                let at = i * (sides + 1);
+                let y = wood.pos[at..at + sides].iter().map(|p| p.y).sum::<f32>() / sides as f32;
+                (y, row[0])
+            }).collect();
+        let pair = rings.windows(2).find(|p| p[0].0 <= 1.5 && p[1].0 > 1.5).unwrap();
+        let [(a, u), (b, v)] = [pair[0], pair[1]];
+        let boundary = |x| rings.iter().find(|r| r.1.x == x).unwrap().0;
+        [u.y + (v.y - u.y) * (1.5 - a) / (b - a), boundary(27. / 64.), boundary(43. / 64.)]
+    };
+    let values: Vec<_> = tree.lods.iter().map(|l| sample(&l.wood)).collect();
+    for v in &values[1..] {
+        assert!((v[0] - values[0][0]).abs() < 0.0001, "bark V and join heights {values:?}");
+        for i in 1..3 {
+            assert!((v[i] - values[0][i]).abs() < 0.001, "join moved {values:?}");
+        }
+    }
+}
+
+#[test]
+fn pine_levels_keep_lower_stubs_until_level_two() {
+    let tree = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, 16., 2) });
+    // Only the stubs use branch bark on the clear stem below the live crown.
+    let counts: Vec<_> = tree.lods.iter().map(|l| {
+        l.wood.idx.chunks_exact(3).filter(|tri| tri.iter().all(|&i| {
+            l.wood.uv[i as usize].x > 58. / 64. && l.wood.pos[i as usize].y < 4.2
+        })).count()
+    }).collect();
+    assert!(counts[0] > 0 && (1..=200).contains(&counts[1]) && counts[2] == 0, "stub triangles {counts:?}");
+}
+
+#[test]
+fn tree_mip_coverage_tracks_the_full_spray() {
+    for p in [TreeParams::fit(TreeKind::Pine, 16., 2), TreeParams::fit(TreeKind::Oak, 12., 1)] {
+        let t = generate_tree(&p).leaves.unwrap().albedo;
+        let area = |pixels: &[u8]| pixels.chunks_exact(4).filter(|p| p[3] >= 128).count() as f64;
+        let share = area(&t.mips[0]) / (t.size * t.height) as f64;
+        for (i, pixels) in t.mips.iter().enumerate().skip(1) {
+            let want = share * (pixels.len() / 4) as f64;
+            // Below a few dozen texels the nearest whole pixel is the best possible match.
+            assert!((area(pixels) - want).abs() <= (want * 0.03).max(0.5), "mip {i} covers {} pixels, expected {want}", area(pixels));
+        }
+    }
+}
+
+/// The light a surface gives back, 0 to 1, from the stored colour.
+fn plain(v: u8) -> f64 {
+    let v = v as f64 / 255.;
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+/// Smaller copies are drawn anew. They must not get brighter or darker, and no picture may take green from another.
+#[test]
+fn smaller_leaf_pictures_keep_colour_and_share() {
+    for size in [256, 1024] {
+        for p in [TreeParams::fit(TreeKind::Pine, 16., 2), TreeParams::fit(TreeKind::Oak, 12., 1)] {
+            let kind = p.kind;
+            let t = generate_tree(&TreeParams { texture_size: size, ..p }).leaves.unwrap().albedo;
+            // Mean colour of the lit pixels, and the lit share of each picture.
+            let look = |m: &[u8], n: usize| {
+                let (mut sum, mut count, mut share) = ([0f64; 3], 0f64, [0f64; 16]);
+                let cell = n / 4;
+                for (o, d) in m.chunks_exact(4).enumerate().filter(|(_, d)| d[3] >= 128) {
+                    for k in 0..3 { sum[k] += plain(d[k]) }
+                    count += 1.;
+                    share[o / n / cell * 4 + o % n / cell] += 1. / (cell * cell) as f64;
+                }
+                (sum.map(|s| s / count), share)
+            };
+            let n = t.size as usize;
+            let (full, area) = look(&t.mips[0], n);
+            assert_eq!(n >> (t.mips.len() - 1), 32, "the maps end at 8 pixels a picture, before neighbours touch");
+            for i in 1..t.mips.len() {
+                let cell = (n >> i) / 4;
+                let (mean, share) = look(&t.mips[i], n >> i);
+                for k in 0..3 {
+                    let off = mean[k] / full[k] - 1.;
+                    assert!(off.abs() < 0.05, "{kind:?} at {size}, copy {i}: colour {k} is off by {off:.3}");
+                }
+                for (slot, (a, b)) in share.iter().zip(area).enumerate() {
+                    assert!((a - b).abs() * (cell * cell) as f64 <= 1.01, "{kind:?} at {size}, copy {i}: picture {slot} covers {a:.3}, was {b:.3}");
+                }
+            }
+        }
+    }
+}
+/// The turning picture fades in over level 1. If the two show different tufts, the fade looks like a screen door.
+#[test]
+fn a_turning_pine_shows_the_level_it_replaces() {
+    for leaves in [1.0, 0.25] {
+        let p = TreeParams { texture_size: 512, leaves, ..TreeParams::fit(TreeKind::Pine, 16., 2) };
+        let t = generate_tree(&p);
+        assert!(t.turning.tex.albedo.mips == generate_tree(&p).turning.tex.albedo.mips, "not the same bytes twice");
+        let l = &t.lods[1];
+        let mut near = Turning::draw(&[(&l.wood, &t.bark.tex), (&l.leaves, t.leaves.as_ref().unwrap())], 1024, t.turning.give, t.turning.from).tex.albedo;
+        let mut far = t.turning.tex.albedo.clone();
+        near.unpack();
+        far.unpack();
+        let (mut both, mut any, mut off) = (0, 0, 0.);
+        for (a, b) in near.mips[0].chunks_exact(4).zip(far.mips[0].chunks_exact(4)) {
+            if a[3] > 127 && b[3] > 127 {
+                both += 1;
+                off += (0..3).map(|k| a[k].abs_diff(b[k]) as f64).sum::<f64>() / 3.;
+            }
+            any += (a[3] > 127 || b[3] > 127) as usize;
+        }
+        let (same, off) = (both as f64 / any as f64, off / both as f64);
+        assert!(same > 0.95, "leaves {leaves}: only {same:.2} of the two crowns agree");
+        assert!(off < 4., "leaves {leaves}: the colour is {off:.1} of 255 apart");
+    }
+}
+
+/// A far card is large. A picture made for close by would show one tuft or leaf blown up on it.
+#[test]
+fn far_cards_show_whole_twigs() {
+    for p in [TreeParams::fit(TreeKind::Pine, 16., 2), TreeParams::fit(TreeKind::Oak, 12., 1)] {
+        let t = generate_tree(&TreeParams { texture_size: 512, ..p });
+        let a = &t.leaves.as_ref().unwrap().albedo;
+        let cell = a.size as usize / 4;
+        let share: Vec<f32> = (0..16).map(|i| (0..cell * cell).filter(|o| a.mips[0][((i / 4 * cell + o / cell) * a.size as usize + i % 4 * cell + o % cell) * 4 + 3] >= 128).count() as f32 / (cell * cell) as f32).collect();
+        let green: Vec<f32> = t.lods.iter().enumerate().map(|(level, l)| {
+            let m = &l.leaves;
+            m.idx.chunks_exact(3).map(|q| {
+                let [a, b, c] = [0, 1, 2].map(|k| q[k] as usize);
+                let uv = (m.uv[a] + m.uv[b] + m.uv[c]) / 3. * 4.;
+                let slot = uv.y as usize * 4 + uv.x as usize;
+                assert_eq!(slot >= 10, level > 0, "{:?} level {level} uses picture {slot}", t.params.kind);
+                (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).length() * 0.5 * share[slot]
+            }).sum()
+        }).collect();
+        assert!((0.7..1.15).contains(&(green[1] / green[0])), "{:?} has {green:?} square metres of green", t.params.kind);
+    }
+}
+
+#[test]
+fn pine_mip_needles_keep_open_edges() {
+    let t = generate_tree(&TreeParams::fit(TreeKind::Pine, 16., 2)).leaves.unwrap().albedo;
+    // At 30 m these two mips dominate. A solid tuft can have the right
+    // area but loses much of the exposed perimeter between needles.
+    for i in [3, 4] {
+        let n = (t.size >> i) as usize;
+        let hit = |x: usize, y: usize| t.mips[i][(y * n + x) * 4 + 3] >= 128;
+        let (mut edge, mut area) = (0, 0);
+        for y in 0..n {
+            for x in 0..n {
+                if hit(x, y) {
+                    area += 1;
+                    let cell = n / 4;
+                    assert!((1..cell - 1).contains(&(x % cell)) && (1..cell - 1).contains(&(y % cell)), "mip {i} reaches the next spray");
+                }
+                if hit(x, y) != hit((x+1) % n, y) { edge += 1 }
+                if hit(x, y) != hit(x, (y+1) % n) { edge += 1 }
+            }
+        }
+        assert!(edge as f32 > 1.4 * area as f32, "mip {i} has {edge} exposed sides for {area} texels");
+    }
 }

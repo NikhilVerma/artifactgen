@@ -496,17 +496,20 @@ fn a_cliff_has_no_torn_faces() {
 /// What is baked must agree as well: the pixels at the rim look further in for smoothing, normals, occlusion and streaks.
 #[test]
 fn baked_cliff_variants_agree_at_the_rim() {
+    let damp = Growth { moss: 0.5, ..Growth::NONE };
     for kind in [RockKind::Limestone, RockKind::Granite] {
-        for n in [64usize, 2048] {
-            let bake = |variant| generate_sheet(&SheetParams { material: Material::Cliff(Cliff::of(kind)), metres: Vec2::splat(16.0), seed: 2, variant, growth: Growth::NONE, texture_size: n as u32, ..Default::default() });
+        for (metres, seed, size, growth) in [(Vec2::splat(16.0), 2, 64, Growth::NONE), (Vec2::splat(16.0), 2, 2048, Growth::NONE), (Vec2::splat(8.0), 5, 1024, damp.clone()), (Vec2::new(18.0, 9.0), 3, 1024, damp.clone())] {
+            let bake = |variant| generate_sheet(&SheetParams { material: Material::Cliff(Cliff::of(kind)), metres, seed, variant, growth: growth.clone(), texture_size: size, ..Default::default() });
             let (a, b) = (bake(0), bake(7));
-            let rim: Vec<usize> = (0..n).flat_map(|i| [i, (n - 1) * n + i, i * n, i * n + n - 1]).collect();
-            let high = |s: &Sheet, o: usize| s.height.metres((o % n) as u32, (o / n) as u32);
+            let (w, h) = (a.height.width as usize, a.height.height as usize);
+            let rim: Vec<usize> = (0..w).flat_map(|i| [i, (h - 1) * w + i]).chain((0..h).flat_map(|i| [i * w, i * w + w - 1])).collect();
+            let high = |s: &Sheet, o: usize| s.height.metres((o % w) as u32, (o / w) as u32);
             let height = rim.iter().map(|&o| (high(&a, o) - high(&b, o)).abs()).fold(0.0, f32::max);
             let most = |a: &artifactgen::Tex, b: &artifactgen::Tex| rim.iter().flat_map(|&o| (0..3).map(move |c| o * 4 + c)).map(|o| a.mips[0][o].abs_diff(b.mips[0][o])).max().unwrap();
             let got = (height, most(&a.tex.normal, &b.tex.normal), most(&a.tex.albedo, &b.tex.albedo), most(&a.tex.orm, &b.tex.orm));
-            println!("{kind:?} {n}: height {} m, normal {}, colour {}, orm {} of 255", got.0, got.1, got.2, got.3);
-            assert!(got.0 < 0.001 && got.1 <= 3 && got.2 <= 6 && got.3 <= 8, "{kind:?} {n}: rims differ: height {} m, normal {}, colour {}, orm {}", got.0, got.1, got.2, got.3);
+            let what = format!("{kind:?} {metres} m, {w} by {h}: height {} m, normal {}, colour {}, orm {} of 255", got.0, got.1, got.2, got.3);
+            println!("{what}");
+            assert!(got.0 < 0.001 && got.1 <= 3 && got.2 <= 6 && got.3 <= 8, "rims differ: {what}");
         }
     }
 }
@@ -564,4 +567,21 @@ fn a_cliff_has_one_height_for_everything() {
         let normal = a.tex.normal.mips[0].iter().zip(&b.tex.normal.mips[0]).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         assert!(height < 1e-4 && normal <= 1, "{kind:?}: heights differ by {height} m and normals by {normal} of 255");
     }
+}
+/// Occlusion comes from the height and from nothing else: what is flat sees the whole sky.
+#[test]
+fn a_flat_cliff_has_no_shade() {
+    let base = SheetParams { metres: Vec2::splat(8.0), texture_size: 256, seed: 2, ..Default::default() };
+    for kind in RockKind::ALL {
+        for (sheet, cliff) in [(0.0, 1.0), (1.0, 0.0)] {
+            let s = generate_sheet(&SheetParams { relief: sheet, material: Material::Cliff(Cliff { relief: cliff, ..Cliff::of(kind) }), ..base.clone() });
+            assert!(s.tex.orm.mips[0].chunks_exact(4).all(|c| c[0] == 255), "{kind:?} keeps shade without relief");
+        }
+    }
+}
+/// Others build a `Look` by hand, field by field. A new field would break them.
+#[test]
+fn a_look_keeps_its_fields() {
+    let Look { color, height, rough, metal, grip } = Look { color: Vec3::ONE, height: 0.0, rough: 0.5, metal: 0.0, grip: 0.0 };
+    assert!(color == Vec3::ONE && height + metal + grip == 0.0 && rough == 0.5);
 }

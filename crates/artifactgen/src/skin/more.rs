@@ -166,7 +166,7 @@ impl Roof {
             relief = grain * 0.0011 - split * 0.004 + (r(8) - 0.5) * 0.10 * (q.uv.x * 0.0 + side.min(0.03)) + 0.004 * r(9) * smoothstep(0.08, 0.0, up);
             let wood = hex(0x8a6a48).lerp(hex(0x6b5644), r(10));
             let grey = hex(0x8b8880).lerp(hex(0x5f5a53), r(11));
-            c = wood.lerp(grey, (0.35 + 0.75 * self.age + 0.25 * grain).clamp(0.0, 1.0)) * (1.0 + 0.22 * grain) * (1.0 - 0.6 * split);
+            c = wood.lerp(grey, (0.35 + 0.75 * self.age + 0.25 * grain).clamp(0.0, 1.0)) * (1.0 + 0.22 * grain);
             rough = 0.9;
         }
         // The lower end lies on two rows below, so every tile stands up a little towards its edge.

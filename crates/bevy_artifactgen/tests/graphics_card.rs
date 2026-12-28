@@ -752,4 +752,80 @@ fn the_field_answers_every_light_alike() {
     let (white, leaf) = lit(&[(HIGH, 3000.0)], 0.0, true);
     println!("the field gives back {:.4}, a leaf leaves over {leaf:.4}", high / white);
     assert!((high / white).cmplt(leaf).all(), "{} is more than a leaf leaves over, {leaf}", high / white);
+||||||| 155896c
+}
+/// A flat square of 2 m that faces one axis, seen from 2 m, with a grain that is one even slope over 4 m along U or V.
+/// `normal`: what its corners say, `lights`: where the light comes from, in the world. Brightness of 100 x 100 pixels.
+fn slope(axis: usize, along_v: bool, normal: Vec3, light: Vec3, host: Option<[u8; 2]>) -> Vec<f32> {
+    use bevy_artifactgen::artifactgen::{MeshData, PbrTextures, Tex, TexKind, glam};
+    const N: usize = 64;
+    // Height rises along the picture. Colour shows the height, and the normal is made the way `generate_detail` makes its own.
+    let fill = |f: &dyn Fn(usize, usize) -> [u8; 4], kind| Tex::new(N as u32, N as u32, kind, (0..N * N).flat_map(|o| f(o % N, o / N)).collect());
+    let tilt = if along_v { [128, 55, 230, 255] } else { [55, 128, 230, 255] };
+    let shade = |x: usize, y: usize| { let c = 60 + if along_v { y } else { x } as u8 * 2; [c, c, c, 255] };
+    let grain = Detail { tex: PbrTextures { albedo: fill(&shade, TexKind::Color), normal: fill(&|_, _| tilt, TexKind::Normal), orm: fill(&|_, _| [128, 128, 0, 255], TexKind::Linear) }, metres: 4.0 };
+    let half = |x: usize| host.map_or(180, |h| h[(x >= N / 2) as usize]);
+    let sheet = PbrTextures { albedo: fill(&|x, _| [half(x), half(x), half(x), 255], TexKind::Color), normal: fill(&|_, _| [128, 128, 255, 255], TexKind::Normal), orm: fill(&|_, _| [255, 255, 0, 255], TexKind::Linear) };
+    let mask = fill(&|_, _| [0, 0, 0, if host.is_some() { 255 } else { 0 }], TexKind::Linear);
+    // Right and up of the square as the camera sees it. It lies in 0 to 2 m of the world, so no repeat of the grain ends on it.
+    let (out, right, up) = [(Vec3::X, Vec3::NEG_Z, Vec3::Y), (Vec3::Y, Vec3::X, Vec3::NEG_Z), (Vec3::Z, Vec3::X, Vec3::Y)][axis];
+    let mid = Vec3::splat(1.0);
+    let mut m = MeshData::default();
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        let p = mid + right * x + up * y;
+        m.push(glam::Vec3::from_array(p.to_array()), glam::Vec3::from_array(normal.to_array()), glam::Vec2::new(x * 0.5 + 0.5, 0.5 - y * 0.5), glam::Vec4::new(1.0, 0.0, 0.0, 1.0), glam::Vec2::ONE);
+    }
+    m.idx.extend([0, 1, 2, 0, 2, 3]);
+    let mut app = app(16);
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut stones: ResMut<Assets<StoneMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let mut picture = Image::new_target_texture(100, 100, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Msaa::Off, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(OrthographicProjection { scaling_mode: bevy::camera::ScalingMode::Fixed { width: 2.0, height: 2.0 }, ..OrthographicProjection::default_3d() }), RenderTarget::Image(picture.clone().into()), Transform::from_translation(mid + out * 2.0).looking_at(mid, up)));
+        cmd.insert_resource(Target(picture));
+        cmd.spawn((DirectionalLight { illuminance: 4000.0, ..default() }, Transform::from_translation(light).looking_at(Vec3::ZERO, Vec3::new(0.3, 1.0, 0.2))));
+        let detail = upload_detail(&grain, &mut images);
+        let stone = upload_grained(&sheet, &mask, &detail, 100.0, 5.0, &mut stones, &mut images);
+        cmd.spawn((Mesh3d(meshes.add(to_mesh(&m, false))), MeshMaterial3d(stone)));
+    });
+    photo(app).expect("the device refused").0.iter().map(|p| (p[1] as f32 / 255.0).powf(2.2)).collect()
+}
+/// How much brighter the right and the upper half are, as a share.
+fn rises(p: &[f32]) -> [f32; 2] {
+    let half = |f: &dyn Fn(usize) -> bool| p.iter().enumerate().filter(|(o, _)| f(*o)).map(|(_, v)| *v).sum::<f32>();
+    let (r, l, u, d) = (half(&|o| o % 100 >= 50), half(&|o| o % 100 < 50), half(&|o| o < 5000), half(&|o| o >= 5000));
+    [(r - l) / (r + l), (u - d) / (u + d)]
+}
+/// The grain of a cliff lies on every side of it. Where its colour says that it rises, its light has to say so too.
+#[test]
+#[ignore = "needs a graphics card"]
+fn grain_lies_right_on_all_three_sides() {
+    const SIDES: [(Vec3, Vec3, Vec3); 3] = [(Vec3::X, Vec3::NEG_Z, Vec3::Y), (Vec3::Y, Vec3::X, Vec3::NEG_Z), (Vec3::Z, Vec3::X, Vec3::Y)];
+    let mut wrong = vec![];
+    for (axis, (out, right, up)) in SIDES.into_iter().enumerate() {
+        for along_v in [false, true] {
+            // Every corner of a sheet says +Z, on a shelf as well. The grain still has to be seen there, in the direction it has.
+            let shown = rises(&slope(axis, along_v, Vec3::Z, Vec3::ONE, None));
+            let way = shown[along_v as usize];
+            println!("side {axis}, along V {along_v}: colour rises {shown:.3?}");
+            if way.abs() < 0.08 || shown[1 - along_v as usize].abs() > 0.02 { wrong.push(format!("side {axis}, along V {along_v}: the grain is stretched, {shown:.3?}")) }
+            // Lit from where it rises to, a slope is darker than lit from the other end.
+            let true_way = rises(&slope(axis, along_v, out, out, None))[along_v as usize];
+            let to = [right, up][along_v as usize] * true_way.signum();
+            let light = |l: Vec3| slope(axis, along_v, out, l, None).iter().sum::<f32>();
+            let (from_top, from_foot) = (light(out + to * 0.8), light(out - to * 0.8));
+            println!("  lit from the high end {from_top:.0}, from the low end {from_foot:.0}");
+            if from_foot < from_top * 1.1 { wrong.push(format!("side {axis}, along V {along_v}: the bumps are inside out")) }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+/// The picture of a cliff ends at its rim. Its left rim must not take colour from the right one.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_cliff_does_not_wrap_round() {
+    let p = slope(2, false, Vec3::Z, Vec3::Z, Some([10, 250]));
+    let column = |x: usize| (0..100).map(|y| p[y * 100 + x]).sum::<f32>() / 100.0;
+    println!("left rim {:.4}, beside it {:.4}, right rim {:.4}, beside it {:.4}", column(0), column(20), column(99), column(80));
+    assert!((column(0) - column(20)).abs() < 0.02 && (column(99) / column(80) - 1.0).abs() < 0.03);
 }

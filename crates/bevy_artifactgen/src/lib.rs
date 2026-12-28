@@ -124,6 +124,8 @@ pub struct CoverHandles<M: Material> {
     pub variants: Vec<[Handle<Mesh>; LEVELS]>,
     /// What the near levels use to cast shadows.
     pub shadows: Vec<Handle<Mesh>>,
+    /// What level 2 uses. Empty when the far levels cast their own shadow. See `CoverAsset::far_shadows`.
+    pub far_shadows: Vec<Handle<Mesh>>,
     pub material: Handle<M>,
 }
 /// Leaves pass light through. The share comes from the leaf optics model.
@@ -135,7 +137,7 @@ pub fn cover_base(c: &CoverAsset, images: &mut Assets<Image>) -> StandardMateria
 /// Raster path: wind and canopy shade.
 pub fn upload_cover(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, images: &mut Assets<Image>) -> CoverHandles<CoverMaterial> {
     let base = cover_base(c, images);
-    CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect(), shadows: c.shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), material: mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, c.params.species.give().1, 0.0, 0.0), ..default() }, ..default() } }) }
+    CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect(), shadows: c.shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), far_shadows: c.far_shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), material: mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, c.params.species.give().1, 0.0, 0.0), ..default() }, ..default() } }) }
 }
 /// Bevy's ray tracers shade a surface from its stored normal only, so a single sheet goes black from behind.
 /// This gives the leaf a real second side, each with its own normal.
@@ -169,16 +171,19 @@ pub fn carpet_ranges() -> [VisibilityRange; 3] {
 /// Shadow stand-ins live on this layer. Keep your cameras off it.
 pub const SHADOW_ONLY: usize = 31;
 /// Every entity that makes up one plant. The two near levels cast no shadow; a light stand-in that only lights see does it
-/// for them. `spawn` also hears whether the part casts a shadow; if not, add `NotShadowCaster`. That more than halves the cost of a leafy scene. `CoverPlugin` lets every light see the stand-ins.
+/// for them. Feather moss has a second one for level 2, and none at level 3. `spawn` also hears whether the part casts a shadow; if not, add `NotShadowCaster`. That more than halves the cost of a leafy scene. `CoverPlugin` lets every light see the stand-ins.
 pub fn cover_parts<M: Material>(c: &CoverHandles<M>, variant: usize, q: f32, mut spawn: impl FnMut((Mesh3d, MeshMaterial3d<M>, VisibilityRange, RenderLayers), bool)) {
     let i = variant % c.variants.len();
     let r = cover_ranges(q);
-    let stand_in = c.shadows.get(i);
+    let (stand_in, far) = (c.shadows.get(i), c.far_shadows.get(i));
     for l in 0..LEVELS {
-        spawn((Mesh3d(c.variants[i][l].clone()), MeshMaterial3d(c.material.clone()), r[l].clone(), RenderLayers::default()), l >= 2 || stand_in.is_none());
+        spawn((Mesh3d(c.variants[i][l].clone()), MeshMaterial3d(c.material.clone()), r[l].clone(), RenderLayers::default()), if l >= 2 { far.is_none() } else { stand_in.is_none() });
     }
     if let Some(m) = stand_in {
         spawn((Mesh3d(m.clone()), MeshMaterial3d(c.material.clone()), VisibilityRange { end_margin: r[1].end_margin.clone(), ..r[0].clone() }, RenderLayers::layer(SHADOW_ONLY)), true);
+    }
+    if let Some(m) = far {
+        spawn((Mesh3d(m.clone()), MeshMaterial3d(c.material.clone()), r[2].clone(), RenderLayers::layer(SHADOW_ONLY)), true);
     }
 }
 /// Spawns one plant with its levels of detail. `quality` stretches the switch distances: 1 suits a close camera.
@@ -199,7 +204,7 @@ pub fn spawn_cover<M: Material>(cmd: &mut Commands, c: &CoverHandles<M>, variant
 pub fn upload_cover_rt(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> CoverHandles<StandardMaterial> {
     // They also ignore light passing through, so the leaf reflects all of it instead.
     let base = StandardMaterial { diffuse_transmission: 0.0, double_sided: false, cull_mode: Some(bevy::render::render_resource::Face::Back), ..cover_base(c, images) };
-    CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(&two_sided(m), false)))).collect(), shadows: vec![], material: mats.add(base) }
+    CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(&two_sided(m), false)))).collect(), shadows: vec![], far_shadows: vec![], material: mats.add(base) }
 }
 
 use artifactgen::{thing::Baked, tree::Turning};

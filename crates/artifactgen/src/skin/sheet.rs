@@ -64,6 +64,54 @@ pub struct Sheet {
 }
 
 impl SheetParams {
+    // Start and span in 64ths, with a gutter on both sides. Keep the
+    // widest repeat for the foot where individual plates fill the view.
+    const PINE_STRIPS: [(usize, usize); 4] = [(1, 24), (27, 14), (43, 14), (59, 4)];
+    pub(crate) fn pine_u(strip: usize, u: f32) -> f32 {
+        let (start, width) = Self::PINE_STRIPS[strip];
+        (start as f32 + u * width as f32) / 64.0
+    }
+
+    pub(crate) fn pine_bark(&self) -> Sheet {
+        let clock = Clock::start();
+        let n = self.texture_size.clamp(64, 8192).next_power_of_two();
+        let strips = [0, 1, 2, 3].map(|i| {
+            let metres = Vec2::new(if i == 3 { 0.60 } else { 0.375 }, 1.0);
+            bake(&SheetParams { metres, texture_size: n, ..self.clone() }, Layer::PineBark(i))
+        });
+        let gutter = n as usize / 64;
+        let pack = |maps: [&Tex; 4], kind| {
+            let mut pixels = Vec::with_capacity(n as usize * n as usize * 4);
+            for y in 0..n as usize {
+                for map in maps {
+                    let width = map.size as usize;
+                    let row = &map.mips[0][y * width * 4..(y + 1) * width * 4];
+                    pixels.extend_from_slice(&row[(width - gutter) * 4..]);
+                    pixels.extend_from_slice(row);
+                    pixels.extend_from_slice(&row[..gutter * 4]);
+                }
+            }
+            Tex::new(n, n, kind, pixels)
+        };
+        let tex = PbrTextures {
+            albedo: pack(strips.each_ref().map(|s| &s.tex.albedo), TexKind::Color),
+            normal: pack(strips.each_ref().map(|s| &s.tex.normal), TexKind::Normal),
+            orm: pack(strips.each_ref().map(|s| &s.tex.orm), TexKind::Linear),
+        };
+        let mask = pack(strips.each_ref().map(|s| &s.mask), TexKind::Linear);
+        let mut heights = Vec::with_capacity(n as usize * n as usize);
+        for y in 0..n {
+            for strip in &strips {
+                let width = strip.height.width as usize;
+                for x in 0..width + 2 * gutter {
+                    heights.push(strip.height.metres(((x + width - gutter) % width) as u32, y));
+                }
+            }
+        }
+        let height = Heights::new(n, n, &heights);
+        Sheet { params: self.clone(), tex, mask, height, ms: clock.ms() }
+    }
+
     /// The wide, calm layer that hides repeats: the same material, broad shapes only, on a tile about seven times as large.
     /// Near by, multiply the colour of the near tile by this layer's colour divided by `Sheet::mean`, and add the x and y of
     /// both normals. With `laying` the near tile may stay at any distance. In a plain grid, fade it out from 40 m.
@@ -81,6 +129,7 @@ impl SheetParams {
 #[derive(Clone, Copy, PartialEq)]
 enum Layer {
     Tile,
+    PineBark(usize),
     /// Used a single time, so its forms need not fit each other at the rims.
     Whole,
     /// The two halves of a `Spread`. Moss is not painted on either: the near tile knows where it can hold, the wide one where it is damp.
@@ -168,11 +217,17 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
     let t = Clock::start();
     let w = p.texture_size.next_power_of_two() as usize;
     let h = ((w as f32 * p.metres.y / p.metres.x).log2().round().exp2() as usize).clamp(64, 8192);
+    let (w, h) = if let Layer::PineBark(i) = layer { (w * SheetParams::PINE_STRIPS[i].1 / 64, w) } else { (w, h) };
     let px = p.metres / Vec2::new(w as f32, h as f32);
     let least = if p.far { (p.metres.max_element() / 40.0).max(px.x) } else { px.min_element() * 1.6 };
     let s = Space { wrap: Some(p.metres), seed: p.seed, variant: p.variant, least };
     let spot = |x: usize, y: usize| Spot::flat((x as f32 + 0.5) * px.x, p.metres.y - (y as f32 + 0.5) * px.y);
-    let mut looks: Vec<Look> = (0..w * h).into_par_iter().map(|o| p.material.at(&s, &spot(o % w, o / w))).collect();
+    let mut looks: Vec<Look> = (0..w * h).into_par_iter().map(|o| {
+        let q = spot(o % w, o / w);
+        if let (Layer::PineBark(strip), Material::Bark(bark)) = (layer, &p.material) {
+            bark.pine_at(&s, &q, strip)
+        } else { p.material.at(&s, &q) }
+    }).collect();
     let mut high: Vec<f32> = looks.par_iter().map(|l| l.height).collect();
     if p.far {
         soften(&mut high, w, h, (least * 0.5 / px.x) as usize);
@@ -194,6 +249,10 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
             });
         }
     }
+    if matches!(layer, Layer::PineBark(0..=2)) {
+        smooth_steps(&mut high, w, h, px, false);
+        for (l, &height) in looks.iter_mut().zip(&high) { l.height = height }
+    }
     if let (Material::Cliff(c), false) = (&p.material, p.far) && c.blocky() {
         smooth_steps(&mut high, w, h, px, once);
         // Normals and the height that goes out are made from the looks.
@@ -209,7 +268,9 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
     let up = |o: usize| { let (x, y) = (o % w, (o / w) as i64); (high[around(y + 1, h, once) * w + x] - high[around(y - 1, h, once) * w + x]) / (2.0 * px.y) };
     // What grows on it is finer than the broad shapes.
     let fine = Space { least: if once { px.max_element() * 2.0 } else { s.least }, ..s.clone() };
-    let open = openness(&high, w, h, px, once);
+    // A block that stands half a metre out hides the sky from a metre away, however fine the picture is.
+    let reach = if let Material::Cliff(c) = &p.material && c.kind == crate::rock::RockKind::Limestone && !p.far { 1.0 } else { 0.0 };
+    let open = openness(&high, w, h, px, once, reach);
     // A surface that is there once knows its foot and its top. Only moss asks: stains stay as they are on the tile.
     let place = Space { wrap: if once { None } else { s.wrap }, ..fine.clone() };
     let grown: Vec<([f32; 4], f32)> = looks
@@ -229,12 +290,34 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
                     l.metal = damp;
                     0.0
                 }
+                Layer::PineBark(i) if p.growth.moss > 0.25 && i < 3 => {
+                    // On a stem, damp follows a sheltered side and the seams
+                    // between plates. Even a wet tree has exposed ridges.
+                    let side = (std::f32::consts::TAU * q.uv.x / p.metres.x + 0.4).cos();
+                    let patch = place.fbm3(q.p, Vec3::new(0.052, 0.13, 1.), 4, 0.65, 234);
+                    let hold = 0.56 * grip + 0.27 * side + 0.54 * patch + 0.36 * p.growth.moss;
+                    let shelter = smoothstep(0.25, 0.7, p.growth.moss);
+                    let cover = lerp(1.0, smoothstep(0.46, 0.74, hold), shelter);
+                    let bare = *l;
+                    // The same narrow strip wraps the broad flare. Keep
+                    // individual shoots short across the grain there.
+                    let stretch = Vec2::new(1.0 + 1.5 * shelter, 1.0 - 0.22 * shelter);
+                    let shoots = Space { wrap: Some(p.metres * stretch), ..place.clone() };
+                    let spot = Spot { p: q.p * stretch.extend(1.), ..q };
+                    let moss = p.growth.cushions(&shoots, &spot, l, grip, up(o), deep * lerp(1.0, 0.08, shelter));
+                    l.color = bare.color.lerp(l.color, cover);
+                    l.height = lerp(bare.height, l.height, cover);
+                    l.rough = lerp(bare.rough, l.rough, cover);
+                    moss * cover
+                }
                 _ => p.growth.cushions(&place, &q, l, grip, up(o), deep),
             };
             ([a, b, c, moss], l.height)
         })
         .collect();
     let high: Vec<f32> = grown.iter().map(|g| g.1).collect();
+    // Growth sees bare stone. The exported sky mask sees the final cushions as well.
+    let open = if deep > 0.0 && grown.iter().any(|g| g.0[3] > 0.0) { openness(&high, w, h, px, once, reach) } else { open };
     let at = |x: i64, y: i64| high[around(y, h, once) * w + around(x, w, once)];
     let (mut al, mut no, mut or, mut ma) = (vec![0u8; w * h * 4], vec![0u8; w * h * 4], vec![0u8; w * h * 4], vec![0u8; w * h * 4]);
     al.par_chunks_mut(4).zip(no.par_chunks_mut(4)).zip(or.par_chunks_mut(4)).zip(ma.par_chunks_mut(4)).enumerate().for_each(|(o, (((al, no), or), ma))| {
@@ -289,9 +372,52 @@ fn smooth_steps(high: &mut Vec<f32>, w: usize, h: usize, px: Vec2, once: bool) {
 pub(super) fn around(i: i64, n: usize, once: bool) -> usize {
     if once { i.clamp(0, n as i64 - 1) as usize } else { i.rem_euclid(n as i64) as usize }
 }
-/// How much of the sky each spot sees: looks for the horizon in eight directions.
-fn openness(high: &[f32], w: usize, h: usize, px: Vec2, once: bool) -> Vec<f32> {
-    const FAR: [f32; 7] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+/// Where to look for the horizon from a pixel: how many pixels along and down, and how many metres that is.
+/// Eight directions, each from near to far: steps that double up to 64 pixels, or to `reach` metres if that is more. A reach also
+/// looks at its very end, and nowhere further than half the tile.
+fn horizon(w: usize, h: usize, px: Vec2, reach: f32, turn: f32) -> [Vec<(i64, i64, f32)>; 8] {
+    std::array::from_fn(|k| {
+        let d = Vec2::from_angle((k as f32 + turn) * std::f32::consts::FRAC_PI_4);
+        // In pixels, and the two sides of a pixel may differ.
+        let half = (w as f32 * 0.5 / d.x.abs().max(1e-6)).min(h as f32 * 0.5 / d.y.abs().max(1e-6));
+        let end = (reach / (d * px).length()).min(half);
+        let most = if reach > 0.0 { half } else { f32::MAX };
+        let far = (0..16).map(|k| (k as f32).exp2()).filter(|f| (*f <= 64.0 || *f < end) && *f <= most).chain((reach > 0.0).then_some(end));
+        let mut to: Vec<(i64, i64)> = far.map(|f| ((d.x * f).round() as i64, (d.y * f).round() as i64)).filter(|o| *o != (0, 0)).collect();
+        to.sort_by_key(|(i, j)| i * i + j * j);
+        to.dedup();
+        to.into_iter().map(|(i, j)| (i, j, (Vec2::new(i as f32, j as f32) * px).length())).collect()
+    })
+}
+/// How much of the sky each spot sees: the horizon in eight directions, turned a little for every other pixel.
+fn openness(high: &[f32], w: usize, h: usize, px: Vec2, once: bool, reach: f32) -> Vec<f32> {
+    let ways = [0.0, 0.5].map(|turn| horizon(w, h, px, reach, turn));
+    let most = ways.iter().flatten().flatten().fold((0, 0), |m, o| (m.0.max(o.0.abs()), m.1.max(o.1.abs())));
+    (0..w * h)
+        .into_par_iter()
+        .map(|o| {
+            let (x, y) = ((o % w) as i64, (o / w) as i64);
+            // Most spots never look past the rim.
+            let inside = x >= most.0 && x + most.0 < w as i64 && y >= most.1 && y + most.1 < h as i64;
+            let mut lost = 0.0;
+            for way in &ways[((x + y) & 1) as usize] {
+                let mut up = 0f32;
+                for &(i, j, long) in way {
+                    let q = if inside { high[(o as i64 + j * w as i64 + i) as usize] } else { high[around(y + j, h, once) * w + around(x + i, w, once)] };
+                    up = up.max((q - high[o]) / long);
+                }
+                // The share of light cut off by a horizon at this slope.
+                lost += up * up / (1.0 + up * up);
+            }
+            1.0 - lost / 8.0
+        })
+        .collect()
+}
+
+/// How it was worked out before there were tables. The bytes must stay.
+#[cfg(test)]
+fn openness_before(high: &[f32], w: usize, h: usize, px: Vec2, once: bool) -> Vec<f32> {
+    let far: Vec<f32> = (0..7).map(|k| (k as f32).exp2()).collect();
     (0..w * h)
         .into_par_iter()
         .map(|o| {
@@ -300,7 +426,7 @@ fn openness(high: &[f32], w: usize, h: usize, px: Vec2, once: bool) -> Vec<f32> 
             for k in 0..8 {
                 let d = Vec2::from_angle((k as f32 + 0.5 * ((x + y) & 1) as f32) * std::f32::consts::FRAC_PI_4);
                 let mut up = 0f32;
-                for f in FAR {
+                for &f in &far {
                     let (i, j) = ((d.x * f).round() as i64, (d.y * f).round() as i64);
                     if i == 0 && j == 0 { continue }
                     let q = high[around(y + j, h, once) * w + around(x + i, w, once)];
@@ -312,4 +438,107 @@ fn openness(high: &[f32], w: usize, h: usize, px: Vec2, once: bool) -> Vec<f32> 
             1.0 - lost / 8.0
         })
         .collect()
+}
+
+#[test]
+fn tables_leave_the_sky_mask_alone() {
+    for (w, h) in [(256usize, 256usize), (300, 90)] {
+        let high: Vec<f32> = (0..w * h).map(|o| unit(hash_u32(o as u32 ^ 0x51)) * 0.1).collect();
+        for once in [false, true] {
+            let px = Vec2::new(0.01, 0.013);
+            let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+            assert!(bits(openness(&high, w, h, px, once, 0.0)) == bits(openness_before(&high, w, h, px, once)), "{w} by {h}, once {once}");
+        }
+    }
+}
+/// A strip of rock that stands a metre away takes sky, whatever the tile and the picture measure, and across the border too.
+#[test]
+fn occlusion_reaches_a_metre() {
+    for (long, wide) in [(16.0, 16.0), (18.0, 18.0), (18.0, 9.0), (18.0, 6.5), (9.0, 18.0)] {
+        // As `bake` picks them, so pixels are not always square.
+        for w in [1024usize, 2048] {
+            let h = (w as f32 * wide / long).log2().round().exp2() as usize;
+            let px = Vec2::new(long / w as f32, wide / h as f32);
+            for upright in [true, false] {
+                let (n, size) = if upright { (w, px.x) } else { (h, px.y) };
+                for (once, middle) in [(false, 0.0), (false, 4.0), (true, 4.0)] {
+                    // Metres past the middle of the strip, the short way round.
+                    let to = |o: usize| { let d = (if upright { o % w } else { o / w }) as f32 * size - middle; d - (d / (n as f32 * size)).round() * n as f32 * size };
+                    let high: Vec<f32> = (0..w * h).map(|o| if to(o).abs() < 0.2 { 0.5 } else { 0.0 }).collect();
+                    let open = openness(&high, w, h, px, once, 1.0);
+                    let least = |a: f32, b: f32| (0..w * h).filter(|o| (a..b).contains(&to(*o).abs())).map(|o| 1.0 - open[o]).fold((1f32, 0f32), |m, v| (m.0.min(v), m.1.max(v)));
+                    let what = format!("{long} by {wide} m, {w} by {h}, upright {upright}, once {once}, strip at {middle}");
+                    assert!(least(0.97, 1.03).0 > 0.01, "{what}: no shade a metre away");
+                    // 64 pixels are always looked at, and they may be more than a metre.
+                    let past = (64.0 * px.max_element()).max(1.0) + 0.25;
+                    if past < 3.0 { assert!(least(past, 3.5).1 == 0.0, "{what}: shade from too far away") }
+                }
+            }
+        }
+    }
+}
+/// A ridge a few centimetres wide, a metre away on the other side of the border. A picture that does not repeat must not see it.
+#[test]
+fn occlusion_finds_a_narrow_ridge_past_every_border() {
+    for (metres, n) in [(16.0f32, 1024usize), (18.0, 1024), (18.0, 2048), (30.0, 1024), (9.0, 256)] {
+        let px = Vec2::splat(metres / n as f32);
+        // Pixels to a metre, and the ridge one pixel to each side of it.
+        let long = (1.0 / px.x).round() as usize;
+        for upright in [true, false] {
+            for low in [true, false] {
+                // Standing 10 pixels from the border and looking across it.
+                let stand = if low { 10 } else { n - 11 };
+                let ridge = if low { stand + n - long } else { stand + long - n };
+                let high: Vec<f32> = (0..n * n).map(|o| if (if upright { o % n } else { o / n }).abs_diff(ridge) <= 1 { 0.5 } else { 0.0 }).collect();
+                let shade = |once: bool| {
+                    let open = openness(&high, n, n, px, once, 1.0);
+                    // Every other pixel looks straight along the rows and columns. The rest look past at an angle.
+                    (0..n).filter(|k| (k + stand) % 2 == 0).map(|k| 1.0 - open[if upright { k * n + stand } else { stand * n + k }]).fold(1f32, f32::min)
+                };
+                let what = format!("{metres} m, {n} pixels, upright {upright}, low {low}");
+                assert!(shade(false) > 0.01, "{what}: the ridge is not seen");
+                assert!(shade(true) == 0.0, "{what}: seen across a border that is an end");
+            }
+        }
+    }
+}
+#[test]
+fn horizon_steps_are_sound() {
+    for (w, h, metres) in [(64usize, 64usize, 2.0f32), (64, 64, 18.0), (1024, 512, 18.0), (2048, 2048, 16.0), (32, 256, 1.0)] {
+        let px = Vec2::new(metres / w as f32, metres / h as f32);
+        for turn in [0.0, 0.5] {
+            for way in horizon(w, h, px, 1.0, turn) {
+                assert!(!way.is_empty() && way.windows(2).all(|s| s[0].2 < s[1].2), "steps that repeat or go back: {way:?}");
+                assert!(way.iter().all(|s| s.0.unsigned_abs() as usize <= w / 2 && s.1.unsigned_abs() as usize <= h / 2), "past half the tile: {way:?}");
+            }
+        }
+    }
+}
+/// Under thick moss, relief and sky must not reach the colour: the bake itself is asked, so a shadow laid on afterwards shows too.
+#[test]
+fn sheet_moss_colour_knows_no_relief_and_no_sky() {
+    let bake = |relief: f32| generate_sheet(&SheetParams { metres: Vec2::splat(1.0), texture_size: 256, relief, growth: Growth { moss: 1.0, ..Growth::NONE }, ..Default::default() });
+    let (a, b) = (bake(0.4), bake(2.0));
+    let at = |t: &Tex, o: usize| [t.mips[0][o * 4], t.mips[0][o * 4 + 1], t.mips[0][o * 4 + 2], t.mips[0][o * 4 + 3]];
+    let (mut same, mut shaded) = (0, 0);
+    for o in 0..256 * 256 {
+        // Both wholly under moss, so nothing of the stone shows.
+        if at(&a.mask, o)[3] < 255 || at(&b.mask, o)[3] < 255 { continue }
+        assert_eq!(at(&a.tex.albedo, o), at(&b.tex.albedo, o), "pixel {o}");
+        same += 1;
+        shaded += (at(&a.tex.orm, o)[0].abs_diff(at(&b.tex.orm, o)[0]) > 12) as usize;
+    }
+    assert!(same > 3000 && shaded > 1000, "{same} pixels under moss, {shaded} with another sky");
+}
+#[test]
+fn pigment_sky_mask_follows_grown_height() {
+    let p = SheetParams { metres: Vec2::splat(0.6), texture_size: 128, growth: Growth { moss: 1.0, ..Growth::NONE }, ..Default::default() };
+    let sheet = generate_sheet(&p);
+    let bare = generate_sheet(&SheetParams { growth: Growth::NONE, ..p });
+    let red = |s: &Sheet| s.tex.orm.mips[0].iter().step_by(4).copied().collect::<Vec<_>>();
+    assert!(red(&sheet) != red(&bare));
+    let heights: Vec<_> = (0..128*128).map(|i| sheet.height.metres(i%128, i/128)).collect();
+    for (a, b) in red(&sheet).into_iter().zip(openness(&heights, 128, 128, p.metres / 128.0, false, 0.0)) {
+        assert!(a.abs_diff(to_u8(b)) <= 1);
+    }
 }

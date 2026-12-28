@@ -80,7 +80,7 @@ bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen" }
 
 **Plants.** Leaf colour comes from a model of light in a leaf: chlorophyll, water and dry matter, not picked greens. Blades die from the tip down. Ground plants are real geometry, with no flat picture cards. Tree, hedge and ivy leaves are cards, cut from leaves that the code paints.
 
-**Light.** No sunlight or shadow is painted into the colours, so assets hold up in any light, ray tracing included. The one shortcut: tiny lava bubbles and the gaps between moss shoots are darkened, because light gets trapped there from every side.
+**Light.** Far cliff ledges, moss cushions and lava pits get their lighting from the scene. Use the normal map to see the fine relief. The red channel of the ORM map gives optional sky visibility. A pit smaller than a triangle can show up in the maps but cannot cast a mesh shadow.
 
 ## Is it as good as a photo?
 
@@ -104,4 +104,4 @@ The best gift is a photo of a rock or a patch of ground that we cannot make yet.
 
 [MIT](LICENSE). What you make with it is yours.
 
-The mushrooms and cones contain code ported from Infinigen (BSD 3-Clause). If you ship this code in a game or a tool, ship [THIRD_PARTY.md](THIRD_PARTY.md) too. Meshes and textures you export need no notice. Photos in the comparison pictures belong to their authors: [picture credits](docs/IMAGE_CREDITS.md).
+The mushrooms and cones contain code ported from Infinigen (BSD 3-Clause). If you ship this code in a game or a tool, ship [THIRD_PARTY.md](THIRD_PARTY.md) too. Meshes and textures you export need no notice. Photos in the comparison pictures belong to their authors: [picture credits](docs/IMAGE_CREDITS.md). We also learn from many photos that are not in this project: [thank you to the photographers](docs/REFERENCE_CREDITS.md).

@@ -1,4 +1,6 @@
-//! Loose parts for an existing trunk. Use its bark sheet at one metre per tile.
+//! Loose parts for an existing trunk. Use a repeating bark sheet at one metre
+//! per tile. For a living pine, use `generate_sheet(&tree.bark.params)` here.
+//! Its tree atlas has separate colours for the lower and upper stem.
 use super::*;
 use std::f32::consts::{PI, TAU};
 

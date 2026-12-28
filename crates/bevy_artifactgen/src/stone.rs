@@ -15,7 +15,8 @@ pub struct StoneUniform {
     tint: Vec4,
     /// Foot, top, metres per ground texture (0: none), up-facing limit.
     amount: Vec4,
-    /// UV scale and strength of the detail texture.
+    /// UV scale and strength of the detail texture. Third: 0 to use the rock's UVs, or how many metres off it is gone when it is laid by
+    /// place, and then the scale is in repeats per metre.
     detail: Vec4,
 }
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
@@ -97,6 +98,19 @@ pub fn upload_stone(r: &RockAsset, place: &Place, detail: Option<&DetailHandles>
         })
         .collect();
     RockHandles { lods, size: r.params.size }
+}
+/// A cliff sheet or another large picture that stands still, with the grain of its stone for when the player stands close. The grain is
+/// laid from three sides by its place in the world, so it does not stretch where the sheet does, and it fades out until `far` metres, 5
+/// for most. `tex` covers the mesh once, with UVs from 0 to 1. The alpha of `mask` keeps it off moss, as in `Sheet::mask`. `texel_mm`: how much one pixel of `tex` covers.
+#[allow(clippy::too_many_arguments)]
+pub fn upload_grained(tex: &artifactgen::PbrTextures, mask: &artifactgen::Tex, detail: &DetailHandles, texel_mm: f32, far: f32, mats: &mut Assets<StoneMaterial>, images: &mut Assets<Image>) -> Handle<StoneMaterial> {
+    // The picture ends at its rim. The grain repeats, with the sampler of a ground that is only one white pixel.
+    let mask = images.add(to_image(mask, false));
+    let white = images.add(to_image(&artifactgen::Tex::new(1, 1, artifactgen::TexKind::Color, vec![255; 4]), true));
+    let bare = Place { foot: 0.0, top: 0.0, texture: Some((white, 1.0)), ..default() };
+    let mut m = stone(to_material(tex, images, false), &bare, mask, Some(detail), 1.0, texel_mm);
+    m.extension.values.detail.z = far;
+    mats.add(m)
 }
 /// One entry per stone of the family. All of them share one set of textures on the GPU.
 pub fn upload_family(f: &RockFamily, place: &Place, detail: Option<&DetailHandles>, meshes: &mut Assets<Mesh>, mats: &mut Assets<StoneMaterial>, images: &mut Assets<Image>) -> Vec<RockHandles<StoneMaterial>> {

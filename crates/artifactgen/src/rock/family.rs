@@ -70,10 +70,13 @@ pub fn generate_family(f: &FamilyParams) -> Result<RockFamily, RockError> {
     generate_together(&want, f.texture_size)
 }
 /// Bakes any rocks into one shared texture: twenty boulders cut to the shapes of a level, for example. The stones come back
-/// in the order given. Each keeps its own levers except `texture_size`.
+/// in the order given. Each keeps its own levers except `texture_size`. `RockError::NoRoom` if they do not all fit: take a bigger
+/// texture, up to 8192, or split them into two calls.
 pub fn generate_together(want: &[RockParams], texture_size: u32) -> Result<RockFamily, RockError> {
     let mut want = want.to_vec();
     let atlas = texture_size.next_power_of_two().clamp(512, 8192);
+    // Every stone takes a tile of 32 pixels at the least. Say so before baking hundreds for nothing.
+    seats(&vec![32; want.len()], atlas)?;
     let big = want.iter().map(|p| p.size).fold(1e-6, f32::max);
     // Bigger stones get more of the texture, but small ones get more than their share: the player also kneels.
     let mut side: Vec<u32> = want.iter().map(|p| ((atlas as f32 * 0.5 * (p.size / big).sqrt()) as u32 + 1).next_power_of_two() / 2).map(|s| s.clamp(128, atlas / 2)).collect();
@@ -93,18 +96,12 @@ pub fn generate_together(want: &[RockParams], texture_size: u32) -> Result<RockF
     // copies of the texture never mix two tiles.
     let mut tiles: Vec<(u32, usize, usize)> = made.iter().enumerate().flat_map(|(i, r)| r.lods.iter().enumerate().map(move |(l, b)| (b.tex.albedo.size, i, l))).collect();
     tiles.sort_by_key(|t| (std::cmp::Reverse(t.0), t.1, t.2));
+    let seats = seats(&tiles.iter().map(|t| t.0).collect::<Vec<_>>(), atlas)?;
     let n = atlas as usize;
     let mut maps: [Vec<u8>; 3] = std::array::from_fn(|k| if k == 1 { [128u8, 128, 255, 255].repeat(n * n) } else { vec![0u8; n * n * 4] });
     let mut mask = vec![0u8; n * n];
     let mut place = std::collections::HashMap::new();
-    let mut at = 0u64;
-    for (s, i, l) in tiles {
-        let (mut x, mut y) = (0u32, 0u32);
-        for b in 0..16 {
-            x |= ((at >> (2 * b)) as u32 & 1) << b;
-            y |= ((at >> (2 * b + 1)) as u32 & 1) << b;
-        }
-        at += (s as u64).pow(2);
+    for ((s, i, l), (x, y)) in tiles.into_iter().zip(seats) {
         let lod = &made[i].lods[l];
         for (to, from) in maps.iter_mut().zip([&lod.tex.albedo, &lod.tex.normal, &lod.tex.orm]) {
             blit(to, n, &from.mips[0], s as usize, x as usize, y as usize);
@@ -139,6 +136,22 @@ pub fn generate_together(want: &[RockParams], texture_size: u32) -> Result<RockF
         mask: Tex::new(atlas / 2, atlas / 2, TexKind::Linear, mask),
         stones,
     })
+}
+/// The corner of every tile along a Z-curve. `sides` are powers of two, largest first, so no two tiles overlap.
+fn seats(sides: &[u32], atlas: u32) -> Result<Vec<(u32, u32)>, RockError> {
+    if sides.iter().map(|s| (*s as u64).pow(2)).sum::<u64>() > (atlas as u64).pow(2) {
+        return Err(RockError::NoRoom(atlas));
+    }
+    let mut at = 0u64;
+    Ok(sides.iter().map(|s| {
+        let (mut x, mut y) = (0u32, 0u32);
+        for b in 0..16 {
+            x |= ((at >> (2 * b)) as u32 & 1) << b;
+            y |= ((at >> (2 * b + 1)) as u32 & 1) << b;
+        }
+        at += (*s as u64).pow(2);
+        (x, y)
+    }).collect())
 }
 fn blit(to: &mut [u8], n: usize, from: &[u8], s: usize, x: usize, y: usize) {
     for j in 0..s {
@@ -202,4 +215,35 @@ impl RockFamily {
         }
         out
     }
+}
+
+/// Filled to the last pixel, no tile leaves the texture or covers another. One more is refused.
+#[test]
+fn a_full_texture_takes_no_more_tiles() {
+    let mixed: Vec<u32> = [256, 256, 256].into_iter().chain([128; 3]).chain([64; 3]).chain([32; 4]).collect();
+    for full in [vec![32; 256], vec![256; 4], mixed] {
+        let mut taken = vec![false; 16 * 16];
+        for (s, (x, y)) in full.iter().zip(seats(&full, 512).unwrap()) {
+            assert!(x + s <= 512 && y + s <= 512, "a tile of {s} at {x}, {y}");
+            for j in y / 32..(y + s) / 32 {
+                for i in x / 32..(x + s) / 32 {
+                    assert!(!std::mem::replace(&mut taken[(j * 16 + i) as usize], true), "two tiles at {x}, {y}");
+                }
+            }
+        }
+        assert!(taken.iter().all(|t| *t));
+        let more: Vec<u32> = full.into_iter().chain([32]).collect();
+        assert!(matches!(seats(&more, 512), Err(RockError::NoRoom(512))));
+    }
+}
+#[test]
+fn too_many_stones_say_so() {
+    let p = RockParams { lods: 1, ..Default::default() };
+    assert!(matches!(generate_together(&vec![p; 257], 512), Err(RockError::NoRoom(512))));
+}
+/// Few enough to start, but their far levels do not fit.
+#[test]
+fn too_many_levels_say_so() {
+    let p = RockParams { lods: 2, sim_resolution: 24, mesh_resolution: 24, ..Default::default() };
+    assert!(matches!(generate_together(&vec![p; 129], 512), Err(RockError::NoRoom(512))));
 }

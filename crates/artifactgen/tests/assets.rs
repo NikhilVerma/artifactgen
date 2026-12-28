@@ -258,7 +258,27 @@ fn textures_do_not_streak() {
                 // The hidden underside gets an eighth on purpose.
                 if flat < real * 0.10 && m.nrm[a].y > -0.6 { bad += real; }
             }
-            assert!(bad / all < 0.03, "{name} level {i}: {:.1}% of the surface is stretched", 100.0 * bad / all);
+            assert!(bad / all < if i == 0 { 0.02 } else { 0.03 }, "{name} level {i}: {:.1}% of the surface is stretched", 100.0 * bad / all);
+        }
+    }
+}
+
+/// A plant that changes its level must not change how far it leans.
+#[test]
+fn every_level_sways_alike() {
+    let sway = |m: &MeshData| m.aux.iter().fold([0f32; 64], |mut o, a| { let s = &mut o[a.x as usize % 64]; *s = s.max(a.x.fract()); o });
+    for species in Species::ALL.into_iter().filter(|s| s.give().0 > 0.0) {
+        // Blades keep their tips. Broad leaves and moss may lose a little with their finest corners.
+        let grass = matches!(species, Species::Lawn | Species::Meadow | Species::DryGrass | Species::Fescue | Species::RoughGrass);
+        let slack = if grass { 0.03 } else { 0.25 };
+        for v in generate_cover(&CoverParams { species, variants: 2, ..Default::default() }).variants {
+            let near = sway(&v[0]);
+            let most = near.iter().copied().fold(0.0, f32::max);
+            for (l, m) in v.iter().enumerate().skip(1) {
+                for (stem, (a, b)) in near.iter().zip(sway(m)).enumerate().filter(|s| *s.1.0 > most * 0.3) {
+                    assert!((b / a - 1.0).abs() <= slack, "{species:?} level {l}, stem {stem}: {b} against {a}");
+                }
+            }
         }
     }
 }
@@ -282,4 +302,104 @@ fn wind_respects_the_plant() {
         assert_eq!(of(s), 0.0, "{s:?}");
     }
     assert!(of(Species::StarMoss) < 0.0005 && of(Species::Lawn) < 0.012 && of(Species::Meadow) > 0.04);
+}
+
+#[test]
+fn close_plants_keep_their_budget_and_stems_share_a_crown() {
+    // Default variants at level zero in 7f78459.
+    for (species, counts) in [
+        (Species::Fern, [36248, 29648, 31848]),
+        (Species::Dandelion, [3240, 5174, 5174]),
+        (Species::Clover, [40160, 57768, 40160]),
+        // Without the 952 triangles that had no area.
+        (Species::Cranesbill, [7480; 3]),
+        (Species::Daisy, [2040, 1040, 2040]),
+        (Species::Heather, [34256, 35682, 35272]),
+        (Species::Plantain, [1808, 1248, 1816]),
+        (Species::DryGrass, [4176, 4524, 4176]),
+    ] {
+        let asset = generate_cover(&CoverParams { species, variants: 3, ..Default::default() });
+        for (levels, before) in asset.variants.iter().zip(counts) {
+            let tris = levels[0].tris();
+            if species == Species::Cranesbill {
+                let empty = |m: &MeshData| m.idx.chunks_exact(3).filter(|t| { let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.pos[i as usize]); (b - a).cross(c - a).length() < 2e-12 }).count();
+                assert!(levels.iter().all(|m| empty(m) == 0), "triangles without area");
+            }
+            // The flowering variants have a separate allowance for the toothed florets.
+            let limit = if species == Species::Dandelion && before == 5174 { 1500 } else { before / 10 };
+            assert!(tris.abs_diff(before) <= limit, "{species:?} {before} to {tris}");
+            if matches!(species, Species::Fern | Species::Heather | Species::Cranesbill) {
+                for m in levels {
+                    // Each moving stem must reach the crown at soil level.
+                    let radius = if species == Species::Cranesbill { 0.003 } else { 0.004 };
+                    let mut rooted = [false; 64];
+                    for (p, a) in m.pos.iter().zip(&m.aux) {
+                        if p.length() < radius {
+                            rooted[a.x as usize] = true;
+                        }
+                    }
+                    assert!(m.aux.iter().all(|a| a.x < 1.0 || rooted[a.x as usize]));
+                }
+            }
+        }
+    }
+}
+
+/// The head of a dandelion sits on its stalk at every level, and in the mesh that casts the shadow.
+#[test]
+fn dandelion_heads_sit_on_their_stalks() {
+    let c = generate_cover(&CoverParams { species: Species::Dandelion, flowers: 1.0, variants: 3, ..Default::default() });
+    // Rows 2 and 3 of the sheet hold stalks (slots 16, 17) and florets (18 to 23).
+    let slot = |uv: Vec2| (uv.y * 4.0) as usize * 8 + (uv.x * 8.0) as usize;
+    for m in c.variants.iter().flatten().chain(&c.shadows) {
+        let part = |r: std::ops::Range<usize>| (0..m.pos.len()).filter(|i| r.contains(&slot(m.uv[*i]))).map(|i| (m.pos[i], m.aux[i].x.floor())).collect::<Vec<_>>();
+        let (stalks, florets) = (part(16..18), part(18..24));
+        assert!(!stalks.is_empty() && !florets.is_empty());
+        let mut heads: Vec<f32> = stalks.iter().map(|s| s.1).collect();
+        heads.sort_by(f32::total_cmp);
+        heads.dedup();
+        for head in heads {
+            let gap = stalks.iter().filter(|s| s.1 == head).flat_map(|s| florets.iter().filter(|f| f.1 == head).map(|f| f.0.distance(s.0))).fold(f32::MAX, f32::min);
+            assert!(gap < 0.003, "head {head} hangs {} mm off its stalk", gap * 1e3);
+        }
+    }
+}
+/// Every triangle takes its colour from one slot. Past the edge lies another leaf.
+#[test]
+fn plants_stay_in_their_slot() {
+    for species in [Species::Fern, Species::Dandelion, Species::Clover, Species::Cranesbill, Species::Daisy, Species::Heather, Species::Plantain, Species::DryGrass, Species::Lawn, Species::Fescue, Species::Oxtongue, Species::FeatherMoss] {
+        let cols = if matches!(species, Species::DryGrass | Species::Lawn | Species::Fescue) { 16.0 } else { 8.0 };
+        for m in generate_cover(&CoverParams { species, damage: 1.0, variants: 3, ..Default::default() }).variants.iter().flatten() {
+            assert!(m.uv.iter().all(|u| u.cmpge(Vec2::ZERO).all() && u.cmple(Vec2::ONE).all()), "{species:?} leaves the sheet");
+            for t in m.idx.chunks_exact(3) {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| (m.uv[i as usize] * Vec2::new(cols, 4.0)).floor());
+                assert!(a == b && b == c, "{species:?}: {a} {b} {c}");
+            }
+        }
+    }
+}
+/// The shadow mesh keeps fewer stations on each leaf. Counts before the plants got their crowns, plus a fifth.
+#[test]
+fn shadows_stay_light() {
+    for (species, counts) in [(Species::Fern, [17020, 14012, 14952]), (Species::Oxtongue, [1496; 3])] {
+        let c = generate_cover(&CoverParams { species, variants: 3, ..Default::default() });
+        for (m, before) in c.shadows.iter().zip(counts) {
+            assert!(m.tris() * 10 <= before * 12, "{species:?}: {before} to {}", m.tris());
+        }
+    }
+}
+/// Feather moss covers whole floors, so what it costs from across the garden counts. Its far shadow needs a few dozen triangles.
+#[test]
+fn far_feather_moss_is_cheap() {
+    let c = generate_cover(&CoverParams { species: Species::FeatherMoss, variants: 3, ..Default::default() });
+    assert_eq!(c.far_shadows.len(), 3);
+    for (v, s) in c.variants.iter().zip(&c.far_shadows) {
+        assert!(v[2].tris() <= 2900 && v[3].tris() <= 1400, "{} and {}", v[2].tris(), v[3].tris());
+        clean(s, "far shadow");
+        assert!(s.tris() <= 60);
+        // The shadow keeps the size of the plant.
+        let ((a, b), (p, q)) = (v[2].bounds(), s.bounds());
+        assert!(((q - p) / (b - a)).x > 0.8 && ((q - p) / (b - a)).z > 0.8 && q.x < b.x + 0.01 && q.z < b.z + 0.01);
+    }
+    assert!(generate_cover(&CoverParams { species: Species::StarMoss, variants: 1, ..Default::default() }).far_shadows.is_empty());
 }

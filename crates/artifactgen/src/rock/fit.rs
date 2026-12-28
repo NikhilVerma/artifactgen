@@ -16,6 +16,9 @@ pub enum RockError {
     BadOutline(&'static str),
     /// Weather and breaks left no rock. Lower `weathering`, `rounding`, `cavernous` or `breaks`.
     WornAway,
+    /// A texture with this many pixels a side cannot hold the rock, or all the rocks that share it. Take a bigger one, or bake
+    /// fewer rocks together.
+    NoRoom(u32),
     /// `generate_unless` was told to stop.
     Stopped,
 }
@@ -26,6 +29,7 @@ impl std::fmt::Display for RockError {
             Self::BadSize(s) => write!(f, "rock size {s} m is outside 0.005 to 60 m"),
             Self::TooThin(b) => write!(f, "rock box {b:?} is too thin: the shortest side must be at least 1/12 of the longest"),
             Self::BadOutline(why) => write!(f, "this outline does not work: {why}"),
+            Self::NoRoom(s) => write!(f, "a texture of {s} pixels is too small for this: raise texture_size, or bake fewer rocks together"),
             Self::Stopped => write!(f, "stopped before it was done"),
             Self::WornAway => write!(f, "nothing is left of this rock: lower weathering, rounding, cavernous or breaks"),
         }
