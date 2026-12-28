@@ -17,6 +17,7 @@
 //! - `edges=four`  how edges get smooth: `taa` over many frames, `four` samples a pixel, `smaa`, `fxaa`, or `none`
 //! - `cascades=4`  shadow maps of the sun, 2 otherwise
 //! - `wind=0.5`  its strength
+//! - `part=2/4`  with `walk`: only the second quarter of its pictures, for a long walk in several runs
 //! - `windy`  with `walk`: in the wind, and each frame is a step, as in a game
 //! - `rolling`  with `time`: on the rolling ground with its trees, not on level ground
 //! - `time`  frame times: with nothing, ground, blades, and all. With `walk=40:600`: the times on a walk, and its slowest frames
@@ -311,7 +312,8 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
             if let Some(w) = word("walk") {
                 let (m, n) = w.split_once(':').unwrap();
                 let (m, n) = (m.parse::<f32>().unwrap(), n.parse::<usize>().unwrap());
-                for i in 0..n { shots.push((format!("{name}_{i:03}"), view(s, -m * i as f32 / n as f32), l.to_string())) }
+                let (k, of) = word("part").and_then(|p| p.split_once('/').map(|p| (p.0.parse::<usize>().unwrap(), p.1.parse::<usize>().unwrap()))).unwrap_or((1, 1));
+                for i in n * (k - 1) / of..n * k / of { shots.push((format!("{name}_{i:03}"), view(s, -m * i as f32 / n as f32), l.to_string())) }
             } else {
                 for i in 0..num("stand", 1.0) as usize { shots.push((format!("{name}_{i:03}"), view(s, 0.0), l.to_string())) }
             }
