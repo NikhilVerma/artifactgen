@@ -218,13 +218,13 @@ cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: near, density, 
 - Light shines through leaves. So that it stops where something hides the sun, put `TransmittedShadowReceiver` on your ground too, as the plugin does on all blades and plants.
 - Blades cast and catch the engine's shadows. How far is up to your light: `CascadeShadowConfigBuilder { num_cascades: 2, maximum_distance: 15.0, .. }` is a good start. Under a low sun you may see a faint line where the shadows end, since Bevy does not fade them out. 40 m moves it to where nobody looks. Judges who compared both by eye liked them equally.
 - **Smooth the edges.** Blades end in points thinner than a pixel, so without smoothing they break into dotted lines. Four samples a pixel (`Msaa::Sample4`) look best. TAA is good while one stands in the wind, and the blades give it their motion, but near grass smears while one walks. SMAA and FXAA leave the dots.
-- **Flowers.** Add `Species::Daisy` and `Species::Dandelion` to the layers, with `flowers: 1.0` and tall stalks: `height: 2.4` for daisies, which a meadow draws at twice their size, and 1.6 for dandelions. They stand in loose drifts, each kind in its own, with single flowers between, and push no grass aside. `meadow.drift(layer, place)` says where. `amount` says how dense a drift is. Heads have petals up to 6 m, keep their size, and end at 90 m. From 45 m on the blades take on their colour bit by bit. Each square of flowers is a mesh of its own, made while you walk: at most two in a frame. After a jump of the camera the first frame makes all of them, about 200, so jump behind a cut.
+- **Flowers.** Add `Species::Daisy` and `Species::Dandelion` to the layers, with `flowers: 1.0` and tall stalks: `height: 2.4` for daisies, which a meadow draws at twice their size, and 1.6 for dandelions. They stand in loose drifts, each kind in its own, with single flowers between, and push no grass aside. `meadow.drift(layer, place)` says where. `amount` says how dense a drift is. Heads have petals up to 6 m, keep their size, and end at 90 m. From 45 m on the blades take on their colour bit by bit. Each square of flowers is a mesh of its own, made while you walk: at most two in a frame. After a jump of the camera the first picture already shows all of them, about 200 meshes and two new maps of the ground, so that one frame takes longer.
 - `plain_ground(&m, 0, &mut images)` is the ground of a full meadow, a `StandardMaterial`; its UVs are metres / 2. For paths and bare spots use `h.turf(your_ground)`.
 - `per_100m2` is the budget for the 100 m² round the eye (300,000, heads of flowers not counted). `fade` says where the blades end (212 to 400 m) and the ground goes on alone. `near` says where the plants themselves take over: at 1.1 m only low cameras see them. They cost a lot, about 6 ms at 1.5 m.
 - **Grass and flowers are the finished mixes**: `Meadow`, `Clover` and `Lawn` with `Daisy` and `Dandelion`. A meadow of mostly clover, or of leaf litter, works, but looks flat from about 5 m on.
 - An empty mix, or one where every amount is 0, gives a meadow with `is_empty()`. Bevy then shows your ground alone.
 - With no `covers` in `MeadowField`, blades go on up to the eye.
-- One camera at a time. Draw depth first (`DepthPrepass`), as for trees.
+- One camera at a time. Move it before `PostUpdate`, or the meadow follows a frame late. Draw depth first (`DepthPrepass`), as for trees.
 - `CoverParams::texture_size` sets the size of a plant's own textures: 2048 is 64 MB for each kind, 1024 is 16 MB. A meadow needs little of them, since its blades share one small sheet.
 
 *In your own renderer*, all of it is data in `Meadow`:
@@ -516,7 +516,7 @@ What blades and their shadows add to a plain ground. Each number is the mean of 
 | four samples | 15 m | 7.6 ms | 9.0 ms |
 | four samples | 40 m | 7.7 ms | 10.0 ms |
 
-**To save time, turn down the budget first.** `per_100m2: 150_000`, half the blades, saves about a third (3.3 of 9.9 ms on a slower day, four samples and flowers). The field gets thinner, so look at it in your game. After that: no smoothing saves 1.9 ms, blades to 200 m instead of 400 save 1.2, no flowers 1.2 to 1.4, and shadows to 15 m instead of 40 save 1.0 where flowers stand.
+**To save time, shorten the range first.** `fade: (106.0, 200.0)`, blades to 200 m instead of 400, saves about 1.2 of 9.9 ms (four samples and flowers, on a slower day). Shadows to 15 m instead of 40 save 1.0, no smoothing saves 1.9, no flowers 1.2 to 1.4. Half the blades (`per_100m2: 150_000`) saves most, 3.3 ms, but one clearly sees it: flat green ground shows between them, and judges chose the full meadow every time.
 
 On a walk over hills, with four samples and trees, 99 of 100 frames stay below 21.2 ms with flowers and 19.6 without, against 19.1 and 17.5 in the middle. The slowest frames are those that lay new tiles of grass (`-- x time rolling walk=40:600`).
 
