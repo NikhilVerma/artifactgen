@@ -64,48 +64,44 @@ pub struct Sheet {
 }
 
 impl SheetParams {
-    // Start and span in 64ths, with a gutter on both sides. Keep the
-    // widest repeat for the foot where individual plates fill the view.
-    const PINE_STRIPS: [(usize, usize); 4] = [(1, 24), (27, 14), (43, 14), (59, 4)];
-    pub(crate) fn pine_u(strip: usize, u: f32) -> f32 {
-        let (start, width) = Self::PINE_STRIPS[strip];
-        (start as f32 + u * width as f32) / 64.0
+    // Full-width repeats. In units of 1/64 the first and last rows
+    // of each band are gutters copied from its opposite edge.
+    const PINE_ROWS: [(usize, usize); 2] = [(1, 44), (47, 16)];
+
+    pub(crate) fn pine_v(upper: bool, t: f32) -> f32 {
+        let (start, rows) = Self::PINE_ROWS[upper as usize];
+        (start as f32 + (1. - t) * rows as f32) / 64.
     }
 
     pub(crate) fn pine_bark(&self) -> Sheet {
         let clock = Clock::start();
         let n = self.texture_size.clamp(64, 8192).next_power_of_two();
-        let strips = [0, 1, 2, 3].map(|i| {
-            let metres = Vec2::new(if i == 3 { 0.60 } else { 0.375 }, 1.0);
-            bake(&SheetParams { metres, texture_size: n, ..self.clone() }, Layer::PineBark(i))
-        });
+        let params = SheetParams { metres: Vec2::new(0.82, 0.60), texture_size: n, ..self.clone() };
+        let bands = [false, true].map(|upper| bake(&params, Layer::PineBark(upper)));
         let gutter = n as usize / 64;
-        let pack = |maps: [&Tex; 4], kind| {
+        let pack = |maps: [&Tex; 2], kind| {
             let mut pixels = Vec::with_capacity(n as usize * n as usize * 4);
-            for y in 0..n as usize {
-                for map in maps {
-                    let width = map.size as usize;
-                    let row = &map.mips[0][y * width * 4..(y + 1) * width * 4];
-                    pixels.extend_from_slice(&row[(width - gutter) * 4..]);
-                    pixels.extend_from_slice(row);
-                    pixels.extend_from_slice(&row[..gutter * 4]);
-                }
+            let padding = gutter * n as usize * 4;
+            for map in maps {
+                let rows = &map.mips[0];
+                pixels.extend_from_slice(&rows[rows.len() - padding..]);
+                pixels.extend_from_slice(rows);
+                pixels.extend_from_slice(&rows[..padding]);
             }
             Tex::new(n, n, kind, pixels)
         };
         let tex = PbrTextures {
-            albedo: pack(strips.each_ref().map(|s| &s.tex.albedo), TexKind::Color),
-            normal: pack(strips.each_ref().map(|s| &s.tex.normal), TexKind::Normal),
-            orm: pack(strips.each_ref().map(|s| &s.tex.orm), TexKind::Linear),
+            albedo: pack(bands.each_ref().map(|s| &s.tex.albedo), TexKind::Color),
+            normal: pack(bands.each_ref().map(|s| &s.tex.normal), TexKind::Normal),
+            orm: pack(bands.each_ref().map(|s| &s.tex.orm), TexKind::Linear),
         };
-        let mask = pack(strips.each_ref().map(|s| &s.mask), TexKind::Linear);
+        let mask = pack(bands.each_ref().map(|s| &s.mask), TexKind::Linear);
         let mut heights = Vec::with_capacity(n as usize * n as usize);
-        for y in 0..n {
-            for strip in &strips {
-                let width = strip.height.width as usize;
-                for x in 0..width + 2 * gutter {
-                    heights.push(strip.height.metres(((x + width - gutter) % width) as u32, y));
-                }
+        for band in &bands {
+            let h = band.height.height;
+            for y in 0..h + 2 * gutter as u32 {
+                let row = (y + h - gutter as u32) % h;
+                heights.extend((0..n).map(|x| band.height.metres(x, row)));
             }
         }
         let height = Heights::new(n, n, &heights);
@@ -129,7 +125,7 @@ impl SheetParams {
 #[derive(Clone, Copy, PartialEq)]
 enum Layer {
     Tile,
-    PineBark(usize),
+    PineBark(bool),
     /// Used a single time, so its forms need not fit each other at the rims.
     Whole,
     /// The two halves of a `Spread`. Moss is not painted on either: the near tile knows where it can hold, the wide one where it is damp.
@@ -217,15 +213,15 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
     let t = Clock::start();
     let w = p.texture_size.next_power_of_two() as usize;
     let h = ((w as f32 * p.metres.y / p.metres.x).log2().round().exp2() as usize).clamp(64, 8192);
-    let (w, h) = if let Layer::PineBark(i) = layer { (w * SheetParams::PINE_STRIPS[i].1 / 64, w) } else { (w, h) };
+    let (w, h) = if let Layer::PineBark(upper) = layer { (w, w * SheetParams::PINE_ROWS[upper as usize].1 / 64) } else { (w, h) };
     let px = p.metres / Vec2::new(w as f32, h as f32);
     let least = if p.far { (p.metres.max_element() / 40.0).max(px.x) } else { px.min_element() * 1.6 };
     let s = Space { wrap: Some(p.metres), seed: p.seed, variant: p.variant, least };
     let spot = |x: usize, y: usize| Spot::flat((x as f32 + 0.5) * px.x, p.metres.y - (y as f32 + 0.5) * px.y);
     let mut looks: Vec<Look> = (0..w * h).into_par_iter().map(|o| {
         let q = spot(o % w, o / w);
-        if let (Layer::PineBark(strip), Material::Bark(bark)) = (layer, &p.material) {
-            bark.pine_at(&s, &q, strip)
+        if let (Layer::PineBark(upper), Material::Bark(bark)) = (layer, &p.material) {
+            bark.pine_at(&s, &q, upper)
         } else { p.material.at(&s, &q) }
     }).collect();
     let mut high: Vec<f32> = looks.par_iter().map(|l| l.height).collect();
@@ -249,7 +245,7 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
             });
         }
     }
-    if matches!(layer, Layer::PineBark(0..=2)) {
+    if matches!(layer, Layer::PineBark(_)) {
         smooth_steps(&mut high, w, h, px, false);
         for (l, &height) in looks.iter_mut().zip(&high) { l.height = height }
     }
@@ -290,7 +286,7 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
                     l.metal = damp;
                     0.0
                 }
-                Layer::PineBark(i) if p.growth.moss > 0.25 && i < 3 => {
+                Layer::PineBark(_) if p.growth.moss > 0.25 => {
                     // On a stem, damp follows a sheltered side and the seams
                     // between plates. Even a wet tree has exposed ridges.
                     let side = (std::f32::consts::TAU * q.uv.x / p.metres.x + 0.4).cos();
@@ -299,8 +295,7 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
                     let shelter = smoothstep(0.25, 0.7, p.growth.moss);
                     let cover = lerp(1.0, smoothstep(0.46, 0.74, hold), shelter);
                     let bare = *l;
-                    // The same narrow strip wraps the broad flare. Keep
-                    // individual shoots short across the grain there.
+                    // Keep individual shoots short across the grain.
                     let stretch = Vec2::new(1.0 + 1.5 * shelter, 1.0 - 0.22 * shelter);
                     let shoots = Space { wrap: Some(p.metres * stretch), ..place.clone() };
                     let spot = Spot { p: q.p * stretch.extend(1.), ..q };

@@ -257,30 +257,29 @@ fn snow_lies_on_top_only() {
     clean(&icicles(&[Vec3::Y, Vec3::new(1.0, 1.0, 0.0)], 0.3, 0.5, 1), "icicles");
 }
 #[test]
-fn tree_guard_pine_strips_close_without_sliding() {
+fn tree_guard_pine_bands_wrap_independently() {
     for height in [3., 9., 25.] {
         let tree = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, height, 4) });
         for lod in &tree.lods {
             let m = &lod.wood;
             for tri in m.idx.chunks_exact(3) {
-                let strip = |i: u32| [26., 42., 58.].partition_point(|&u| u <= m.uv[i as usize].x * 64.);
-                assert!(tri.iter().all(|&i| strip(i) == strip(tri[0])), "triangle crosses bark strips at {height} m");
+                let band = |i: u32| {
+                    let v = m.uv[i as usize].y * 64.;
+                    assert!((1. ..=45.).contains(&v) || (47. ..=63.).contains(&v), "V {v} in gutter");
+                    v > 46.
+                };
+                assert!(tri.iter().all(|&i| band(i) == band(tri[0])), "triangle crosses bark bands at {height} m");
             }
         }
-        // At either end of each wrap the two texels under a linear sampler
-        // must be the same, including the gutter on the far side.
+        // Compare both rows sampled across each wrap, including the gutters.
         for map in [&tree.bark.tex.albedo, &tree.bark.tex.normal, &tree.bark.tex.orm, &tree.bark.mask] {
             let n = map.size as usize;
-            for row in map.mips[0].chunks_exact(n * 4) {
-                for (strip, width) in [(1, 24), (27, 14), (43, 14), (59, 4)] {
-                    let a = (strip * n / 64 - 1) * 4;
-                    let b = a + width * n / 64 * 4;
-                    assert_eq!(&row[a..a + 8], &row[b..b + 8], "open strip {strip} at {height} m");
-                }
+            let bytes = n * 4;
+            for (start, height) in [(1, 44), (47, 16)] {
+                let a = (start * n / 64 - 1) * bytes;
+                let b = a + height * n / 64 * bytes;
+                assert!(map.mips[0][a..a + 2 * bytes] == map.mips[0][b..b + 2 * bytes], "open band at {start}");
             }
-        }
-        for row in tree.bark.tex.normal.mips[0].chunks_exact(256 * 4) {
-            assert!(row[416..672] == row[672..928], "stem relief changed at {height} m");
         }
     }
 }
@@ -690,30 +689,45 @@ fn roots_keep_to_the_asked_triangles() {
     assert!(make(0, 9).len() == 1);
 }
 
+// The stem is the first tube. Walk indexed quads, including the split
+// rings at each repeat, until the triangles meet at the bud cap.
+fn pine_stem(wood: &MeshData) -> (usize, usize) {
+    let sides = wood.idx[2] as usize - 2;
+    let quads = wood.idx.chunks_exact(6).take_while(|q| q[2] != q[5]).count();
+    (sides, quads * 6)
+}
+
 #[test]
 fn pine_levels_share_bark_height() {
     let tree = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, 16., 2) });
-    // Average a ring without its repeated seam vertex to recover its axis.
-    // Sample V at chest height and find both sides of the colour change.
-    let sample = |wood: &MeshData| {
-        let sides = wood.uv.iter().position(|uv| uv.x == 25. / 64.).unwrap();
-        let rings: Vec<_> = wood.uv.chunks_exact(sides + 1).enumerate()
-            .take_while(|(_, row)| row[0].x < 58. / 64.)
-            .map(|(i, row)| {
-                let at = i * (sides + 1);
-                let y = wood.pos[at..at + sides].iter().map(|p| p.y).sum::<f32>() / sides as f32;
-                (y, row[0])
-            }).collect();
-        let pair = rings.windows(2).find(|p| p[0].0 <= 1.5 && p[1].0 > 1.5).unwrap();
-        let [(a, u), (b, v)] = [pair[0], pair[1]];
-        let boundary = |x| rings.iter().find(|r| r.1.x == x).unwrap().0;
-        [u.y + (v.y - u.y) * (1.5 - a) / (b - a), boundary(27. / 64.), boundary(43. / 64.)]
+    let sample = |m: &MeshData| {
+        let (sides, end) = pine_stem(m);
+        let centre = |a| m.pos[a..a + sides].iter().map(|p| p.y).sum::<f32>() / sides as f32;
+        let mut joins = vec![];
+        let mut chest = None;
+        for segment in m.idx[..end].chunks_exact(6 * sides) {
+            let (a, b) = (segment[0] as usize, segment[5] as usize);
+            let (u, v) = (m.uv[a], m.uv[b]);
+            let (low, high) = (centre(a), centre(b));
+            let turns = m.uv[a + sides].x - u.x;
+            assert!(turns >= 1. && turns.fract() == 0. && m.uv[b + sides].x - v.x == turns);
+            if u.y == 45. / 64. || u.y == 63. / 64. {
+                joins.push((low, u.y, turns));
+            }
+            if low <= 1.5 && high > 1.5 {
+                chest = Some(u.y + (v.y - u.y) * (1.5 - low) / (high - low));
+            }
+        }
+        (chest.unwrap(), joins)
     };
-    let values: Vec<_> = tree.lods.iter().map(|l| sample(&l.wood)).collect();
-    for v in &values[1..] {
-        assert!((v[0] - values[0][0]).abs() < 0.0001, "bark V and join heights {values:?}");
-        for i in 1..3 {
-            assert!((v[i] - values[0][i]).abs() < 0.001, "join moved {values:?}");
+    let (reference, joins) = sample(&tree.lods[0].wood);
+    assert!(joins.len() > 20 && joins.iter().any(|j| j.1 == 63. / 64.));
+    for l in &tree.lods[1..] {
+        let (v, lower) = sample(&l.wood);
+        assert!((v - reference).abs() < 0.0001, "chest V {reference} vs {v}");
+        assert!(lower.iter().any(|j| j.1 == 63. / 64.));
+        for (a,b) in joins.iter().zip(lower) {
+            assert!((a.0 - b.0).abs() < 0.001 && a.1 == b.1 && a.2 == b.2, "wrap moved {a:?} vs {b:?}");
         }
     }
 }
@@ -721,11 +735,11 @@ fn pine_levels_share_bark_height() {
 #[test]
 fn pine_levels_keep_lower_stubs_until_level_two() {
     let tree = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, 16., 2) });
-    // Only the stubs use branch bark on the clear stem below the live crown.
     let counts: Vec<_> = tree.lods.iter().map(|l| {
-        l.wood.idx.chunks_exact(3).filter(|tri| tri.iter().all(|&i| {
-            l.wood.uv[i as usize].x > 58. / 64. && l.wood.pos[i as usize].y < 4.2
-        })).count()
+        let (sides, end) = pine_stem(&l.wood);
+        l.wood.idx[end + 3 * sides..].chunks_exact(3).filter(|tri| {
+            tri.iter().all(|&i| l.wood.pos[i as usize].y < 4.2)
+        }).count()
     }).collect();
     assert!(counts[0] > 0 && (1..=200).contains(&counts[1]) && counts[2] == 0, "stub triangles {counts:?}");
 }
@@ -766,4 +780,32 @@ fn pine_mip_needles_keep_open_edges() {
         }
         assert!(edge as f32 > 1.4 * area as f32, "mip {i} has {edge} exposed sides for {area} texels");
     }
+}
+#[test]
+fn pine_foot_matches_main_texel_density() {
+    let t = generate_tree(&TreeParams::fit(TreeKind::Pine, 16., 2));
+    let m = &t.lods[0].wood;
+    let n = t.bark.tex.albedo.size as f32;
+    let sides = m.idx[2] as usize - 2;
+    let mut around = f32::MAX;
+    let mut along = f32::MAX;
+    let mut i = 0;
+    loop {
+        let start = m.idx[i] as usize;
+        let end = m.idx[i + 5] as usize;
+        let centre = |a| m.pos[a..a + sides].iter().copied().sum::<Vec3>() / sides as f32;
+        let (a, b) = (centre(start), centre(end));
+        if a.y > 1.55 { break }
+        if a.y > -0.05 {
+            let girth: f32 = m.pos[start..=start + sides].windows(2).map(|p| p[0].distance(p[1])).sum();
+            let u = n * (m.uv[start + sides].x - m.uv[start].x).abs() / girth;
+            let v = n * (m.uv[end].y - m.uv[start].y).abs() / a.distance(b);
+            eprintln!("y {:.4} girth {:.3} U {u:.2} V {v:.2}", a.y, girth);
+            around = around.min(u);
+            along = along.min(v);
+        }
+        i += 6 * sides;
+    }
+    // Minimum densities measured on main 155896c, seed 2.
+    assert!(around >= 823.4 && along >= 1351.7, "texels per metre around {around}, up {along}");
 }
