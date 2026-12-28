@@ -107,7 +107,7 @@ impl Builder {
         let reach = if y < c { y * y / c } else { 2.0 * y - c };
         Vec2::new(self.strand + (self.sway * reach).min(0.99), (-self.shade * 0.42 * (1.0 - h).powf(1.4)).exp())
     }
-    fn strip(&mut self, st: &[Station], slot: usize, half: usize, pointed: bool) {
+    pub(super) fn strip(&mut self, st: &[Station], slot: usize, half: usize, pointed: bool) {
         // Zero means only the two edges survive. A midrib needs a third vertex.
         let row = (half * 2 + 1).max(2);
         let first = self.m.pos.len() as u32;

@@ -283,3 +283,32 @@ fn wind_respects_the_plant() {
     }
     assert!(of(Species::StarMoss) < 0.0005 && of(Species::Lawn) < 0.012 && of(Species::Meadow) > 0.04);
 }
+
+#[test]
+fn close_plants_keep_their_budget_and_fern_stems_share_a_crown() {
+    // Default variants at level zero in 7f78459.
+    for (species, counts) in [
+        (Species::Fern, [36248, 29648, 31848]),
+        (Species::Dandelion, [3240, 5174, 5174]),
+        (Species::Clover, [40160, 57768, 40160]),
+    ] {
+        let asset = generate_cover(&CoverParams { species, variants: 3, ..Default::default() });
+        for (levels, before) in asset.variants.iter().zip(counts) {
+            let tris = levels[0].tris();
+            assert!(tris.abs_diff(before) * 10 <= before, "{species:?} {before} to {tris}");
+            if species == Species::Fern {
+                for m in levels {
+                    // Each independently moving frond must reach the central
+                    // four millimetres at soil level. The knob itself is fixed.
+                    let mut rooted = [false; 64];
+                    for (p, a) in m.pos.iter().zip(&m.aux) {
+                        if p.length() < 0.004 {
+                            rooted[a.x as usize] = true;
+                        }
+                    }
+                    assert!(m.aux.iter().all(|a| a.x < 1.0 || rooted[a.x as usize]));
+                }
+            }
+        }
+    }
+}

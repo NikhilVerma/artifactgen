@@ -50,9 +50,13 @@ impl View {
         }
     }
     fn draw(&self, m: &MeshData, t: &Tex, picture: bool) -> Image {
+        self.raster(m, t, picture, false)
+    }
+    fn raster(&self, m: &MeshData, t: &Tex, picture: bool, soil: bool) -> Image {
         let s = self.size;
         // Resolve even subpixel blades before comparing covered fractions.
         let ss = (3500. / self.scale).ceil().clamp(1., 32.) as usize;
+        let ss = if soil && s > 1280 { ss.min(4) } else { ss };
         let w = s * ss;
         assert!(w <= 6400, "oversized CPU view");
         let project = |p: Vec3| {
@@ -90,6 +94,9 @@ impl View {
                     let z = pts[i].z * u + pts[j].z * v + pts[k].z * q;
                     let h = &mut hit[y as usize * w + x as usize];
                     if z <= h.z {
+                        continue;
+                    }
+                    if soil && m.pos[i].y * u + m.pos[j].y * v + m.pos[k].y * q < 0. {
                         continue;
                     }
                     h.z = z;
@@ -136,7 +143,12 @@ impl View {
             *alpha /= samples;
             if picture {
                 for k in 0..2 {
-                    let c = col[k] / samples + Vec3::splat(0.055) * (1. - *alpha);
+                    let ground = if soil {
+                        hex(0x675443)
+                    } else {
+                        Vec3::splat(0.055)
+                    };
+                    let c = col[k] / samples + ground * (1. - *alpha);
                     lights[k].extend(c.to_array().map(to_srgb8));
                     lights[k].push(255);
                 }
@@ -236,7 +248,72 @@ fn row(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
         }
         let tex = Tex::new(width as u32, height as u32, TexKind::Color, bytes);
         let round = if name == "Fern" { "r3" } else { "r2" };
-        fs::write(format!("{dir}/../{round}_{name}_{light}_{stage}.png"), png(&tex)).unwrap();
+        fs::write(
+            format!("{dir}/../{round}_{name}_{light}_{stage}.png"),
+            png(&tex),
+        )
+        .unwrap();
+    }
+}
+
+// Keep the same world frame across revisions, including the soil plane at y=0.
+fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
+    let fern = name == "Fern";
+    let footprint = match name {
+        "Fern" => 0.43,
+        "Clover" => 0.17,
+        _ => 0.21,
+    };
+    for group in [false, true] {
+        let mut scene = MeshData::default();
+        let poses = [
+            (1, 0., 0., 2.15),
+            (2, -1.05, 0.45, 0.7),
+            (0, 1.05, 0.42, 3.3),
+            (1, -0.57, -0.8, 4.5),
+            (2, 0.6, -0.85, 5.2),
+        ];
+        for &(i, x, z, angle) in &poses[..if group { 5 } else { 1 }] {
+            let r = Mat3::from_rotation_y(angle);
+            scene.append(
+                &a.variants[i][group as usize],
+                |p| r * p + Vec3::new(x, 0., z) * footprint,
+                |v| r * v,
+            );
+        }
+        let (kind, dist, size) = match (group, fern) {
+            (true, true) => ("group", 1.5, 1420),
+            (true, false) => ("group", 1.5, 680),
+            (false, true) => ("near", 0.60, 1520),
+            (false, false) => ("near", 0.40, 1000),
+        };
+        let height = match name {
+            "Fern" => 0.075,
+            "Clover" => 0.03,
+            _ => 0.045,
+        };
+        let view = View {
+            rot: Mat3::from_rotation_x(0.61),
+            origin: Vec2::new(
+                if !group && name == "Dandelion" {
+                    0.030
+                } else {
+                    0.
+                },
+                height,
+            ),
+            size,
+            scale: F / dist,
+        };
+        let image = view.raster(&scene, &a.tex.albedo, true, true);
+        for (light, bytes) in ["sun", "cloud"].into_iter().zip(image.lights) {
+            let tex = Tex::new(size as u32, size as u32, TexKind::Color, bytes);
+            fs::write(
+                format!("{dir}/../c1_{name}_{kind}_{light}_{stage}.png"),
+                png(&tex),
+            )
+            .unwrap();
+        }
     }
 }
 
@@ -279,7 +356,9 @@ fn main() {
             println!("{name} {variant}: {:?}", lods.each_ref().map(|m| m.tris()));
         }
         fs::write(format!("{dir}/{name}.csv"), rows).unwrap();
-        if let Ok(stage) = std::env::var("ROW") {
+        if let Ok(stage) = std::env::var("CLOSE") {
+            closeup(&a, &dir, &name, &stage);
+        } else if let Ok(stage) = std::env::var("ROW") {
             row(&a, &dir, &name, &stage);
         } else if !only.is_empty() && std::env::var_os("TABLE_ONLY").is_none() {
             for d in [1, 2, 4, 8] {
