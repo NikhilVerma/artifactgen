@@ -28,7 +28,7 @@ pub struct LawsUniform {
     /// Sun lost in the canopy: factor and power. 1 for plants that stand alone. Seed of the broad patches.
     pub c: Vec4,
     pub area: Vec4,
-    /// Metres between two heights, or 0 where the mesh stands on the ground already.
+    /// Metres between two heights, or 0 where the mesh stands on the ground already. Then `LOOK`.
     pub ground: Vec4,
 }
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
@@ -130,6 +130,9 @@ pub struct MeadowHandles {
 fn height_step(m: &Meadow) -> f32 {
     (m.laws.fade.1 / 100.0).max(2.0)
 }
+/// How much a blade far off faces up, as the field does that it is part of; how much wider the short blades are that close the floor; how
+/// much groups differ in height.
+const LOOK: Vec4 = Vec4::new(0.0, 0.5, 1.0, 1.2);
 pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, mats: &mut Assets<BladeMaterial>, images: &mut Assets<Image>) -> MeadowHandles {
     // Where nothing can grow, the ground is all there is.
     let nothing = Density { data: vec![0], ..Density::full() };
@@ -139,7 +142,7 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
     let density_map = images.add(map);
     let l = m.laws;
     let uneven = m.params.uneven.clamp(0.0, 1.0);
-    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, uneven), c: Vec4::new(l.lost.0, l.lost.1, 0.0, (m.params.site.seed & 0xffff) as f32), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y), ground: Vec4::ZERO };
+    let laws = LawsUniform { a: Vec4::new(l.near, l.fall, l.thin, l.full), b: Vec4::new(l.fade.0, l.fade.1, l.crowd, uneven), c: Vec4::new(l.lost.0, l.lost.1, 0.0, (m.params.site.seed & 0xffff) as f32), area: Vec4::new(density.from.x, density.from.y, density.size.x, density.size.y), ground: LOOK };
     let base = blade_base(&m.tex, images);
     let mut heights = Image::new(Extent3d { width: HEIGHTS as u32, height: HEIGHTS as u32, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (HEIGHTS * HEIGHTS * 4) as usize], TextureFormat::R32Float, RenderAssetUsages::all());
     heights.sampler = ImageSampler::nearest();
@@ -173,7 +176,7 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
             }
             all
         }).collect()).collect(),
-        far: mats.add(BladeMaterial { base: base.clone(), extension: Bladed { wind: default(), laws: LawsUniform { ground: Vec4::X * height_step(m), ..laws }, density: Some(density_map.clone()), heights: Some(heights.clone()) } }),
+        far: mats.add(BladeMaterial { base: base.clone(), extension: Bladed { wind: default(), laws: LawsUniform { ground: laws.ground.with_x(height_step(m)), ..laws }, density: Some(density_map.clone()), heights: Some(heights.clone()) } }),
         heights,
         material: mats.add(BladeMaterial { base, extension: Bladed { wind: default(), laws, density: Some(density_map.clone()), heights: None } }),
         density: density_map,

@@ -9,7 +9,8 @@
 //! - `uneven=0.6`  broad patches, from 0, a lawn, to 1. Compare with `truth` at 0
 //! - `clumps=0.3`  clumps on bare ground, this dense on average
 //! - `walk=2.0:60`  metres and frames, saved one by one. `stand=60` stands still in the wind
-//! - `hills`, `mask`  uneven ground; paths and bare spots
+//! - `flat`  level ground and a painted horizon. `time`, `truth`, `mask`, `clumps` and `blades=plain` have it too
+//! - `hills`, `mask`  steeper hills; paths and bare spots
 //! - `plain`, `average`  ground without the meadow on it; ground in one flat colour, as engines without the table have it
 //! - `ground=mixed`  the ground that mixes soil and meadow, as with `mask`. Otherwise it is a `StandardMaterial`
 //! - `blades=plain`  blades as ordinary meshes in a `StandardMaterial`, none of our shaders. Compare with `bare`. Level ground only
@@ -34,8 +35,37 @@ fn layers() -> Vec<Layer> {
         _ => vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4)],
     }
 }
+/// Level ground under an empty sky, to measure on. Otherwise the meadow rolls, and its own ridge with trees is the far edge.
+fn level() -> bool {
+    ["flat", "time", "truth", "mask", "blades=plain"].into_iter().any(asked) || word("clumps").is_some()
+}
 fn hill(p: Vec2) -> f32 {
-    if asked("hills") { 1.6 * (p.x * 0.09).sin() * (p.y * 0.07 + 0.6).cos() + 0.35 * (p.x * 0.31 + p.y * 0.23).sin() - 1.6 * 0.0 } else { 0.0 }
+    if asked("hills") { return 1.6 * (p.x * 0.09).sin() * (p.y * 0.07 + 0.6).cos() + 0.35 * (p.x * 0.31 + p.y * 0.23).sin() }
+    if level() { return 0.0 }
+    use bevy_artifactgen::artifactgen::{glam::Vec3 as V, util::noise};
+    let r = p.length();
+    let away = p / r.max(1.0);
+    let roll = 1.5 * noise(V::new(p.x / 34.0, p.y / 34.0, 0.5), 91) + 3.5 * noise(V::new(p.x / 90.0, p.y / 90.0, 2.5), 92) * (r / 60.0).min(1.0);
+    let ridge = 15.0 + 9.0 * noise(V::new(away.x * 1.7, away.y * 1.7, 4.5), 93);
+    let t = ((r - 70.0) / 200.0).clamp(0.0, 1.0);
+    roll + ridge * t * t * (3.0 - 2.0 * t)
+}
+/// Our own trees along the ridge, in groups.
+fn trees(cmd: &mut Commands, meshes: &mut Assets<Mesh>, leaf: &mut Assets<CoverMaterial>, far: &mut Assets<FarMaterial>, images: &mut Assets<Image>) {
+    use bevy_artifactgen::artifactgen::{glam::Vec3 as V, skin::TreeKind, thing::Thing, tree::TreeParams, util::{hash3, noise, unit}};
+    let kinds: Vec<_> = [(TreeKind::Oak, 12.0, 1), (TreeKind::Beech, 14.0, 2), (TreeKind::Birch, 10.0, 3)].into_iter().map(|(k, tall, seed)| upload_thing(&Thing::Tree(TreeParams::fit(k, tall, seed)).bake(), meshes, leaf, far, images)).collect();
+    let mut n = 0;
+    for i in 0..420u32 {
+        let chance = |k: i32| unit(hash3(i as i32, k, 0, 95));
+        let turn = chance(1) * std::f32::consts::TAU;
+        let r = 190.0 + 110.0 * chance(2);
+        let p = Vec2::new(turn.cos(), turn.sin()) * r;
+        if noise(V::new(p.x / 45.0, p.y / 45.0, 6.5), 94) + 0.35 * (chance(3) - 0.5) < 0.0 { continue }
+        let place = Transform::from_xyz(p.x, hill(p) - 0.1, p.y).with_rotation(Quat::from_rotation_y(chance(4) * 6.28)).with_scale(Vec3::splat(0.7 + 0.6 * chance(5)));
+        spawn_thing(cmd, &kinds[(chance(6) * 3.0) as usize % 3], place, 1.0);
+        n += 1;
+    }
+    println!("{n} trees");
 }
 fn slope(p: Vec2) -> Vec3 {
     let e = 0.1;
@@ -75,14 +105,15 @@ fn view(see: &str, z: f32) -> Transform {
     Transform::from_translation(eye).looking_at(Vec3::new(0.3, hill(Vec2::new(0.3, z - far)), z - far), Vec3::Y)
 }
 #[allow(clippy::too_many_arguments)]
-fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut blades: ResMut<Assets<BladeMaterial>>, mut turfs: ResMut<Assets<TurfMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut blades: ResMut<Assets<BladeMaterial>>, mut turfs: ResMut<Assets<TurfMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>) {
+    if !level() { trees(&mut cmd, &mut meshes, &mut leaf, &mut far, &mut images) }
     let layers = layers();
     let t = Instant::now();
     let covers: Vec<Arc<CoverAsset>> = layers.iter().map(|l| Arc::new(generate_cover(&l.plant))).collect();
     let soil: Ground = generate_ground(&GroundParams { texture_size: 1024, ..default() });
     println!("plants and soil: {:.1} s", t.elapsed().as_secs_f32());
     let num = |k: &str, d: f32| word(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let p = MeadowParams { per_100m2: num("budget", 200_000.0), near: num("near", 1.1), fade: (num("fade", 120.0) * 0.53, num("fade", 120.0)), uneven: num("uneven", MeadowParams::default().uneven), ..default() };
+    let p = MeadowParams { per_100m2: num("budget", 200_000.0), near: num("near", 1.1), fade: (num("fade", 400.0) * 0.53, num("fade", 400.0)), uneven: num("uneven", MeadowParams::default().uneven), ..default() };
     let m = Arc::new(meadow(&p, &layers, &covers, &soil));
     println!("meadow: {:.0} ms, {:?}, {:?}", m.ms, m.laws, m.far);
     for (i, t) in m.tiles.iter().enumerate() { println!("tile {i}: {} plants, levels {:?}", t.plants.len(), t.levels.iter().map(|(d, b)| (*d, b.tris())).collect::<Vec<_>>()) }
@@ -127,7 +158,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     if asked("plan") { std::process::exit(0) }
     let h = upload_meadow(&m, &density, &mut meshes, &mut blades, &mut images);
     // To try: how soft, how closed, how wavy.
-    for (_, b) in blades.iter_mut() { let g = &mut b.extension.laws.ground; (g.y, g.z, g.w) = (num("soft", 0.5), num("low", 1.5), num("waves", 1.0)); }
+    for (_, b) in blades.iter_mut() { let g = &mut b.extension.laws.ground; (g.y, g.z, g.w) = (num("soft", g.y), num("low", g.z), num("waves", g.w)); }
     let up: Vec<_> = covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaf, &mut images)).collect();
     if truth {
         let real: Vec<Vec<(f32, f32, usize, Handle<Mesh>)>> = if places.iter().all(|p| p.2) { vec![] } else { m.tiles.iter().map(|t| [(0.0, 4.0, 1), (4.0, 7.0, 2), (7.0, 400.0, 3)].into_iter().flat_map(|(a, b, l)| {
@@ -208,7 +239,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = images.add(picture);
     cmd.spawn((Camera3d::default(), Walker, ShadowLodOrigin, (Hdr, Msaa::Off, DepthPrepass, Tonemapping::AcesFitted, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), RenderTarget::Image(target.clone().into()), Projection::from(PerspectiveProjection { fov: 0.9, near: 0.05, ..default() }), view("10", 0.0)));
-    cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: num("shadow", if truth { 60.0 } else { 15.0 }), first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
+    cmd.spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, CascadeShadowConfigBuilder { maximum_distance: num("shadow", if truth { 60.0 } else { 40.0 }), first_cascade_far_bound: 5.0, ..default() }.build(), Transform::default()));
     let mut shots = vec![];
     for l in word("light").unwrap_or("day".into()).split(',') {
         for s in word("see").unwrap_or("30".into()).split(',') {
@@ -229,12 +260,12 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
 fn light(l: &str, cmd: &mut Commands, cam: Entity, sun: &mut (Mut<DirectionalLight>, Mut<Transform>), images: &mut Assets<Image>) {
     // The camera looks along -z. Turn 0 has the sun behind it.
     let (height, turn, cloud, ev) = match l { "low" => (12.0, 60.0, 0.2, 13.0), "against" => (18.0, 172.0, 0.2, 13.2), "turned" => (45.0, 230.0, 0.2, 14.2), "grey" => (45.0, 40.0, 1.0, 12.2), _ => (45.0, 50.0, 0.2, 14.2) };
-    let s = sky::Sky { sun_height: height, sun_turn: turn, cloud, ..default() };
+    let s = sky::Sky { sun_height: height, sun_turn: turn, cloud, horizon: if level() { 0.6 } else { 0.0 }, ..default() };
     let (c, lux) = s.sun();
     (sun.0.color, sun.0.illuminance) = (c, lux);
     *sun.1 = Transform::default().looking_to(-s.sun_dir(), Vec3::Y);
     let map = images.add(s.cubemap(256));
-    cmd.entity(cam).remove::<EnvironmentMapLight>().insert((Exposure { ev100: ev }, Skybox { image: Some(map.clone()), brightness: 1000.0, ..default() }, GeneratedEnvironmentMapLight { environment_map: map, intensity: 1000.0, ..default() }));
+    cmd.entity(cam).remove::<EnvironmentMapLight>().insert((Exposure { ev100: ev }, Skybox { image: Some(if level() { map.clone() } else { images.add(s.cubemap(1024)) }), brightness: 1000.0, ..default() }, GeneratedEnvironmentMapLight { environment_map: map, intensity: 1000.0, ..default() }));
 }
 #[allow(clippy::type_complexity)]
 fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Transform), (With<Walker>, Without<Sun>)>, sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>, mut lit: Local<String>, mut late: Local<u32>) {
@@ -269,7 +300,7 @@ fn clock(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Trans
     p.last = now;
     p.frame += 1;
     let what = p.set % 3;
-    let fade = word("fade").and_then(|v| v.parse().ok()).unwrap_or(120.0);
+    let fade = word("fade").and_then(|v| v.parse().ok()).unwrap_or(400.0);
     // The first tiles come a frame late, so ask each time.
     let show = if what > 0 { Visibility::Inherited } else { Visibility::Hidden };
     for mut v in &mut field { if *v != show { *v = show } }

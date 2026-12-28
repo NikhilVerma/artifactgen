@@ -38,7 +38,7 @@ pub struct MeadowParams {
 }
 impl Default for MeadowParams {
     fn default() -> Self {
-        MeadowParams { site: Site { gaps: 0.0, ..Site::default() }, variants: 4, per_100m2: 200_000.0, near: 1.1, fade: (64.0, 120.0), texture_size: 512, uneven: 0.6 }
+        MeadowParams { site: Site { gaps: 0.0, ..Site::default() }, variants: 4, per_100m2: 200_000.0, near: 1.1, fade: (212.0, 400.0), texture_size: 512, uneven: 0.6 }
     }
 }
 /// Side of a tile in metres.
@@ -97,11 +97,12 @@ pub fn broad(p: Vec2, d: f32, seed: u32) -> Vec2 {
         let spot = |x: i32, y: i32| (hash3(c.x + x, c.y + y, k, seed) >> 8) as f32 / 8_388_608.0 - 1.0;
         lerp(lerp(spot(0, 0), spot(1, 0), w.x), lerp(spot(0, 1), spot(1, 1), w.x), w.y) * (1.0 - smoothstep(0.3, 1.2, d * d / (1500.0 * size)))
     };
-    let (a, b, c) = (patches(5.0, 11), patches(13.0, 12), patches(40.0, 13));
-    Vec2::new(0.5 * a + 0.6 * b + 0.6 * c, 0.8 * b - 0.7 * a)
+    let (a, b, c) = (patches(5.0, 11), patches(13.0, 12), patches(28.0, 13));
+    Vec2::new(0.4 * a + 0.6 * b + 0.8 * c, 0.6 * b - 0.4 * a - 0.7 * c)
 }
 
-/// Blades and leaves as few opaque triangles. A corner stands at `pos + spread * width ^ rank.w`.
+/// Blades and leaves as few opaque triangles. A corner stands at `pos + spread * width ^ |rank.w|`. Where `rank.w` is below 0, it is
+/// part of a stalk with seeds.
 #[cfg_attr(feature = "job", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Default)]
 pub struct Blades {
@@ -143,7 +144,7 @@ impl Blades {
                     let (r, n) = (self.rank[i], self.nrm[i]);
                     let up = laws.grown(d, density, r.y);
                     let low = self.pos[i] * Vec3::new(1.0, 0.4 + 0.6 * up, 1.0);
-                    new[i] = m.push(low + self.spread[i] * laws.width(d, r.x).powf(r.w) * up, n, self.uv[i], n.any_orthonormal_vector().extend(1.0), self.aux[i]);
+                    new[i] = m.push(low + self.spread[i] * laws.width(d, r.x).powf(r.w.abs()) * up, n, self.uv[i], n.any_orthonormal_vector().extend(1.0), self.aux[i]);
                 }
                 m.idx.push(new[i]);
             }
@@ -272,7 +273,7 @@ fn from_above(tiles: &[Vec<Facet>], tex: &PbrTextures, low: Vec3, tall: f32) -> 
 /// Where one dot of the picture is a hand wide or more, one looks from so far off that it stands for the whole field and not for what lies
 /// between the blades. A field gives back less than a leaf does, since leaves catch each other's light, and the green stays.
 fn as_a_field(mut t: Tex, leaf: Vec3) -> Tex {
-    let field = leaf * Vec3::new(0.5, 0.62, 0.55);
+    let field = leaf.lerp(Vec3::splat(leaf.dot(Vec3::new(0.2126, 0.7152, 0.0722))) * Vec3::new(0.85, 1.05, 0.5), 0.15) * Vec3::new(0.52, 0.6, 0.55);
     for (k, mip) in t.mips.iter_mut().enumerate() {
         // Quiet close by too: nothing down there should draw the eye.
         let far = lerp(0.6, 1.0, smoothstep(1.0, 5.0, k as f32));
@@ -466,7 +467,7 @@ impl Density {
 /// every distance, or one would see it change.
 const PLAIN: (f32, f32) = (0.05, 0.04);
 /// Up to this rank blades bow. The many others fill in as single triangles.
-const BOWED: f32 = 0.35;
+const BOWED: f32 = 0.2;
 /// Blades are this much wider than real ones, since there are fewer. Some stand for others and are wider still, up to `WIDEST`.
 const WIDER: f32 = 1.1;
 const WIDEST: f32 = 1.5;
@@ -480,7 +481,7 @@ const FLOWERS: f32 = 6.0;
 fn triangles(s: &Part, rank: f32) -> usize {
     match (s.rim.is_some(), s.broad) {
         (true, _) => 6,
-        (_, true) => if rank < PLAIN.1 { 2 } else { 4 },
+        (_, true) => if rank < PLAIN.1 || s.seeds { 2 } else { 4 },
         _ => if (PLAIN.0..BOWED).contains(&rank) { 3 } else { 1 },
     }
 }
@@ -500,6 +501,8 @@ pub(super) struct Part {
     pub broad: bool,
     /// Large leaves, as they lie on the ground, keep their outline: on each side a lobe, a notch and a lobe. From the middle.
     pub rim: Option<[[(Vec3, Vec2); 3]; 2]>,
+    /// A stalk that carries seeds, or the seeds.
+    pub seeds: bool,
 }
 /// Leaves longer than this are known by their outline.
 const LARGE: f32 = 0.02;
@@ -526,11 +529,48 @@ fn heads((parts, mut whose): (Vec<Part>, Vec<u32>), tex: &Tex) -> (Vec<Part>, Ve
         let x = n.any_orthonormal_vector() * far;
         let mid = *mid + if *k == 2 { n * 0.002 } else { Vec3::ZERO };
         let one = &parts[all[0]];
-        Part { line: [(mid - x, Vec3::ZERO), (mid, n.cross(x)), (mid + x, Vec3::ZERO)], nrm: n, round: 0.0, uv: [one.uv[1]; 3], half_u: 0.0, aux: one.aux, shape: [0.85, 0.85], broad: true, rim: None }
+        Part { line: [(mid - x, Vec3::ZERO), (mid, n.cross(x)), (mid + x, Vec3::ZERO)], nrm: n, round: 0.0, uv: [one.uv[1]; 3], half_u: 0.0, aux: one.aux, shape: [0.85, 0.85], broad: true, rim: None, seeds: false }
     }).collect();
     let mut out: Vec<Part> = vec![];
     for (i, p) in parts.into_iter().enumerate() { if !joined[i] { to[i] = out.len() as u32; out.push(p) } }
     for (f, p) in found.iter().zip(made) { for i in &f.1 { to[*i] = out.len() as u32 } out.push(p) }
+    for w in &mut whose { if *w != u32::MAX { *w = to[*w as usize] } }
+    (out, whose)
+}
+/// Joins the scales of each seed spike into one long piece, and marks it and its stalk.
+fn spikes((parts, mut whose): (Vec<Part>, Vec<u32>)) -> (Vec<Part>, Vec<u32>) {
+    let scale = |p: &Part| p.rim.is_none() && p.line[0].0.distance(p.line[2].0) < 0.014 && p.line[1].0.y > 0.12;
+    let mut found: Vec<Vec<usize>> = vec![];
+    for i in (0..parts.len()).filter(|i| scale(&parts[*i])) {
+        let near = |f: &Vec<usize>| f.iter().any(|k| parts[*k].line[1].0.distance(parts[i].line[1].0) < 0.02);
+        let (with, mut rest): (Vec<_>, Vec<_>) = found.into_iter().partition(near);
+        rest.push(with.into_iter().flatten().chain([i]).collect());
+        found = rest;
+    }
+    found.retain(|f| f.len() > 11);
+    let mut to = vec![u32::MAX; parts.len()];
+    let mut made = vec![];
+    let mut stalks = vec![];
+    for f in &mut found {
+        f.sort_by(|a, b| parts[*a].line[1].0.y.total_cmp(&parts[*b].line[1].0.y));
+        let (foot, tip) = (parts[f[0]].line[0].0, parts[f[f.len() - 1]].line[2].0);
+        let mid = f.iter().map(|i| parts[*i].line[1].0).sum::<Vec3>() / f.len() as f32;
+        // Its stalk is the long thin piece that ends nearest to its tip.
+        if let Some(s) = (0..parts.len()).filter(|i| !parts[*i].broad && parts[*i].line[2].0.distance(tip) < 0.03).max_by(|a, b| parts[*a].line[0].0.distance(tip).total_cmp(&parts[*b].line[0].0.distance(tip))) { stalks.push(s) }
+        let one = &parts[f[f.len() / 2]];
+        let n = Vec3::new(one.nrm.x, 0.0, one.nrm.z).normalize_or(Vec3::X);
+        let side = (tip - foot).cross(n).normalize_or(Vec3::Z) * 0.0038;
+        made.push(Part { line: [(foot, side), (mid, side), (tip, Vec3::ZERO)], nrm: n, round: 0.4, uv: [one.uv[1]; 3], half_u: 0.0, aux: one.aux, shape: [0.9, 0.8], broad: true, rim: None, seeds: true });
+    }
+    let gone: std::collections::HashSet<usize> = found.iter().flatten().copied().collect();
+    let mut out: Vec<Part> = vec![];
+    for (i, mut p) in parts.into_iter().enumerate() {
+        if gone.contains(&i) { continue }
+        p.seeds = stalks.contains(&i);
+        to[i] = out.len() as u32;
+        out.push(p);
+    }
+    for (f, p) in found.iter().zip(made) { for i in f { to[*i] = out.len() as u32 } out.push(p) }
     for w in &mut whose { if *w != u32::MAX { *w = to[*w as usize] } }
     (out, whose)
 }
@@ -619,7 +659,7 @@ pub(super) fn parts(m: &MeshData) -> (Vec<Part>, Vec<u32>) {
         }));
         for v in g { number[v.1 as usize] = count }
         count += 1;
-        Some(Part { line, nrm, round, uv: ends.map(|e| e.1), half_u, aux: ends.map(|e| e.2), shape: { let at = |c: f32| (g.iter().filter(|v| (t(v.1) - c).abs() < 0.17).map(|v| (at(v.1) - ends[1].0).dot(side).abs()).fold(0.0, f32::max) / across.max(1e-5)).clamp(0.3, 1.0); [at(0.3), at(0.72)] }, broad, rim })
+        Some(Part { line, nrm, round, uv: ends.map(|e| e.1), half_u, aux: ends.map(|e| e.2), shape: { let at = |c: f32| (g.iter().filter(|v| (t(v.1) - c).abs() < 0.17).map(|v| (at(v.1) - ends[1].0).dot(side).abs()).fold(0.0, f32::max) / across.max(1e-5)).clamp(0.3, 1.0); [at(0.3), at(0.72)] }, broad, rim , seeds: false })
     }).collect();
     (all, m.idx.chunks_exact(3).map(|t| number[t[0] as usize]).collect())
 }
@@ -646,12 +686,12 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
         q.pos = Vec3::new(q.pos.x - mid.x, q.pos.y - ground.height(q.pos.x, q.pos.z), q.pos.z - mid.y);
         own[k as usize].push(q);
     }
-    let shapes: Vec<Vec<(Vec<Part>, Vec<u32>)>> = covers.par_iter().map(|c| c.variants.par_iter().map(|v| { let p = parts(&v[1]); if matches!(c.params.species, super::Species::Daisy | super::Species::Dandelion) { heads(p, &c.tex.albedo) } else { p } }).collect()).collect();
+    let shapes: Vec<Vec<(Vec<Part>, Vec<u32>)>> = covers.par_iter().map(|c| c.variants.par_iter().map(|v| { let p = parts(&v[1]); if matches!(c.params.species, super::Species::Daisy | super::Species::Dandelion) { heads(p, &c.tex.albedo) } else { spikes(p) } }).collect()).collect();
     let (tex, side) = sheet(covers, p.texture_size);
     let place = |l: usize, uv: Vec2| (Vec2::new((l % side) as f32, (l / side) as f32) + uv) / side as f32;
 
     let near = p.near.max(0.3);
-    let laws = Laws { near, crowd: near.max(1.5), fall: 1.4, full: 4.0, thin: 0.9, fade: p.fade, lost: (0.0, 1.0) };
+    let laws = Laws { near, crowd: near.max(1.5), fall: 1.5, full: 3.4, thin: 1.15, fade: p.fade, lost: (0.0, 1.0) };
     let mut starts = vec![0.0, laws.crowd + SLACK];
     while starts.last().unwrap() * 1.35 < p.fade.1 * 0.8 { starts.push(starts.last().unwrap() * 1.35) }
     let holds = |from: f32| laws.share((from - SLACK).max(1e-3));
@@ -707,8 +747,8 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
                 // Petals and seed heads are small, but they are the light points one looks for.
                 let c = linear(texel(&covers[q.layer].tex.albedo, shapes[k].uv[1]));
                 let head = matches!(layers[q.layer].plant.species, super::Species::Daisy | super::Species::Dandelion | super::Species::Plantain) && shapes[k].line[1].0.y > covers[q.layer].variants[q.variant % covers[q.layer].variants.len()][1].bounds().1.y * 0.85;
-                let flower = head || c.x > 0.5 && (c.z > 0.4 || c.z < 0.03);
-                let n = n * dense * if flower { FLOWERS } else { 1.0 };
+                let flower = head || shapes[k].seeds || c.x > 0.5 && (c.z > 0.4 || c.z < 0.03);
+                let n = n * dense * if shapes[k].seeds { 0.3 } else if flower { FLOWERS } else { 1.0 };
                 all.push(Kept { plant: i, layer: q.layer, part: k, key: -u.ln() / n, seen: n, stands_for: 1.0 });
             }
         }
@@ -752,7 +792,7 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
                     for (c, w) in &mut line { c.y = mid + (c.y - mid) * LAID; w.y *= LAID }
                     nrm = Vec3::new(nrm.x * LAID, nrm.y, nrm.z * LAID).normalize_or(Vec3::Y);
                 }
-                let row = Vec4::new(rank, rank_of(k.plant), layers[k.layer].plant.species.give().1, if large { 0.2 } else if s.broad { 0.5 } else { 1.0 });
+                let row = Vec4::new(rank, rank_of(k.plant), layers[k.layer].plant.species.give().1, if large { 0.2 } else if s.seeds { -0.5 } else if s.broad { 0.5 } else { 1.0 });
                 let mut put = |c: Vec3, off: Vec3, n: Vec3, uv: Vec2, aux: Vec2| {
                     m.pos.push(c);
                     m.spread.push(off);

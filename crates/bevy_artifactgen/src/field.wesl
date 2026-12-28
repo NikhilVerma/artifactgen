@@ -25,8 +25,8 @@ fn patches(p: vec2<f32>, d: f32, size: f32, k: u32, seed: u32) -> f32 {
 fn broad(p: vec2<f32>, d: f32, seed: u32) -> vec2<f32> {
     let a = patches(p, d, 5.0, 11u, seed);
     let b = patches(p, d, 13.0, 12u, seed);
-    let c = patches(p, d, 40.0, 13u, seed);
-    return vec2(0.5 * a + 0.6 * b + 0.6 * c, 0.8 * b - 0.7 * a);
+    let c = patches(p, d, 28.0, 13u, seed);
+    return vec2(0.4 * a + 0.6 * b + 0.8 * c, 0.6 * b - 0.4 * a - 0.7 * c);
 }
 // How one plant differs from the next. Groups of about a metre stand tall. Between them the same plants stay short and young and lie
 // over, so there is a low layer and no bare floor.
@@ -58,9 +58,13 @@ fn own(root: vec2<f32>, away: f32, one: f32, uneven: f32, seed: u32, low: f32, w
 fn aged(leaf: vec3<f32>, age: f32) -> vec3<f32> {
     let bright = dot(leaf, vec3(0.2126, 0.7152, 0.0722));
     let young = leaf * vec3(1.0, 1.2, 0.9);
-    return mix(mix(leaf * vec3(0.86, 1.0, 0.92), young, max(-age, 0.0)), bright * vec3(1.55, 1.15, 0.55), smoothstep(0.0, 0.9, age));
+    return mix(mix(leaf * vec3(1.0, 1.08, 0.95), young, max(-age, 0.0)), bright * vec3(1.55, 1.15, 0.55), smoothstep(0.0, 0.9, age));
 }
-// What the patches do to a colour.
-fn broad_tint(tone: f32, uneven: f32) -> vec3<f32> {
-    return 1.0 + tone * uneven * vec3(0.6, 0.38, 0.3);
+// What the patches do to a colour: many kinds of leaves together are less green than one, dry ones go to straw, lush ones to blue.
+fn broad_tint(leaf: vec3<f32>, tone: f32, uneven: f32) -> vec3<f32> {
+    let bright = dot(leaf, vec3(0.2126, 0.7152, 0.0722));
+    let u = min(uneven / 0.6, 1.0);
+    let mixed = mix(leaf, bright * vec3(0.85, 1.05, 0.5), 0.1 * u);
+    let dry = mix(mixed, bright * vec3(1.5, 1.15, 0.4), clamp(tone * 0.4, 0.0, 0.35) * u);
+    return mix(dry, bright * vec3(0.5, 1.0, 0.4), clamp(-tone * 0.7, 0.0, 0.5) * u);
 }

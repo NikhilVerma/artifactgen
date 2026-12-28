@@ -79,7 +79,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let rank = clamp(above.a - 0.3 * clamp(blade, -1.0, 1.0) * (1.0 - grows), 0.0, 1.0);
     let dense = mix(clamp((grows * 1.15 - rank) / 0.15, 0.0, 1.0), grows, smoothstep(6.0, 25.0, d));
     // Broad patches: drier or lusher leaves, so only the colour differs.
-    let leaf = above.rgb * broad_tint(broad(p.xz, d, u32(turf.mean.w)).x, turf.b.x * smoothstep(1.0, 4.0, d));
+    let leaf = broad_tint(above.rgb, broad(p.xz, d, u32(turf.mean.w)).x, turf.b.x * smoothstep(1.0, 4.0, d));
     let soil = pbr.material.base_color.rgb;
     let up = normalize(pbr.world_normal);
     // Plants stand upright on a slope, and what lies low leans with it.
