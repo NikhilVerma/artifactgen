@@ -258,27 +258,40 @@ fn snow_lies_on_top_only() {
 }
 #[test]
 fn tree_guard_pine_bands_wrap_independently() {
+    let bands = [(1., 75.), (77., 85.), (87., 95.), (97., 111.), (113., 119.), (121., 127.)];
     for height in [3., 9., 25.] {
-        let tree = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, height, 4) });
+        let tree = generate_tree(&TreeParams {
+            texture_size: 256,
+            ..TreeParams::fit(TreeKind::Pine, height, 4)
+        });
         for lod in &tree.lods {
             let m = &lod.wood;
+            let mut used = [false; 6];
             for tri in m.idx.chunks_exact(3) {
                 let band = |i: u32| {
-                    let v = m.uv[i as usize].y * 64.;
-                    assert!((1. ..=45.).contains(&v) || (47. ..=63.).contains(&v), "V {v} in gutter");
-                    v > 46.
+                    let v = (1. - m.uv[i as usize].y) * 128.;
+                    bands
+                        .iter()
+                        .position(|&(a, b)| v >= a - 1e-4 && v <= b + 1e-4)
+                        .unwrap_or_else(|| panic!("V {v} in gutter"))
                 };
-                assert!(tri.iter().all(|&i| band(i) == band(tri[0])), "triangle crosses bark bands at {height} m");
+                let k = band(tri[0]);
+                used[k] = true;
+                assert!(tri.iter().all(|&i| band(i) == k), "triangle crosses bark bands at {height} m");
+            }
+            if height == 25. {
+                assert!(used.into_iter().all(|u| u));
             }
         }
-        // Compare both rows sampled across each wrap, including the gutters.
-        for map in [&tree.bark.tex.albedo, &tree.bark.tex.normal, &tree.bark.tex.orm, &tree.bark.mask] {
+        // Each band has its own grown continuation in the filtering margin.
+        for map in [&tree.bark.tex.albedo, &tree.bark.tex.normal, &tree.bark.tex.orm] {
             let n = map.size as usize;
-            let bytes = n * 4;
-            for (start, height) in [(1, 44), (47, 16)] {
-                let a = (start * n / 64 - 1) * bytes;
-                let b = a + height * n / 64 * bytes;
-                assert!(map.mips[0][a..a + 2 * bytes] == map.mips[0][b..b + 2 * bytes], "open band at {start}");
+            for (a, b) in bands {
+                for line in [n - a as usize * n / 128, n - b as usize * n / 128 - 1] {
+                    let row = &map.mips[0][line * n * 4..(line + 1) * n * 4];
+                    assert!(row.chunks_exact(4).all(|p| p[3] == 255));
+                    assert!(row.chunks_exact(4).any(|p| p[..3] != row[..3]));
+                }
             }
         }
     }
@@ -689,61 +702,86 @@ fn roots_keep_to_the_asked_triangles() {
     assert!(make(0, 9).len() == 1);
 }
 
-// The stem is the first tube. Walk indexed quads, including the split
-// rings at each repeat, until the triangles meet at the bud cap.
-fn pine_stem(wood: &MeshData) -> (usize, usize) {
-    let sides = 1 + wood.idx.chunks_exact(6).zip(wood.idx[6..].chunks_exact(6)).take_while(|(a, b)| a[1] == b[0]).count();
-    let quads = wood.idx.chunks_exact(6).take_while(|q| q[2] != q[5]).count();
-    (sides, quads * 6)
+// The first tube now has split UVs and refined triangles at the foot.
+// Once its first vertex has been seen, a fresh range starts a limb.
+fn leader_end(m: &MeshData) -> usize {
+    let (mut high, mut seen) = (0, false);
+    for (i, tri) in m.idx.chunks_exact(3).enumerate() {
+        if seen && tri.iter().all(|v| *v > high) {
+            return 3 * i;
+        }
+        high = high.max(*tri.iter().max().unwrap());
+        seen |= tri.contains(&0);
+    }
+    // At level two the leader can be the only remaining wood.
+    assert!(seen);
+    m.idx.len()
 }
 
 #[test]
 fn pine_levels_share_bark_height() {
-    let tree = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, 16., 2) });
+    let tree = generate_tree(&TreeParams {
+        texture_size: 256,
+        ..TreeParams::fit(TreeKind::Pine, 16., 2)
+    });
     let sample = |m: &MeshData| {
-        let (sides, end) = pine_stem(m);
-        let centre = |a| m.pos[a..a + sides].iter().map(|p| p.y).sum::<f32>() / sides as f32;
+        let sides = (1. / m.uv[1].x).round() as usize;
         let mut joins = vec![];
         let mut chest = None;
-        for segment in m.idx[..end].chunks_exact(6 * sides) {
-            let (a, b) = (segment[0] as usize, segment[5] as usize);
-            let (u, v) = (m.uv[a], m.uv[b]);
-            let (low, high) = (centre(a), centre(b));
-            let turns = m.uv[a + sides].x - u.x;
-            assert!(turns >= 1. && turns.fract() == 0. && m.uv[b + sides].x - v.x == turns);
-            if u.y == 45. / 64. || u.y == 63. / 64. {
-                joins.push((low, u.y, turns));
+        let mut prev = (0., 0.);
+        for a in (0..m.pos.len() - sides).step_by(sides + 1) {
+            let y = m.pos[a..a + sides].iter().map(|p| p.y).sum::<f32>() / sides as f32;
+            let v = m.uv[a].y;
+            if y > 1.5 && prev.0 <= 1.5 {
+                chest = Some(prev.1 + (v - prev.1) * (1.5 - prev.0) / (y - prev.0));
             }
-            if low <= 1.5 && high > 1.5 {
-                chest = Some(u.y + (v.y - u.y) * (1.5 - low) / (high - low));
+            if y > 2.45 && [77., 87., 97., 113., 121.].contains(&((1. - v) * 128.)) {
+                joins.push((y, v));
             }
+            if (m.uv[a + sides].x - m.uv[a].x - 1.).abs() > 1e-5 {
+                break;
+            }
+            prev = (y, v);
         }
         (chest.unwrap(), joins)
     };
-    let (reference, joins) = sample(&tree.lods[0].wood);
-    assert!(joins.len() > 20 && joins.iter().any(|j| j.1 == 63. / 64.));
+    let (chest, reference) = sample(&tree.lods[0].wood);
+    assert!((chest - (1. - (1. + 74. * 1.5 / 2.5) / 128.)).abs() < 1e-4);
+    assert!(reference.len() >= 5 && reference.iter().any(|j| j.1 == 31. / 128.));
     for l in &tree.lods[1..] {
-        let (v, lower) = sample(&l.wood);
-        assert!((v - reference).abs() < 0.0001, "chest V {reference} vs {v}");
-        assert!(lower.iter().any(|j| j.1 == 63. / 64.));
-        // Below, the foot has more columns and lies behind the stem in the list. How far up differs by level.
-        let from = joins[0].0.max(lower[0].0) - 0.001;
-        for (a, b) in joins.iter().filter(|j| j.0 > from).zip(lower.into_iter().filter(|j| j.0 > from)) {
-            assert!((a.0 - b.0).abs() < 0.001 && a.1 == b.1 && a.2 == b.2, "wrap moved {a:?} vs {b:?}");
+        let (v, joins) = sample(&l.wood);
+        assert!((v - chest).abs() < 1e-4);
+        for (a, b) in reference.iter().filter(|j| j.0 < 11.).zip(&joins) {
+            assert!((a.0 - b.0).abs() < 0.001 && a.1 == b.1, "wrap moved {a:?} vs {b:?}");
         }
+        assert!(joins.iter().any(|j| j.1 == 31. / 128.));
     }
 }
 
 #[test]
 fn pine_levels_keep_lower_stubs_until_level_two() {
-    let tree = generate_tree(&TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, 16., 2) });
-    let counts: Vec<_> = tree.lods.iter().map(|l| {
-        let (sides, end) = pine_stem(&l.wood);
-        l.wood.idx[end + 3 * sides..].chunks_exact(3).filter(|tri| {
-            tri.iter().all(|&i| (tree.foot.top * tree.trunk..4.2).contains(&l.wood.pos[i as usize].y))
-        }).count()
-    }).collect();
-    assert!(counts[0] > 0 && (1..=200).contains(&counts[1]) && counts[2] == 0, "stub triangles {counts:?}");
+    let tree = generate_tree(&TreeParams {
+        texture_size: 256,
+        ..TreeParams::fit(TreeKind::Pine, 16., 2)
+    });
+    let counts: Vec<_> = tree
+        .lods
+        .iter()
+        .map(|l| {
+            let end = leader_end(&l.wood);
+            l.wood.idx[end..]
+                .chunks_exact(3)
+                .filter(|tri| {
+                    tri.iter()
+                        .all(|&i| (tree.foot.top * tree.trunk..4.2).contains(&l.wood.pos[i as usize].y))
+                })
+                .count()
+        })
+        .collect();
+    assert!(
+        counts[0] > 0 && (1..=200).contains(&counts[1]) && counts[2] == 0,
+        "stub triangles {counts:?}"
+    );
 }
 
 #[test]
@@ -784,32 +822,61 @@ fn pine_mip_needles_keep_open_edges() {
     }
 }
 #[test]
-fn pine_foot_matches_main_texel_density() {
-    let t = generate_tree(&TreeParams::fit(TreeKind::Pine, 16., 2));
-    let m = &t.lods[0].wood;
-    let n = t.bark.tex.albedo.size as f32;
-    let sides = m.idx[2] as usize - 2;
-    let mut around = f32::MAX;
-    let mut along = f32::MAX;
-    let mut i = 0;
-    loop {
-        let start = m.idx[i] as usize;
-        let end = m.idx[i + 5] as usize;
-        let centre = |a| m.pos[a..a + sides].iter().copied().sum::<Vec3>() / sides as f32;
-        let (a, b) = (centre(start), centre(end));
-        if a.y > 1.55 { break }
-        if a.y > -0.05 {
-            let girth: f32 = m.pos[start..=start + sides].windows(2).map(|p| p[0].distance(p[1])).sum();
-            let u = n * (m.uv[start + sides].x - m.uv[start].x).abs() / girth;
-            let v = n * (m.uv[end].y - m.uv[start].y).abs() / a.distance(b);
-            eprintln!("y {:.4} girth {:.3} U {u:.2} V {v:.2}", a.y, girth);
-            around = around.min(u);
-            along = along.min(v);
+fn bark_size_is_independent_and_repeatable() {
+    for kind in [TreeKind::Pine, TreeKind::Oak] {
+        let p = TreeParams {
+            texture_size: 256,
+            ..TreeParams::fit(kind, 12., 3)
+        };
+        let a = generate_tree(&p);
+        let q = TreeParams { bark_size: Some(512), ..p };
+        let b = generate_tree(&q);
+        let c = generate_tree(&q);
+        assert_eq!((a.bark.tex.albedo.size, b.bark.tex.albedo.size), (256, 512));
+        assert_eq!(a.leaves.unwrap().albedo.mips, b.leaves.unwrap().albedo.mips);
+        assert_eq!(b.bark.tex.albedo.mips, c.bark.tex.albedo.mips);
+        assert_eq!(b.bark.tex.normal.mips, c.bark.tex.normal.mips);
+        assert_eq!(b.bark.tex.orm.mips, c.bark.tex.orm.mips);
+        assert_eq!(b.lods[0].wood.pos, c.lods[0].wood.pos);
+        for level in 1..=2 {
+            assert_eq!(a.lods[level].wood.pos, b.lods[level].wood.pos)
         }
-        i += 6 * sides;
     }
-    // Minimum densities measured on main 155896c, seed 2.
-    assert!(around >= 823.4 && along >= 1351.7, "texels per metre around {around}, up {along}");
+}
+
+#[test]
+fn grown_foot_mesh_tracks_the_bark() {
+    for p in [TreeParams::fit(TreeKind::Oak, 12., 1), TreeParams::fit(TreeKind::Pine, 16., 2)] {
+        let t = generate_tree(&p);
+        let m = &t.lods[0].wood;
+        let mut faces = 0;
+        for tri in m.idx[..leader_end(m)].chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| tri[i] as usize);
+            let n = (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]);
+            assert!(n.dot(m.nrm[a] + m.nrm[b] + m.nrm[c]) > 0., "fold at {:?}", m.pos[a]);
+            faces += 1;
+        }
+        let base = if p.kind == TreeKind::Pine { 3920 } else { 3976 };
+        assert!((base + 1..=base + 2000).contains(&faces), "{faces} leader faces");
+        let n = t.bark.tex.albedo.size;
+        assert_eq!(n, 1024);
+        // The foot runs once around the stem. Every row has a fixed
+        // height above ground even when the upper bands change.
+        let sides = (1. / m.uv[1].x).round() as usize;
+        let rows = if p.kind == TreeKind::Pine { 592. } else { 720. };
+        for a in (3..18).map(|i| i * (sides + 1)) {
+            let y = m.pos[a..a + sides].iter().map(|p| p.y).sum::<f32>() / sides as f32;
+            let v = (1. - m.uv[a].y) * n as f32;
+            assert!((m.uv[a + sides].x - m.uv[a].x - 1.).abs() < 1e-5);
+            assert!(v >= 8. - 0.01 && v <= 8. + rows);
+            if p.kind == TreeKind::Pine {
+                assert!((v - 8. - rows * y / 2.5).abs() < 0.01);
+            } else {
+                // The flared oak spends extra rows over its steep roots.
+                assert!(v >= 8. + rows * y / 2.5 - 0.01);
+            }
+        }
+    }
 }
 
 /// Corners at one place become one, so open edges are real holes. Returns places and triangles.

@@ -151,6 +151,42 @@ impl Foot {
         let a = if y >= self.top || self.roots.is_empty() { u * TAU } else { self.ring(y).angle(u) };
         (a, self.outline(a, y))
     }
+    /// Sample a whole ring at once so the cumulative length table
+    /// behind at() is built once at this height.
+    pub(super) fn radii(&self, y: f32, out: &mut [f32]) {
+        let ring = (y < self.top && !self.roots.is_empty()).then(|| self.ring(y));
+        let n = out.len() as f32;
+        for (x, radius) in out.iter_mut().enumerate() {
+            let u = x as f32 / n;
+            *radius = self.outline(ring.as_ref().map_or(u * TAU, |r| r.angle(u)), y);
+        }
+    }
+    /// Arc length over the backs of the roots. Share the same table
+    /// between levels, including levels with fewer foot rings.
+    pub(super) fn bark_lengths(&self) -> [f32; 65] {
+        let mut lengths = [0.; 65];
+        let mut last = [Vec2::ZERO; 112];
+        let step = 2.5 / 64.;
+        for j in 0..=64 {
+            let y = j as f32 * step / self.base;
+            let ring = (y < self.top && !self.roots.is_empty()).then(|| self.ring(y));
+            let mut through = [0.; 112];
+            for i in 0..112 {
+                let u = i as f32 / 112.;
+                let a = ring.as_ref().map_or(u * TAU, |r| r.angle(u));
+                let p = Vec2::from_angle(a) * self.outline(a, y) * self.base;
+                through[i] = step.hypot(p.distance(last[i]));
+                last[i] = p;
+            }
+            if j > 0 {
+                // Follow the steep flanks without letting one narrow
+                // notch shorten the grain everywhere around the stem.
+                through.sort_unstable_by(f32::total_cmp);
+                lengths[j] = lengths[j-1] + through[106];
+            }
+        }
+        lengths
+    }
     /// Metres along the bark from the top of the foot down to `y`, on the line of bark place `u`.
     pub fn along(&self, u: f32, y: f32) -> f32 {
         let n = 24;

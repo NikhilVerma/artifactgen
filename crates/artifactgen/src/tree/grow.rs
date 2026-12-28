@@ -25,6 +25,8 @@ pub struct TreeParams {
     pub tint: Vec3,
     pub seed: u32,
     pub texture_size: u32,
+    /// Pixels across the bark map. None follows texture_size.
+    pub bark_size: Option<u32>,
 }
 impl Default for TreeParams {
     fn default() -> Self {
@@ -39,7 +41,7 @@ impl TreeParams {
             TreeKind::Beech => (0.75, 0.040, 0.35),
             TreeKind::Birch => (0.42, 0.022, 0.45),
         };
-        TreeParams { kind, height, spread, girth, dead: false, leaves: 1.0, gnarl, roots: 0.6, moss: 0.25, tint: Vec3::ONE, seed, texture_size: 1024 }
+        TreeParams { kind, height, spread, girth, dead: false, leaves: 1.0, gnarl, roots: 0.6, moss: 0.25, tint: Vec3::ONE, seed, texture_size: 1024, bark_size: None }
     }
     /// The same tree after it died: no leaves, half its limbs gone.
     pub fn dead(self) -> TreeParams {
@@ -300,9 +302,10 @@ fn leader_rings(
     let end = 2.5f32.min(top);
     place(end, 0);
     let mut rng = Rng::new(seed as u64 ^ 0x812);
-    let change = (whorl - 1.40).max(end);
+    let span=(h*0.30).min(4.20);
+    let change = (whorl - span*0.6).max(end);
     let before = if whorl > 0. { change } else { top };
-    for (start, finish, band) in [(end, before, 1), (change + 1.7, top, 4)] {
+    for (start, finish, band) in [(end, before, 1), (change + span, top, 4)] {
         if band == 4 {
             if whorl == 0. {
                 break;
@@ -328,7 +331,7 @@ fn leader_rings(
     }
     (pts, joins, distances)
 }
-fn leader_uv(m: &mut MeshData, ys: &[f32], sides: usize, joins: &[(usize, usize)], oak: bool) {
+fn leader_uv(m: &mut MeshData, ys: &[f32], sides: usize, joins: &[(usize, usize)], oak: bool, lengths: &[f32;65]) {
     let row = sides + 1;
     let cap = m.pos.len() - 1;
     for (i, pair) in joins.windows(2).enumerate() {
@@ -341,6 +344,10 @@ fn leader_uv(m: &mut MeshData, ys: &[f32], sides: usize, joins: &[(usize, usize)
             };
             let v = if i == 0 {
                 bark::v(oak, 0, (-t).min(0.25))
+            } else if band == 0 && oak {
+                let k = t * 64.;
+                let i = (k as usize).min(63);
+                bark::v(oak, band, lerp(lengths[i], lengths[i+1], k-i as f32) / lengths[64])
             } else {
                 bark::v(oak, band, t)
             };
@@ -350,8 +357,8 @@ fn leader_uv(m: &mut MeshData, ys: &[f32], sides: usize, joins: &[(usize, usize)
                 let k = ring * row + j;
                 // A slight grain spiral carries a repeated plate around
                 // the stem. Both copies of the join have the same phase.
-                let phase=(ys[ring]-2.5).max(0.)*0.043;
-                let uv = Vec2::new(j as f32 / sides as f32+phase, v);
+                let phase = (ys[ring] - 2.5).max(0.) * 0.043;
+                let uv = Vec2::new(j as f32 / sides as f32 + phase, v);
                 if split {
                     m.push(m.pos[k], m.nrm[k], uv, m.tan[k], m.aux[k]);
                 } else {
@@ -439,7 +446,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
     let sway = (h * 0.030).min(0.75);
     // Everything at one place moves alike, so limbs never leave the trunk.
     let give = |q: Vec3| (sway * (q.y / h).max(0.0).powf(1.6) + 0.10 * (q.x.hypot(q.z) / h).powi(2) * sway).min(0.95);
-    let bark_params = SheetParams { relief: if p.kind == TreeKind::Pine && !p.dead { 0.62 } else { 1.0 }, material: Material::Bark(Bark { tree: p.kind, age: smoothstep(0.08, 0.9, base * 2.0).max(0.25), dead: p.dead as u32 as f32, tint: p.tint }), metres: Vec2::new(1.0, 1.0), seed: p.seed, texture_size: p.texture_size, growth: Growth { moss: p.moss, soil: 0.0, drips: 0.0, ..Default::default() }, ..Default::default() };
+    let bark_params = SheetParams { relief: if p.kind == TreeKind::Pine && !p.dead { 0.62 } else { 1.0 }, material: Material::Bark(Bark { tree: p.kind, age: smoothstep(0.08, 0.9, base * 2.0).max(0.25), dead: p.dead as u32 as f32, tint: p.tint }), metres: Vec2::new(1.0, 1.0), seed: p.seed, texture_size: p.bark_size.unwrap_or(p.texture_size), growth: Growth { moss: p.moss, soil: 0.0, drips: 0.0, ..Default::default() }, ..Default::default() };
     let tile = bark_params.metres;
     // The stem's own frame: every level starts its bark at the same side.
     let side = basis(Vec3::Y).0;
@@ -462,7 +469,8 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
             .filter(|&y| y >= 0.5 * h)
             .min_by(|a, b| (a - h * 0.55).abs().total_cmp(&(b - h * 0.55).abs())).unwrap_or(h * 0.55)
     } else { 0. };
-    let wood = |level: usize| {
+    let lengths = if grown && oak { foot.bark_lengths() } else { [0.;65] };
+    let wood = |level: usize, bark: &Sheet| {
         let mut m = MeshData::default();
         let thin = [0.0, tip * 1.9, tip * 5.0][level];
         for (k, l) in limbs.iter().enumerate() {
@@ -542,7 +550,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
             }
             if grown {
                 if k == 0 {
-                    leader_uv(&mut m, &distances, sides as usize, &joins,oak);
+                    leader_uv(&mut m, &distances, sides as usize, &joins, oak, &lengths);
                 } else {
                     // Twigs use a small stretch of the grey bark.
                     let last = m.uv.last().unwrap().y.min(-1.);
@@ -555,6 +563,9 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
             }
             if k == 0 && low > 0 && level < 2 {
                 refine(&mut m, &foot, &pts, sides as usize, if level == 0 { low } else { low.min(3) }, side, &give);
+            }
+            if k == 0 && grown {
+                bark::carve(&mut m, bark, oak, base, &pts, &distances, level == 0);
             }
         }
         m
@@ -645,7 +656,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
     };
     let bark_sheet = || if grown { bark::bake(&bark_params,&foot,oak,p.tint) } else { generate_sheet(&bark_params) };
     let (bark, tex) = rayon::join(bark_sheet, || full.then(|| paint(leafage, p.seed, p.texture_size, p.tint)));
-    let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
+    let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l, &bark), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
     // The far pictures end at the soil, so the buried wood must not reach into them.
     let mut above = lods[1].wood.clone();
     above.pos.iter_mut().for_each(|p| p.y = p.y.max(-0.04));

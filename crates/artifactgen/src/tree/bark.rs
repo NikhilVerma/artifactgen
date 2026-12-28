@@ -49,6 +49,7 @@ struct Shell {
 }
 struct Trunk {
     oak: bool,
+    shaded: f32,
     girth: f32,
     rng: Rng,
     strain: Vec<f32>,
@@ -73,9 +74,7 @@ impl Trunk {
             .map(|i| foot.along(i as f32 / 32., 0.) / top.max(0.01))
             .collect();
         for y in (0..((top * 100.).ceil() as usize).min(ROWS)).rev() {
-            for (x, r) in radius.iter_mut().enumerate() {
-                *r = foot.at(x as f32 / N as f32, y as f32 * 0.01 / foot.base).1;
-            }
+            foot.radii(y as f32 * 0.01 / foot.base, &mut radius);
             for x in 0..N {
                 let i = index(x as i32, y);
                 let left = radius[(x + N - 3) % N];
@@ -114,6 +113,7 @@ impl Trunk {
             .collect();
         Self {
             oak,
+            shaded: unit(hash_u32(seed ^ 0xd914)) * std::f32::consts::TAU,
             girth: if oak { 2120. } else { 1560. },
             rng,
             weak,
@@ -573,7 +573,12 @@ impl Trunk {
                     let t = j as f32 / run;
                     let rise = dy * t
                         + 1.41 * grain(t * 3., 0., 3, key)
-                        + 0.38 * grain(t * 9., 0., 9, key);
+                        + 0.38 * grain(t * 9., 0., 9, key)
+                        + if self.oak {
+                            (t * (1. - t)) * 3.5 * grain(t * 7., 1., 7, key ^ 767)
+                        } else {
+                            0.
+                        };
                     let d = ((fy - y0 - rise) * 10. + grain1[x] * 3. + grain2[x] * 1.5).abs()
                         / (1. + (dy * 10. / span).powi(2)).sqrt();
                     let depth = power * (1. + 0.32 * grain1[x]);
@@ -617,7 +622,7 @@ impl Trunk {
                             // Persistent oak fibres tear lengthwise when an
                             // overlying shell is lost. A few bundles stay raised.
                             let bundle =
-                                grain((u + 0.14 * grain1[x]) * s.rx / 3.2, v * 2.1, 257, s.id);
+                                grain((u + 0.18 * grain1[x]) * s.rx / 4.5, v * 5.7, 257, s.id);
                             splinters[x] += cover
                                 * (smoothstep(0.04, 0.31, bundle) * 3.8
                                     - smoothstep(0.18, 0.42, -bundle) * 2.2);
@@ -655,11 +660,27 @@ impl Trunk {
                 }
             }
             for x in 0..w {
-                let papery = if self.oak {
+                // The weather side holds old cork longest. Longitudinal
+                // differences in attachment keep tongues on the banks
+                // even after windows open in the surrounding plates.
+                let papery = if self.oak || fy <= 449. {
                     0.
+                } else if fy >= 824. {
+                    1.
                 } else {
-                    smoothstep(430., 490., fy)
-                        * (1. - smoothstep(10., 14., thick + 3.6 * birth[x] + 0.31 * outer[x]))
+                    let u = x as f32 / w as f32;
+                    let aspect = (u * std::f32::consts::TAU - self.shaded).cos();
+                    let ridge = grain(u * 15. + 0.17 * grain1[x], fy * 0.009, 15, 714);
+                    let split = smoothstep(0.3, 4.5, lost[x]);
+                    let adhesion = 104. * aspect + 103. * ridge + 38. * plate[x] + 39. * split;
+                    let shed = 64. * (chip[x] - 0.22) - 45. * birth[x] - 28. * remnants[x];
+                    let exposed = fy - 619. - adhesion + shed;
+                    let window = smoothstep(-18., 17., exposed);
+                    lerp(
+                        smoothstep(456., 505., fy) * window,
+                        1.,
+                        smoothstep(779., 822., fy),
+                    )
                 };
                 let furrow = lost[x] * (1. - 0.98 * papery) * if self.oak { 1.57 } else { 1. };
                 let side = smoothstep(0.15, 3.2, furrow);
@@ -700,7 +721,15 @@ impl Trunk {
                 // Each lip cuts through several layers. Their thickness
                 // differs along the face, so the steps end in torn edges.
                 let a = x as f32 / w as f32;
-                let fibre = grain(a * 512. + grain1[x] * 0.61, fy * 0.29, 512, 753);
+                let mut fibre = grain(a * 512. + grain1[x] * 0.61, fy * 0.29, 512, 753);
+                // A loose oak bundle breaks where it crosses a weak patch.
+                // Short torn ends keep adjacent fibres from making a comb.
+                if self.oak {
+                    let weak = grain(a * 163. + grain1[x], fy * 0.74, 163, 958);
+                    let ends = grain(a * 827. + grain1[x] * 1.4, fy * 1.12, 827, 919);
+                    fibre = fibre * (0.28 + 0.48 * weak) + 0.69 * ends;
+                    splinters[x] *= 0.32 * smoothstep(-0.34, 0.28, weak);
+                }
                 let layer = if self.oak {
                     fibre + 0.25 * grain2[x]
                 } else {
@@ -721,6 +750,10 @@ impl Trunk {
                             thickness * (smoothstep(-0.19, 0.19, d) - smoothstep(-0.8, 0.8, d));
                     }
                     ledges *= side;
+                    if self.oak {
+                        ledges *=
+                            0.55 * smoothstep(-0.27, 0.29, grain(a * 97., fy * 0.41, 97, 707));
+                    }
                 }
                 let z = (outer[x] + rim[x]) * (1. - side * 0.74) * if self.oak { 0.4 } else { 1. }
                     + grain1[x] * (0.33 + broken * 1.15)
@@ -748,7 +781,7 @@ impl Trunk {
                             + 0.14 * grain2[x]
                             + (0.08 + 0.16 * broken) * grit
                             + 0.24 * layer * broken),
-                    rough: 0.84 - 0.22 * chip[x] + 0.10 * broken,
+                    rough: 0.84 - 0.22 * chip[x] + 0.10 * broken + 0.09 * fibre + 0.05 * grit,
                 };
             }
             // The same sites that deflected the splits retain a broken
@@ -811,7 +844,7 @@ fn strips(oak: bool) -> &'static [(usize, usize)] {
     if oak {
         &[(1, 90), (93, 16), (111, 16)]
     } else {
-        &[(1, 74), (77, 10), (89, 10), (101, 10), (113, 6), (121, 6)]
+        &[(1, 74), (77, 8), (87, 8), (97, 14), (113, 6), (121, 6)]
     }
 }
 pub(super) fn v(oak: bool, band: usize, t: f32) -> f32 {
@@ -830,7 +863,11 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
     // The foot is unique. Its last few centimetres also close the grey
     // loop. The transition is used once and closes the orange loop.
     let bands = strips(oak);
-    let cm = [0., 250., 355., 460., 647., 753., 859.];
+    let cm = if oak {
+        [0., 250., 355., 460., 0., 0., 0.]
+    } else {
+        [0., 250., 349., 448., 826., 932., 1038.]
+    };
     let mut samples = vec![0.; w];
     let mut dy = vec![0.; w];
     for (i, &(a, n)) in bands.iter().enumerate() {
@@ -963,5 +1000,134 @@ pub(super) fn bake(p: &SheetParams, foot: &Foot, oak: bool, tint: Vec3) -> Sheet
         mask: tex(TexKind::Linear, mask),
         height: Heights::new(w as u32, w as u32, &height),
         ms: clock.ms(),
+    }
+}
+// One extra point on each long horizontal edge. Shared by both adjacent
+// triangles, it tracks the most recessed part of a split in the middle
+// half of that edge. Only the low-frequency part reaches the silhouette.
+pub(super) fn carve(
+    m: &mut MeshData,
+    sheet: &Sheet,
+    oak: bool,
+    base: f32,
+    pts: &[(Vec3, f32)],
+    distances: &[f32],
+    detail: bool,
+) {
+    let map = &sheet.height;
+    let (start, rows) = strips(oak)[0];
+    let w = map.width as usize;
+    let height = |uv: Vec2| {
+        let x = (uv.x.rem_euclid(1.) * w as f32) as usize;
+        let y = (uv.y * w as f32) as usize;
+        let r = (w / 384).max(1);
+        let mut sum = 0.;
+        for dx in [w - r, w, w + r] {
+            for dy in [y - r / 2, y, y + r / 2] {
+                sum += map.metres(((x + dx) % w) as u32, dy as u32)
+            }
+        }
+        sum / 9.
+    };
+    let foot_y = |uv: Vec2| ((1. - uv.y) * 128. - start as f32) * 2.5 / rows as f32;
+    if detail {
+        let mut made = std::collections::BTreeMap::new();
+        let mut idx = Vec::with_capacity(m.idx.len() + 6000);
+        for tri in std::mem::take(&mut m.idx).chunks_exact(3) {
+            let edge = (0..3).find(|&j| {
+                let (a, b) = (tri[j] as usize, tri[(j + 1) % 3] as usize);
+                let h = foot_y(m.uv[a]);
+                m.uv[a].y == m.uv[b].y
+                    && h > 0.001
+                    && h < 2.499
+                    && m.pos[a].y > 0.
+                    && m.pos[b].y > 0.
+            });
+            let Some(j) = edge else {
+                idx.extend_from_slice(tri);
+                continue;
+            };
+            let (a, b, c) = (tri[j], tri[(j + 1) % 3], tri[(j + 2) % 3]);
+            let key = (a.min(b), a.max(b));
+            if made.len() >= 1000 && !made.contains_key(&key) {
+                idx.extend_from_slice(tri);
+                continue;
+            }
+            let mid = *made.entry(key).or_insert_with(|| {
+                let (a, b) = (key.0 as usize, key.1 as usize);
+                let t = [0.5, 0.375, 0.625, 0.25, 0.75]
+                    .into_iter()
+                    .min_by(|&u, &v| {
+                        height(m.uv[a].lerp(m.uv[b], u))
+                            .total_cmp(&height(m.uv[a].lerp(m.uv[b], v)))
+                    })
+                    .unwrap();
+                let n = m.nrm[a].lerp(m.nrm[b], t).normalize_or(m.nrm[a]);
+                let tangent = m.tan[a]
+                    .truncate()
+                    .lerp(m.tan[b].truncate(), t)
+                    .normalize_or(m.tan[a].truncate());
+                m.push(
+                    m.pos[a].lerp(m.pos[b], t),
+                    n,
+                    m.uv[a].lerp(m.uv[b], t),
+                    tangent.extend(m.tan[a].w),
+                    m.aux[a].lerp(m.aux[b], t),
+                )
+            });
+            idx.extend([a, mid, c, mid, b, c]);
+        }
+        m.idx = idx;
+    }
+    // Move radially, keeping every ring at the same height. The seam
+    // and both ends of the unique strip keep the original surface.
+    let mut radial = vec![Vec3::ZERO; m.pos.len()];
+    for (i, p) in m.pos.iter_mut().enumerate() {
+        let h = foot_y(m.uv[i]);
+        if !(0. ..=2.5001).contains(&h) {
+            continue;
+        }
+        let y = if p.y < 0. || oak { p.y } else { h };
+        let k = distances
+            .partition_point(|d| *d < y)
+            .clamp(1, pts.len() - 1);
+        let t =
+            ((y - distances[k - 1]) / (distances[k] - distances[k - 1]).max(1e-6)).clamp(0., 1.);
+        let centre = pts[k - 1].0.lerp(pts[k].0, t);
+        let dir = (*p - centre).with_y(0.).normalize_or(Vec3::X);
+        radial[i] = dir;
+        if detail && p.y > 0. && h < 2.499 {
+            let fade = smoothstep(0., 0.14, h) * (1. - smoothstep(2.18, 2.5, h));
+            let depth = (height(m.uv[i]) * 0.65).clamp(-0.016, 0.004);
+            *p += dir * (depth * fade * (base / 0.24).min(1.));
+        }
+    }
+    // A sharp hollow can turn through more than a right angle between
+    // samples. Preserve winding and ease only the affected lighting normals.
+    for _ in 0..6 {
+        let mut clean = true;
+        for tri in m.idx.chunks_exact(3) {
+            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|v| v as usize);
+            if radial[a] == Vec3::ZERO {
+                continue;
+            }
+            let face = (m.pos[b] - m.pos[a])
+                .cross(m.pos[c] - m.pos[a])
+                .normalize_or_zero();
+            if face.dot(m.nrm[a] + m.nrm[b] + m.nrm[c]) <= 0.03 {
+                clean = false;
+                for i in [a, b, c] {
+                    let n = (m.nrm[i] + face * 0.55).normalize_or(radial[i]);
+                    let t = m.tan[i].truncate();
+                    m.nrm[i] = n;
+                    m.tan[i] = (t - n * t.dot(n))
+                        .normalize_or(basis(n).0)
+                        .extend(m.tan[i].w);
+                }
+            }
+        }
+        if clean {
+            break;
+        }
     }
 }

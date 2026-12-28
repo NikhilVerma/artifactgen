@@ -64,50 +64,6 @@ pub struct Sheet {
 }
 
 impl SheetParams {
-    // Full-width repeats. In units of 1/64 the first and last rows
-    // of each band are gutters copied from its opposite edge.
-    const PINE_ROWS: [(usize, usize); 2] = [(1, 44), (47, 16)];
-
-    pub(crate) fn pine_v(upper: bool, t: f32) -> f32 {
-        let (start, rows) = Self::PINE_ROWS[upper as usize];
-        (start as f32 + (1. - t) * rows as f32) / 64.
-    }
-
-    pub(crate) fn pine_bark(&self) -> Sheet {
-        let clock = Clock::start();
-        let n = self.texture_size.clamp(64, 8192).next_power_of_two();
-        let params = SheetParams { metres: Vec2::new(0.82, 0.60), texture_size: n, ..self.clone() };
-        let bands = [false, true].map(|upper| bake(&params, Layer::PineBark(upper)));
-        let gutter = n as usize / 64;
-        let pack = |maps: [&Tex; 2], kind| {
-            let mut pixels = Vec::with_capacity(n as usize * n as usize * 4);
-            let padding = gutter * n as usize * 4;
-            for map in maps {
-                let rows = &map.mips[0];
-                pixels.extend_from_slice(&rows[rows.len() - padding..]);
-                pixels.extend_from_slice(rows);
-                pixels.extend_from_slice(&rows[..padding]);
-            }
-            Tex::new(n, n, kind, pixels)
-        };
-        let tex = PbrTextures {
-            albedo: pack(bands.each_ref().map(|s| &s.tex.albedo), TexKind::Color),
-            normal: pack(bands.each_ref().map(|s| &s.tex.normal), TexKind::Normal),
-            orm: pack(bands.each_ref().map(|s| &s.tex.orm), TexKind::Linear),
-        };
-        let mask = pack(bands.each_ref().map(|s| &s.mask), TexKind::Linear);
-        let mut heights = Vec::with_capacity(n as usize * n as usize);
-        for band in &bands {
-            let h = band.height.height;
-            for y in 0..h + 2 * gutter as u32 {
-                let row = (y + h - gutter as u32) % h;
-                heights.extend((0..n).map(|x| band.height.metres(x, row)));
-            }
-        }
-        let height = Heights::new(n, n, &heights);
-        Sheet { params: self.clone(), tex, mask, height, ms: clock.ms() }
-    }
-
     /// The wide, calm layer that hides repeats: the same material, broad shapes only, on a tile about seven times as large.
     /// Near by, multiply the colour of the near tile by this layer's colour divided by `Sheet::mean`, and add the x and y of
     /// both normals. With `laying` the near tile may stay at any distance. In a plain grid, fade it out from 40 m.
@@ -125,7 +81,6 @@ impl SheetParams {
 #[derive(Clone, Copy, PartialEq)]
 enum Layer {
     Tile,
-    PineBark(bool),
     /// Used a single time, so its forms need not fit each other at the rims.
     Whole,
     /// The two halves of a `Spread`. Moss is not painted on either: the near tile knows where it can hold, the wide one where it is damp.
@@ -213,16 +168,13 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
     let t = Clock::start();
     let w = p.texture_size.next_power_of_two() as usize;
     let h = ((w as f32 * p.metres.y / p.metres.x).log2().round().exp2() as usize).clamp(64, 8192);
-    let (w, h) = if let Layer::PineBark(upper) = layer { (w, w * SheetParams::PINE_ROWS[upper as usize].1 / 64) } else { (w, h) };
     let px = p.metres / Vec2::new(w as f32, h as f32);
     let least = if p.far { (p.metres.max_element() / 40.0).max(px.x) } else { px.min_element() * 1.6 };
     let s = Space { wrap: Some(p.metres), seed: p.seed, variant: p.variant, least };
     let spot = |x: usize, y: usize| Spot::flat((x as f32 + 0.5) * px.x, p.metres.y - (y as f32 + 0.5) * px.y);
     let mut looks: Vec<Look> = (0..w * h).into_par_iter().map(|o| {
         let q = spot(o % w, o / w);
-        if let (Layer::PineBark(upper), Material::Bark(bark)) = (layer, &p.material) {
-            bark.pine_at(&s, &q, upper)
-        } else { p.material.at(&s, &q) }
+        p.material.at(&s, &q)
     }).collect();
     let mut high: Vec<f32> = looks.par_iter().map(|l| l.height).collect();
     if p.far {
@@ -244,10 +196,6 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
                 l.color *= tint;
             });
         }
-    }
-    if matches!(layer, Layer::PineBark(_)) {
-        smooth_steps(&mut high, w, h, px, false);
-        for (l, &height) in looks.iter_mut().zip(&high) { l.height = height }
     }
     if let (Material::Cliff(c), false) = (&p.material, p.far) && c.blocky() {
         smooth_steps(&mut high, w, h, px, once);
@@ -285,25 +233,6 @@ fn bake(p: &SheetParams, layer: Layer) -> Sheet {
                     l.color *= Vec3::ONE.lerp(Vec3::new(0.60, 0.64, 0.52), 0.8 * smoothstep(0.15, 0.9, damp));
                     l.metal = damp;
                     0.0
-                }
-                Layer::PineBark(_) if p.growth.moss > 0.25 => {
-                    // On a stem, damp follows a sheltered side and the seams
-                    // between plates. Even a wet tree has exposed ridges.
-                    let side = (std::f32::consts::TAU * q.uv.x / p.metres.x + 0.4).cos();
-                    let patch = place.fbm3(q.p, Vec3::new(0.052, 0.13, 1.), 4, 0.65, 234);
-                    let hold = 0.56 * grip + 0.27 * side + 0.54 * patch + 0.36 * p.growth.moss;
-                    let shelter = smoothstep(0.25, 0.7, p.growth.moss);
-                    let cover = lerp(1.0, smoothstep(0.46, 0.74, hold), shelter);
-                    let bare = *l;
-                    // Keep individual shoots short across the grain.
-                    let stretch = Vec2::new(1.0 + 1.5 * shelter, 1.0 - 0.22 * shelter);
-                    let shoots = Space { wrap: Some(p.metres * stretch), ..place.clone() };
-                    let spot = Spot { p: q.p * stretch.extend(1.), ..q };
-                    let moss = p.growth.cushions(&shoots, &spot, l, grip, up(o), deep * lerp(1.0, 0.08, shelter));
-                    l.color = bare.color.lerp(l.color, cover);
-                    l.height = lerp(bare.height, l.height, cover);
-                    l.rough = lerp(bare.rough, l.rough, cover);
-                    moss * cover
                 }
                 _ => p.growth.cushions(&place, &q, l, grip, up(o), deep),
             };
