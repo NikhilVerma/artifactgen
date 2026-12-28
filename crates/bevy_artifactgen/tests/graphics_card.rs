@@ -752,7 +752,6 @@ fn the_field_answers_every_light_alike() {
     let (white, leaf) = lit(&[(HIGH, 3000.0)], 0.0, true);
     println!("the field gives back {:.4}, a leaf leaves over {leaf:.4}", high / white);
     assert!((high / white).cmplt(leaf).all(), "{} is more than a leaf leaves over, {leaf}", high / white);
-||||||| 155896c
 }
 /// A flat square of 2 m that faces one axis, seen from 2 m, with a grain that is one even slope over 4 m along U or V.
 /// `normal`: what its corners say, `lights`: where the light comes from, in the world. Brightness of 100 x 100 pixels.
