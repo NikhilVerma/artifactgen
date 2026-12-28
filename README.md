@@ -104,4 +104,4 @@ The best gift is a photo of a rock or a patch of ground that we cannot make yet.
 
 [MIT](LICENSE). What you make with it is yours.
 
-The mushrooms and cones contain code ported from Infinigen (BSD 3-Clause). If you ship this code in a game or a tool, ship [THIRD_PARTY.md](THIRD_PARTY.md) too. Meshes and textures you export need no notice. Photos in the comparison pictures belong to their authors: [picture credits](docs/IMAGE_CREDITS.md).
+The mushrooms and cones contain code ported from Infinigen (BSD 3-Clause). If you ship this code in a game or a tool, ship [THIRD_PARTY.md](THIRD_PARTY.md) too. Meshes and textures you export need no notice. Photos in the comparison pictures belong to their authors: [picture credits](docs/IMAGE_CREDITS.md). We also learn from many photos that are not in this project: [thank you to the photographers](docs/REFERENCE_CREDITS.md).
