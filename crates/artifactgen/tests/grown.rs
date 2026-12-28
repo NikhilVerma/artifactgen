@@ -744,6 +744,63 @@ fn tree_mip_coverage_tracks_the_full_spray() {
     }
 }
 
+/// The light a surface gives back, 0 to 1, from the stored colour.
+fn plain(v: u8) -> f64 {
+    let v = v as f64 / 255.;
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+/// Smaller copies are drawn anew. They must not get brighter or darker, and no picture may take green from another.
+#[test]
+fn smaller_leaf_pictures_keep_colour_and_share() {
+    for size in [256, 1024] {
+        for p in [TreeParams::fit(TreeKind::Pine, 16., 2), TreeParams::fit(TreeKind::Oak, 12., 1)] {
+            let kind = p.kind;
+            let t = generate_tree(&TreeParams { texture_size: size, ..p }).leaves.unwrap().albedo;
+            // Mean colour of the lit pixels, and the lit share of each picture.
+            let look = |m: &[u8], n: usize| {
+                let (mut sum, mut count, mut share) = ([0f64; 3], 0f64, [0f64; 16]);
+                let cell = n / 4;
+                for (o, d) in m.chunks_exact(4).enumerate().filter(|(_, d)| d[3] >= 128) {
+                    for k in 0..3 { sum[k] += plain(d[k]) }
+                    count += 1.;
+                    share[o / n / cell * 4 + o % n / cell] += 1. / (cell * cell) as f64;
+                }
+                (sum.map(|s| s / count), share)
+            };
+            let n = t.size as usize;
+            let (full, area) = look(&t.mips[0], n);
+            for i in 1..=5 {
+                let cell = (n >> i) / 4;
+                let (mean, share) = look(&t.mips[i], n >> i);
+                for k in 0..3 {
+                    let off = mean[k] / full[k] - 1.;
+                    assert!(off.abs() < 0.05, "{kind:?} at {size}, copy {i}: colour {k} is off by {off:.3}");
+                }
+                for (slot, (a, b)) in share.iter().zip(area).enumerate() {
+                    assert!((a - b).abs() * (cell * cell) as f64 <= 1.01, "{kind:?} at {size}, copy {i}: picture {slot} covers {a:.3}, was {b:.3}");
+                }
+            }
+        }
+    }
+}
+/// The turning picture fades in over level 1. If the two show different tufts, the fade looks like a screen door.
+#[test]
+fn a_turning_pine_shows_the_level_it_replaces() {
+    let t = generate_tree(&TreeParams { texture_size: 512, ..TreeParams::fit(TreeKind::Pine, 16., 2) });
+    let l = &t.lods[1];
+    let mut near = Turning::draw(&[(&l.wood, &t.bark.tex), (&l.leaves, t.leaves.as_ref().unwrap())], 1024, t.turning.give, t.turning.from).tex.albedo;
+    let mut far = t.turning.tex.albedo.clone();
+    near.unpack();
+    far.unpack();
+    let (mut both, mut any) = (0, 0);
+    for (a, b) in near.mips[0].chunks_exact(4).zip(far.mips[0].chunks_exact(4)) {
+        both += (a[3] > 127 && b[3] > 127) as usize;
+        any += (a[3] > 127 || b[3] > 127) as usize;
+    }
+    let same = both as f64 / any as f64;
+    assert!(same > 0.95, "only {same:.2} of the two crowns agree");
+}
+
 /// A far card is large. A picture made for close by would show one tuft or leaf blown up on it.
 #[test]
 fn far_cards_show_whole_twigs() {
