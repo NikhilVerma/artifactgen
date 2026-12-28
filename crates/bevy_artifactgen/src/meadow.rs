@@ -418,6 +418,14 @@ const BED_SLACK: f32 = 1.2;
 /// Making meshes stops for this frame after so many seconds or so many meshes, for the engine has work with each. The rest waits and the old
 /// meshes stand until then: bare ground comes first, then what gets nearer, then what the eye leaves. Only a cut makes all at once.
 const BED_TIME: f32 = 0.0003;
+/// The same as a resource, so that tests don't depend on how busy the computer is.
+#[derive(Resource)]
+struct BedTime(f32);
+impl Default for BedTime {
+    fn default() -> Self {
+        BedTime(BED_TIME)
+    }
+}
 const BEDS_A_FRAME: usize = 2;
 /// When more than this many squares wait, flowers don't wait for the grass.
 const BEDS_WAIT: usize = 16;
@@ -573,7 +581,7 @@ struct Beds {
 fn place(helper: &TransformHelper, (e, last): (Entity, &GlobalTransform)) -> Vec3 {
     helper.compute_global_transform(e).as_ref().unwrap_or(last).translation()
 }
-fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Entity, &GlobalTransform), With<Walker>>, helper: TransformHelper, mut new: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut mats: ResMut<Assets<BladeMaterial>>, high: Res<Heights>, mut now: Local<Beds>, old: Query<Entity, With<Bed>>) {
+fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Entity, &GlobalTransform), With<Walker>>, helper: TransformHelper, mut new: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut mats: ResMut<Assets<BladeMaterial>>, high: Res<Heights>, time: Res<BedTime>, mut now: Local<Beds>, old: Query<Entity, With<Bed>>) {
     let f = field.filter(|f| f.meadow.has_drifts());
     if now.eye.is_some() && f.as_ref().is_none_or(|f| f.is_changed()) {
         old.iter().for_each(|e| cmd.entity(e).despawn());
@@ -687,7 +695,7 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
         });
         made += up.is_some() as usize;
         now.stand.insert((n, c), Made { step, up, hidden });
-        if !cut && (made >= BEDS_A_FRAME || start.elapsed().as_secs_f32() > BED_TIME) { break }
+        if !cut && (made >= BEDS_A_FRAME || start.elapsed().as_secs_f32() > time.0) { break }
     }
     // Old squares go in the frame in which the last of what takes their ground is there, and that shows itself.
     if !now.leaving.is_empty() {
@@ -871,7 +879,7 @@ impl Plugin for MeadowPlugin {
         embedded_asset!(app, "meadow.wesl");
         embedded_asset!(app, "meadow_prepass.wesl");
         embedded_asset!(app, "turf.wesl");
-        app.add_plugins((MaterialPlugin::<BladeMaterial>::default(), MaterialPlugin::<TurfMaterial>::default())).init_resource::<Heights>().add_systems(PostUpdate, ((stand_up, stand_flowers).chain().before(bevy::transform::TransformSystems::Propagate).before(AssetEventSystems), (follow_size, pick_levels).chain().after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::CalculateBounds).before(VisibilitySystems::VisibilityPropagate))).add_systems(PostUpdate, blow);
+        app.add_plugins((MaterialPlugin::<BladeMaterial>::default(), MaterialPlugin::<TurfMaterial>::default())).init_resource::<Heights>().init_resource::<BedTime>().add_systems(PostUpdate, ((stand_up, stand_flowers).chain().before(bevy::transform::TransformSystems::Propagate).before(AssetEventSystems), (follow_size, pick_levels).chain().after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::CalculateBounds).before(VisibilitySystems::VisibilityPropagate))).add_systems(PostUpdate, blow);
     }
 }
 fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<BladeMaterial>>) {
@@ -968,7 +976,7 @@ mod tests {
         let m = Arc::new(meadow(&MeadowParams { variants: 1, fade: (60.0, 100.0), ..Default::default() }, &layers, &covers, &soil));
         assert!(m.bloom[1] > 0.0);
         let mut app = App::new();
-        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().add_systems(Update, (stand_up, stand_flowers).chain());
+        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().insert_resource(BedTime(f32::INFINITY)).add_systems(Update, (stand_up, stand_flowers).chain());
         let density = Density::full();
         let (mut meshes, mut images) = (Assets::<Mesh>::default(), Assets::<Image>::default());
         let h = upload_meadow(&m, &density, &mut meshes, &mut app.world_mut().resource_mut::<Assets<BladeMaterial>>(), &mut images);
@@ -1017,7 +1025,7 @@ mod tests {
                 assert!(there == 1 || !grows, "no flowers on tile {c} for an eye at {x}");
             } }
         };
-        // The last number is how many metres late a mesh may be. A busy computer makes fewer in a frame, so there is room.
+        // The last number is how many metres late a mesh may be. The clock is off here, so each run gives the same.
         // There at a walk, back again backwards,
         for i in 0..=300 { go(&mut app, i as f32 * 0.05, 0.0, false, 0.25) }
         for i in (0..=300).rev() { go(&mut app, i as f32 * 0.05, 0.0, false, 0.25) }
@@ -1026,8 +1034,8 @@ mod tests {
         for i in (0..=300).rev() { go(&mut app, i as f32 * 0.1, 0.0, false, 0.5) }
         for i in 0..=300 { go(&mut app, i as f32 * 0.07, i as f32 * 0.8, false, 0.5) }
         // So fast that the grass changes in every frame, and flowers never find a quiet one.
-        for i in 0..=600 { go(&mut app, 21.0 - i as f32 * 0.25, 0.0, false, 3.0) }
-        for i in 0..=600 { go(&mut app, -129.0 + i as f32 * 0.25, 0.0, false, 3.0) }
+        for i in 0..=600 { go(&mut app, 21.0 - i as f32 * 0.25, 0.0, false, 0.5) }
+        for i in 0..=600 { go(&mut app, -129.0 + i as f32 * 0.25, 0.0, false, 0.5) }
         // As fast as a car.
         for i in 0..=100 { go(&mut app, 21.0 + i as f32 * 0.5, 0.0, false, 10.0) }
         // Jumps, short and long, also in the middle of the work for the one before.
@@ -1060,7 +1068,7 @@ mod tests {
         let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..Default::default() });
         let m = Arc::new(meadow(&MeadowParams { variants: 1, fade: (2.0, 4.59), ..Default::default() }, &layers, &covers, &soil));
         let mut app = App::new();
-        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().add_systems(Update, (stand_up, stand_flowers).chain());
+        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().insert_resource(BedTime(f32::INFINITY)).add_systems(Update, (stand_up, stand_flowers).chain());
         let (mut meshes, mut images) = (Assets::<Mesh>::default(), Assets::<Image>::default());
         let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut app.world_mut().resource_mut::<Assets<BladeMaterial>>(), &mut images);
         let eye = app.world_mut().spawn((Walker, Transform::from_xyz(0.0, 1.5, 0.0))).id();
@@ -1085,6 +1093,37 @@ mod tests {
                 if d < 4.59 && m.flowers(i, j, 1, BED_STEPS[2], |_| 1.0).tris() > 0 { assert!(all.iter().any(|b| b.3 && share_ground((b.1, b.2), (1, c))), "tile {c} is bare for an eye at {x}") }
             } }
         }
+    }
+    /// On a computer so slow that the time is always up, one square is still made in each frame, and in the end all stand.
+    #[test]
+    fn a_slow_computer_still_makes_a_square_a_frame() {
+        use artifactgen::cover::Species;
+        let layers = [Layer { amount: 1.0, plant: CoverParams { species: Species::Dandelion, flowers: 1.0, texture_size: 256, variants: 1, ..Default::default() } }];
+        let covers = [Arc::new(generate_cover(&layers[0].plant))];
+        let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..Default::default() });
+        let m = Arc::new(meadow(&MeadowParams { variants: 1, fade: (60.0, 100.0), ..Default::default() }, &layers, &covers, &soil));
+        let mut app = App::new();
+        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().insert_resource(BedTime(-1.0)).add_systems(Update, (stand_up, stand_flowers).chain());
+        let (mut meshes, mut images) = (Assets::<Mesh>::default(), Assets::<Image>::default());
+        let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut app.world_mut().resource_mut::<Assets<BladeMaterial>>(), &mut images);
+        let eye = app.world_mut().spawn((Walker, Transform::from_xyz(0.0, 1.5, 0.0))).id();
+        app.insert_resource(MeadowField { meadow: m, handles: h, covers: vec![], density: Density::full(), ground: Box::new(|_| 0.0) });
+        app.update();
+        let beds = |app: &mut App| app.world_mut().query_filtered::<(Entity, &Visibility), With<Bed>>().iter(app.world()).map(|b| (b.0, *b.1 == Visibility::Hidden)).collect::<HashMap<_, _>>();
+        // One step below a cut, and then the eye stands still.
+        app.world_mut().get_mut::<Transform>(eye).unwrap().translation.x = 3.9;
+        let mut last = beds(&mut app);
+        let mut new = vec![];
+        for _ in 0..400 {
+            app.update();
+            let now = beds(&mut app);
+            new.push(now.keys().filter(|e| !last.contains_key(*e)).count());
+            last = now;
+        }
+        println!("new squares, frame by frame: {:?}", &new[..60]);
+        assert!(new.iter().all(|n| *n <= 1));
+        assert!(new[..20].iter().sum::<usize>() >= 18, "the queue stands still");
+        assert!(new[300..].iter().all(|n| *n == 0) && last.values().all(|hidden| !hidden), "it never comes to an end");
     }
     /// A piece first seen from afar knows only every fourth metre of its ground. Once the eye is near, its bounds hold the hollows between too.
     #[test]
