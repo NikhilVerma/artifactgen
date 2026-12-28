@@ -571,3 +571,50 @@ fn the_ground_answers_a_sun_that_turns() {
         if !shadows { assert!((0.6..1.6).contains(&(some / much)) && alike > 0.7, "the ground's drawing does not turn with the sun") }
     }
 }
+/// A cut to a place 5 km away, with the camera on a body that moves: the first picture there shows the meadow as it stays.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_cut_shows_the_new_place_at_once() {
+    use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
+    #[derive(Component)]
+    struct Body;
+    #[derive(Resource, Default)]
+    struct Photos(Vec<Vec<[u8; 3]>>);
+    let layer = |species, height| Layer { amount: 1.0, plant: CoverParams { species, height, flowers: 1.0, texture_size: 256, variants: 2, ..default() } };
+    let layers = [layer(Species::Lawn, 1.0), layer(Species::Daisy, 2.4), layer(Species::Dandelion, 1.6)];
+    let covers: Vec<_> = layers.iter().map(|l| std::sync::Arc::new(generate_cover(&l.plant))).collect();
+    let m = std::sync::Arc::new(meadow(&MeadowParams { variants: 2, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() })));
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() }).init_resource::<Photos>();
+    let far = Vec3::new(5000.0, 0.0, -3000.0);
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut leaves, &mut images);
+        for at in [Vec3::ZERO, far] { cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(900.0, 900.0))), MeshMaterial3d(plain.add(StandardMaterial { base_color: BLUE, unlit: true, ..default() })), Transform::from_translation(at))); }
+        cmd.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: vec![], density: Density::full(), ground: Box::new(|_| 0.0) });
+        let mut picture = Image::new_target_texture(600, 300, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Body, Transform::default(), Visibility::default())).with_child((Camera3d::default(), Walker, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 3.0, 0.0).looking_at(Vec3::new(0.0, 0.0, -14.0), Vec3::Y)));
+        cmd.spawn((DirectionalLight { illuminance: 6000.0, ..default() }, Transform::from_xyz(0.2, 3.0, 0.3).looking_at(Vec3::ZERO, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+    });
+    while app.plugins_state() != bevy::app::PluginsState::Ready { std::thread::sleep(std::time::Duration::from_millis(5)) }
+    app.finish();
+    app.cleanup();
+    for frame in 0..200 {
+        if frame == 60 { app.world_mut().query_filtered::<&mut Transform, With<Body>>().single_mut(app.world_mut()).unwrap().translation = far }
+        if [59, 60, 120].contains(&frame) {
+            let t = app.world().resource::<Target>().0.clone();
+            app.world_mut().spawn(Screenshot::image(t)).observe(|shot: On<ScreenshotCaptured>, mut all: ResMut<Photos>| all.0.push(shot.image.clone().try_into_dynamic().unwrap().to_rgb8().pixels().map(|p| p.0).collect()));
+        }
+        app.update();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let all = &app.world().resource::<Photos>().0;
+    assert_eq!(all.len(), 3, "pictures missing");
+    let apart = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 24)).count() as f32 / a.len() as f32;
+    let (places, late) = (apart(&all[0], &all[2]), apart(&all[1], &all[2]));
+    println!("{places:.4} of the picture differs between the places, {late:.5} between the first picture and a later one");
+    assert!(places > 0.05, "both places look the same, so this says nothing");
+    assert!(late < 0.002, "the first picture after the cut differs on {late} of it");
+}

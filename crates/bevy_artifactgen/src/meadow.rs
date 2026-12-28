@@ -3,13 +3,14 @@
 use crate::{cover::*, to_image, to_material, CoverHandles, cover_parts};
 use artifactgen::{cover::LEVELS, cover::single::{DISSOLVED, PlantBlades, Singles, level_at}, mesh::{PbrTextures, Tex}};
 use artifactgen::cover::meadow::{Blades, Density, HEADS, Meadow, REPEAT, TILE};
-use bevy::asset::{RenderAssetUsages, embedded_asset, embedded_path};
+use bevy::asset::{AssetEventSystems, RenderAssetUsages, embedded_asset, embedded_path};
 use bevy::camera::{primitives::Aabb, visibility::{NoAutoAabb, RenderLayers, VisibilityRange, VisibilitySystems}};
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexFormat};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin};
 use bevy::prelude::*;
+use bevy::transform::helper::TransformHelper;
 use bevy::render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
 use bevy::shader::ShaderRef;
 use bevy::platform::collections::HashMap;
@@ -503,16 +504,19 @@ struct Beds {
     map: Vec<u8>,
     cells: Vec<IVec2>,
 }
-fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&GlobalTransform, With<Walker>>, mut new: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut mats: ResMut<Assets<BladeMaterial>>, busy: Res<Busy>, mut now: Local<Beds>, old: Query<Entity, With<Bed>>) {
+/// Where the walker is in this frame. Bevy works out `GlobalTransform` later, so after a cut it would still name the old place.
+fn place(helper: &TransformHelper, (e, last): (Entity, &GlobalTransform)) -> Vec3 {
+    helper.compute_global_transform(e).as_ref().unwrap_or(last).translation()
+}
+fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Entity, &GlobalTransform), With<Walker>>, helper: TransformHelper, mut new: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut mats: ResMut<Assets<BladeMaterial>>, busy: Res<Busy>, mut now: Local<Beds>, old: Query<Entity, With<Bed>>) {
     let f = field.filter(|f| f.meadow.bloom != [0.0; 2]);
     if now.eye.is_some() && f.as_ref().is_none_or(|f| f.is_changed()) {
         old.iter().for_each(|e| cmd.entity(e).despawn());
         *now = default();
     }
     let (Some(f), Ok(eye)) = (f, eye.single()) else { return };
-    let (m, e, now) = (&f.meadow, eye.translation(), &mut *now);
+    let (m, e, now) = (&f.meadow, place(&helper, eye), &mut *now);
     let cell = (Vec2::new(e.x, e.z) / BLOOM_STEP).round().as_ivec2();
-    let fresh = now.middle.is_none();
     if now.middle.is_none_or(|o| (o - cell).abs().max_element() >= 8) {
         let half = HEIGHTS / 2;
         let before = now.middle.replace(cell);
@@ -522,7 +526,9 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
         now.cells.extend((-half..half).flat_map(|z| (-half..half).map(move |x| cell + IVec2::new(x, z))).filter(|c| before.is_none_or(|o| !inside(*c, o))));
     }
     if !now.cells.is_empty() {
-        let some = now.cells.len().saturating_sub(if fresh { usize::MAX } else { BLOOMS_A_FRAME });
+        // On a walk the new cells lie at the rim and can wait. After a cut they lie in front of the eye.
+        let far = now.cells.len() > (HEIGHTS * 24) as usize;
+        let some = now.cells.len().saturating_sub(if far { usize::MAX } else { BLOOMS_A_FRAME });
         for c in now.cells.drain(some..) {
             let at = (c.y.rem_euclid(HEIGHTS) * HEIGHTS + c.x.rem_euclid(HEIGHTS)) as usize * 2;
             let b = m.blooms(c.as_vec2() * BLOOM_STEP);
@@ -534,7 +540,8 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
         }
     }
     if now.eye.is_none_or(|o| o.distance(e) >= STEP) {
-        now.eye = Some(e);
+        // The first look, or a cut. Nobody walks that far in one frame.
+        let cut = now.eye.replace(e).is_none_or(|o| o.distance(e) > 20.0);
         let from_eye = |n: i32, c: IVec2| {
             let half = n as f32 * TILE * 0.5;
             let mid = (c.as_vec2() * 2.0 + 1.0) * half;
@@ -555,7 +562,6 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
         let mut had = std::mem::take(&mut now.stand);
         had.extend(now.leaving.drain());
         let mut late: Vec<(f32, i32, IVec2, usize)> = vec![];
-        let first = had.is_empty();
         for (d, n, c) in &want {
             let step = BED_STEPS.iter().rposition(|s| s <= d).unwrap();
             let have = had.remove(&(*n, *c));
@@ -570,8 +576,8 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
         }
         // Bare ground near the eye can't wait: at the start, and where the eye has jumped. Everything else has an older square on it, or lies
         // so far off that heads have little colour left.
-        let bare = |l: &(f32, i32, IVec2, usize)| l.0 < BED_BARE && !now.stand.contains_key(&(l.1, l.2)) && !now.leaving.keys().any(|k| share_ground(*k, (l.1, l.2)));
-        let mut late: Vec<(bool, (f32, i32, IVec2, usize))> = late.into_iter().map(|l| (first || bare(&l), l)).collect();
+        let bare = |l: &(f32, i32, IVec2, usize)| (cut || l.0 < BED_BARE) && !now.stand.contains_key(&(l.1, l.2)) && !now.leaving.keys().any(|k| share_ground(*k, (l.1, l.2)));
+        let mut late: Vec<(bool, (f32, i32, IVec2, usize))> = late.into_iter().map(|l| (bare(&l), l)).collect();
         late.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.0.total_cmp(&a.1.0)));
         now.bare = late.iter().filter(|l| l.0).count();
         now.todo = late.into_iter().map(|(_, l)| (l.1, l.2, l.3)).collect();
@@ -621,7 +627,7 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
     }
 }
 #[allow(clippy::type_complexity)]
-fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&GlobalTransform, With<Walker>>, mut meshes: Query<&mut Mesh3d, With<Patch>>, mut mats: ResMut<Assets<BladeMaterial>>, mut images: ResMut<Assets<Image>>, mut busy: ResMut<Busy>, mut now: Local<Standing>, old: Query<Entity, With<Root>>) {
+fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Entity, &GlobalTransform), With<Walker>>, helper: TransformHelper, mut meshes: Query<&mut Mesh3d, With<Patch>>, mut mats: ResMut<Assets<BladeMaterial>>, mut images: ResMut<Assets<Image>>, mut busy: ResMut<Busy>, mut now: Local<Standing>, old: Query<Entity, With<Root>>) {
     busy.0 = false;
     let Some(f) = field else {
         if now.eye.take().is_some() { old.iter().for_each(|e| cmd.entity(e).despawn()); *now = default() }
@@ -635,7 +641,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
     }
     if f.meadow.is_empty() { return }
     let Ok(eye) = eye.single() else { return };
-    let e = eye.translation();
+    let e = place(&helper, eye);
     if now.eye.is_some_and(|o| o.distance(e) < STEP) { return }
     now.eye = Some(e);
     busy.0 = true;
@@ -791,7 +797,7 @@ impl Plugin for MeadowPlugin {
         embedded_asset!(app, "meadow.wesl");
         embedded_asset!(app, "meadow_prepass.wesl");
         embedded_asset!(app, "turf.wesl");
-        app.add_plugins((MaterialPlugin::<BladeMaterial>::default(), MaterialPlugin::<TurfMaterial>::default())).init_resource::<Busy>().add_systems(PostUpdate, ((stand_up, stand_flowers).chain().before(bevy::transform::TransformSystems::Propagate), (follow_size, pick_levels).chain().after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::CalculateBounds).before(VisibilitySystems::VisibilityPropagate))).add_systems(PostUpdate, blow);
+        app.add_plugins((MaterialPlugin::<BladeMaterial>::default(), MaterialPlugin::<TurfMaterial>::default())).init_resource::<Busy>().add_systems(PostUpdate, ((stand_up, stand_flowers).chain().before(bevy::transform::TransformSystems::Propagate).before(AssetEventSystems), (follow_size, pick_levels).chain().after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::CalculateBounds).before(VisibilitySystems::VisibilityPropagate))).add_systems(PostUpdate, blow);
     }
 }
 fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<BladeMaterial>>) {
