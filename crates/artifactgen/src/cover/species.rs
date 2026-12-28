@@ -935,21 +935,26 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
             let mut b = maker(p, detail, full, 0.30 * p.height, 1.1);
             let fronds = n(8.0);
             let turn0 = rng.range(0.0, TAU);
-            for i in 0..fronds {
+            let paths: Vec<_> = (0..fronds).map(|i| {
                 let mut r = rng.fork();
                 let turn = turn0 + i as f32 * GOLDEN;
                 let len = r.log_normal(0.33, 0.18) * p.height;
                 let old = r.chance(p.dryness * 0.35);
                 let path = b.stem_path(Vec3::new(turn.cos(), 0.0, turn.sin()) * 0.012, turn, r.range(0.25, 0.65) + if old { 0.7 } else { 0.0 }, len, r.range(0.4, 1.6) * p.droop, 22, &mut r);
+                let peak = path.iter().map(|p| p.y).fold(0.0, f32::max);
+                (path, peak, len, old, r)
+            }).collect();
+            let mut heights: Vec<_> = paths.iter().map(|p| p.1).collect();
+            heights.sort_by(|a, b| b.total_cmp(a));
+            for (i, (path, peak, len, old, mut r)) in paths.into_iter().enumerate() {
                 b.bites = p.damage * 0.6;
                 b.stand(i as u32);
                 // Keep every attachment at the same place. Save triangles across each
                 // leaflet and along the stalk instead of opening holes through the frond.
                 let ribbon = LOD_DETAIL[1..].contains(&detail);
                 let stem = STEM + r.int(2);
-                if detail == LOD_DETAIL[1] {
-                    b.tube(&path, 0.0016, 0.0004, stem, 3);
-                } else if detail == LOD_DETAIL[3] {
+                let upright = peak >= heights[2.min(fronds - 1)];
+                if detail == LOD_DETAIL[3] {
                     let coarse = [0, 4, 8, 12, 16, 19, 22].map(|j| path[j]);
                     b.tube(&coarse, 0.0016, 0.0004, stem, 3);
                 } else if ribbon {
@@ -980,26 +985,28 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                         let teeth = (plen / 0.0046).clamp(4.0, 17.0).round();
                         let w = (0.0175 * (plen / 0.08).clamp(0.30, 1.05) * r.range(0.92, 1.08)) * p.width * if ribbon { 1.0 } else { b.fat().min(1.3) };
                         // Three spans inscribe less of the curved outline than five.
-                        let (steps, breadth) = if !ribbon {
+                        let (steps, breadth) = if !ribbon || detail == LOD_DETAIL[1] {
                             ((teeth * 2.0) as usize, 0.85)
-                        } else if detail == LOD_DETAIL[1] {
-                            (if teeth >= 15.0 { 11 } else { 9 }, 0.79)
                         } else if detail == LOD_DETAIL[2] {
                             (5, 0.82)
                         } else {
                             (3, 0.88)
                         };
-                        b.leaf(c, pd, up, plen, w, 0.35 * p.droop + r.normal() * 0.12, r.range(-0.12, 0.05), 0.10, slot, steps, usize::from(!ribbon), &move |q| {
+                        let bend = 0.35 * p.droop + r.normal() * 0.12;
+                        let fold = r.range(-0.12, 0.05);
+                        let outline = |q: f32| {
                             // Lobes cut most of the way to the midrib and lean towards the tip.
                             let t = q * teeth;
                             let l = (t - t.floor() - 0.42).abs() * 2.0;
-                            let lobe = if detail == LOD_DETAIL[1] {
-                                // Alternating shoulders keep the serrations legible
-                                // without undersampling the full tooth frequency.
-                                if (q * steps as f32).round() as usize % 2 == 1 { 1.0 } else { 0.58 }
-                            } else if detail > 0.5 { 1.0 - 0.62 * smoothstep(0.45, 1.05, l) } else { breadth };
+                            let lobe = if detail > 0.5 { 1.0 - 0.62 * smoothstep(0.45, 1.05, l) } else { breadth };
                             lobe * (1.0 - q.powf(1.9)).max(0.0).powf(0.8) * smoothstep(-0.10, 0.06, q)
-                        }, r.u32());
+                        };
+                        if detail == LOD_DETAIL[1] {
+                            let st = b.leaf_stations(c, pd, up, plen, w, bend, fold, 0.10, steps, &outline, r.u32());
+                            b.fern_leaflet(st, slot, upright);
+                        } else {
+                            b.leaf(c, pd, up, plen, w, bend, fold, 0.10, slot, steps, usize::from(!ribbon), &outline, r.u32());
+                        }
                     }
                 }
             }
@@ -1237,8 +1244,7 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
     };
     let mut b = maker(p, detail, full, canopy * p.height, if s == Species::RoughGrass { 4.2 } else if s == Species::Lawn { 1.5 } else { 1.8 });
     b.cols = BLADE_COLS;
-    let simplify = matches!(s, Species::Meadow | Species::DryGrass | Species::RoughGrass)
-        && LOD_DETAIL[1..].contains(&detail);
+    let simplify = LOD_DETAIL[1..].contains(&detail);
     if simplify { b.share = 1.0; }
     let count = (tillers * p.density).round().max(1.0) as usize;
     let mut id = 0u32;
@@ -1251,7 +1257,7 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
         let blade = Blade { base: Vec3::new(at.x, 0.001 + 0.007 * r.f(), at.y), turn: r.range(0.0, TAU), lean: r.range(1.25, 1.62), len: l, width: wid * p.width * r.range(0.35, 0.95), flop: 0.4, curl: r.normal() * 0.5, twist: r.normal() * 3.0, veer: if s == Species::RoughGrass { r.normal() * 1.2 } else { 0.0 }, fold: 0.7, kink: r.chance(0.3).then_some(0.5), slot: G_DEAD + r.int(8), stations: 6, cut: false };
         b.flip(0x7000 + i as u32);
         if b.keep(0x7000 + i as u32) {
-            b.blade(&blade, simplify);
+            b.blade(&blade, simplify && !(s == Species::Lawn && detail == LOD_DETAIL[1]));
         }
     }
     // Grass spreads by side shoots, so it stands in tufts with gaps between, and a tuft shares its luck.
@@ -1277,9 +1283,19 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
         let tilt = lean * if wide > 0.0 { 0.25 * r.f() + 0.55 * off.length() / wide } else { 0.6 * r.f() };
         // The rolled sheaths of one shoot make a short pale stem, and its leaves part from that.
         let foot = if s == Species::Lawn { len * vigor * p.height * r.range(0.10, 0.22) } else { 0.0 };
-        if foot > 0.0 && detail > 0.2 && b.keep(i as u32 ^ 0x3300) {
+        if foot > 0.0 && (simplify || detail > 0.2) && b.keep(i as u32 ^ 0x3300) {
             let up = base + Vec3::new(off.x * 0.3, foot * 1.4, off.y * 0.3);
-            b.tube(&[base, base.lerp(up, 0.5), up], 0.0011 * p.width.sqrt(), 0.0008 * p.width.sqrt(), G_STEM + r.int(4), 5);
+            // The distant sheath is one triangle in the plane of the shoot.
+            let slot = G_STEM + r.int(4);
+            if !simplify || detail == LOD_DETAIL[1] {
+                b.tube(&[base, base.lerp(up, 0.5), up], 0.0011 * p.width.sqrt(), 0.0008 * p.width.sqrt(), slot, 5);
+            } else if detail == LOD_DETAIL[3] {
+                let axis = up - base;
+                let face = Vec3::new(plane.cos(), 0.0, plane.sin());
+                b.leaf(base, axis, face, axis.length(), 0.003 * p.width.sqrt(), 0.0, 0.0, 0.0, slot, 1, 0, &|v| 1.0 - v, i as u32);
+            } else {
+                b.tube(&[base, up], 0.00125 * p.width.sqrt(), 0.0009 * p.width.sqrt(), slot, 3);
+            }
         }
         let flower = !matches!(s, Species::Lawn | Species::RoughGrass) && r.chance(p.flowers * if s == Species::Fescue { 0.05 } else { 0.13 });
         for l in 0..leaves {
@@ -1370,6 +1386,8 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
 const LOBE: f32 = 0.82;
 fn cranesbill(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
     let mut b = maker(p, detail, full, 0.05 * p.height, 1.6);
+    let simple = LOD_DETAIL[1..].contains(&detail);
+    if simple { b.share = 1.0; }
     for i in 0..(17.0 * p.density).round().max(1.0) as usize {
         let mut r = rng.fork();
         let (turn, far) = (i as f32 * GOLDEN + r.normal() * 0.3, r.f().sqrt());
@@ -1386,21 +1404,33 @@ fn cranesbill(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshDa
         }
         b.flip(i as u32);
         b.stand(i as u32);
-        b.tube(&path, 0.00045, 0.0004, STEM + r.int(2), 4);
+        let stem = STEM + r.int(2);
+        if simple {
+            let stride = if detail > 0.5 { 2 } else if detail > 0.2 { 3 } else { 6 };
+            let stalk: Vec<_> = path.iter().step_by(stride).copied().collect();
+            b.tube(&stalk, 0.00053, 0.00047, stem, 3);
+        } else {
+            b.tube(&path, 0.00045, 0.0004, stem, 4);
+        }
         let top = path[path.len() - 1];
         // The leaf looks outwards, with its gap towards the stalk.
         let out = Vec3::new(spin.cos(), 0.0, spin.sin());
         let out = (out - face * out.dot(face)).normalize_or(basis(face).0);
         let side = face.cross(out);
         let size = size * b.fat().min(1.5);
-        let cols = if detail > 0.9 { 56 } else if detail > 0.5 { 35 } else if detail > 0.2 { 14 } else { 7 };
+        // Keep enough margin samples to resolve each lobe before switching
+        // to a single fan for leaves a few pixels across.
+        let (cols, rows) = if !simple { if detail > 0.9 { (56, 4) } else { (14, 2) } }
+            else if detail > 0.5 { (42, 3) } else if detail > 0.2 { (14, 2) } else { (10, 1) };
         let from = b.m.pos.len();
-        b.surface(cols, if detail > 0.5 { 4 } else { 2 }, slot, face, &|x, y| {
+        b.surface_grid(cols, rows, slot, face, simple, &|x, y| {
             let a = (x * 2.0 - 1.0) * LOBE * 3.45;
             let l = a / LOBE;
             let k = (l - l.round()).abs() * 2.0;
             // Seven lobes cut deep, and each lobe cut again into three.
-            let cut = (smoothstep(0.66, 1.0, k) + 0.10 * k * k) * deep;
+            let cut = if simple && rows == 1 { 0.035 + 0.20 * deep }
+                else if simple && rows == 2 { (0.10 + 0.36 * k) * deep }
+                else { (smoothstep(0.66, 1.0, k) + 0.10 * k * k) * deep };
             let third = if detail > 0.5 { 0.17 * (1.0 - (l * PI * 3.0).cos()) * 0.5 * smoothstep(0.75, 0.55, k) } else { 0.0 };
             let edge = (1.0 - cut - third) * (1.0 - 0.10 * (a / 2.8).powi(2)) * (1.0 + 0.10 * noise(Vec3::new(a * 1.3, sd, 0.0), 458));
             let q = y * edge;
@@ -1432,6 +1462,8 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
     let reduce = s == Species::Dandelion && detail <= LOD_DETAIL[2];
     let distant = reduce && detail == LOD_DETAIL[3];
     let (st, half) = if distant { (9, 0) } else if reduce { (36, 1) } else { (st, half) };
+    let ox = s == Species::Oxtongue && LOD_DETAIL[1..].contains(&detail);
+    let (st, half) = if !ox { (st, half) } else if detail > 0.5 { (27, 1) } else if detail > 0.2 { (18, 1) } else { (7, 0) };
     let n = (count * p.density).round().max(2.0) as usize;
     let turn0 = rng.range(0.0, TAU);
     for i in 0..n {
@@ -1446,20 +1478,21 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
         let up = (Vec3::Y * a.sin() - out * a.cos() + r.dir() * 0.16).normalize();
         let old = young < 0.3 && r.chance(p.dryness * 0.9);
         let slot = if old { OLD + r.int(4) } else { r.int(12) };
-        if !last && !reduce && !b.keep(i as u32 * 7 + 1) && detail < 0.2 {
+        if !ox && !last && !reduce && !b.keep(i as u32 * 7 + 1) && detail < 0.2 {
             continue;
         }
         let k = (slot % 6) as u32;
         b.stand(i as u32);
         let from = b.m.pos.len();
-        let width = wid * p.width * p.height * r.log_normal(1.0, 0.13);
+        let width = wid * p.width * p.height * r.log_normal(1.0, 0.13) * if ox && detail < 0.2 { 1.06 } else { 1.0 };
         let bend = droop * p.droop * r.range(0.6, 1.3) * if old { 1.5 } else { 1.0 };
         let fold = r.range(0.12, 0.36);
         let seed = r.u32();
-        let margin = |v| {
-            if !distant { return outline(s, v, k); }
+        let margin = |v: f32| {
+            if !distant && !(ox && detail < 0.5) { return outline(s, v, k); }
+            if ox && v == 1.0 { return 0.0; }
             // Average over a segment so a sparse grid cannot miss whole teeth.
-            let span = 1.0 / 9.0;
+            let span = if distant { 1.0 / 9.0 } else if detail < 0.2 { 1.0 / 7.0 } else { 1.0 / 11.0 };
             (-2..=2).map(|i| outline(s, (v + span * i as f32 / 5.0).clamp(0.0, 1.0), k)).sum::<f32>() * 0.2
         };
         if last {

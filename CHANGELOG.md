@@ -4,6 +4,8 @@ The same settings and seed give the same asset on the same version. A new versio
 
 ## Unreleased
 
+- Ground cover keeps more of its shape at a distance with fewer triangles overall. Existing seeds change at some levels from 1 to 3 for 19 kinds including gravel. Level 0 stays unchanged.
+
 - `root_flare_on` fits a continuous ring of buttresses to the trunk and terrain within a set distance and a set number of triangles, with lighter levels. `root_flare` uses the same closed shape and `broken_limb` includes splinters in its length. Both change shape for existing seeds. `broken_limb_parts` separates exposed wood for shading.
 - Wind: every blade and stem now moves as one from a fixed root, and springs back at its own speed. Each kind of plant has its own stiffness: moss hardly moves, and mushrooms, cones, litter and stones stay put
 - **Dress a mesh you already have** (`skin::weather`): stone, brick, plaster, metal, bark and more on its own shape, worn and stained where it should be

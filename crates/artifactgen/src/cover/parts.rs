@@ -167,6 +167,35 @@ impl Builder {
             m.push(p - d * 0.00006, d2, uv, t2.extend(-t.w), aux);
         }
     }
+    /// Keep the original spacing of the teeth where they are widest. On
+    /// the three tallest fronds take the teeth almost to the tip.
+    pub fn fern_leaflet(&mut self, mut st: Vec<Station>, slot: usize, upright: bool) {
+        let n = st.len() - 1;
+        // Teeth peak at odd stations. Reserve two spans for the taper.
+        let spans = (n as f32 * if upright { 0.94 } else { 0.60 }) as usize | 1;
+        let peak = spans - 2;
+        // Average the peak and the two adjacent valleys in the smooth taper.
+        let i = (peak + n) / 2;
+        let mut shoulder = st[i];
+        shoulder.w = (st[i - 1].w + 2.0 * st[i].w + st[i + 1].w) * 0.25;
+        let tip = st[n];
+        st.truncate(peak + 1);
+        st.extend([shoulder, tip]);
+        self.strip(&st, slot, 0, true);
+    }
+    /// A distant fallen needle keeps its bow. Spread the two edges of the
+    /// round section along the ground and retain their curved normals.
+    pub fn fallen_needle(&mut self, path: &[Vec3], width: f32, slot: usize) {
+        let n = path.len() - 1;
+        let st: Vec<_> = (0..=n).map(|i| {
+            let along = (path[(i + 1).min(n)] - path[i.saturating_sub(1)]).normalize_or(Vec3::X);
+            let side = along.cross(Vec3::Y).normalize_or(Vec3::Z);
+            let v = i as f32 / n as f32;
+            let w = width * (0.00071 - 0.00019 * v * v);
+            Station { p: path[i], along, side, w, fold: 0.65, v, u: 1.0, edge: (1.0, 1.0), jag: 0.0 }
+        }).collect();
+        self.strip(&st, slot, 0, false);
+    }
     /// A blade is a cantilever. It bends until its stiffness balances the weight beyond each point.
     pub fn blade(&mut self, b: &Blade, simplify: bool) {
         // Keep the entire cantilever solution. Short thatch needs fewer spans.
@@ -174,6 +203,9 @@ impl Builder {
         let distant = self.detail == super::LOD_DETAIL[3];
         let n = if !simplify {
             ((b.stations as f32 * self.detail.sqrt()).round() as usize).max(3)
+        } else if distant && b.stations == 10 {
+            // Cut lawn retains the full width of its end.
+            2
         } else if b.stations == 6 {
             if distant { 2 } else { 3 }
         } else if distant { 3 } else if far { 6 } else { 7 };
@@ -249,14 +281,14 @@ impl Builder {
             }
             // Compensate for the taper and the missing midrib. Centre the flat
             // ribbon halfway between the old crease and the raised edges.
-            let width = if n == 2 { 1.38 } else if n == 3 { 1.16 + 0.2 * (b.fold - 0.65).max(0.0) } else { 1.07 };
+            let width = if b.cut { if n == 2 { 1.18 } else { 1.04 } } else if n == 2 { 1.38 } else if n == 3 { 1.16 + 0.2 * (b.fold - 0.65).max(0.0) } else { 1.07 };
             for s in &mut st {
                 s.p -= s.side.cross(s.along) * (s.fold * s.w * (width - 0.5));
                 s.w *= width;
             }
         }
         let half = if far { 0 } else if !simplify && b.width > 0.004 && self.detail > 0.5 { 2 } else { 1 };
-        self.strip(&st, b.slot, half, far);
+        self.strip(&st, b.slot, half, far && !b.cut);
         // The shape a rod takes when wind pushes evenly along it: still at the root, most at the tip. A blade that lies down is held by what it lies on.
         let top = pts.iter().map(|p| p.0.y - b.base.y).fold(0.0, f32::max) / b.len.max(1e-4);
         let give = self.sway * b.len * ((top - 0.12) / 0.5).clamp(0.0, 1.0);
@@ -502,6 +534,10 @@ impl Builder {
     /// Any smooth skin over a grid. `at(x, y)`, both 0..1, gives the point, its place in the slot and how much sky it sees.
     /// `out` says roughly which way the skin faces; zero means away from its own axis.
     pub fn surface(&mut self, cols: usize, rows: usize, slot: usize, out: Vec3, at: &dyn Fn(f32, f32) -> (Vec3, Vec2, f32)) {
+        self.surface_grid(cols, rows, slot, out, false, at);
+    }
+    /// A radial grid starts with a fan. Its first ring is one point.
+    pub fn surface_grid(&mut self, cols: usize, rows: usize, slot: usize, out: Vec3, fan: bool, at: &dyn Fn(f32, f32) -> (Vec3, Vec2, f32)) {
         let first = self.m.pos.len();
         let (ex, ey) = (0.25 / cols as f32, 0.25 / rows as f32);
         let mut vote = 0.0;
@@ -537,7 +573,8 @@ impl Builder {
         for j in 0..rows as u32 {
             for i in 0..cols as u32 {
                 let a = first as u32 + j * row + i;
-                self.m.idx.extend([a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+                if !fan || j != 0 { self.m.idx.extend([a, a + 1, a + row + 1]); }
+                self.m.idx.extend([a, a + row + 1, a + row]);
             }
         }
     }

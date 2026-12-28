@@ -235,7 +235,8 @@ fn row(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
             x += right - left + 6;
         }
         let tex = Tex::new(width as u32, height as u32, TexKind::Color, bytes);
-        fs::write(format!("{dir}/../r2_{name}_{light}_{stage}.png"), png(&tex)).unwrap();
+        let round = if name == "Fern" { "r3" } else { "r2" };
+        fs::write(format!("{dir}/../{round}_{name}_{light}_{stage}.png"), png(&tex)).unwrap();
     }
 }
 
@@ -433,6 +434,21 @@ mod tests {
                     [22446, 10651, 5492],
                 ],
             ),
+            // Last five, before 4ac7a83 is modified.
+            (Species::Oxtongue, [[3536, 1360, 220]; 3]),
+            (Species::Cranesbill, [[4264, 1012, 256]; 3]),
+            (
+                Species::Needles,
+                [[3264, 1392, 408], [3200, 1344, 408], [3232, 1344, 408]],
+            ),
+            (
+                Species::Lawn,
+                [[3380, 1660, 384], [3508, 1660, 384], [3540, 1660, 384]],
+            ),
+            (
+                Species::Fescue,
+                [[5628, 3408, 984], [5976, 3552, 984], [5628, 3408, 984]],
+            ),
         ] {
             for (v, levels) in asset(species).variants.iter().enumerate() {
                 for i in 1..LEVELS {
@@ -459,9 +475,9 @@ mod tests {
         }
     }
     #[test]
-    fn fern_halves_its_middle_cost() {
-        for (v, m) in asset(Species::Fern).variants.iter().enumerate() {
-            assert!(m[1].tris() * 2 <= [23584, 19220, 20524][v]);
+    fn fern_resolves_the_upright_fronds_within_budget() {
+        for m in asset(Species::Fern).variants {
+            assert!(m[1].tris() <= 13_000, "{}", m[1].tris());
         }
     }
     #[test]
@@ -472,6 +488,21 @@ mod tests {
             Species::Twigs,
             Species::LeafLitter,
             Species::Daisy,
+        ] {
+            for level in 1..LEVELS {
+                check_cover(species, level, [0.65, 0.55]);
+            }
+        }
+    }
+
+    #[test]
+    fn small_leaves_and_blades_keep_cover() {
+        for species in [
+            Species::Oxtongue,
+            Species::Cranesbill,
+            Species::Needles,
+            Species::Lawn,
+            Species::Fescue,
         ] {
             for level in 1..LEVELS {
                 check_cover(species, level, [0.65, 0.55]);
