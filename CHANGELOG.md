@@ -50,6 +50,29 @@ The same settings and seed give the same asset on the same version. A new versio
 - `thing::Thing` asks for any of these in one way. `artifactgen build` and `artifactgen dress`, the Blender panel and the playground use it
 - Rocks: small stones are no longer cubes, boulders touch their box in points, `within` keeps a carved stone close to its outline, open outlines are closed, `ground_shade` makes the dark foot. **The same seed gives another rock than in 0.1.0**
 - `compress_small`: 39 MB a surface at 4096 instead of 67
+- **Meadows to the horizon** (`cover::meadow`, `MeadowPlugin` in Bevy): real plants close to the eye, their blades as few triangles to 400 m with ordinary shadows, and ground as an ordinary material between them. Your engine does all the light. About 300,000 triangles for the 100 m² round the eye. Daisies and dandelions stand in loose drifts, with petals close by and their colour on the next hill. A density map makes paths, bare spots and borders. All of it is plain data for other engines. Plants of old seeds do not change
+- **Single plants as blades** (`cover::single`, `upload_singles` and `spawn_single` in Bevy): every variant of a plant you baked, as about 120 triangles near by and 5 far off, for games that place plants one by one. Judged alone, from all sides, with the shade and the mean colour of the real plant. Real plant and blades overlap where one takes over, and one shadow runs through. Kinds whose blades would cover too little, such as leaf litter, keep their real meshes. The guide says when blades save time and when they don't
+- **Meadow tiles for your own renderer.** If you followed `cover::meadow` before its release:
+  - **No light is baked in any more.** `Meadow::answer`, `Answer`, `SUNS`, `TURNS` and `VIEWS` are gone. `Meadow::above` holds a `PbrTextures` for each tile: leaf colour, normal, occlusion, roughness and height. Blades cast ordinary shadows, and `Laws::lost` is 0 for a meadow
+  - Tiles repeat after `REPEAT` (16), so `Meadow::piece` can join them. **The same seed lays its tiles in another order**
+  - Blades go to 400 m (`fade`), and with `uneven` above 0 plants stand in groups and differ in height, bend and age. **Your meadow looks different**
+  - `Laws` has `spare`: from 8 m on fewer and wider blades stand. **Without it in your shader blades pop.** Far off, blades go halfway to `Meadow::ground`. The guide has the lines
+  - **Daisies and dandelions in a meadow look different**: they stand in drifts (`Meadow::drift`) and on top of the grass, not in its place. They are no longer in `Tile::levels`: `Meadow::flowers` gives those of a square as one mesh, and `Meadow::blooms` their colour far off. Their `rank.w` is 2 or 4 higher, so take it `% 2`. Daisies are twice as large. `Meadow` lists the `species` of its layers
+  - The ground of a meadow has the colour of a deep layer of its leaves, worked out from their own colour (`deep_layer`): darker and greener than one leaf, in any light. Before it was a fixed tint. What leaves hide from each other in there is part of that colour, so the occlusion of `Meadow::above` goes to 1 from afar and holds only what the blades above hide close by. **A meadow with the same seed looks a little different**
+  - Bevy: light through leaves stops where something hides the sun. Put `TransmittedShadowReceiver` on your ground. Known gap: motion vectors for TAA do not know that blades change their width as you walk
+  - Bevy: plants close by lose the plain ambient light that leaves hide, as they did that of an environment map. **Plants from `CoverHandles` are a little darker inside under `AmbientLight`**
+  - New: `Blades::open`, and in Bevy `plain_ground` and `plain_blades`, for renderers without our shaders
+  - Bevy: single plants are drawn as before, but for rounding: 52 of 6.2 million colour values in our test picture differ, by 5 of 255 at most
+  - `Meadow::above` is **one for each tile**. Lay the one that `at` names, turned like the tile. One picture everywhere showed as rows of pale bands
+  - New `MeadowParams::uneven`, 0.6 by default: drier, darker, taller and lower patches several metres wide. **Your meadow looks different with it.** Set it to 0 for the even look, or if your renderer does not draw `Meadow::broad` yet
+  - Pick a tile's level by the distance to its **nearest point** (`apart`), not to its middle. By the middle, blades go too early
+  - `SUN_LOST` is gone. Each single plant has its own `Laws::lost`, two numbers, and `Laws::sunlit` uses them. Code that lists every field of `Laws` needs `lost`
+  - Blades of the same seed look different: thinner near the eye, and they keep their shape from one mesh to the next. The budget now counts from the eye of one who stands (`EYE`)
+  - The shader takes a plant's `MeshTag` and scale into account for single plants only
+- Bevy: `spawn_cover` rounds the distances of its levels to a few steps, at most 4.4 % off (`scale_step`). Before, plants that each had a size of their own could use up Bevy's list of ranges
+- **Leaf litter looks different far off for the same seed**: its lightest level now keeps the lobes of each leaf, and has more triangles for it (72 to 136 a plant). All other plants, and the nearer levels, stay as they were
+- `CoverParams::texture_size`: smaller textures for a plant. The default stays 2048. Code that lists every field of `CoverParams` needs the new one
+- Bevy: plants that fade between two levels no longer leave black holes when the camera draws depth first
 - Plants: `afford` keeps a patch within a triangle budget
 - `aux.x` now also numbers the stem in its whole part. Take the fraction to get the metres
 
