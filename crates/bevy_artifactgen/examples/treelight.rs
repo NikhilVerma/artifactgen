@@ -6,6 +6,7 @@
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
 //! `dull` takes the gloss off leaves. `faces` gives every leaf the direction of its own face, not the soft one of the crown.
+//! `lawn` puts grass where the ferns stand.
 //! `rough=1.5` makes leaves that much rougher.
 //! `reach=300` lets the sun's shadow maps end at 300 m, not 60.
 //! `raw` writes linear light as 32-bit floats. `truth` does too, and replaces the sky by 240 small suns that all cast shadows: slow,
@@ -67,7 +68,7 @@ fn main() {
 #[allow(clippy::too_many_arguments)]
 fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>) {
     let trees = [TreeKind::Oak, TreeKind::Pine].map(|k| { let t = Thing::Tree(TreeParams::fit(k, 11.0, 2)).bake(); upload_thing(&t, &mut meshes, &mut leaves, &mut far, &mut images) });
-    let fern = upload_cover(&generate_cover(&CoverParams { species: Species::Fern, variants: 4, ..default() }), &mut meshes, &mut leaves, &mut images);
+    let fern = upload_cover(&generate_cover(&CoverParams { species: if plan.says("lawn") { Species::Lawn } else { Species::Fern }, variants: 4, ..default() }), &mut meshes, &mut leaves, &mut images);
     let bytes = images.iter().map(|i| i.1.data.as_ref().map_or(0, Vec::len)).sum::<usize>() + meshes.iter().map(|m| m.1.get_vertex_buffer_size() + m.1.get_index_buffer_bytes().map_or(0, <[u8]>::len)).sum::<usize>();
     println!("{} MB for the graphics card", bytes >> 20);
     assert!(bytes < 1 << 31, "too much for a shared machine");
