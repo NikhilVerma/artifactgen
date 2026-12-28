@@ -303,3 +303,81 @@ fn wind_respects_the_plant() {
     }
     assert!(of(Species::StarMoss) < 0.0005 && of(Species::Lawn) < 0.012 && of(Species::Meadow) > 0.04);
 }
+
+#[test]
+fn close_plants_keep_their_budget_and_stems_share_a_crown() {
+    // Default variants at level zero in 7f78459.
+    for (species, counts) in [
+        (Species::Fern, [36248, 29648, 31848]),
+        (Species::Dandelion, [3240, 5174, 5174]),
+        (Species::Clover, [40160, 57768, 40160]),
+        (Species::Cranesbill, [8432; 3]),
+        (Species::Daisy, [2040, 1040, 2040]),
+        (Species::Heather, [34256, 35682, 35272]),
+        (Species::Plantain, [1808, 1248, 1816]),
+        (Species::DryGrass, [4176, 4524, 4176]),
+    ] {
+        let asset = generate_cover(&CoverParams { species, variants: 3, ..Default::default() });
+        for (levels, before) in asset.variants.iter().zip(counts) {
+            let tris = levels[0].tris();
+            // The flowering variants have a separate allowance for the toothed florets.
+            let limit = if species == Species::Dandelion && before == 5174 { 1500 } else { before / 10 };
+            assert!(tris.abs_diff(before) <= limit, "{species:?} {before} to {tris}");
+            if matches!(species, Species::Fern | Species::Heather | Species::Cranesbill) {
+                for m in levels {
+                    // Each moving stem must reach the crown at soil level.
+                    let radius = if species == Species::Cranesbill { 0.003 } else { 0.004 };
+                    let mut rooted = [false; 64];
+                    for (p, a) in m.pos.iter().zip(&m.aux) {
+                        if p.length() < radius {
+                            rooted[a.x as usize] = true;
+                        }
+                    }
+                    assert!(m.aux.iter().all(|a| a.x < 1.0 || rooted[a.x as usize]));
+                }
+            }
+        }
+    }
+}
+
+/// The head of a dandelion sits on its stalk at every level, and in the mesh that casts the shadow.
+#[test]
+fn dandelion_heads_sit_on_their_stalks() {
+    let c = generate_cover(&CoverParams { species: Species::Dandelion, flowers: 1.0, variants: 3, ..Default::default() });
+    // Rows 2 and 3 of the sheet hold stalks (slots 16, 17) and florets (18 to 23).
+    let slot = |uv: Vec2| (uv.y * 4.0) as usize * 8 + (uv.x * 8.0) as usize;
+    for m in c.variants.iter().flatten().chain(&c.shadows) {
+        let part = |r: std::ops::Range<usize>| (0..m.pos.len()).filter(|i| r.contains(&slot(m.uv[*i]))).map(|i| (m.pos[i], m.aux[i].x.floor())).collect::<Vec<_>>();
+        let (stalks, florets) = (part(16..18), part(18..24));
+        assert!(!stalks.is_empty() && !florets.is_empty());
+        let mut heads: Vec<f32> = stalks.iter().map(|s| s.1).collect();
+        heads.sort_by(f32::total_cmp);
+        heads.dedup();
+        for head in heads {
+            let gap = stalks.iter().filter(|s| s.1 == head).flat_map(|s| florets.iter().filter(|f| f.1 == head).map(|f| f.0.distance(s.0))).fold(f32::MAX, f32::min);
+            assert!(gap < 0.003, "head {head} hangs {} mm off its stalk", gap * 1e3);
+        }
+    }
+}
+/// Every triangle takes its colour from one slot. Past the edge lies another leaf.
+#[test]
+fn plants_stay_in_their_slot() {
+    for species in [Species::Fern, Species::Dandelion, Species::Clover, Species::Cranesbill, Species::Daisy, Species::Heather, Species::Plantain, Species::DryGrass] {
+        let cols = if species == Species::DryGrass { 16.0 } else { 8.0 };
+        for m in generate_cover(&CoverParams { species, damage: 1.0, variants: 3, ..Default::default() }).variants.iter().flatten() {
+            assert!(m.uv.iter().all(|u| u.cmpge(Vec2::ZERO).all() && u.cmple(Vec2::ONE).all()), "{species:?} leaves the sheet");
+            for t in m.idx.chunks_exact(3) {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| (m.uv[i as usize] * Vec2::new(cols, 4.0)).floor());
+                assert!(a == b && b == c, "{species:?}: {a} {b} {c}");
+            }
+        }
+    }
+}
+/// The shadow of a fern keeps fewer stations on each leaflet. Counts before the crown and the young fronds, plus a fifth.
+#[test]
+fn fern_shadows_stay_light() {
+    let c = generate_cover(&CoverParams { species: Species::Fern, variants: 3, ..Default::default() });
+    for (m, before) in c.shadows.iter().zip([17020, 14012, 14952]) {
+        assert!(m.tris() * 10 <= before * 12, "{before} to {}", m.tris());
+    }
+}
