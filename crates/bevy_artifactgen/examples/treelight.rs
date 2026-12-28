@@ -1,0 +1,215 @@
+//! Our trees and ferns in Bevy's light: near, middle and far, under several skies.
+//! cargo run --release -p bevy_artifactgen --example treelight -- OUT TAG LIGHTS VIEWS [words]
+//! Lights: noon, low, cloud, colour (orange from one side, blue from the other, no sun), suns (two of them), or a SKY.hdr.
+//! Views: fern, near, canopy, middle, far.
+//! Words: `noao` without the engine's occlusion. `through` lets leaves shadow the sunlight that shines through other leaves.
+//! `time` takes no picture and prints milliseconds a frame, each frame waited for.
+//! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
+//! `raw` writes linear light as 32-bit floats. `truth` does too, and replaces the sky by 240 small suns that all cast shadows: slow,
+//! but Bevy's own lighting then gives the right occlusion on both sides of a leaf. It holds no light that bounces between leaves.
+//! `open` with `truth`: the same suns without shadows. truth / open is the share of the sky that arrives. Bevy shades suns and skies
+//! by slightly different formulas, so lay that share over `raw noao bare`, which is Bevy's sky light with nothing in its way.
+use bevy::anti_alias::fxaa::Fxaa;
+use bevy::camera::{Exposure, Hdr, RenderTarget, ShadowLodOrigin};
+use bevy::core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping};
+use bevy::light::{CascadeShadowConfigBuilder, EnvironmentMapLight, GeneratedEnvironmentMapLight, NotShadowCaster, Skybox, TransmittedShadowReceiver};
+use bevy::pbr::ScreenSpaceAmbientOcclusion;
+use bevy::prelude::*;
+use bevy::render::render_resource::{PollType, TextureFormat};
+use bevy::render::{Render, RenderApp, RenderSystems, renderer::RenderDevice};
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+use bevy_artifactgen::artifactgen::{cover::{CoverParams, Species, generate_cover}, skin::TreeKind, thing::Thing, tree::*};
+use bevy_artifactgen::{hdri::Hdri, sky::{Sky, cubemap}, *};
+
+const SIZE: (u32, u32) = (1600, 1000);
+/// Small suns for the sky, and how many at once. Bevy takes ten.
+const SUNS: usize = 240;
+const ONCE: usize = 8;
+
+#[derive(Resource)]
+struct Plan { out: String, tag: String, shots: Vec<(String, String)>, words: Vec<String> }
+impl Plan {
+    fn says(&self, w: &str) -> bool { self.words.iter().any(|x| x == w) }
+    fn linear(&self) -> bool { self.says("raw") || self.says("truth") }
+}
+#[derive(Resource, Default)]
+struct Tour { step: usize, frame: u32, batch: usize, waits: bool, sum: Vec<f32>, sky: Vec<(Vec3, Vec3)>, target: Handle<Image>, last: Option<std::time::Instant>, ms: Vec<f32> }
+#[derive(Component)]
+struct Sun(usize);
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let get = |i: usize, or: &str| a.get(i).cloned().unwrap_or(or.into());
+    let (lights, views) = (get(2, "cloud"), get(3, "near"));
+    let shots = lights.split(',').flat_map(|l| views.split(',').map(move |v| (v.to_string(), l.to_string()))).collect();
+    let plan = Plan { out: get(0, "out/treelight"), tag: get(1, "new"), shots, words: a.iter().skip(4).cloned().collect() };
+    std::fs::create_dir_all(&plan.out).unwrap();
+    let timed = plan.says("time");
+    let mut app = App::new();
+    app
+        .add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>())
+        .add_plugins((bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO), CoverPlugin))
+        .insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 })
+        .insert_resource(Wind { strength: 0.0, ..default() })
+        // Or Bevy adds a little light of its own to every picture.
+        .insert_resource(bevy::light::GlobalAmbientLight::NONE)
+        .insert_resource(plan)
+        .init_resource::<Tour>()
+        .add_systems(Startup, setup)
+        .add_systems(Update, (through, drive).chain());
+    if timed { app.sub_app_mut(RenderApp).add_systems(Render, (|d: Res<RenderDevice>| { let _ = d.poll(PollType::wait_indefinitely()); }).in_set(RenderSystems::Cleanup)); }
+    app.run();
+}
+#[allow(clippy::too_many_arguments)]
+fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>) {
+    let trees = [TreeKind::Oak, TreeKind::Pine].map(|k| { let t = Thing::Tree(TreeParams::fit(k, 11.0, 2)).bake(); upload_thing(&t, &mut meshes, &mut leaves, &mut far, &mut images) });
+    let fern = upload_cover(&generate_cover(&CoverParams { species: Species::Fern, variants: 4, ..default() }), &mut meshes, &mut leaves, &mut images);
+    let bytes = images.iter().map(|i| i.1.data.as_ref().map_or(0, Vec::len)).sum::<usize>() + meshes.iter().map(|m| m.1.get_vertex_buffer_size() + m.1.get_index_buffer_bytes().map_or(0, <[u8]>::len)).sum::<usize>();
+    println!("{} MB for the graphics card", bytes >> 20);
+    assert!(bytes < 1 << 31, "too much for a shared machine");
+    // The canopy shade that comes with the mesh. There is no wind here, which sits beside it.
+    if plan.says("bare") || plan.says("truth") { for (_, m) in meshes.iter_mut() { m.remove_attribute(Mesh::ATTRIBUTE_UV_1); } }
+    let turned = |x: f32, z: f32| Transform::from_xyz(x, 0.0, z).with_rotation(Quat::from_rotation_y(x * 1.7 + z));
+    for (kind, x, z) in [(0, 6.5, -13.0), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)] { spawn_thing(&mut cmd, &trees[kind], turned(x, z), 1.0); }
+    for i in 0..14 { spawn_thing(&mut cmd, &trees[i % 2], turned(i as f32 * 8.0 - 52.0 + (i * 5 % 3) as f32, -112.0 - (i * 7 % 5) as f32 * 4.0), 1.0); }
+    for i in 0..26 {
+        let (a, r) = (i as f32 * 2.4, 0.26 * (i as f32).sqrt());
+        spawn_cover(&mut cmd, &fern, i, turned(a.cos() * r - 1.0, a.sin() * r - 3.0), 2.0);
+    }
+    let mut ground = cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(600.0, 600.0))), MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::srgb(0.30, 0.31, 0.20), perceptual_roughness: 1.0, ..default() }))));
+    // Bevy's sky light does not know of the ground either.
+    if plan.says("truth") { ground.insert(NotShadowCaster); }
+    let suns = if plan.says("truth") { ONCE + 2 } else { 2 };
+    for i in 0..suns {
+        cmd.spawn((Sun(i), DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() }, CascadeShadowConfigBuilder { maximum_distance: 60.0, first_cascade_far_bound: 7.0, ..default() }.build(), Transform::default()));
+    }
+    let big = if plan.says("big") { 2 } else { 1 };
+    tour.target = images.add(Image::new_target_texture(SIZE.0 * big, SIZE.1 * big, if plan.linear() { TextureFormat::Rgba16Float } else { TextureFormat::Rgba8UnormSrgb }, None));
+    let mut cam = cmd.spawn((Camera3d::default(), Hdr, Msaa::Off, DepthPrepass, ShadowLodOrigin, RenderTarget::Image(tour.target.clone().into()), Camera { clear_color: Color::BLACK.into(), ..default() }, if plan.linear() { Tonemapping::None } else { Tonemapping::AgX }));
+    if !plan.linear() && big == 1 { cam.insert(Fxaa::default()); }
+    if !plan.says("noao") && !plan.says("truth") { cam.insert(ScreenSpaceAmbientOcclusion::default()); }
+}
+fn through(mut cmd: Commands, plan: Res<Plan>, new: Query<Entity, Added<Mesh3d>>) {
+    if plan.says("through") || plan.says("truth") { for e in &new { cmd.entity(e).insert(TransmittedShadowReceiver); } }
+}
+fn view(name: &str) -> (Transform, f32) {
+    let (from, to, fov) = match name {
+        "fern" => (Vec3::new(-0.7, 1.15, -0.9), Vec3::new(-1.0, 0.28, -3.0), 0.75),
+        "canopy" => (Vec3::new(4.9, 1.5, -10.6), Vec3::new(6.9, 7.0, -13.4), 1.0),
+        "middle" => (Vec3::new(0.0, 1.7, 0.0), Vec3::new(-2.6, 5.4, -35.0), 0.40),
+        "far" => (Vec3::new(0.0, 1.7, 0.0), Vec3::new(-51.0, 6.0, -114.0), 0.17),
+        _ => (Vec3::new(0.0, 1.7, 1.0), Vec3::new(5.4, 5.4, -13.0), 0.85),
+    };
+    (Transform::from_translation(from).looking_at(to, Vec3::Y), fov)
+}
+/// The turn of the painted sky that brings its sun nearest to this side.
+fn sky(height: f32, cloud: f32, side: Vec3) -> Sky {
+    (0..360).map(|d| Sky { sun_height: height, sun_turn: d as f32, cloud, ..default() }).max_by(|a, b| a.sun_dir().dot(side).total_cmp(&b.sun_dir().dot(side))).unwrap()
+}
+type Light = Box<dyn Fn(Vec3) -> Vec3 + Sync>;
+/// Light by direction in thousands of cd/m2, the suns, and the exposure.
+fn light(l: &str) -> (Light, Vec<(Vec3, Color, f32)>, f32) {
+    if l.ends_with(".hdr") {
+        let h = Hdri::load(std::path::Path::new(l)).unwrap();
+        let suns = h.sun.into_iter().collect();
+        return (Box::new(move |d| h.radiance(d)), suns, 13.6);
+    }
+    if l == "colour" {
+        return (Box::new(|d: Vec3| Vec3::new(9.0, 3.0, 0.6).lerp(Vec3::new(0.5, 2.5, 9.0), 0.5 + 0.5 * d.x)), vec![], 11.8);
+    }
+    let s = match l { "cloud" => sky(50.0, 1.0, Vec3::new(-0.5, 0.0, 1.0)), "low" => sky(14.0, 0.15, Vec3::new(1.0, 0.0, -0.45)), _ => sky(58.0, 0.15, Vec3::new(-0.6, 0.0, 0.8)) };
+    let (c, lux) = s.sun();
+    let mut suns = if lux > 0.0 { vec![(s.sun_dir(), c, lux)] } else { vec![] };
+    if l == "suns" { suns.push((Vec3::new(0.9, 0.45, -0.1).normalize(), Color::srgb(1.0, 0.62, 0.38), 60_000.0)); }
+    (Box::new(move |d| s.radiance(d)), suns, match l { "cloud" => 11.2, "low" => 12.6, _ => 13.6 })
+}
+/// The sky in equal pieces, each with its mean light.
+fn pieces(of: &Light) -> Vec<(Vec3, Vec3)> {
+    let turn = std::f32::consts::PI * (3.0 - 5f32.sqrt());
+    let at = |i: f32, n: f32| { let y = 1.0 - 2.0 * (i + 0.5) / n; let (s, c) = (i * turn).sin_cos(); let r = (1.0 - y * y).sqrt(); Vec3::new(c * r, y, s * r) };
+    let dirs: Vec<Vec3> = (0..SUNS).map(|i| at(i as f32, SUNS as f32)).collect();
+    let mut sum = vec![(Vec3::ZERO, 0.0); SUNS];
+    for i in 0..SUNS * 60 {
+        let d = at(i as f32, SUNS as f32 * 60.0);
+        let k = (0..SUNS).max_by(|a, b| dirs[*a].dot(d).total_cmp(&dirs[*b].dot(d))).unwrap();
+        sum[k].0 += of(d);
+        sum[k].1 += 1.0;
+    }
+    // Lux: light times the part of the sphere it comes from.
+    let share = 4.0 * std::f32::consts::PI / (SUNS as f32 * 60.0) * 1000.0;
+    dirs.into_iter().zip(sum).map(|(d, s)| (d, s.0 * share)).collect()
+}
+fn half(b: [u8; 2]) -> f32 {
+    let h = u16::from_le_bytes(b) as u32;
+    let (s, e, m) = (if h >> 15 == 1 { -1.0 } else { 1.0 }, (h >> 10) & 31, (h & 1023) as f32);
+    s * match e { 0 => m * 2f32.powi(-24), 31 => 65504.0, _ => (1.0 + m / 1024.0) * 2f32.powi(e as i32 - 15) }
+}
+#[allow(clippy::type_complexity)]
+fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query<(Entity, &mut Transform, &mut Projection), With<Camera3d>>, mut suns: Query<(&Sun, &mut Transform, &mut DirectionalLight), Without<Camera3d>>, mut images: ResMut<Assets<Image>>, mut exit: MessageWriter<AppExit>) {
+    let Ok((eye, mut at, mut lens)) = cam.single_mut() else { return };
+    let Some((v, l)) = plan.shots.get(t.step).cloned() else { t.frame += 1; if t.frame > 200 { exit.write(AppExit::Success); } return };
+    let truth = plan.says("truth");
+    let (radiance, real, ev) = if t.frame == 0 || truth && !t.waits { light(&l) } else { (Box::new(|_: Vec3| Vec3::ZERO) as Light, vec![], 0.0) };
+    if t.frame == 0 {
+        let (place, fov) = view(&v);
+        *at = place;
+        *lens = Projection::from(PerspectiveProjection { fov, far: 500.0, ..default() });
+        if t.step == 0 || plan.shots[t.step - 1].1 != l {
+            cmd.entity(eye).insert(Exposure { ev100: ev });
+            if truth { t.sky = pieces(&radiance) } else {
+                let map = images.add(cubemap(256, &radiance));
+                cmd.entity(eye).remove::<EnvironmentMapLight>().insert((Skybox { image: Some(map.clone()), brightness: 1000.0, ..default() }, GeneratedEnvironmentMapLight { environment_map: map, intensity: 1000.0, ..default() }));
+            }
+        }
+    }
+    // The real suns shine on the first of the pictures that are added up.
+    if t.frame == 0 || truth && !t.waits {
+        for (s, mut at, mut light) in &mut suns {
+            let (dir, colour, lux) = if s.0 < 2 { if t.batch == 0 { real.get(s.0).copied().unwrap_or((Vec3::Y, Color::WHITE, 0.0)) } else { (Vec3::Y, Color::WHITE, 0.0) } } else {
+                let (d, e) = t.sky[t.batch * ONCE + s.0 - 2];
+                let m = e.max_element().max(1e-6);
+                (d, Color::linear_rgb(e.x / m, e.y / m, e.z / m), m)
+            };
+            *at = Transform::from_translation(dir).looking_at(Vec3::ZERO, if dir.y.abs() > 0.99 { Vec3::X } else { Vec3::Y });
+            (light.color, light.illuminance, light.shadow_maps_enabled) = (colour, lux, lux > 0.0 && !plan.says("open"));
+        }
+    }
+    t.frame += 1;
+    // Shaders compile and pictures load during the first frames.
+    let wait = if t.step == 0 && t.batch == 0 { 260 } else if t.batch > 0 { 3 } else { 45 };
+    let path = format!("{}/{v}_{}_{}", plan.out, std::path::Path::new(&l).file_stem().unwrap().to_string_lossy(), plan.tag);
+    if plan.says("time") {
+        let now = std::time::Instant::now();
+        let last = t.last.replace(now);
+        if t.frame > wait { t.ms.push((now - last.unwrap()).as_secs_f32() * 1000.0); }
+        if t.ms.len() == 200 {
+            t.ms.sort_by(f32::total_cmp);
+            println!("{} {v} {l}: {:.2} ms", plan.tag, t.ms[100]);
+            t.ms.clear();
+            (t.step, t.frame) = (t.step + 1, 0);
+        }
+        return;
+    }
+    if !plan.linear() {
+        if t.frame == wait { cmd.spawn(Screenshot::image(t.target.clone())).observe(save_to_disk(format!("{path}.png"))); }
+        if t.frame >= wait + 8 { t.step += 1; t.frame = 0; }
+        return;
+    }
+    if t.waits && t.frame > wait { return }
+    t.waits = true;
+    if t.frame < wait { return }
+    cmd.spawn(Screenshot::image(t.target.clone())).observe(move |shot: On<ScreenshotCaptured>, mut t: ResMut<Tour>, plan: Res<Plan>| {
+        let one = shot.image.data.as_ref().unwrap();
+        if t.sum.is_empty() { t.sum = vec![0.0; (SIZE.0 * SIZE.1 * 4) as usize] }
+        assert_eq!(one.len(), t.sum.len() * 2);
+        for (s, b) in t.sum.iter_mut().zip(one.chunks_exact(2)) { *s += half([b[0], b[1]]) }
+        t.batch += 1;
+        (t.waits, t.frame) = (false, 1);
+        if !plan.says("truth") || t.batch == SUNS / ONCE {
+            std::fs::write(format!("{path}.f32"), std::mem::take(&mut t.sum).iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()).unwrap();
+            println!("{path}");
+            (t.batch, t.frame) = (0, 0);
+            t.step += 1;
+        }
+    });
+}

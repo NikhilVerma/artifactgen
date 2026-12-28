@@ -4,15 +4,14 @@ import bevy_pbr::render::{
     mesh_functions,
     pbr_bindings::{material, base_color_sampler, metallic_roughness_texture},
     pbr_fragment::pbr_input_from_vertex_output,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::main_pass_post_lighting_processing,
     view_transformations::position_world_to_clip,
 };
 import bevy_artifactgen::turn::{turn, give_at, find, is_leaf, color_at, normal_at, surface_at, shape};
 import bevy_artifactgen::crown::own_shade;
 import bevy_artifactgen::wind::bend;
 
-@if(ENVIRONMENT_MAP)
-import bevy_artifactgen::leaf::sky_through_leaf;
+import bevy_artifactgen::leaf::light_leaf;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
@@ -68,13 +67,9 @@ fn fragment(in: Out) -> FragmentOutput {
     pbr.material.metallic = 0.0;
     pbr.material.perceptual_roughness = surface.y;
     pbr.material.diffuse_transmission = surface.w;
-    pbr.diffuse_occlusion = vec3<f32>(surface.x);
-    pbr.specular_occlusion = surface.x;
     pbr.directional_shadow_factor = own_shade(metallic_roughness_texture, base_color_sampler, shape, m, v.world_position.xyz);
     var out: FragmentOutput;
-    var color = apply_pbr_lighting(pbr);
-@if(ENVIRONMENT_MAP)
-    color = vec4(max(color.rgb - sky_through_leaf(pbr) * (1.0 - pbr.diffuse_occlusion), vec3(0.0)), color.a);
+    let color = light_leaf(pbr, surface.x, true);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }

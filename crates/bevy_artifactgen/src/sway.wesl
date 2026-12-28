@@ -7,13 +7,12 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
     pbr_bindings::{base_color_sampler, depth_map_texture, metallic_roughness_texture},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
 };
 import bevy_artifactgen::crown::own_shade;
 import bevy_artifactgen::wind::bend;
 
-@if(ENVIRONMENT_MAP)
-import bevy_artifactgen::leaf::sky_through_leaf;
+import bevy_artifactgen::leaf::light_leaf;
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -78,15 +77,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // No `if` around it: browsers refuse a texture read that only some pixels do.
     pbr.material.diffuse_transmission *= textureSampleBias(metallic_roughness_texture, base_color_sampler, in.uv, view.mip_bias).a;
 }
-@if(VERTEX_UVS_B) {
-    pbr.diffuse_occlusion *= in.uv_b.y;
-    pbr.specular_occlusion *= in.uv_b.y;
-}
+    var sky = 1.0;
+@if(VERTEX_UVS_B)
+    sky = in.uv_b.y;
     pbr.directional_shadow_factor = own_shade(depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index), in.world_position.xyz);
     var out: FragmentOutput;
-    var color = apply_pbr_lighting(pbr);
-@if(ENVIRONMENT_MAP)
-    color = vec4(max(color.rgb - sky_through_leaf(pbr) * (1.0 - pbr.diffuse_occlusion), vec3(0.0)), color.a);
+    let color = light_leaf(pbr, sky, shape.y > 0.0);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }
