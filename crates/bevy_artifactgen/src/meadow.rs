@@ -417,6 +417,8 @@ const BED_SLACK: f32 = 1.2;
 /// Making meshes stops for this frame after so many seconds or so many meshes, for the engine has work with each. The rest waits, nearest first, and the old meshes stand until then.
 const BED_TIME: f32 = 0.0003;
 const BEDS_A_FRAME: usize = 2;
+/// Nearer than this no ground waits for its flowers.
+const BED_BARE: f32 = 60.0;
 /// Metres between two places in the map of `Meadow::blooms`, and how many it takes a frame.
 const BLOOM_STEP: f32 = 2.0;
 const BLOOMS_A_FRAME: usize = 200;
@@ -473,16 +475,28 @@ fn lie(f: &MeadowField, c: IVec2, turns: u32) -> (Transform, Transform) {
     let normal = Vec3::new((h[2] - h[1]) / (2.0 * r), 1.0, (h[4] - h[3]) / (2.0 * r)).normalize();
     on_slope(Vec3::new(p.x, h.iter().sum::<f32>() / 5.0, p.y), normal, turns)
 }
-/// On all flowers, so they go with the meadow.
+/// On all flowers, so they go with the meadow: how many tiles wide their square is, and which one.
 #[derive(Component)]
-struct Bed;
+struct Bed(i32, IVec2);
+/// Do two squares share ground? Each is a size in tiles and a place. Smaller ones lie whole in a larger one.
+fn share_ground(a: (i32, IVec2), b: (i32, IVec2)) -> bool {
+    let (large, small) = if a.0 >= b.0 { (a, b) } else { (b, a) };
+    (small.1 * small.0).div_euclid(IVec2::splat(large.0)) == large.1
+}
+/// A square of flowers that is made: the step it was made for, and the entity, if any stand there. Hidden while an older square still stands on
+/// its ground.
+#[derive(Clone, Copy)]
+struct Made { step: usize, up: Option<Entity>, hidden: bool }
 #[derive(Default)]
 struct Beds {
     eye: Option<Vec3>,
-    /// By size and place: the step they were made for, and the entity, if any stand there.
-    stand: HashMap<(i32, IVec2), (usize, Option<Entity>)>,
-    /// Still to be made, the most urgent last.
+    /// By size and place.
+    stand: HashMap<(i32, IVec2), Made>,
+    /// Squares that are no longer wanted. They stand until all that takes their ground is made, or flowers would be gone for some frames.
+    leaving: HashMap<(i32, IVec2), Made>,
+    /// Still to be made, the most urgent last. The last `bare` of them can't wait.
     todo: Vec<(i32, IVec2, usize)>,
+    bare: usize,
     /// The middle of the map of blooms, the map, and what of it is still to be worked out.
     middle: Option<IVec2>,
     map: Vec<u8>,
@@ -518,7 +532,6 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
             mats.get_mut(&f.handles.far);
         }
     }
-    let mut all_at_once = false;
     if now.eye.is_none_or(|o| o.distance(e) >= STEP) {
         now.eye = Some(e);
         let from_eye = |n: i32, c: IVec2| {
@@ -539,27 +552,37 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
             open.extend((0..parts).flat_map(|x| (0..parts).map(move |z| (k + 1, c * parts + IVec2::new(x, z)))));
         }
         let mut had = std::mem::take(&mut now.stand);
+        had.extend(now.leaving.drain());
         let mut late: Vec<(f32, i32, IVec2, usize)> = vec![];
-        let mut bare = 0;
+        let first = had.is_empty();
         for (d, n, c) in &want {
             let step = BED_STEPS.iter().rposition(|s| s <= d).unwrap();
             let have = had.remove(&(*n, *c));
-            if let Some(h) = have { now.stand.insert((*n, *c), h); } else { bare += 1 }
+            if let Some(h) = have { now.stand.insert((*n, *c), h); }
             // Blades past their step have no width, so a finer mesh than needed looks the same.
-            let right = have.is_some_and(|h| h.0 == step || h.0 < step && *d < BED_STEPS[h.0 + 1] * BED_SLACK);
-            if !right { late.push((if have.is_none() { d * 0.5 } else { *d }, *n, *c, step)) }
+            let right = have.is_some_and(|h| h.step == step || h.step < step && *d < BED_STEPS[h.step + 1] * BED_SLACK);
+            if !right { late.push((*d, *n, *c, step)) }
         }
-        late.sort_by(|a, b| b.0.total_cmp(&a.0));
-        now.todo = late.into_iter().map(|l| (l.1, l.2, l.3)).collect();
-        for (_, up) in had.into_values() { if let Some(e) = up { cmd.entity(e).despawn() } }
-        // At the start, and where the eye has jumped, nothing stands yet.
-        all_at_once = bare * 2 > want.len();
+        for (k, h) in had {
+            // Nobody has seen a hidden one.
+            match h.up { Some(e) if h.hidden => cmd.entity(e).despawn(), Some(_) => { now.leaving.insert(k, h); } None => {} }
+        }
+        // Bare ground near the eye can't wait: at the start, and where the eye has jumped. Everything else has an older square on it, or lies
+        // so far off that heads have little colour left.
+        let bare = |l: &(f32, i32, IVec2, usize)| l.0 < BED_BARE && !now.stand.contains_key(&(l.1, l.2)) && !now.leaving.keys().any(|k| share_ground(*k, (l.1, l.2)));
+        let mut late: Vec<(bool, (f32, i32, IVec2, usize))> = late.into_iter().map(|l| (first || bare(&l), l)).collect();
+        late.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.0.total_cmp(&a.1.0)));
+        now.bare = late.iter().filter(|l| l.0).count();
+        now.todo = late.into_iter().map(|(_, l)| (l.1, l.2, l.3)).collect();
     }
-    if busy.0 && !all_at_once { return }
     let start = bevy::platform::time::Instant::now();
     let mut made = 0;
-    while let Some((n, c, step)) = now.todo.pop() {
-        if let Some((_, Some(e))) = now.stand.remove(&(n, c)) { cmd.entity(e).despawn() }
+    while (now.bare > 0 || !busy.0) && let Some((n, c, step)) = now.todo.pop() {
+        now.bare = now.bare.saturating_sub(1);
+        let before = now.stand.remove(&(n, c));
+        if let Some(e) = before.and_then(|b| b.up) { cmd.entity(e).despawn() }
+        let hidden = now.leaving.keys().any(|l| share_ground(*l, (n, c)));
+        let sight = if hidden { Visibility::Hidden } else { Visibility::Inherited };
         let b = m.flowers(c.x * n, c.y * n, n, BED_STEPS[step], |p| f.density.at(p));
         let up = (!b.idx.is_empty()).then(|| {
             let mesh = Mesh3d(new.add(blades_mesh(&b)));
@@ -567,19 +590,33 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
                 // It lies as the tile of grass does, and casts a shadow.
                 let (outer, inner) = lie(&f, c, 0);
                 let mat = MeshMaterial3d(f.handles.material.clone());
-                if inner == Transform::IDENTITY { return cmd.spawn((Bed, Patch, mesh, mat, outer)).id() }
-                return cmd.spawn((Bed, outer, Visibility::default())).with_child((Patch, mesh, mat, inner)).id();
+                if inner == Transform::IDENTITY { return cmd.spawn((Bed(n, c), Patch, mesh, mat, outer, sight)).id() }
+                return cmd.spawn((Bed(n, c), outer, sight)).with_child((Patch, mesh, mat, inner)).id();
             }
             let half = n as f32 * TILE * 0.5;
             let mid = (c.as_vec2() * 2.0 + 1.0) * half;
             let h: Vec<f32> = (0..9).map(|i| (f.ground)(mid + Vec2::new((i % 3) as f32 - 1.0, (i / 3) as f32 - 1.0) * half)).collect();
             let (lo, hi) = (h.iter().copied().fold(f32::MAX, f32::min) - 0.5, h.iter().copied().fold(f32::MIN, f32::max) + 1.5);
             let bounds = Aabb::from_min_max(Vec3::new(-half - 0.5, lo, -half - 0.5), Vec3::new(half + 0.5, hi, half + 0.5));
-            cmd.spawn((Bed, Patch, mesh, MeshMaterial3d(f.handles.far.clone()), Transform::from_xyz(mid.x, 0.0, mid.y), bounds, NoAutoAabb, NotShadowCaster)).id()
+            cmd.spawn((Bed(n, c), Patch, mesh, MeshMaterial3d(f.handles.far.clone()), Transform::from_xyz(mid.x, 0.0, mid.y), sight, bounds, NoAutoAabb, NotShadowCaster)).id()
         });
         made += up.is_some() as usize;
-        now.stand.insert((n, c), (step, up));
-        if !all_at_once && (made >= BEDS_A_FRAME || start.elapsed().as_secs_f32() > BED_TIME) { break }
+        now.stand.insert((n, c), Made { step, up, hidden });
+        if now.bare == 0 && (made >= BEDS_A_FRAME || start.elapsed().as_secs_f32() > BED_TIME) { break }
+    }
+    // Old squares go in the frame in which the last of what takes their ground is there, and that shows itself.
+    if !now.leaving.is_empty() {
+        let (todo, stand) = (&now.todo, &mut now.stand);
+        now.leaving.retain(|l, h| {
+            let waits = todo.iter().any(|t| share_ground(*l, (t.0, t.1)));
+            if !waits && let Some(e) = h.up { cmd.entity(e).despawn() }
+            waits
+        });
+        for (k, h) in stand.iter_mut().filter(|s| s.1.hidden) {
+            if now.leaving.keys().any(|l| share_ground(*l, *k)) { continue }
+            h.hidden = false;
+            if let Some(e) = h.up { cmd.entity(e).insert(Visibility::Inherited); }
+        }
     }
 }
 #[allow(clippy::type_complexity)]
@@ -843,23 +880,38 @@ mod tests {
         let first = stand(&mut app);
         assert!((20..400).contains(&first.len()), "{} squares", first.len());
         let mut last: std::collections::HashSet<Entity> = app.world_mut().query_filtered::<Entity, With<Bed>>().iter(app.world()).collect();
-        let mut go = |app: &mut App, x: f32| {
-            *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() = GlobalTransform::from_xyz(x, 1.5, 0.0);
+        let mut grow: HashMap<IVec2, bool> = HashMap::default();
+        let mut go = |app: &mut App, x: f32, turn: f32, jump: bool| {
+            *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() = Transform::from_xyz(x, 1.5, 0.0).with_rotation(Quat::from_rotation_y(turn)).into();
             app.update();
             let now: std::collections::HashSet<Entity> = app.world_mut().query_filtered::<Entity, With<Bed>>().iter(app.world()).collect();
             let new = now.difference(&last).count();
-            assert!(new <= BEDS_A_FRAME, "{new} new squares in one frame");
+            assert!(jump || new <= BEDS_A_FRAME, "{new} new squares in one frame at {x}");
             last = now;
+            // Whatever grows near the eye is there in every frame, and only once.
+            let seen: Vec<(i32, IVec2)> = app.world_mut().query::<(&Bed, &Visibility)>().iter(app.world()).filter(|b| *b.1 != Visibility::Hidden).map(|b| (b.0.0, b.0.1)).collect();
+            let mid = (x / TILE).floor() as i32;
+            for i in mid - 14..=mid + 14 { for j in -14..=14 {
+                let c = IVec2::new(i, j);
+                let there = seen.iter().filter(|s| share_ground(**s, (1, c))).count();
+                assert!(there <= 1, "{there} squares on tile {c} for an eye at {x}");
+                let grows = *grow.entry(c).or_insert_with(|| m.flowers(i, j, 1, HEADS[2], |_| 1.0).tris() > 0);
+                assert!(there == 1 || !grows, "no flowers on tile {c} for an eye at {x}");
+            } }
         };
-        for i in 0..=300 { go(&mut app, i as f32 * 0.1) }
-        for i in (0..=300).rev() { go(&mut app, i as f32 * 0.1) }
-        for _ in 0..400 { go(&mut app, 0.0) }
+        // There at a run, back again backwards, and once more while the head turns fast.
+        for i in 0..=300 { go(&mut app, i as f32 * 0.1, 0.0, false) }
+        for i in (0..=300).rev() { go(&mut app, i as f32 * 0.1, 0.0, false) }
+        for i in 0..=300 { go(&mut app, i as f32 * 0.07, i as f32 * 0.8, false) }
+        // As fast as a car.
+        for i in 0..=100 { go(&mut app, 21.0 + i as f32 * 0.5, 0.0, false) }
+        // Jumps, short and long, also in the middle of the work for the one before.
+        for x in [80.0, 95.0, 60.0, 0.0, 5000.0, 5030.0, 0.0] {
+            go(&mut app, x, 0.0, true);
+            for i in 1..4 { go(&mut app, x + i as f32 * 0.1, 0.0, false) }
+        }
+        for _ in 0..400 { go(&mut app, 0.0, 0.0, false) }
         assert_eq!(stand(&mut app), first, "there and back again");
-        // An eye that jumps finds all of them at once.
-        *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() = GlobalTransform::from_xyz(5000.0, 1.5, 0.0);
-        app.update();
-        let there = stand(&mut app).len();
-        assert!(there > first.len() / 4, "{there} squares after a jump");
         app.world_mut().remove_resource::<MeadowField>();
         app.update();
         assert!(stand(&mut app).is_empty());
