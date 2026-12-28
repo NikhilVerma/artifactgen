@@ -5,6 +5,8 @@
 //! Words: `noao` without the engine's occlusion. `through` lets leaves shadow the sunlight that shines through other leaves.
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
+//! `dull` takes the gloss off leaves. `faces` gives every leaf the direction of its own face, not the soft one of the crown.
+//! `rough=1.5` makes leaves that much rougher.
 //! `reach=300` lets the sun's shadow maps end at 300 m, not 60.
 //! `raw` writes linear light as 32-bit floats. `truth` does too, and replaces the sky by 240 small suns that all cast shadows: slow,
 //! but Bevy's own lighting then gives the right occlusion on both sides of a leaf. It holds no light that bounces between leaves.
@@ -31,7 +33,7 @@ const ONCE: usize = 8;
 struct Plan { out: String, tag: String, shots: Vec<(String, String)>, words: Vec<String> }
 impl Plan {
     fn says(&self, w: &str) -> bool { self.words.iter().any(|x| x == w) }
-    fn reach(&self) -> f32 { self.words.iter().find_map(|w| w.strip_prefix("reach=")?.parse().ok()).unwrap_or(60.0) }
+    fn number(&self, name: &str, or: f32) -> f32 { self.words.iter().find_map(|w| w.strip_prefix(name)?.parse().ok()).unwrap_or(or) }
     fn linear(&self) -> bool { self.says("raw") || self.says("truth") }
 }
 #[derive(Resource, Default)]
@@ -69,6 +71,18 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     let bytes = images.iter().map(|i| i.1.data.as_ref().map_or(0, Vec::len)).sum::<usize>() + meshes.iter().map(|m| m.1.get_vertex_buffer_size() + m.1.get_index_buffer_bytes().map_or(0, <[u8]>::len)).sum::<usize>();
     println!("{} MB for the graphics card", bytes >> 20);
     assert!(bytes < 1 << 31, "too much for a shared machine");
+    // To take the gloss of leaves apart. Before the sky value goes, which marks our meshes.
+    for (_, m) in leaves.iter_mut() {
+        if plan.says("dull") { m.base.reflectance = 0.0 }
+        if m.base.perceptual_roughness != 1.0 { println!("leaves {:.2} times as rough", m.base.perceptual_roughness) }
+        m.base.perceptual_roughness *= plan.number("rough=", 1.0);
+    }
+    if plan.says("faces") {
+        for (_, m) in meshes.iter_mut().filter(|m| m.1.contains_attribute(Mesh::ATTRIBUTE_UV_1)) {
+            m.remove_attribute(Mesh::ATTRIBUTE_NORMAL);
+            m.compute_smooth_normals();
+        }
+    }
     // The canopy shade that comes with the mesh. There is no wind here, which sits beside it.
     if plan.says("bare") || plan.says("truth") { for (_, m) in meshes.iter_mut() { m.remove_attribute(Mesh::ATTRIBUTE_UV_1); } }
     let turned = |x: f32, z: f32| Transform::from_xyz(x, 0.0, z).with_rotation(Quat::from_rotation_y(x * 1.7 + z));
@@ -83,7 +97,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     if plan.says("truth") { ground.insert(NotShadowCaster); }
     let suns = if plan.says("truth") { ONCE + 2 } else { 2 };
     for i in 0..suns {
-        cmd.spawn((Sun(i), DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() }, CascadeShadowConfigBuilder { maximum_distance: plan.reach(), first_cascade_far_bound: 7.0, ..default() }.build(), Transform::default()));
+        cmd.spawn((Sun(i), DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() }, CascadeShadowConfigBuilder { maximum_distance: plan.number("reach=", 60.0), first_cascade_far_bound: 7.0, ..default() }.build(), Transform::default()));
     }
     let big = if plan.says("big") { 2 } else { 1 };
     tour.target = images.add(Image::new_target_texture(SIZE.0 * big, SIZE.1 * big, if plan.linear() { TextureFormat::Rgba16Float } else { TextureFormat::Rgba8UnormSrgb }, None));
@@ -106,6 +120,7 @@ fn view(name: &str) -> (Transform, f32) {
             let far = 68.0 - 2.0 * w[4..].parse::<f32>().unwrap();
             (Vec3::new(-52.0, 1.7, -112.0 + far), Vec3::new(-52.0, 5.5, -112.0), 0.26)
         }
+        "edge" => (Vec3::new(0.0, 1.7, 0.0), Vec3::new(5.6, 6.0, -35.0), 0.16),
         "canopy" => (Vec3::new(4.9, 1.5, -10.6), Vec3::new(6.9, 7.0, -13.4), 1.0),
         "middle" => (Vec3::new(0.0, 1.7, 0.0), Vec3::new(-2.6, 5.4, -35.0), 0.40),
         "far" => (Vec3::new(0.0, 1.7, 0.0), Vec3::new(-51.0, 6.0, -114.0), 0.17),

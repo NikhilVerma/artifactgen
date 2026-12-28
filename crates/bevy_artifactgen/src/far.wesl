@@ -65,7 +65,7 @@ fn fragment(in: Out) -> FragmentOutput {
     pbr.material.base_color = vec4<f32>(material.base_color.rgb * color_at(spot), 1.0);
     pbr.material.reflectance = material.reflectance;
     pbr.material.metallic = 0.0;
-    pbr.material.perceptual_roughness = surface.y;
+    pbr.material.perceptual_roughness = min(surface.y * material.perceptual_roughness, 1.0);
     pbr.material.diffuse_transmission = surface.w;
     var out: FragmentOutput;
     let past = past_shadow_maps(pbr, metallic_roughness_texture, base_color_sampler, shape, m);

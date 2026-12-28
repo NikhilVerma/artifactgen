@@ -209,12 +209,12 @@ pub struct ThingHandles {
     /// A tree's far shape, and from where on it stands in for the shadow and for the whole tree.
     far: Option<(Handle<Mesh>, Handle<FarMaterial>, f32, f32)>,
 }
-fn upload_far(t: &Turning, swings: f32, meshes: &mut Assets<Mesh>, mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> (Handle<Mesh>, Handle<FarMaterial>) {
+fn upload_far(t: &Turning, swings: f32, rougher: f32, meshes: &mut Assets<Mesh>, mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> (Handle<Mesh>, Handle<FarMaterial>) {
     let mut tex = t.tex.clone();
     if !cover::READS_BC.load(std::sync::atomic::Ordering::Relaxed) { for t in [&mut tex.albedo, &mut tex.normal, &mut tex.orm] { t.unpack() } }
     let base = to_material(&tex, images, false);
     filter_less(&base, images);
-    let base = StandardMaterial { opaque_render_method: OpaqueRendererMethod::Forward, alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, double_sided: true, cull_mode: None, occlusion_texture: None, ..base };
+    let base = StandardMaterial { opaque_render_method: OpaqueRendererMethod::Forward, alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, double_sided: true, cull_mode: None, occlusion_texture: None, perceptual_roughness: rougher, ..base };
     let shape = Vec4::new(t.centre.y, t.wide, t.tall, t.give);
     let mat = mats.add(FarMaterial { base, extension: Turn { wind: WindUniform { before: Vec4::new(0.0, swings, 0.0, 0.0), ..default() }, shape, ..default() } });
     // The shader turns the card, so its corners here only span the space the tree takes. Bevy leaves out what it cannot see by that.
@@ -237,10 +237,35 @@ impl ThingHandles {
         if let Some(mut m) = self.far.as_ref().and_then(|f| far.get_mut(&f.1)) { m.extension.cut_once = true }
     }
 }
+/// How much rougher leaves must be, because their cards share the soft direction of the crown. Side by side, leaves that point every
+/// way look dull together; with one direction they all shine at once, and a crown at the edge of a low sun looks frosted. The spread
+/// that the soft direction hides goes into the roughness, as when a normal map is made smaller: the shorter the mean of all directions,
+/// the wider they spread (von Mises-Fisher).
+fn hidden_spread(leaves: &artifactgen::mesh::MeshData, orm: &artifactgen::mesh::Tex) -> f32 {
+    let (mut sum, mut area) = (0.0, 0.0);
+    for t in leaves.idx.chunks_exact(3) {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| leaves.pos[i as usize]);
+        let face = (b - a).cross(c - a);
+        let size = face.length();
+        if size < 1e-12 { continue }
+        for i in t {
+            sum += leaves.nrm[*i as usize].dot(face).abs();
+            area += size;
+        }
+    }
+    let mut small = orm.clone();
+    small.unpack();
+    let own = small.mips.last().map_or(0.55, |m| m[1] as f32 / 255.0).max(0.05);
+    let mean = if area > 0.0 { f32::clamp(sum / area, 0.05, 1.0) } else { 1.0 };
+    let spread = 2.0 * (1.0 - mean * mean) / (3.0 * mean - mean.powi(3));
+    // Bevy squares its roughness twice before spreads add up.
+    (1.0 + spread / own.powi(4)).powf(0.25).min(1.0 / own)
+}
 pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, far_mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> ThingHandles {
     let mut made: Vec<((usize, bool, u32), Handle<CoverMaterial>)> = vec![];
     let far = b.turning.as_ref().map(|t| {
-        let (mesh, mat) = upload_far(t, b.parts.iter().map(|p| p.swings).fold(0.0, f32::max), meshes, far_mats, images);
+        let rougher = b.parts.iter().filter(|p| p.leafy).find_map(|p| p.levels.first()).map_or(1.0, |l| hidden_spread(&l.mesh, &b.tex[l.tex].orm));
+        let (mesh, mat) = upload_far(t, b.parts.iter().map(|p| p.swings).fold(0.0, f32::max), rougher, meshes, far_mats, images);
         (mesh, mat, b.parts[0].levels[0].until, t.from)
     });
     let own = far.as_ref().and_then(|f: &(_, Handle<FarMaterial>, _, _)| far_mats.get(&f.1)).map(|m| (m.extension.shape, m.base.metallic_roughness_texture.clone())).unwrap_or_default();
@@ -254,7 +279,7 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
                 let base = StandardMaterial { opaque_render_method: OpaqueRendererMethod::Forward, depth_map: own.1.clone(), max_parallax_layer_count: 0.0, ..base };
                 let base = if p.leafy {
                     filter_less(&base, images);
-                    StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, double_sided: true, cull_mode: None, occlusion_texture: None, ..base }
+                    StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, double_sided: true, cull_mode: None, occlusion_texture: None, perceptual_roughness: hidden_spread(&l.mesh, &b.tex[l.tex].orm), ..base }
                 } else { base };
                 let m = mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, p.swings, 0.0, 0.0), ..default() }, shape: own.0, ..default() } });
                 made.push((key, m.clone()));
@@ -292,4 +317,22 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
             }
         })
         .id()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::artifactgen::{glam::Vec3, mesh::TexKind};
+
+    #[test]
+    fn leaves_that_share_a_direction_get_rougher() {
+        let orm = Tex::new(4, 4, TexKind::Linear, [255, 140, 0, 255].repeat(16));
+        let card = |lean: f32| MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y], nrm: vec![Vec3::new(lean.sin(), 0.0, lean.cos()); 3], idx: vec![0, 1, 2], ..Default::default() };
+        assert!((hidden_spread(&card(0.0), &orm) - 1.0).abs() < 1e-3, "a leaf with its own direction keeps its gloss");
+        let (some, more) = (hidden_spread(&card(0.3), &orm), hidden_spread(&card(0.6), &orm));
+        assert!(1.1 < some && some < more, "{some} {more}");
+        assert!(hidden_spread(&card(1.5), &orm) * 140.0 / 255.0 < 1.001, "nothing is rougher than 1");
+        // The same direction seen from the back.
+        assert!((hidden_spread(&card(0.3 + std::f32::consts::PI), &orm) - some).abs() < 1e-3);
+    }
 }
