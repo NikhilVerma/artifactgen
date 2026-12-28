@@ -13,8 +13,7 @@ import bevy_pbr::render::{
 import bevy_artifactgen::blades::{Blade, SOUTH, head_strength, stood, laws, merged, slope_at, share_at, bloom_at, pack, unpack};
 import bevy_artifactgen::field::{broad_tint, aged};
 
-@if(ENVIRONMENT_MAP)
-import bevy_artifactgen::leaf::sky_through_leaf;
+import bevy_artifactgen::leaf::hidden_sky_through_leaf;
 
 // Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes, and how much of a far drift's white and
 // yellow lies here.
@@ -117,9 +116,7 @@ fn fragment(got: Placed, @builtin(front_facing) is_front: bool) -> FragmentOutpu
     if laws.c.z > 0.5 { pbr.directional_shadow_factor = pow(sky, laws.c.x * pow(max(sun_height(), 0.08), -laws.c.y)); }
     var out: FragmentOutput;
     var color = apply_pbr_lighting(pbr);
-@if(ENVIRONMENT_MAP)
-    // Only for plants that stand alone, as near plants have it. One more look at the sky, so only where leaves above take some of it.
-    if laws.c.z > 0.5 && sky < 0.97 { color = vec4(max(color.rgb - sky_through_leaf(pbr) * (1.0 - pbr.diffuse_occlusion), vec3(0.0)), color.a); }
+    color = vec4(max(color.rgb - hidden_sky_through_leaf(pbr), vec3(0.0)), color.a);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }

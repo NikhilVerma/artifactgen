@@ -655,3 +655,42 @@ fn plants_far_off_stand_on_short_waves() {
     println!("plants on {:.3} of the crests, on {:.3} of the hollows", share(crest), share(hollow));
     assert!(share(hollow) > 0.05 && (0.7..1.4).contains(&(share(crest) / share(hollow))), "plants sink or float");
 }
+/// A meadow of grass and flowers against the sun, from 1.5 m. `slab`: a roof hides the whole field from every sun.
+fn against_the_sun(suns: &'static [Vec3], slab: bool) -> f32 {
+    use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
+    let layer = |species, height| Layer { amount: 1.0, plant: CoverParams { species, height, flowers: 1.0, texture_size: 256, variants: 2, ..default() } };
+    let layers = [layer(Species::Meadow, 1.0), layer(Species::Daisy, 2.4), layer(Species::Dandelion, 1.6)];
+    let covers: Vec<_> = layers.iter().map(|l| std::sync::Arc::new(generate_cover(&l.plant))).collect();
+    let m = std::sync::Arc::new(meadow(&MeadowParams { variants: 2, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() })));
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() }).insert_resource(bevy::light::GlobalAmbientLight::NONE);
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut leaves, &mut images);
+        let black = plain.add(StandardMaterial { base_color: Color::BLACK, unlit: true, ..default() });
+        cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0))), MeshMaterial3d(black.clone())));
+        // Far behind the last blades that lie in the picture stands a wall, so only ground with shadows shows.
+        cmd.spawn((Mesh3d(meshes.add(Cuboid::new(200.0, 50.0, 0.1))), MeshMaterial3d(black.clone()), Transform::from_xyz(0.0, 0.0, -25.0), bevy::light::NotShadowCaster));
+        if slab { cmd.spawn((Mesh3d(meshes.add(Cuboid::new(160.0, 0.2, 160.0))), MeshMaterial3d(black), Transform::from_xyz(0.0, 6.0, -10.0))); }
+        cmd.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: vec![], density: Density::full(), ground: Box::new(|_| 0.0) });
+        let mut picture = Image::new_target_texture(600, 300, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::BLACK.into(), ..default() }, Walker, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 0.0, -10.0), Vec3::Y)));
+        for from in suns { cmd.spawn((DirectionalLight { illuminance: 9000.0, shadow_maps_enabled: true, ..default() }, bevy::light::CascadeShadowConfigBuilder { maximum_distance: 60.0, ..default() }.build(), Transform::from_translation(*from).looking_at(Vec3::ZERO, Vec3::Y))); }
+        cmd.insert_resource(Target(picture));
+    });
+    let p = photo(app).expect("the device refused").0;
+    p.iter().map(|c| c.iter().map(|x| (*x as f32 / 255.0).powf(2.2)).sum::<f32>()).sum::<f32>() / p.len() as f32
+}
+/// Light that shines through a leaf comes from the sun too. Where a roof hides that sun, no leaf glows, whichever sun it is.
+#[test]
+#[ignore = "needs a graphics card"]
+fn no_leaf_glows_behind_what_hides_the_sun() {
+    const BEHIND: Vec3 = Vec3::new(0.5, 2.0, -2.0);
+    const SIDE: Vec3 = Vec3::new(2.0, 3.0, 1.0);
+    for (what, suns) in [("one sun", &[BEHIND][..]), ("the other", &[SIDE]), ("both", &[SIDE, BEHIND])] {
+        let (open, hidden) = (against_the_sun(suns, false), against_the_sun(suns, true));
+        println!("{what}: light {open:.4} in the open, {hidden:.5} below the roof");
+        assert!(open > 0.02 && hidden < open * 0.02, "{what}: leaves glow below a roof");
+    }
+}

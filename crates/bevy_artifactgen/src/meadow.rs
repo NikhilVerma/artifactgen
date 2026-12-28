@@ -6,7 +6,7 @@ use artifactgen::cover::meadow::{Blades, Density, HEADS, Meadow, REPEAT, TILE};
 use bevy::asset::{AssetEventSystems, RenderAssetUsages, embedded_asset, embedded_path};
 use bevy::camera::{primitives::Aabb, visibility::{NoAutoAabb, RenderLayers, VisibilityRange, VisibilitySystems}};
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
-use bevy::light::NotShadowCaster;
+use bevy::light::{NotShadowCaster, TransmittedShadowReceiver};
 use bevy::mesh::{Indices, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexFormat};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin};
 use bevy::prelude::*;
@@ -645,18 +645,18 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
         let up = (!b.idx.is_empty()).then(|| {
             let mesh = Mesh3d(new.add(blades_mesh(&b)));
             if n == 1 {
-                // It lies as the tile of grass does, and casts a shadow.
+                // It lies as the tile of grass does.
                 let (outer, inner) = lie(&f, c, 0);
                 let mat = MeshMaterial3d(f.handles.material.clone());
-                if inner == Transform::IDENTITY { return cmd.spawn((Bed(n, c), Patch, mesh, mat, outer, sight)).id() }
-                return cmd.spawn((Bed(n, c), outer, sight)).with_child((Patch, mesh, mat, inner)).id();
+                if inner == Transform::IDENTITY { return cmd.spawn((Bed(n, c), Patch, TransmittedShadowReceiver, mesh, mat, outer, sight)).id() }
+                return cmd.spawn((Bed(n, c), outer, sight)).with_child((Patch, TransmittedShadowReceiver, mesh, mat, inner)).id();
             }
             let half = n as f32 * TILE * 0.5;
             let mid = (c.as_vec2() * 2.0 + 1.0) * half;
             let (lo, hi, _) = high.span(mid - half, mid + half);
             let (lo, hi) = (lo - 0.5, hi + 1.5);
             let bounds = Aabb::from_min_max(Vec3::new(-half - 0.5, lo, -half - 0.5), Vec3::new(half + 0.5, hi, half + 0.5));
-            cmd.spawn((Bed(n, c), Patch, mesh, MeshMaterial3d(f.handles.far.clone()), Transform::from_xyz(mid.x, 0.0, mid.y), sight, bounds, NoAutoAabb, NotShadowCaster)).id()
+            cmd.spawn((Bed(n, c), Patch, TransmittedShadowReceiver, mesh, MeshMaterial3d(f.handles.far.clone()), Transform::from_xyz(mid.x, 0.0, mid.y), sight, bounds, NoAutoAabb)).id()
         });
         made += up.is_some() as usize;
         now.stand.insert((n, c), Made { step, up, hidden });
@@ -774,7 +774,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Enti
             // The mesh lies flat and the card lifts it, so Bevy must hear how high it goes. Blades hang over the edge a little.
             let more = 0.3;
             let bounds = Aabb::from_min_max(Vec3::new(-half - 1.0, lo - more, -half - 1.0), Vec3::new(half + 1.0, hi + more + m.far.tall * 2.0, half + 1.0));
-            let root = cmd.spawn((Root, Patch, Mesh3d(levels(tile)[l].1.clone()), MeshMaterial3d(f.handles.far.clone()), Transform::from_xyz(mid.x, 0.0, mid.y), bounds, NoAutoAabb)).id();
+            let root = cmd.spawn((Root, Patch, TransmittedShadowReceiver, Mesh3d(levels(tile)[l].1.clone()), MeshMaterial3d(f.handles.far.clone()), Transform::from_xyz(mid.x, 0.0, mid.y), bounds, NoAutoAabb)).id();
             // The largest pieces stand farther off than shadows usually reach, and cast their own.
             let shade = (k < top).then(|| {
                 cmd.entity(root).insert(NotShadowCaster);
@@ -786,7 +786,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Enti
         let (tile, turns) = m.at(c.x, c.y);
         let l = level(tile);
         let (outer, inner) = lie(&f, c, turns);
-        let blades = (Patch, Mesh3d(levels(tile)[l].1.clone()), MeshMaterial3d(f.handles.material.clone()), NotShadowCaster);
+        let blades = (Patch, TransmittedShadowReceiver, Mesh3d(levels(tile)[l].1.clone()), MeshMaterial3d(f.handles.material.clone()), NotShadowCaster);
         let shade = (Patch, Mesh3d(shade_of(levels(tile), l)), MeshMaterial3d(f.handles.material.clone()), RenderLayers::layer(crate::SHADOW_ONLY));
         // Level ground needs no second entity.
         let (root, blades) = if inner == Transform::IDENTITY { let id = cmd.spawn((Root, blades, outer)).id(); (id, id) } else {
@@ -821,6 +821,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Enti
                         if range.start_margin.start >= to.start { return }
                         let end = if range.end_margin.end > to.start { to.clone() } else { range.end_margin.clone() };
                         let mut e = k.spawn((mesh, mat, VisibilityRange { end_margin: end, ..range }, layer));
+                        e.insert(TransmittedShadowReceiver);
                         if !casts { e.insert(NotShadowCaster); }
                     });
                 }).id();

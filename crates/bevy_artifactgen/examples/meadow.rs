@@ -264,7 +264,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let soil = to_material(&soil.tex, &mut images, true);
     let c = m.far.color;
     let average = StandardMaterial { base_color: Color::linear_rgb(c.x, c.y, c.z), perceptual_roughness: 1.0, reflectance: 0.0, ..default() };
-    let mut field = cmd.spawn((Mesh3d(meshes.add(to_mesh(&g, false))), NotShadowCaster));
+    let mut field = cmd.spawn((Mesh3d(meshes.add(to_mesh(&g, false))), NotShadowCaster, bevy::light::TransmittedShadowReceiver));
     match (asked("plain"), asked("average")) {
         (true, _) => field.insert(MeshMaterial3d(plain.add(soil))),
         (_, true) => field.insert(MeshMaterial3d(plain.add(average))),

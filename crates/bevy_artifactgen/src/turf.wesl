@@ -13,6 +13,7 @@ import bevy_pbr::{
     },
 };
 import bevy_artifactgen::field::{hash, broad, broad_tint};
+import bevy_artifactgen::leaf::hidden_sky_through_leaf;
 struct Turf {
     // How uneven the meadow is, nothing, metres that the picture spans, light that passes a leaf.
     b: vec4<f32>,
@@ -95,6 +96,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.diffuse_occlusion = mix(pbr.diffuse_occlusion, vec3<f32>(matter.x), dense);
     pbr.specular_occlusion = mix(pbr.specular_occlusion, matter.x, dense);
     var color = apply_pbr_lighting(pbr);
+    color = vec4(max(color.rgb - hidden_sky_through_leaf(pbr), vec3(0.0)), color.a);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
