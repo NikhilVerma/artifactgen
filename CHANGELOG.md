@@ -4,6 +4,8 @@ The same settings and seed give the same asset on the same version. A new versio
 
 ## Unreleased
 
+- Existing seeds change at all distances for lawn grass, fescue, feather moss and bristly oxtongue. Grass blades gather at the base, moss leaves overlap and oxtongue leaves curl around raised ribs.
+
 - Existing seeds change up close and at distance for fern, heather, dry grass, ribwort plantain, clover, cranesbill, dandelion and daisy. Crowns, leaves and flowers have new shapes and colours. Cranesbill leaves and dew drops now follow their stems and blades in wind.
 
 - Ground cover keeps more of its shape at a distance with fewer triangles overall. Existing seeds change at some levels from 1 to 3 for 19 kinds including gravel. Level 0 stays unchanged.

@@ -321,6 +321,8 @@ fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
         "Heather" => 0.24,
         "DryGrass" => 0.26,
         "Daisy" | "Cranesbill" => 0.105,
+        "Lawn" | "Fescue" | "StarMoss" | "FeatherMoss" => 0.085,
+        "Meadow" | "RoughGrass" | "Oxtongue" => 0.15,
         _ => 0.21,
     };
     let tips = std::env::var_os("C5").is_some();
@@ -331,7 +333,11 @@ fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
     if polish && !matches!(name, "Cranesbill" | "Dandelion" | "Heather") {
         return;
     }
-    let round = if tips {
+    let round = if std::env::var_os("F1").is_some() {
+        "f1"
+    } else if std::env::var_os("D1").is_some() {
+        "d1"
+    } else if tips {
         "c5"
     } else if polish {
         "c4"
@@ -376,6 +382,13 @@ fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
             (false, false) if matches!(name, "Heather" | "DryGrass" | "Plantain") => {
                 ("near", 0.55, 1240)
             }
+            (false, _) if matches!(name, "StarMoss" | "FeatherMoss") => ("near", 0.20, 900),
+            (false, _) if name == "Lawn" => ("near", 0.35, 1150),
+            (false, _) if name == "Fescue" => ("near", 0.55, 1320),
+            (false, _) if matches!(name, "Gravel" | "Cones" | "LeafLitter") => ("near", 0.14, 860),
+            (false, _) if matches!(name, "Meadow" | "RoughGrass") => ("near", 0.45, 1280),
+            (true, _) if name == "Fescue" => ("group", 1.5, 850),
+            (true, _) if matches!(name, "Meadow" | "RoughGrass") => ("group", 1.5, 900),
             (true, true) => ("group", 1.5, 1420),
             (true, false) => ("group", 1.5, 680),
             (false, true) => ("near", 0.60, 1520),
@@ -386,6 +399,11 @@ fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
             "Plantain" => 0.135,
             "DryGrass" => 0.12,
             "Clover" | "Cranesbill" | "Daisy" => 0.03,
+            "Meadow" => 0.11,
+            "Fescue" => 0.09,
+            "LeafLitter" | "Gravel" | "Cones" => 0.01,
+            "RoughGrass" => 0.09,
+            "Lawn" | "StarMoss" | "FeatherMoss" | "Oxtongue" => 0.015,
             _ => 0.045,
         };
         let view = View {
@@ -401,9 +419,25 @@ fn closeup(a: &CoverAsset, dir: &str, name: &str, stage: &str) {
             size,
             scale: F / dist,
         };
+        let view = if !group && matches!(name, "Gravel" | "Cones" | "LeafLitter") {
+            let (lo, hi) = scene
+                .pos
+                .iter()
+                .map(|p| (view.rot * *p).truncate())
+                .fold((Vec2::MAX, Vec2::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+            View {
+                origin: (lo + hi) * 0.5,
+                scale: size as f32 * 0.8 / (hi - lo).max_element(),
+                ..view
+            }
+        } else {
+            view
+        };
         let image = view.raster(&scene, &a.tex.albedo, true, true);
         for (light, bytes) in ["sun", "cloud"].into_iter().zip(image.lights) {
-            if (tips || polish) && group != (light == "cloud") {
+            if (round == "f1" && !group && light == "cloud")
+                || ((tips || polish) && group != (light == "cloud"))
+            {
                 continue;
             }
             let tex = Tex::new(size as u32, size as u32, TexKind::Color, bytes);

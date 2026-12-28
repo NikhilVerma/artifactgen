@@ -411,7 +411,7 @@ impl Look {
             // Seen from far, a thin blade shows many facets at once, so its glint spreads out.
             t.rough = shine.max(if p.species == Species::Lawn { 0.42 } else { 0.58 }) + 0.08 * fine;
             if (G_STEM..G_SEED).contains(&slot) {
-                t.chl *= 0.55;
+                t.chl *= if p.species == Species::Lawn { 0.85 } else { 0.55 };
                 if p.species == Species::DryGrass || unit(hash_u32(id ^ 5)) < p.dryness * 0.8 {
                     t.chl = 1.0;
                     t.brown = 0.22;
@@ -629,6 +629,12 @@ impl Look {
                 t.height = -0.1 * mid;
                 t.rough = if p.species == Species::StarMoss { 0.5 } else { 0.62 };
                 t.brown = if old { 0.35 + 0.5 * r1 } else { 0.05 + 0.14 * r1 * r1 };
+                if p.species == Species::FeatherMoss && !old {
+                    // Mature shoots retain chlorophyll. The youngest tips are yellow-green.
+                    let (chlorophyll, brown) = [(1.75, 0.32), (1.35, 0.15), (0.88, 0.055)][slot / 4];
+                    t.chl = lerp(t.chl, self.chl * chlorophyll * (0.90 + 0.2 * r0) * (1.0 - 0.18 * v), 0.5);
+                    t.brown = lerp(t.brown, brown * (0.7 + 0.6 * r1), 0.5);
+                }
                 if old {
                     t.chl *= 0.3;
                 }
@@ -966,14 +972,16 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 let at = r.disc() * s.radius();
                 let turn = r.range(0.0, TAU);
                 let len = r.log_normal(0.030, 0.25) * p.width;
-                let y = r.range(0.001, 0.011) * p.height;
-                let lean = r.range(1.0, 1.5);
+                let y = r.range(0.0002, 0.0025) * p.height;
+                let lean = r.range(1.03, 1.38);
                 let path = b.stem_path(Vec3::new(at.x, y, at.y), turn, lean, len, r.range(-0.2, 0.7), 6, &mut r);
                 if !b.keep(i as u32) {
                     continue;
                 }
                 let up = Vec3::Y;
-                let twig = |b: &mut Builder, a: Vec3, d: Vec3, len: f32, r: &mut Rng, scale: f32| {
+                // Keep pigment coherent along a shoot, with fresh growth at its end.
+                let growth = 0.36 * at.length() / s.radius() + 0.36 * unit(hash_u32(at.x.to_bits() ^ at.y.to_bits()));
+                let twig = |b: &mut Builder, a: Vec3, d: Vec3, len: f32, r: &mut Rng, scale: f32, progress: f32| {
                     // Leaves overlap like roof tiles and hook downwards.
                     let m = ((len / 0.0011) * b.share).max(3.0) as usize;
                     let side = d.cross(up).normalize_or(Vec3::X);
@@ -981,17 +989,22 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                         let v = l as f32 / m as f32;
                         let c = a + d * (len * v) - Vec3::Y * (v * v * len * 0.25);
                         let sgn = [1.0, -1.0, 0.0][l % 3];
-                        let q = (d * 0.8 + side * sgn * 0.75 + up * if sgn == 0.0 { 0.35 } else { 0.05 }).normalize();
-                        let sl = if r.chance(0.12 + 0.3 * p.dryness) { OLD + r.int(4) } else { r.int(12) };
-                        let length = 0.0023 * scale * (1.0 - 0.4 * v);
+                        // The overlapping leaves sweep to one side and turn down at the tip.
+                        let q = (d + side * (sgn * 0.54 + 0.18 * v) + up * if sgn == 0.0 { 0.27 } else { 0.10 }).normalize();
+                        let fresh = growth + 0.32 * progress;
+                        let band = if fresh < 0.44 { 0 } else if fresh < 0.67 { 4 } else { 8 };
+                        let sl = if r.chance(0.12 + 0.3 * p.dryness) { OLD + r.int(4) } else { band + r.int(12) % 4 };
+                        let length = 0.0035 * scale * (1.0 - 0.28 * v);
+                        // Preserve the full close-up spray. Bias the sparse leaves
+                        // toward the base so tips stay distinct in a group.
+                        let taper = if compressed { 1.10 - 0.37 * progress * progress - 0.065 * v } else { 1.0 };
                         if !compressed || (detail == LOD_DETAIL[1] && l % 4 == 0) {
-                            b.scale(c, q, up, length, 0.0012 * scale * b.fat(), sl, -0.25);
+                            b.scale(c, q, up, length, 0.00105 * scale * b.fat() * taper, sl, -0.34);
                         } else {
-                            // Sample all three ranks along the twig, shifting the
-                            // starting rank so opposite sprays keep their width.
-                            let share = if detail == LOD_DETAIL[1] { 1.0 } else if detail == LOD_DETAIL[2] { 0.65 } else { 0.35 };
+                            let (share, width) = if detail == LOD_DETAIL[1] { (1.0, 0.00105) }
+                                else if detail == LOD_DETAIL[2] { (0.65, 0.00112) } else { (0.35, 0.00118) };
                             if unit(hash_u32(a.x.to_bits() ^ d.z.to_bits() ^ l as u32)) < share {
-                                b.pointed(c, q, up, length, 0.0012 * scale / share, sl, -0.25);
+                                b.pointed(c, q, up, length, width * scale * taper / share, sl, -0.34);
                             }
                         }
                     }
@@ -999,14 +1012,14 @@ fn build(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 for k in 0..6 {
                     let (a, c) = (path[k], path[k + 1]);
                     let d = (c - a).normalize_or(Vec3::X);
-                    twig(&mut b, a, d, (c - a).length(), &mut r, 1.0);
-                    let side = d.cross(up).normalize_or(Vec3::X);
                     let v = k as f32 / 6.0;
+                    twig(&mut b, a, d, (c - a).length(), &mut r, 1.0, v);
+                    let side = d.cross(up).normalize_or(Vec3::X);
                     for sg in [-1.0, 1.0] {
                         for h in 0..2 {
                             let o = a.lerp(c, h as f32 * 0.5);
                             let l = 0.0085 * (1.0 - 0.75 * v) * r.range(0.7, 1.2);
-                            twig(&mut b, o, (d * 0.55 + side * sg + up * r.range(-0.1, 0.25)).normalize(), l, &mut r, 0.8);
+                            twig(&mut b, o, (d * 0.55 + side * sg + up * r.range(-0.1, 0.25)).normalize(), l, &mut r, 0.8, v);
                         }
                     }
                 }
@@ -1395,7 +1408,15 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
         let mut r = rng.fork();
         let at = r.disc() * if s == Species::DryGrass { 0.019 } else { s.radius() * 1.15 };
         let l = len.min(0.09) * r.log_normal(1.0, 0.45);
-        let blade = Blade { base: Vec3::new(at.x, 0.001 + 0.007 * r.f(), at.y), turn: r.range(0.0, TAU), lean: r.range(1.25, 1.62), len: l, width: wid * p.width * r.range(0.35, 0.95), flop: 0.4, curl: r.normal() * 0.5, twist: r.normal() * 3.0, veer: if s == Species::RoughGrass { r.normal() * 1.2 } else { 0.0 }, fold: 0.7, kink: r.chance(0.3).then_some(0.5), slot: G_DEAD + r.int(8), stations: 6, cut: false };
+        let mut blade = Blade { base: Vec3::new(at.x, 0.001 + 0.007 * r.f(), at.y), turn: r.range(0.0, TAU), lean: r.range(1.25, 1.62), len: l, width: wid * p.width * r.range(0.35, 0.95), flop: 0.4, curl: r.normal() * 0.5, twist: r.normal() * 3.0, veer: if s == Species::RoughGrass { r.normal() * 1.2 } else { 0.0 }, fold: 0.7, kink: r.chance(0.3).then_some(0.5), slot: G_DEAD + r.int(8), stations: 6, cut: false };
+        if matches!(s, Species::Lawn | Species::Fescue) {
+            // Short dead fragments nestle among the sheaths.
+            blade.base *= Vec3::new(0.6, 0.0, 0.6);
+            blade.len *= 0.55;
+            blade.lean = 1.45;
+            blade.veer = blade.twist * 0.25;
+            blade.curl = 0.38 + 0.25 * blade.curl;
+        }
         b.flip(0x7000 + i as u32);
         if b.keep(0x7000 + i as u32) {
             b.blade(&blade, simplify && !(s == Species::Lawn && detail == LOD_DETAIL[1]));
@@ -1414,7 +1435,7 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
     for i in 0..count {
         let mut r = rng.fork();
         let (mid, luck) = tufts[i / per];
-        let off = if s == Species::Fescue { r.disc() * s.radius() * 0.35 } else { r.disc() * wide };
+        let off = if s == Species::Fescue { r.disc() * 0.009 } else { r.disc() * wide };
         // The bleached tuft fans out from one tight crown.
         let at = match s { Species::Fescue => off, Species::DryGrass => mid * 0.115, _ => mid + off };
         let base = Vec3::new(at.x, -0.003, at.y);
@@ -1426,8 +1447,9 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
         let tilt = lean * if wide > 0.0 { 0.25 * r.f() + 0.55 * off.length() / wide } else { 0.6 * r.f() };
         // The rolled sheaths of one shoot make a short pale stem, and its leaves part from that.
         let foot = if s == Species::Lawn { len * vigor * p.height * r.range(0.10, 0.22) } else { 0.0 };
+        let sheath = Vec3::new(off.x * 0.3, foot * 1.4, off.y * 0.3);
         if foot > 0.0 && (simplify || detail > 0.2) && b.keep(i as u32 ^ 0x3300) {
-            let up = base + Vec3::new(off.x * 0.3, foot * 1.4, off.y * 0.3);
+            let up = base + sheath;
             // The distant sheath is one triangle in the plane of the shoot.
             let slot = G_STEM + r.int(4);
             if !simplify || detail == LOD_DETAIL[1] {
@@ -1469,6 +1491,23 @@ fn grass(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData {
                 stations: if s == Species::Lawn { 10 } else { 12 },
                 cut: mown,
             };
+            if s == Species::Lawn {
+                // The youngest blade opens at the lip of the rolled sheath.
+                blade.base = base + sheath * (0.46 + 0.81 * young);
+                blade.len = length.min(len * p.height * if mown { 0.83 } else { 1.18 });
+                blade.veer = blade.twist * 0.35;
+                blade.curl += 0.38 * (1.0 - young);
+                blade.fold *= 1.3;
+            }
+            if s == Species::Fescue {
+                // The inner needles stand up. Older leaves bow away from the tuft.
+                blade.base = base;
+                let outer = (at.length() / 0.009) * (1.0 - young);
+                blade.lean *= 0.55 + outer * 0.72;
+                blade.curl += outer * 1.25;
+                blade.veer = blade.twist * 0.29;
+                blade.len *= 1.0 - 0.18 * outer;
+            }
             if dry_kind {
                 // Old outer leaves arch out, young blades stand up through the straw.
                 blade.base = base;
@@ -1663,7 +1702,7 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
         let k = (slot % 6) as u32;
         b.stand(i as u32);
         let from = b.m.pos.len();
-        let width = wid * p.width * p.height * r.log_normal(1.0, 0.13) * if ox && detail < 0.2 { 1.06 } else { 1.0 };
+        let width = wid * p.width * p.height * r.log_normal(1.0, 0.13) * if ox && detail < 0.2 { 1.10 } else { 1.0 };
         let bend = droop * p.droop * r.range(0.6, 1.3) * if old { 1.5 } else { 1.0 };
         let fold = r.range(0.12, 0.36);
         let seed = r.u32();
@@ -1674,9 +1713,14 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
             let span = if distant { 1.0 / 9.0 } else if detail < 0.2 { 1.0 / 7.0 } else { 1.0 / 11.0 };
             (-2..=2).map(|i| outline(s, (v + span * i as f32 / 5.0).clamp(0.0, 1.0), k)).sum::<f32>() * 0.2
         };
-        let foot = out * if s == Species::Plantain { 0.007 - 0.004 * young } else { 0.003 };
-        if s == Species::Dandelion {
-            let spans = if distant { st } else { (st as f32 * detail.sqrt()).round() as usize };
+        let bristly = s == Species::Oxtongue;
+        let foot = out * match s {
+            Species::Plantain => 0.007 - 0.004 * young,
+            Species::Oxtongue => 0.006 - 0.004 * young,
+            _ => 0.003,
+        };
+        if s == Species::Dandelion || bristly {
+            let spans = if distant || half == 0 { st } else { (st as f32 * detail.sqrt()).round() as usize };
             let breadth = if distant { 1.06 * width } else { width };
             let mut blade = b.leaf_stations(foot, d, up, l, breadth, bend, fold, 0.22, spans, &margin, seed);
             // The vein bows sideways and the two edges roll around it.
@@ -1687,10 +1731,16 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
                 pt.p += pt.side * (l * 0.05 * q * wave);
                 pt.side = Quat::from_axis_angle(pt.along, 0.33 * wave) * pt.side;
                 pt.fold += 0.16 + 0.21 * (phase + 15.0 * q).sin();
+                if bristly {
+                    // Roll the broad outer edges independently along the leaf.
+                    pt.side = Quat::from_axis_angle(pt.along, 0.24 * (phase + 13.0 * q).sin()) * pt.side;
+                    pt.fold += 0.13 * (phase + 24.0 * q).cos();
+                    pt.p += Vec3::Y * (l * 0.036 * q * wave);
+                }
                 pt.edge.0 *= 1.0 + 0.11 * wave;
                 pt.edge.1 *= 1.0 - 0.11 * wave;
             }
-            if detail == LOD_DETAIL[0] {
+            if !bristly && detail == LOD_DETAIL[0] {
                 // Sample the outline on both sides of the terminal lobe's
                 // shoulder without adding rows to the entire blade.
                 for j in [spans - 4, spans - 8] {
@@ -1707,7 +1757,7 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
                     blade.insert(j + 1, mid);
                 }
             }
-            b.strip(&blade, slot, half, false);
+            b.strip(&blade, slot, half, half == 0);
             if detail > 0.5 {
                 let spans = blade.len() - 1;
                 // A raised, tapering rib runs out just short of the tip.
@@ -1732,6 +1782,14 @@ fn rosette(p: &CoverParams, rng: &mut Rng, detail: f32, full: bool) -> MeshData 
             // Soft contact with the soil.
             q.y = if q.y < 0.004 { 0.004 * ((q.y - 0.004) * 60.0).exp() + 0.001 } else { q.y };
         }
+    }
+    if s == Species::Oxtongue {
+        b.stand(0);
+        b.surface_grid(10, if detail > 0.5 { 2 } else { 1 }, OLD, Vec3::Y, true, &|u, v| {
+            let a = TAU * u;
+            let rim = Vec3::new(a.cos(), 0.0, a.sin()) * 0.009;
+            (rim * v + Vec3::Y * (0.008 - 0.0082 * v * v), Vec2::new(2.0 * u - 1.0, v), 1.0)
+        });
     }
     // Oxtongue flowers in summer on tall stalks. Here it is the winter rosette.
     let heads = if s == Species::Oxtongue { 0 } else { (p.flowers * rng.range(0.0, 3.4)) as usize };
