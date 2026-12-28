@@ -240,7 +240,7 @@ fn pine(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
 }
 /// Rings under the soil, lowest first.
 fn foot_ends((at, radius): (Vec3, f32), foot: &Foot, level: usize) -> Vec<(Vec3, f32)> {
-    let deep: &[f32] = [&[1.0, 0.65, 0.3][..], &[1.0, 0.4], &[1.0]][level];
+    let deep: &[f32] = [&[1.0, 0.5, 0.15][..], &[1.0, 0.3], &[1.0]][level];
     deep.iter().map(|d| (at - Vec3::Y * d * foot.depth * foot.base, radius)).collect()
 }
 /// One set of tile boundaries for every level. The first repeats are
@@ -272,6 +272,7 @@ fn pine_rings(stem: &[(Vec3, f32)], base: f32, h: f32, whorl: f32, under: &Foot,
         if top - next < 0.1 * step { next = top }
         // Preserve the finer silhouette between consecutive wraps.
         let divisions = match level {
+            0 if joins.len() == 2 => 4,
             0 => (step / (h * 0.02)).round().max(2.) as usize,
             1 if joins.len() <= 3 => 2,
             1 => (step / (h * 0.04)).round().max(1.) as usize,
@@ -411,7 +412,17 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
             .filter(|&y| y >= 0.5 * h)
             .min_by(|a, b| (a - h * 0.55).abs().total_cmp(&(b - h * 0.55).abs())).unwrap_or(h * 0.55)
     } else { 0. };
+    let anchor = {
+        let stem = &limbs[0];
+        let y = (base * foot.top).min(nodes[*stem.last().unwrap()].p.y * 0.9);
+        let j = stem.iter().position(|&i| nodes[i].p.y > y).unwrap_or(stem.len() - 1).max(1);
+        let (a, b) = (&nodes[stem[j - 1]], &nodes[stem[j]]);
+        let t = ((y - a.p.y) / (b.p.y - a.p.y).max(1e-6)).clamp(0.0, 1.0);
+        (a.p.lerp(b.p, t), lerp(a.r, b.r, t))
+    };
+    let face = || Surface::new(&foot);
     let wood = |level: usize| {
+        let face = face();
         let mut m = MeshData::default();
         let thin = [0.0, tip * 1.9, tip * 5.0][level];
         for (k, l) in limbs.iter().enumerate() {
@@ -454,12 +465,15 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 (pts, joins) = pine_rings(&pts, base, h, whorl, &foot, level);
             } else if k == 0 {
                 // The foot needs rings of its own, and it goes on under the ground.
-                let up = pts.iter().position(|q| q.0.y > base * foot.top).unwrap_or(pts.len() - 1).max(1);
-                let (a, b) = (pts[0], pts[up]);
+                // The plain stem begins at one height on every level, so the bark stays in place when the level changes.
+                let up = pts.iter().position(|q| q.0.y > base * foot.top + 0.001).unwrap_or(pts.len() - 1).max(1);
+                let (a, b) = (pts[0], anchor);
                 let n = [11, 5, 2][level];
                 let mut v = foot_ends(a, &foot, level);
-                v.extend((0..n).map(|i| { let t = (i as f32 / n as f32).powf(1.25); (a.0.lerp(b.0, t), lerp(a.1, b.1, t)) }));
-                v.extend_from_slice(&pts[up..]);
+                v.extend((0..n).map(|i| { let t = (i as f32 / n as f32).powf(1.8); (a.0.lerp(b.0, t), lerp(a.1, b.1, t)) }));
+                v.push(b);
+                // Level 2 has no triangles to spare for one more ring.
+                v.extend_from_slice(&pts[if level == 2 && up + 2 < pts.len() { up + 1 } else { up }..]);
                 pts = v;
             }
             let ys: Vec<f32> = pts.iter().map(|q| q.0.y).collect();
@@ -477,7 +491,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 let tip = m.pos.last_mut().unwrap();
                 *tip = tip.lerp(pts.last().unwrap().0, 0.94);
             }
-            let low = if k == 0 { shape(&mut m, &foot, &pts, sides as usize, side, &give) } else { 0 };
+            let low = if k == 0 { shape(&mut m, &face, &pts, sides as usize, side, &give) } else { 0 };
             if k == 0 && !live_pine {
                 // V is the real length of the bark, counted from the plain stem down. So all levels agree.
                 let row = sides as usize + 1;
@@ -485,7 +499,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 let scale = round * tile.x / (std::f32::consts::TAU * r0) / tile.y;
                 for (i, uv) in m.uv.iter_mut().enumerate() {
                     uv.y -= from;
-                    if i < low * row { uv.y = (foot.along((i % row) as f32 / sides as f32, ys[i / row] / base) - (foot.top * base - ys[low]).min(0.0)) * scale }
+                    if i < low * row { uv.y = (face.along((i % row) as f32 / sides as f32, ys[i / row] / base) - (foot.top * base - ys[low]).min(0.0)) * scale }
                 }
             }
             if live_pine {
@@ -502,7 +516,19 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 }
             }
             if k == 0 && low > 0 && level < 2 {
-                refine(&mut m, &foot, &pts, sides as usize, if level == 0 { low } else { low.min(2) }, side, &give);
+                // The first two strips of level 1 lie under the soil, so it takes two more. A birch has no triangles to spare.
+                let far = if p.kind == TreeKind::Birch { 0 } else { low.min(4) };
+                let more: Vec<usize> = (0..=if level == 0 { low } else { far }).map(|i| {
+                    let y = ys[i] / base;
+                    // Four times where the roots lie down, twice up to the plain stem.
+                    if level == 0 { if y < 0.7 && p.kind != TreeKind::Birch && i + 1 < low { 4 } else if i < low { 2 } else { 1 } }
+                    else if i < far { 2 } else { 1 }
+                }).collect();
+                let new = refine(&mut m, &face, &pts, sides as usize, &more, side, &give);
+                if !live_pine {
+                    let scale = round * tile.x / (std::f32::consts::TAU * r0) / tile.y;
+                    for (i, u, ring) in new { m.uv[i as usize].y = (face.along(u, ys[ring] / base) - (foot.top * base - ys[low]).min(0.0)) * scale }
+                }
             }
         }
         m
@@ -594,9 +620,9 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
     let bark_sheet = || if p.kind == TreeKind::Pine && !p.dead { bark_params.pine_bark() } else { generate_sheet(&bark_params) };
     let (bark, tex) = rayon::join(bark_sheet, || full.then(|| paint(leafage, p.seed, p.texture_size, p.tint)));
     let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
-    // The far pictures end at the soil, so the buried wood must not reach into them.
+    // The far pictures need the buried wood too, but only as deep as a slope of 20 degrees can bare it.
     let mut above = lods[1].wood.clone();
-    above.pos.iter_mut().for_each(|p| p.y = p.y.max(-0.04));
+    above.pos.iter_mut().for_each(|p| p.y = p.y.max(-0.04 - 0.38 * p.x.hypot(p.z)));
     let whole = [(&above, &bark.tex), (&lods[0].leaves, tex.as_ref().unwrap_or(&bark.tex))];
     let far = FarTree::draw(&whole, (p.texture_size).max(512), &give);
     let turning = Turning::draw(&whole, p.texture_size * 2, give(Vec3::Y * h), h * 4.0);

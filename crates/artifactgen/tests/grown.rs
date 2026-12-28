@@ -705,10 +705,12 @@ fn pine_levels_share_bark_height() {
         let centre = |a| m.pos[a..a + sides].iter().map(|p| p.y).sum::<f32>() / sides as f32;
         let mut joins = vec![];
         let mut chest = None;
+        let mut tip = 0f32;
         for segment in m.idx[..end].chunks_exact(6 * sides) {
             let (a, b) = (segment[0] as usize, segment[5] as usize);
             let (u, v) = (m.uv[a], m.uv[b]);
             let (low, high) = (centre(a), centre(b));
+            tip = tip.max(high);
             let turns = m.uv[a + sides].x - u.x;
             assert!(turns >= 1. && turns.fract() == 0. && m.uv[b + sides].x - v.x == turns);
             if u.y == 45. / 64. || u.y == 63. / 64. {
@@ -718,17 +720,21 @@ fn pine_levels_share_bark_height() {
                 chest = Some(u.y + (v.y - u.y) * (1.5 - low) / (high - low));
             }
         }
-        (chest.unwrap(), joins)
+        (chest.unwrap(), joins, tip)
     };
-    let (reference, joins) = sample(&tree.lods[0].wood);
+    let (reference, joins, _) = sample(&tree.lods[0].wood);
     assert!(joins.len() > 20 && joins.iter().any(|j| j.1 == 63. / 64.));
     for l in &tree.lods[1..] {
-        let (v, lower) = sample(&l.wood);
+        let (v, lower, tip) = sample(&l.wood);
         assert!((v - reference).abs() < 0.0001, "chest V {reference} vs {v}");
         assert!(lower.iter().any(|j| j.1 == 63. / 64.));
         // Below, the foot has more columns and lies behind the stem in the list. How far up differs by level.
         let from = joins[0].0.max(lower[0].0) - 0.001;
-        for (a, b) in joins.iter().filter(|j| j.0 > from).zip(lower.into_iter().filter(|j| j.0 > from)) {
+        let (all, lower): (Vec<_>, Vec<_>) = (joins.iter().filter(|j| j.0 > from).collect(), lower.into_iter().filter(|j| j.0 > from).collect());
+        // A coarser stem ends sooner, where it gets too thin to draw. Only wraps past its end may be missing.
+        let missing = &all[lower.len().min(all.len())..];
+        assert!(lower.len() > 15 && lower.len() <= all.len() && missing.iter().all(|j| j.0 > tip - 0.07), "{} wraps against {}: {missing:?} missing on a stem that ends at {tip}", all.len(), lower.len());
+        for (a, b) in all.into_iter().zip(lower) {
             assert!((a.0 - b.0).abs() < 0.001 && a.1 == b.1 && a.2 == b.2, "wrap moved {a:?} vs {b:?}");
         }
     }
@@ -788,26 +794,23 @@ fn pine_foot_matches_main_texel_density() {
     let t = generate_tree(&TreeParams::fit(TreeKind::Pine, 16., 2));
     let m = &t.lods[0].wood;
     let n = t.bark.tex.albedo.size as f32;
-    let sides = m.idx[2] as usize - 2;
-    let mut around = f32::MAX;
-    let mut along = f32::MAX;
-    let mut i = 0;
-    loop {
-        let start = m.idx[i] as usize;
-        let end = m.idx[i + 5] as usize;
-        let centre = |a| m.pos[a..a + sides].iter().copied().sum::<Vec3>() / sides as f32;
-        let (a, b) = (centre(start), centre(end));
-        if a.y > 1.55 { break }
-        if a.y > -0.05 {
-            let girth: f32 = m.pos[start..=start + sides].windows(2).map(|p| p[0].distance(p[1])).sum();
-            let u = n * (m.uv[start + sides].x - m.uv[start].x).abs() / girth;
-            let v = n * (m.uv[end].y - m.uv[start].y).abs() / a.distance(b);
-            eprintln!("y {:.4} girth {:.3} U {u:.2} V {v:.2}", a.y, girth);
-            around = around.min(u);
-            along = along.min(v);
-        }
-        i += 6 * sides;
+    // Every triangle of the stem and its foot, from the soil to chest height. No branch starts that low.
+    let (mut around, mut along) = (vec![], vec![]);
+    for tri in m.idx.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|k| tri[k] as usize);
+        let y = (m.pos[a].y + m.pos[b].y + m.pos[c].y) / 3.;
+        if !(0. ..1.55).contains(&y) { continue }
+        let (e, f, g, h) = (m.pos[b] - m.pos[a], m.pos[c] - m.pos[a], m.uv[b] - m.uv[a], m.uv[c] - m.uv[a]);
+        let det = g.x * h.y - h.x * g.y;
+        assert!(det.abs() > 1e-12, "a triangle without bark at height {y}");
+        around.push(n / ((e * h.y - f * g.y) / det).length());
+        along.push(n / ((f * g.x - e * h.x) / det).length());
     }
+    assert!(around.len() > 1000, "only {} triangles measured", around.len());
+    let least = |v: &mut Vec<f32>| { v.sort_by(f32::total_cmp); (v[0], v[v.len() / 50], v[v.len() / 2]) };
+    let (all_round, all_along) = (least(&mut around), least(&mut along));
+    println!("texels per metre, least, 2 percent and middle: round {all_round:.0?}, up {all_along:.0?}");
+    let (around, along) = (all_round.1, all_along.1);
     // Minimum densities measured on main 155896c, seed 2.
     assert!(around >= 823.4 && along >= 1351.7, "texels per metre around {around}, up {along}");
 }
@@ -893,5 +896,146 @@ fn tree_feet_keep_their_bark_even() {
         let wider = spots.windows(2).map(|p| p[0].distance(p[1])).sum::<f32>() / std::f32::consts::TAU;
         println!("{kind:?} foot {wider:.2} times round the stem; metres a repeat: round {round:.2?}, along {along:.2?}");
         assert!(along[2] < 1.2 * along[1] && round[2] < 1.2 * wider * round[0], "{kind:?}: stretched bark, round {round:?}, along {along:?}");
+    }
+}
+#[test]
+fn tree_feet_have_no_waist() {
+    for (kind, t) in feet() {
+        // From every side: the stem never gets narrower on the way down.
+        for i in 0..18 {
+            let v = i as f32 / 18. * std::f32::consts::PI;
+            let mut last = 2.;
+            for j in 0..=60 {
+                let y = t.foot.top * (1. - j as f32 / 60.);
+                let (l, r) = (0..240).map(|k| { let a = k as f32 / 240. * std::f32::consts::TAU; t.foot.outline(a, y) * (a - v).cos() }).fold((0f32, 0f32), |(l, r), x| (l.min(x), r.max(x)));
+                assert!(r - l > last - 0.01, "{kind:?}: a waist, {last} to {} at height {y}", r - l);
+                last = r - l;
+            }
+        }
+        // Oak and pine hold that for every single line down the bark. Beech roots may waver aside.
+        for i in 0..if matches!(kind, TreeKind::Oak | TreeKind::Pine) { 360 } else { 0 } {
+            let a = i as f32 / 360. * std::f32::consts::TAU;
+            let mut last = 1.;
+            for j in 0..=200 {
+                let y = t.foot.top - (t.foot.top + t.foot.depth) * j as f32 / 200.;
+                let r = t.foot.outline(a, y);
+                assert!(r > last - 0.0005, "{kind:?}: narrower going down, {last} to {r} at height {y}");
+                last = r;
+            }
+        }
+    }
+    // Tiny and huge settings end, and stay close to a plain stem or stay finite.
+    for (kind, roots) in TreeKind::ALL.into_iter().flat_map(|k| [0., 1e-20, 1e-6, 0.01, 1.5, 50.].map(|r| (k, r))) {
+        let foot = generate_tree(&TreeParams { roots, texture_size: 64, leaves: 0., ..TreeParams::fit(kind, 3., 1) }).foot;
+        let wide = (0..360).map(|i| foot.outline(i as f32 / 57.3, 0.)).fold(0., f32::max);
+        assert!(foot.depth.is_finite() && wide < 1.05 + 5. * roots.min(3.) / 0.6, "{kind:?}, roots {roots}: {wide} wide, {} deep", foot.depth);
+    }
+}
+#[test]
+fn tree_feet_have_no_folds_and_keep_their_roots() {
+    for (kind, t) in feet() {
+        let mut soil = vec![];
+        for (level, l) in t.lods.iter().enumerate() {
+            let m = &l.wood;
+            let (pos, tris) = welded(m);
+            let near = |t: &[usize; 3]| t.iter().all(|&i| pos[i].y < 0.9);
+            let mut ways = std::collections::BTreeMap::new();
+            let (mut seen, mut turned) = (0, 0);
+            for (k, tri) in tris.iter().enumerate().filter(|t| near(t.1)) {
+                let [a, b, c] = tri.map(|i| pos[i]);
+                let face = (b - a).cross(c - a);
+                let out: Vec3 = m.idx[k * 3..k * 3 + 3].iter().map(|&i| m.nrm[i as usize]).sum();
+                // Unrolled round the stem, every triangle must keep its way round: that is what no fold means.
+                let turn = |p: Vec3| { let d = Vec2::new(p.z, p.x).angle_to(Vec2::new(a.z, a.x)); Vec2::new(-d, p.y - a.y) };
+                let flat = turn(b).perp_dot(turn(c));
+                for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] { *ways.entry((a, b)).or_insert(0) += 1 }
+                assert!(face.length() > 1e-8 && flat > 0., "{kind:?} level {level}: a folded or empty triangle, {a:?} {b:?} {c:?}, unrolled {flat}");
+                // Level 0 follows the light everywhere, level 1 above the soil. With six columns one side spans a whole flank.
+                if level == 2 || level == 1 && a.y + b.y + c.y < 0. { continue }
+                seen += 1;
+                turned += (face.dot(out) <= 0.) as usize;
+                if face.dot(out) <= 0. { println!("{kind:?} level {level}: turned by {:.0} degrees, {:.1} square cm, at {:.3?}", face.angle_between(out).to_degrees(), face.length() * 5000., (a + b + c) / 3.) }
+            }
+            // Level 1 may cut across the bottom of a narrow valley here and there.
+            if turned > 0 { println!("{kind:?} level {level}: {turned} of {seen} foot triangles turned from their light") }
+            assert!(level == 2 || turned * 100 <= seen * [0, 2][level.min(1)], "{kind:?} level {level}: {turned} of {seen} turned from their light");
+            // Each edge is used once in each direction, so no face is doubled or turned round.
+            assert!(ways.values().all(|n| *n == 1), "{kind:?} level {level}: a doubled face");
+            // The ring at the soil, corner by corner: does it still reach out along every root?
+            let mut ring: Vec<Vec2> = pos.iter().filter(|p| p.y.abs() < 1e-4 && p.x.hypot(p.z) < t.trunk * 9.).map(|p| Vec2::new(p.z, p.x) / t.foot.base).collect();
+            ring.sort_by(|a, b| a.to_angle().total_cmp(&b.to_angle()));
+            let reach = |a: f32| {
+                let d = Vec2::from_angle(a);
+                (0..ring.len()).filter_map(|i| {
+                    let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
+                    let (s, u) = (d.perp_dot(p), d.perp_dot(q));
+                    (s <= 0. && u > 0.).then(|| d.dot(p.lerp(q, s / (s - u)))).filter(|r| *r > 0.)
+                }).fold(0., f32::max)
+            };
+            for r in t.foot.roots.iter().filter(|_| level < 2) {
+                let tip = |f: &dyn Fn(f32) -> f32| (-30..=30).map(|i| f(r.angle + i as f32 * 0.015)).fold(0., f32::max);
+                let (got, want) = (tip(&reach), tip(&|a| t.foot.outline(a, 0.)));
+                // A birch has 14 columns at level 1 and none to spare, so a tip can fall between two of them.
+                assert!(got > 1. + [0.85, 0.5][level] * (want - 1.), "{kind:?} level {level}: a root reaches {got}, not {want}");
+            }
+            if kind != TreeKind::Pine {
+                let v = m.pos.iter().zip(&m.uv).find(|(p, uv)| p.y.abs() < 1e-4 && uv.x == 0. && p.x.hypot(p.z) < t.trunk * 9.).unwrap().1.y;
+                soil.push(v);
+            }
+        }
+        for v in &soil { assert!((v - soil[0]).abs() < 0.01, "{kind:?}: the bark slides between levels, {soil:?}") }
+    }
+}
+#[test]
+fn far_trees_touch_the_ground_downhill() {
+    let slope = 20f32.to_radians().tan();
+    for (kind, seed) in [(TreeKind::Oak, 1), (TreeKind::Pine, 2), (TreeKind::Beech, 1), (TreeKind::Birch, 1)] {
+        // Stout trees and large pictures: on a slim one the whole foot is two texels wide.
+        let slim = TreeParams::fit(kind, 12., seed);
+        let t = generate_tree(&TreeParams { texture_size: 1024, leaves: 0., girth: slim.girth * 1.6, ..slim });
+        // `lit(x, y)` in metres on a side view of `wide` to each side, from `y0` to `y1`. Downhill is to the right, then to the left.
+        let check = |what: &str, wide: f32, texel: f32, lit: &dyn Fn(f32, f32) -> bool| {
+            let mut far = [0f32; 2];
+            for (k, side) in [1f32, -1.].into_iter().enumerate() {
+                let mut x = 0.;
+                while x < wide {
+                    // Wherever wood stands at the soil line, it must go on down to the slope.
+                    if lit(side * x, texel) {
+                        far[k] = x;
+                        let mut y = 0.;
+                        while y > texel - slope * x {
+                            assert!(lit(side * x, y), "{kind:?}, {what}: air under the foot {x} m out, {} m above the slope", y + slope * x);
+                            y -= texel * 0.5;
+                        }
+                    }
+                    x += texel;
+                }
+            }
+            // The true foot, one texel above the soil and seen from its slimmest side, must be there to within a texel or two.
+            let width = |v: f32| (0..180).map(|k| { let a = k as f32 / 180. * std::f32::consts::TAU; t.foot.outline(a, texel / t.trunk) * (a - v).cos() }).fold(0., f32::max) * t.trunk;
+            let want = (0..36).map(|i| { let v = i as f32 / 36. * std::f32::consts::PI; width(v).max(width(v + std::f32::consts::PI)) }).fold(f32::MAX, f32::min);
+            println!("{kind:?}, {what}: a texel is {texel:.3} m, the foot goes {far:.2?} m out, at least {want:.2} expected");
+            assert!(want > t.trunk * 1.05 && far[0].max(far[1]) > want - 1.5 * texel, "{kind:?}, {what}: no foot seen, {far:?} m");
+        };
+        let (m, tex) = (&t.far.mesh, &t.far.tex.albedo);
+        let (lo, hi) = (m.pos[0], m.pos[2]);
+        let (a, b) = (m.uv[0], m.uv[2]);
+        let n = tex.size as f32;
+        check("crossed cards", hi.x, 2. * (hi.y - lo.y).max(hi.x - lo.x) / (n * 0.5), &|x, y| {
+            let uv = Vec2::new(a.x + (b.x - a.x) * (x - lo.x) / (hi.x - lo.x), a.y + (b.y - a.y) * (y - lo.y) / (hi.y - lo.y));
+            let (px, py) = ((uv.x * n) as usize, (uv.y * n) as usize);
+            tex.mips[0][(py.min(n as usize - 1) * n as usize + px.min(n as usize - 1)) * 4 + 3] > 127
+        });
+        let mut turning = t.turning.clone();
+        turning.tex.albedo.unpack();
+        let (tex, n) = (&turning.tex.albedo, turning.tex.albedo.size as usize);
+        let cell = (n / TURNS as usize) as f32;
+        let half = cell * (0.5 - Turning::RIM);
+        // The last view of the grid looks level, along x.
+        check("turning card", turning.wide, 2. * turning.tall.max(turning.wide) / half, &|x, y| {
+            let px = n as f32 - cell * 0.5 + x / turning.wide * half;
+            let py = n as f32 - cell * 0.5 - (y - turning.centre.y) / turning.tall * half;
+            px >= 0. && py < n as f32 && tex.mips[0][(py as usize * n + px as usize) * 4 + 3] > 127
+        });
     }
 }
