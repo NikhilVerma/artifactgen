@@ -32,7 +32,7 @@ pub struct Host<'a> {
 }
 /// What one point of the surface offers. All 0..1 but `slope` and `ledge`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Place {
+pub struct Habitat {
     /// 1 looks up, 0 is upright, -1 hangs over.
     pub slope: f32,
     /// Metres of flat support at the narrowest. A wall behind counts as support.
@@ -46,10 +46,10 @@ pub struct Place {
     /// How near a damp ledge, crack or streak above is, from where moss creeps down a face.
     pub root: f32,
 }
-impl Place {
-    fn mix(p: [&Place; 3], w: Vec3) -> Place {
-        let m = |f: fn(&Place) -> f32| f(p[0]) * w.x + f(p[1]) * w.y + f(p[2]) * w.z;
-        Place { slope: m(|p| p.slope), ledge: m(|p| p.ledge), shelter: m(|p| p.shelter), damp: m(|p| p.damp), crack: m(|p| p.crack), day: m(|p| p.day), root: m(|p| p.root) }
+impl Habitat {
+    fn mix(p: [&Habitat; 3], w: Vec3) -> Habitat {
+        let m = |f: fn(&Habitat) -> f32| f(p[0]) * w.x + f(p[1]) * w.y + f(p[2]) * w.z;
+        Habitat { slope: m(|p| p.slope), ledge: m(|p| p.ledge), shelter: m(|p| p.shelter), damp: m(|p| p.damp), crack: m(|p| p.crack), day: m(|p| p.day), root: m(|p| p.root) }
     }
     /// How well something can hold on here.
     fn hold(&self) -> f32 {
@@ -73,7 +73,7 @@ struct Bit {
 pub struct GrowthField {
     pub points: Vec<Vec3>,
     pub normals: Vec<Vec3>,
-    pub places: Vec<Place>,
+    pub places: Vec<Habitat>,
     bits: Vec<Bit>,
     bvh: Bvh,
 }
@@ -128,7 +128,7 @@ impl GrowthField {
     pub fn new(mesh: &MeshData, mask: Option<&Tex>, seed: u32) -> GrowthField {
         let (points, normals, bits) = split(mesh);
         let bvh = Bvh::new(&mesh.pos, &mesh.idx);
-        let mut f = GrowthField { places: vec![Place::default(); points.len()], points, normals, bits, bvh };
+        let mut f = GrowthField { places: vec![Habitat::default(); points.len()], points, normals, bits, bvh };
         let mut grip = vec![0f32; f.points.len()];
         if let Some(t) = mask {
             // Cracks are thinner than the field is wide. So each point takes the deepest one in the area nearest to it, not only what
@@ -154,7 +154,7 @@ impl GrowthField {
         t[0] * at.x + t[1] * at.y + t[2] * at.z
     }
     /// The shape round one point, by rays.
-    fn look(&self, i: usize, grip: f32) -> Place {
+    fn look(&self, i: usize, grip: f32) -> Habitat {
         let (p, n) = (self.points[i], self.normals[i]);
         let o = p + n * 0.012;
         let free = |d: Vec3, far: f32| self.bvh.hit(o, d, far).map_or(far, |h| h.0);
@@ -191,7 +191,7 @@ impl GrowthField {
             ledge = (0..4).map(|k| { let (s, c) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos(); let d = Vec3::new(c, 0.0, s); reach(d) + reach(-d) }).fold(9f32, f32::min) * smoothstep(0.3, 0.6, n.y);
         }
         // A joint in the map alone holds less than one that the shape shows too.
-        Place { slope: n.y, ledge, shelter, damp: 0.0, crack: smoothstep(0.35, 0.9, grip) * lerp(0.45, 1.0, shelter), day: sky / all, root: 0.0 }
+        Habitat { slope: n.y, ledge, shelter, damp: 0.0, crack: smoothstep(0.35, 0.9, grip) * lerp(0.45, 1.0, shelter), day: sky / all, root: 0.0 }
     }
     /// Rain runs down the surface, joins, drips from lips and stays in nooks.
     fn water(&mut self, seed: u32) {
@@ -278,8 +278,8 @@ impl GrowthField {
         }
         self.places.iter_mut().zip(root).for_each(|(l, r)| l.root = r);
     }
-    fn place(&self, b: &Bit, w: Vec3) -> Place {
-        Place::mix(b.nodes.map(|i| &self.places[i as usize]), w)
+    fn place(&self, b: &Bit, w: Vec3) -> Habitat {
+        Habitat::mix(b.nodes.map(|i| &self.places[i as usize]), w)
     }
 }
 /// Cuts a mesh until no edge is longer than the spacing. Corners in one place share a point, unless the faces there look apart.
@@ -337,7 +337,7 @@ fn rich(p: Vec3, seed: u32) -> f32 {
 const LOOSE: [f32; 2] = [0.075, 0.034];
 /// Moss at one point, 0..1. The maps, the shoots and the ferns all ask here. The closed mat, and the loose cushions round it, large and small. A mat has no cut edge: over 10 to 30 cm it breaks up into cushions that stand
 /// further and further apart. Where it is only just damp enough, along streaks and cracks, there are cushions and no mat.
-fn mat(l: &Place, p: Vec3, amount: f32, seed: u32) -> (f32, [f32; 2]) {
+fn mat(l: &Habitat, p: Vec3, amount: f32, seed: u32) -> (f32, [f32; 2]) {
     let fit = l.fit();
     if fit <= 0.02 { return (0.0, [0.0; 2]) }
     let fray = 0.09 * fbm(p * 1.7, 4, 0.7, seed ^ 0x30c) + 0.10 * fbm(p * 14.0, 4, 0.7, seed ^ 0x30d);
@@ -394,7 +394,7 @@ fn paint(f: &GrowthField, host: &Host, stands: &[Stand], amount: f32, seed: u32)
     let (w, h) = (tex.albedo.size as usize, tex.albedo.height as usize);
     let own = raster(f, host.mesh, w, h);
     let size = Vec2::new(w as f32, h as f32);
-    let spot = |o: usize| -> Option<(Vec3, Place)> {
+    let spot = |o: usize| -> Option<(Vec3, Habitat)> {
         let b = f.bits.get(own[o] as usize)?;
         let k = weights(b.at.map(|a| f.uv(host.mesh, b, a) * size - 0.5), Vec2::new((o % w) as f32, (o / w) as f32))?;
         let q = b.nodes.map(|i| f.points[i as usize]);
