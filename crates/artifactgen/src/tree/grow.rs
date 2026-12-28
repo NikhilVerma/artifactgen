@@ -427,6 +427,8 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
         let thin = [0.0, tip * 1.9, tip * 5.0][level];
         for (k, l) in limbs.iter().enumerate() {
             let r0 = nodes[l[if k == 0 { 0 } else { 1 }]].r;
+            // A very small tree is thinner than the limit for twigs, but its leader always stays.
+            let thin = if k == 0 { thin.min(r0 * 0.5) } else { thin };
             let stub = live_pine && k != 0 && nodes[l[1]].torn;
             // The shaped stub starts at 3.2 tips or thicker, not the
             // provisional 1.85 tips assigned during growth.
@@ -468,7 +470,8 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 // The plain stem begins at one height on every level, so the bark stays in place when the level changes.
                 let up = pts.iter().position(|q| q.0.y > base * foot.top + 0.001).unwrap_or(pts.len() - 1).max(1);
                 let (a, b) = (pts[0], anchor);
-                let n = [11, 5, 2][level];
+                // Beech and birch have a smaller foot, so it takes fewer rings.
+                let n = if matches!(p.kind, TreeKind::Beech | TreeKind::Birch) { [8, 4, 2] } else { [11, 5, 2] }[level];
                 let mut v = foot_ends(a, &foot, level);
                 v.extend((0..n).map(|i| { let t = (i as f32 / n as f32).powf(1.8); (a.0.lerp(b.0, t), lerp(a.1, b.1, t)) }));
                 v.push(b);
@@ -521,7 +524,7 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                 let more: Vec<usize> = (0..=if level == 0 { low } else { far }).map(|i| {
                     let y = ys[i] / base;
                     // Four times where the roots lie down, twice up to the plain stem.
-                    if level == 0 { if y < 0.7 && p.kind != TreeKind::Birch && i + 1 < low { 4 } else if i < low { 2 } else { 1 } }
+                    if level == 0 { if y < (if p.kind == TreeKind::Beech { 0.4 } else { 0.7 }) && p.kind != TreeKind::Birch && i + 1 < low { 4 } else if i < low { 2 } else { 1 } }
                     else if i < far { 2 } else { 1 }
                 }).collect();
                 let new = refine(&mut m, &face, &pts, sides as usize, &more, side, &give);

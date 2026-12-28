@@ -928,6 +928,10 @@ fn tree_feet_have_no_waist() {
     for (kind, roots) in TreeKind::ALL.into_iter().flat_map(|k| [0., 1e-20, 1e-6, 0.01, 1.5, 50.].map(|r| (k, r))) {
         let foot = generate_tree(&TreeParams { roots, texture_size: 64, leaves: 0., ..TreeParams::fit(kind, 3., 1) }).foot;
         let wide = (0..360).map(|i| foot.outline(i as f32 / 57.3, 0.)).fold(0., f32::max);
+        // Under the soil too, a tiny setting is as good as none.
+        let under = (0..360).map(|i| foot.outline(i as f32 / 57.3, -foot.depth)).fold(0., f32::max);
+        assert!(roots > 1e-6 || under < 1.02, "{kind:?}, roots {roots}: {under} wide under the soil");
+        assert!(foot.depth >= 0.364 * under, "{kind:?}, roots {roots}: {under} wide at only {} deep", foot.depth);
         assert!(foot.depth.is_finite() && wide < 1.05 + 5. * roots.min(3.) / 0.6, "{kind:?}, roots {roots}: {wide} wide, {} deep", foot.depth);
     }
 }
@@ -979,20 +983,33 @@ fn tree_feet_have_no_folds_and_keep_their_roots() {
                 assert!(got > 1. + [0.85, 0.5][level] * (want - 1.), "{kind:?} level {level}: a root reaches {got}, not {want}");
             }
             if kind != TreeKind::Pine {
-                let v = m.pos.iter().zip(&m.uv).find(|(p, uv)| p.y.abs() < 1e-4 && uv.x == 0. && p.x.hypot(p.z) < t.trunk * 9.).unwrap().1.y;
-                soil.push(v);
+                // Bark height at the soil for each place round the stem, on roots, flanks and in valleys.
+                soil.push(m.pos.iter().zip(&m.uv).filter(|(p, _)| p.y.abs() < 1e-4 && p.x.hypot(p.z) < t.trunk * 9.).map(|(_, uv)| *uv).collect::<Vec<Vec2>>());
             }
         }
-        for v in &soil { assert!((v - soil[0]).abs() < 0.01, "{kind:?}: the bark slides between levels, {soil:?}") }
+        for (level, uvs) in soil.iter().enumerate().skip(1) {
+            let mut same = 0;
+            for uv in uvs {
+                for first in soil[0].iter().filter(|f| (f.x - uv.x).abs() < 1e-4) {
+                    same += 1;
+                    assert!((first.y - uv.y).abs() < 0.01, "{kind:?} level {level}: the bark slides, {first} against {uv}");
+                }
+            }
+            assert!(same >= 2, "{kind:?} level {level}: only {same} places compared");
+        }
     }
 }
 #[test]
 fn far_trees_touch_the_ground_downhill() {
     let slope = 20f32.to_radians().tan();
-    for (kind, seed) in [(TreeKind::Oak, 1), (TreeKind::Pine, 2), (TreeKind::Beech, 1), (TreeKind::Birch, 1)] {
-        // Stout trees and large pictures: on a slim one the whole foot is two texels wide.
+    // Stout trees and large pictures: on a slim one the whole foot is two texels wide. The last ones have the longest roots of the playground.
+    for (kind, seed, girth, roots) in [(TreeKind::Oak, 1, 0., 0.6), (TreeKind::Pine, 2, 0., 0.6), (TreeKind::Beech, 1, 0., 0.6), (TreeKind::Birch, 1, 0., 0.6), (TreeKind::Oak, 1, 0.12, 1.5), (TreeKind::Oak, 2, 0.12, 1.5), (TreeKind::Pine, 2, 0.12, 1.5)] {
         let slim = TreeParams::fit(kind, 12., seed);
-        let t = generate_tree(&TreeParams { texture_size: 1024, leaves: 0., girth: slim.girth * 1.6, ..slim });
+        let t = generate_tree(&TreeParams { texture_size: 1024, leaves: 0., roots, girth: if girth > 0. { girth } else { slim.girth * 1.6 }, ..slim });
+        // Whatever side is downhill: both frames go down to where a slope meets the longest root.
+        let reach = (0..720).map(|i| t.foot.outline(i as f32 / 720. * std::f32::consts::TAU, 0.)).fold(0., f32::max) * t.trunk;
+        let (card, turning) = (t.far.mesh.pos[0].y, t.turning.centre.y - t.turning.tall);
+        assert!(card.max(turning) < -slope * reach, "{kind:?}: roots go {reach} m out, but the far pictures end at {card} and {turning}");
         // `lit(x, y)` in metres on a side view of `wide` to each side, from `y0` to `y1`. Downhill is to the right, then to the left.
         let check = |what: &str, wide: f32, texel: f32, lit: &dyn Fn(f32, f32) -> bool| {
             let mut far = [0f32; 2];
@@ -1024,7 +1041,8 @@ fn far_trees_touch_the_ground_downhill() {
         check("crossed cards", hi.x, 2. * (hi.y - lo.y).max(hi.x - lo.x) / (n * 0.5), &|x, y| {
             let uv = Vec2::new(a.x + (b.x - a.x) * (x - lo.x) / (hi.x - lo.x), a.y + (b.y - a.y) * (y - lo.y) / (hi.y - lo.y));
             let (px, py) = ((uv.x * n) as usize, (uv.y * n) as usize);
-            tex.mips[0][(py.min(n as usize - 1) * n as usize + px.min(n as usize - 1)) * 4 + 3] > 127
+            // Outside the card there is only air.
+            x.abs() <= hi.x && y >= lo.y && tex.mips[0][(py.min(n as usize - 1) * n as usize + px.min(n as usize - 1)) * 4 + 3] > 127
         });
         let mut turning = t.turning.clone();
         turning.tex.albedo.unpack();
@@ -1035,7 +1053,42 @@ fn far_trees_touch_the_ground_downhill() {
         check("turning card", turning.wide, 2. * turning.tall.max(turning.wide) / half, &|x, y| {
             let px = n as f32 - cell * 0.5 + x / turning.wide * half;
             let py = n as f32 - cell * 0.5 - (y - turning.centre.y) / turning.tall * half;
-            px >= 0. && py < n as f32 && tex.mips[0][(py as usize * n + px as usize) * 4 + 3] > 127
+            x.abs() <= turning.wide && py < n as f32 - cell * Turning::RIM && tex.mips[0][(py as usize * n + px as usize) * 4 + 3] > 127
         });
+    }
+}
+#[test]
+fn tree_feet_end_under_a_slope_in_every_case() {
+    let slope = 20f32.to_radians().tan();
+    for (kind, dead, roots) in TreeKind::ALL.into_iter().flat_map(|k| [(k, false, 1.5), (k, true, 0.6), (k, true, 1.5)]) {
+        let t = generate_tree(&TreeParams { texture_size: 64, leaves: 0., dead, roots, ..TreeParams::fit(kind, 9., 2) });
+        for (level, l) in t.lods.iter().enumerate() {
+            let low = l.wood.pos.iter().map(|p| p.y).fold(0., f32::min);
+            let rim: Vec<&Vec3> = l.wood.pos.iter().filter(|p| p.y < low + 1e-4).collect();
+            assert!(rim.len() >= 4 && rim.iter().all(|p| -p.y >= slope * p.x.hypot(p.z)), "{kind:?}, dead {dead}, roots {roots}, level {level}: an end in the air");
+        }
+    }
+}
+#[test]
+fn a_tiny_tree_keeps_its_leader() {
+    for kind in TreeKind::ALL {
+        let t = generate_tree(&TreeParams { texture_size: 64, ..TreeParams::fit(kind, 1., 1) });
+        for (level, l) in t.lods.iter().enumerate() {
+            let top = l.wood.pos.iter().map(|p| p.y).fold(0., f32::max);
+            assert!(top > 0.3, "{kind:?} level {level}: the wood ends at {top} m");
+        }
+    }
+}
+#[test]
+fn trees_are_the_same_on_any_number_of_threads() {
+    let make = |threads| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(|| generate_tree(&TreeParams { texture_size: 128, ..TreeParams::fit(TreeKind::Oak, 6., 3) }));
+    let (a, b) = (make(1), make(4));
+    assert!(a.foot == b.foot);
+    let meshes = |t: &TreeAsset| t.lods.iter().flat_map(|l| [l.wood.clone(), l.leaves.clone()]).chain([t.far.mesh.clone()]).collect::<Vec<_>>();
+    for (a, b) in meshes(&a).iter().zip(&meshes(&b)) {
+        assert!(a.pos == b.pos && a.nrm == b.nrm && a.uv == b.uv && a.tan == b.tan && a.aux == b.aux && a.idx == b.idx);
+    }
+    for (a, b) in [(&a.bark.tex, &b.bark.tex), (&a.far.tex, &b.far.tex), (&a.turning.tex, &b.turning.tex)] {
+        assert!(a.albedo.mips == b.albedo.mips && a.normal.mips == b.normal.mips && a.orm.mips == b.orm.mips);
     }
 }

@@ -72,7 +72,6 @@ impl FarTree {
         let n = size.next_power_of_two().clamp(128, 4096) as usize;
         let half = n / 2;
         let (lo, hi) = parts.iter().filter(|p| !p.0.pos.is_empty()).map(|p| p.0.bounds()).fold((Vec3::MAX, Vec3::MIN), |(a, b), c| (a.min(c.0), b.max(c.1)));
-        let lo = Vec3::new(lo.x, lo.y.max(-UNDER * hi.y), lo.z);
         let wide = [lo.x, hi.x, lo.z, hi.z].iter().fold(0f32, |a, v| a.max(v.abs())) * 1.03;
         let (y0, y1) = (lo.y, hi.y + (hi.y - lo.y) * 0.01);
         // Right, up and towards the eye.
@@ -114,8 +113,6 @@ impl FarTree {
     }
 }
 
-/// Share of the height that a far picture may show below the soil. A tree on a slope needs it on its downhill side.
-const UNDER: f32 = 0.12;
 /// How many views lie along each side of a `Turning` picture.
 pub const TURNS: u32 = 8;
 /// The same tree as one card that turns to whoever looks at it: a camera, or the sun when it draws shadows.
@@ -155,8 +152,8 @@ impl Turning {
     pub fn draw(parts: &[(&MeshData, &PbrTextures)], size: u32, give: f32, from: f32) -> Turning {
         let n = size.next_power_of_two().clamp(512, 4096) as usize;
         let t = n / TURNS as usize;
-        let top = parts.iter().flat_map(|p| &p.0.pos).map(|p| p.y).fold(0.05, f32::max);
-        let all = || parts.iter().flat_map(|p| &p.0.pos).filter(|p| p.y > -UNDER * top);
+        // The frame holds all of it, down to the lowest wood: a tree on a slope needs that on its downhill side.
+        let all = || parts.iter().flat_map(|p| &p.0.pos);
         let wide = all().map(|p| p.x.hypot(p.z)).fold(0.05, f32::max) * 1.01;
         let (y0, y1) = all().fold((0f32, 0.05f32), |(a, b), p| (a.min(p.y), b.max(p.y)));
         let (centre, tall) = (Vec3::Y * (y0 + y1) * 0.5, (y1 - y0) * 0.505);

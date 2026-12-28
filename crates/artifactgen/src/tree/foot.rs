@@ -138,7 +138,9 @@ impl Foot {
         // At the soil line it turns down over a short knee, so it is gone soon on a slope too.
         let (level, steep, knee) = (((1.0 - LAST) * run / r.height + LAST / FLAT) * (far - low).max(0.0), 1.0 / r.dive.max(0.5), 0.22);
         let y = (-y).max(0.0);
-        out + y * steep + (level - steep).max(0.0) * knee * (1.0 - (-y / knee).exp())
+        // A root that hardly leaves the stem doesn't run on under the soil either.
+        let fade = ((r.reach - 1.0) / 0.4).clamp(0.0, 1.0);
+        out + fade * (y * steep + (level - steep).max(0.0) * knee * (1.0 - (-y / knee).exp()))
     }
     /// The outline at height `y`: distance from the middle of the stem towards angle `a`.
     pub fn outline(&self, a: f32, y: f32) -> f32 {
