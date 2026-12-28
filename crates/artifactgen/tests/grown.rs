@@ -692,7 +692,7 @@ fn roots_keep_to_the_asked_triangles() {
 // The stem is the first tube. Walk indexed quads, including the split
 // rings at each repeat, until the triangles meet at the bud cap.
 fn pine_stem(wood: &MeshData) -> (usize, usize) {
-    let sides = wood.idx[2] as usize - 2;
+    let sides = 1 + wood.idx.chunks_exact(6).zip(wood.idx[6..].chunks_exact(6)).take_while(|(a, b)| a[1] == b[0]).count();
     let quads = wood.idx.chunks_exact(6).take_while(|q| q[2] != q[5]).count();
     (sides, quads * 6)
 }
@@ -726,7 +726,9 @@ fn pine_levels_share_bark_height() {
         let (v, lower) = sample(&l.wood);
         assert!((v - reference).abs() < 0.0001, "chest V {reference} vs {v}");
         assert!(lower.iter().any(|j| j.1 == 63. / 64.));
-        for (a,b) in joins.iter().zip(lower) {
+        // Below, the foot has more columns and lies behind the stem in the list. How far up differs by level.
+        let from = joins[0].0.max(lower[0].0) - 0.001;
+        for (a, b) in joins.iter().filter(|j| j.0 > from).zip(lower.into_iter().filter(|j| j.0 > from)) {
             assert!((a.0 - b.0).abs() < 0.001 && a.1 == b.1 && a.2 == b.2, "wrap moved {a:?} vs {b:?}");
         }
     }
@@ -738,7 +740,7 @@ fn pine_levels_keep_lower_stubs_until_level_two() {
     let counts: Vec<_> = tree.lods.iter().map(|l| {
         let (sides, end) = pine_stem(&l.wood);
         l.wood.idx[end + 3 * sides..].chunks_exact(3).filter(|tri| {
-            tri.iter().all(|&i| l.wood.pos[i as usize].y < 4.2)
+            tri.iter().all(|&i| (tree.foot.top * tree.trunk..4.2).contains(&l.wood.pos[i as usize].y))
         }).count()
     }).collect();
     assert!(counts[0] > 0 && (1..=200).contains(&counts[1]) && counts[2] == 0, "stub triangles {counts:?}");
@@ -808,4 +810,88 @@ fn pine_foot_matches_main_texel_density() {
     }
     // Minimum densities measured on main 155896c, seed 2.
     assert!(around >= 823.4 && along >= 1351.7, "texels per metre around {around}, up {along}");
+}
+
+/// Corners at one place become one, so open edges are real holes. Returns places and triangles.
+fn welded(m: &MeshData) -> (Vec<Vec3>, Vec<[usize; 3]>) {
+    let mut seen = std::collections::BTreeMap::new();
+    let mut pos = vec![];
+    let ids: Vec<usize> = m.pos.iter().map(|p| *seen.entry(p.to_array().map(|x| (x * 1e5).round() as i64)).or_insert_with(|| { pos.push(*p); pos.len() - 1 })).collect();
+    (pos, m.idx.chunks_exact(3).map(|t| [0, 1, 2].map(|k| ids[t[k] as usize])).collect())
+}
+fn feet() -> impl Iterator<Item = (TreeKind, TreeAsset)> {
+    TreeKind::ALL.into_iter().flat_map(|kind| (1..4).map(move |seed| {
+        (kind, generate_tree(&TreeParams { texture_size: 64, leaves: 0., ..TreeParams::fit(kind, 9., seed) }))
+    }))
+}
+#[test]
+fn tree_feet_end_deep_and_stay_whole() {
+    for (kind, t) in feet() {
+        for (level, l) in t.lods.iter().enumerate() {
+            let (pos, tris) = welded(&l.wood);
+            let mut edges = std::collections::BTreeMap::new();
+            for t in &tris {
+                for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    if a != b { *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1 }
+                }
+            }
+            let near = |p: Vec3| p.x.hypot(p.z) < t.trunk * 9. && p.y < t.trunk * 6.;
+            let deep = l.wood.bounds().0.y;
+            for ((a, b), n) in edges {
+                if n != 1 || !near(pos[a]) || !near(pos[b]) { continue }
+                for p in [pos[a], pos[b]] {
+                    assert!(p.y < deep + 0.001, "{kind:?} level {level}: a hole at {p:?}");
+                    // The worst slope of 20 degrees falls straight towards this end.
+                    assert!(p.y < -0.364 * p.x.hypot(p.z), "{kind:?} level {level}: a root ends in the air at {p:?}");
+                }
+            }
+        }
+    }
+}
+#[test]
+fn tree_feet_are_uneven_and_alike_on_all_levels() {
+    for (kind, t) in feet() {
+        let foot = &t.foot;
+        let (lo, hi) = foot.roots.iter().fold((f32::MAX, 0f32), |(a, b), r| (a.min(r.reach - 1.), b.max(r.reach - 1.)));
+        assert!(foot.roots.len() >= 2 && hi > 1.25 * lo, "{kind:?}: even roots {:?}", foot.roots);
+        for (level, l) in t.lods.iter().enumerate() {
+            for p in l.wood.pos.iter().filter(|p| p.y < 0.01 * t.trunk) {
+                // Every corner lies on the one surface, whatever the level.
+                let a = p.x.atan2(p.z);
+                let (r, want) = (p.x.hypot(p.z) / foot.base, foot.outline(a, p.y / foot.base));
+                assert!((r - want).abs() < 0.03, "{kind:?} level {level}: {r} for {want}");
+            }
+        }
+    }
+    let bare = generate_tree(&TreeParams { roots: 0., texture_size: 64, leaves: 0., ..TreeParams::fit(TreeKind::Oak, 9., 1) });
+    assert!(bare.foot.roots.is_empty());
+    let wide = bare.lods[0].wood.pos.iter().filter(|p| p.y < 0.01).map(|p| p.x.hypot(p.z)).fold(0., f32::max);
+    assert!(wide < bare.trunk * 1.02, "a foot without roots is {wide} m wide");
+}
+#[test]
+fn tree_feet_keep_their_bark_even() {
+    for (kind, t) in feet() {
+        if kind == TreeKind::Pine { continue } // its rows are fixed tiles
+        let m = &t.lods[0].wood;
+        // Metres of wood for one repeat of bark, round the stem and along it, on everything above the soil.
+        let (mut round, mut along) = (vec![], vec![]);
+        for tri in m.idx.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| tri[k] as usize);
+            let (p, q, r) = (m.pos[a], m.pos[b], m.pos[c]);
+            let y = (p.y + q.y + r.y) / 3.;
+            if y < 0. || y > t.foot.top * t.trunk || p.x.hypot(p.z) > 4. * t.trunk { continue }
+            let (e, f, g, h) = (q - p, r - p, m.uv[b] - m.uv[a], m.uv[c] - m.uv[a]);
+            let det = g.x * h.y - h.x * g.y;
+            if det.abs() < 1e-9 { continue }
+            round.push(((e * h.y - f * g.y) / det).length());
+            along.push(((f * g.x - e * h.x) / det).length());
+        }
+        let spread = |v: &mut Vec<f32>| { v.sort_by(f32::total_cmp); [v[v.len() / 50], v[v.len() / 2], v[v.len() * 49 / 50]] };
+        let (round, along) = (spread(&mut round), spread(&mut along));
+        // A foot is longer round than its stem, so its bark must be wider. But no spot may be much wider than the rest of its ring.
+        let spots: Vec<Vec2> = (0..=720).map(|i| { let a = i as f32 / 720. * std::f32::consts::TAU; Vec2::from_angle(a) * t.foot.outline(a, 0.) }).collect();
+        let wider = spots.windows(2).map(|p| p[0].distance(p[1])).sum::<f32>() / std::f32::consts::TAU;
+        println!("{kind:?} foot {wider:.2} times round the stem; metres a repeat: round {round:.2?}, along {along:.2?}");
+        assert!(along[2] < 1.2 * along[1] && round[2] < 1.2 * wider * round[0], "{kind:?}: stretched bark, round {round:?}, along {along:?}");
+    }
 }

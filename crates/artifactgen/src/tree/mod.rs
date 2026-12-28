@@ -2,6 +2,7 @@
 mod climb;
 mod far;
 mod foliage;
+mod foot;
 mod grow;
 mod limbs;
 mod low;
@@ -9,6 +10,7 @@ mod low;
 pub use climb::{Climber, Ivy, hanging_moss};
 pub use far::{FarTree, TURNS, Turning};
 pub use foliage::Leafage;
+pub use foot::{Foot, Root};
 pub use grow::{TreeAsset, TreeLod, TreeParams, generate_tree};
 pub use limbs::{RootParams, broken_limb, broken_limb_parts, root_flare, root_flare_on};
 pub use low::{Hedge, Reeds};
