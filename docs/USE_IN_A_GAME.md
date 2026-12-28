@@ -160,6 +160,8 @@ for p in family.scatter(Some(&rock.lods.last().unwrap().mesh), 4.0, 60, 1) {
 
 In Bevy, `upload_family` gives one handle per stone for `spawn_rock`.
 
+**After an update.** A mesh and its maps belong together. Bake rocks again as a whole: moss swells the mesh, and new versions may lay out the UVs in another way. So never keep an old mesh with new maps, or the other way round. Maps that you painted over our UVs have to be made again too, for every rock whose UVs changed. The changelog says which.
+
 **Making a rock belong to its place.** Every level has a `mask` texture, half the size of the colour:
 
 | Channel | Meaning |

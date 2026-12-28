@@ -77,8 +77,14 @@ pub fn grain_height(f: &RockField, p: Vec3, texel: f32, age: f32, l: &Lichen) ->
     h
 }
 
+/// The moss at one point: how thick it grows there, the share it hides, and its colour.
+pub struct Green {
+    pub much: f32,
+    pub cover: f32,
+    pub pigment: Vec3,
+}
 /// Everything at one point on the finished surface. `texel` is the texel size in field units.
-pub fn shade(f: &RockField, p: Vec3, n: Vec3, big: Vec3, texel: f32, li: &Lichen, green: (Vec3, f32)) -> Surface {
+pub fn shade(f: &RockField, p: Vec3, n: Vec3, big: Vec3, texel: f32, li: &Lichen, green: Green) -> Surface {
     let k: &RockParams = &f.p;
     let mm = 0.001 / f.scale;
     let age = f.age(p).clamp(0.0, 1.0);
@@ -279,18 +285,16 @@ pub fn shade(f: &RockField, p: Vec3, n: Vec3, big: Vec3, texel: f32, li: &Lichen
     c = c.lerp(hex(0x9c8c74), dust.clamp(0.0, 0.7) * 0.55);
 
     // Moss. The cushion itself is already in the mesh.
-    let moss = f.moss(p);
-    if moss > 0.0 {
-        let (m, t) = green;
-        c = c.lerp(m, t);
-        rough = lerp(rough, 1.0, t);
+    if green.cover > 0.0 {
+        c = c.lerp(green.pigment, green.cover);
+        rough = lerp(rough, 1.0, green.cover);
     }
 
     c = c * k.tint * k.brightness;
     if k.wet > 0.0 {
         // Water in the pores traps light and lays a smooth film.
         let w = k.wet * smoothstep(-0.6, 0.6, 0.5 + mid + flow);
-        c *= 1.0 - 0.5 * w * (1.0 - moss.min(1.0) * 0.5);
+        c *= 1.0 - 0.5 * w * (1.0 - green.much.min(1.0) * 0.5);
         rough = lerp(rough, 0.16, w * 0.85);
     }
     Surface { albedo: c.clamp(Vec3::splat(0.008), Vec3::splat(0.88)), rough: rough.clamp(0.08, 1.0), dirt }
@@ -421,7 +425,7 @@ fn pigment_bubble_depth_only_affects_shape_and_sky() {
         for _ in 0..12 { p.y -= f.skin(p, cell); }
         p.y -= 2.0 * cell;
         if f.in_bubble(p, cell) > 0.3 {
-            let color = |f: &RockField| shade(f, p, Vec3::Y, Vec3::Y, cell, &li, (Vec3::ZERO, 0.0)).albedo;
+            let color = |f: &RockField| shade(f, p, Vec3::Y, Vec3::Y, cell, &li, Green { much: 0.0, cover: 0.0, pigment: Vec3::ZERO }).albedo;
             let inside = color(&f);
             f.p.pitting = 0.0;
             assert_eq!(inside, color(&f));
