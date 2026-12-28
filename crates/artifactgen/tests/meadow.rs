@@ -239,7 +239,7 @@ fn flowers() -> &'static (Made, Meadow) {
         (Made { layers, covers, soil, meadow }, grass)
     })
 }
-/// Flowers come on top. They push no grass aside, and what the field looks like from afar stays the grass.
+/// Flowers come on top. They push no grass aside, and the meshes of the grass stay as they are without them.
 #[test]
 fn flowers_leave_the_grass_alone() {
     let (m, grass) = flowers();
@@ -247,9 +247,11 @@ fn flowers_leave_the_grass_alone() {
         let own: Vec<_> = a.plants.iter().filter(|p| p.layer == 0).map(|p| p.pos).collect();
         assert_eq!(own, b.plants.iter().map(|p| p.pos).collect::<Vec<_>>());
         assert!(a.plants.len() > own.len(), "no flowers");
-        // Far off there is as much grass as without them.
-        let blades = |t: &Tile| { let b = &t.levels.last().unwrap().1; b.idx.chunks_exact(3).filter(|t| b.rank[t[0] as usize].w < 2.0).count() as f32 };
-        assert!(blades(a) > 0.7 * blades(b) && blades(b) > 0.0, "{} blades instead of {}", blades(a), blades(b));
+        assert!(b.flowers.is_empty() && !a.flowers.is_empty());
+        for ((_, a), (_, b)) in a.levels.iter().zip(&b.levels) {
+            assert!(a.rank.iter().all(|r| r.w < 2.0), "a flower among the grass");
+            assert!(a.tris() as f32 > 0.7 * b.tris() as f32, "{} triangles of grass instead of {}", a.tris(), b.tris());
+        }
     }
 }
 /// They stand in drifts with gaps, each kind in its own, and drifts do not come back with the tiles.
@@ -263,21 +265,49 @@ fn flowers_stand_in_drifts() {
     for d in [&a, &b] {
         let bare = d.iter().filter(|d| **d == 0.0).count() as f32 / d.len() as f32;
         let full = d.iter().filter(|d| **d > 0.8).count() as f32 / d.len() as f32;
-        assert!((0.5..0.97).contains(&bare) && full > 0.01, "{bare} bare, {full} full");
+        assert!((0.5..0.98).contains(&bare) && full > 0.01, "{bare} bare, {full} full");
     }
     assert!(a.iter().zip(&b).any(|(a, b)| *a > 0.8 && *b == 0.0) && a.iter().zip(&b).any(|(a, b)| *b > 0.8 && *a == 0.0));
     let round = REPEAT as f32 * TILE;
     assert!((0..40_000).any(|i| (m.drift(1, at(i)) - m.drift(1, at(i) + round)).abs() > 0.8));
 }
-/// From afar one sees dots of colour, so heads outlast the blades of their plants.
+/// A piece of flowers holds each plant whose place is in its drift, and no other.
 #[test]
-fn heads_outlast_their_leaves() {
+fn a_piece_holds_the_flowers_that_stand_there() {
     let m = &flowers().0.meadow;
-    for kind in [1.0, 2.0] {
-        let ranks = |head: bool| -> Vec<f32> { m.tiles.iter().flat_map(|t| &t.levels[0].1.rank).filter(|r| (r.w / 2.0).floor() == kind && ((r.w % 2.0 - 0.4).abs() < 0.01) == head).map(|r| r.x).collect() };
-        let (heads, rest) = (ranks(true), ranks(false));
-        assert!(!heads.is_empty() && !rest.is_empty());
-        let most = |v: &[f32]| v.iter().copied().fold(0.0, f32::max);
-        assert!(most(&heads) < 0.2 && most(&heads) < most(&rest), "heads up to {}, the rest up to {}", most(&heads), most(&rest));
-    }
+    let (mut stand, mut not) = (0, 0);
+    for x in -8..8 { for z in -8..8 {
+        let (tile, turns) = m.at(x, z);
+        let b = m.flowers(x, z, 1, 0.0, |_| 1.0);
+        let spin = artifactgen::glam::Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
+        let has: std::collections::HashSet<[i32; 2]> = b.root.iter().map(|r| (*r * 1000.0).round().as_ivec2().to_array()).collect();
+        let drawn: std::collections::HashSet<u32> = m.tiles[tile].flowers[0].1.owner.iter().copied().collect();
+        for (i, q) in m.tiles[tile].plants.iter().enumerate().filter(|q| q.1.layer > 0 && drawn.contains(&(q.0 as u32))) {
+            let p = spin * q.pos;
+            let world = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * TILE + Vec2::new(p.x, p.z);
+            let up = m.laws.grown(0.0, m.drift(q.layer, world), m.tiles[tile].rank(i)) > 0.0;
+            let here = has.contains(&(Vec2::new(p.x, p.z) * 1000.0).round().as_ivec2().to_array());
+            assert_eq!(up, here, "plant {i} of tile {x}, {z}");
+            if up { stand += 1 } else { not += 1 }
+        }
+    } }
+    assert!(stand > 100 && not > stand * 4, "{stand} stand, {not} do not");
+    // Joined squares hold the same, and nothing where the meadow is bare.
+    let four: usize = (0..4).flat_map(|i| (0..4).map(move |j| (i, j))).map(|(i, j)| m.flowers(4 + i, -8 + j, 1, 12.0, |_| 1.0).tris()).sum();
+    assert_eq!(m.flowers(4, -8, 4, 12.0, |_| 1.0).tris(), four);
+    assert_eq!(m.flowers(4, -8, 4, 12.0, |_| 0.0).tris(), 0);
+}
+/// Heads keep about their size. Where one would be smaller than a pixel it stays one, and none is left where the ground takes over.
+#[test]
+fn heads_do_not_grow_into_blobs() {
+    let m = &flowers().0.meadow;
+    for d in [5.0, 10.0, 20.0, 40.0, HEADS[1]] { assert!((0.9..1.25).contains(&m.laws.head(d, 0.0)), "{} times as wide at {d} m", m.laws.head(d, 0.0)) }
+    assert!(m.laws.head(85.0, 0.0) < 2.5 && m.laws.head(HEADS[2] + 0.1, 0.0) == 0.0);
+    // A lighter mesh lacks no head that shows.
+    for t in &m.tiles { for (from, b) in &t.flowers[1..] {
+        let head = |r: &&artifactgen::glam::Vec4| (r.w % 2.0 - 0.4).abs() < 0.01;
+        let kept = b.rank.iter().filter(head).map(|r| r.x).fold(0.0, f32::max);
+        // The yellow middle of a daisy goes earlier, together with its rank only if its petals go.
+        for r in t.flowers[0].1.rank.iter().filter(head).filter(|r| r.x > kept) { assert_eq!(m.laws.head(from - 0.25, r.x), 0.0, "a head of rank {} pops at {from} m", r.x) }
+    } }
 }

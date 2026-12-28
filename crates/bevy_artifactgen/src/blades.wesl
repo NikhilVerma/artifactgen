@@ -1,7 +1,7 @@
 // Where a meadow's blades stand and how wide they are. `artifactgen::cover::meadow::Laws` has the same few lines.
 import bevy_pbr::render::{mesh_functions, mesh_view_bindings::view};
 import bevy_artifactgen::wind::bend_at;
-import bevy_artifactgen::field::{broad, own, tufts, drift, Own};
+import bevy_artifactgen::field::{broad, own, tufts, Own};
 
 struct Laws {
     // near, fall, thin, full. A negative `near` draws blades right up to the eye
@@ -60,11 +60,20 @@ fn width(d: f32, rank: f32) -> f32 {
     let here = select(1.0, smoothstep(near * 0.85, near * 1.15, d), laws.a.x > 0.0);
     return clamp((share - rank) / (0.2 * share), 0.0, 1.0) * pow(max(d / laws.a.w, 1.0), laws.a.z) * wider(d) * here;
 }
-// A head grows by as much as others go, so a drift has the same share of colour near and far. Heads have the ranks from 0 to 0.02.
+// Heads of flowers: all stand up to 45 m, they keep their size and never get smaller than a pixel, and beyond 90 m the ground has their
+// colour. `Laws::head` has the same lines.
+fn heads_at(d: f32) -> f32 {
+    return min(45.0 / max(d, 1e-3), 1.0);
+}
 fn head_width(d: f32, rank: f32) -> f32 {
-    let share = share_at(d);
+    let share = heads_at(d);
     let near = abs(laws.a.x);
-    return sqrt(clamp((share - rank) / (0.2 * share), 0.0, 1.0) * max(0.02 / share, 1.0)) * pow(clamp(d / 4.0, 1.0, 5.0), 0.27) * select(1.0, smoothstep(near * 0.85, near * 1.15, d), laws.a.x > 0.0);
+    return sqrt(clamp((share - rank) / (0.2 * share), 0.0, 1.0)) * mix(1.0, 1.2, smoothstep(4.0, 20.0, d)) * max(d / 55.0, 1.0)
+        * select(1.0, smoothstep(near * 0.85, near * 1.15, d), laws.a.x > 0.0) * select(0.0, 1.0, d < 90.0);
+}
+// How much of its own colour a head still has. The rest is the field's.
+fn head_strength(d: f32) -> f32 {
+    return min(3025.0 / (d * d), 1.0) * (1.0 - smoothstep(65.0, 90.0, d));
 }
 fn grown(d: f32, density: f32, plant: f32) -> f32 {
     let stand = density * (1.0 - smoothstep(laws.b.x, laws.b.y, d));
@@ -127,20 +136,19 @@ fn stood(v: Blade, m: mat4x4<f32>, back: f32) -> Stood {
     var up = 0.0;
     var tall = 1.0;
     var mine = Own(1.0, 1.0, vec2(0.0), 0.0);
-    var density = density_at(root.xz);
+    let density = density_at(root.xz);
     let kind = floor(v.rank.w * 0.5);
     let grows = v.rank.w - 2.0 * kind;
     var tone = 0.0;
     var tuft = 0.0;
     // Most blades of a mesh are there for its nearest edge. Those that have no width here, up to their tips, need no more thought: all
     // their corners fall on one point.
-    let gone = laws.c.z < 0.5 && (density <= 0.0 || v.rank.x >= share_at(max(distance(foot, eye) - 1.0, 0.0)));
-    if !gone && kind > 0.0 { density *= drift(root.xz, u32(kind), u32(laws.c.w)); }
-    if gone || (laws.c.z < 0.5 && density <= 0.0) { return Stood(root, root, away, density, mine, 0.0, 0.0); }
+    let gone = laws.c.z < 0.5 && (density <= 0.0 || v.rank.x >= select(share_at(max(distance(foot, eye) - 1.0, 0.0)), heads_at(max(distance(foot, eye) - 1.0, 0.0)), kind > 0.0 && abs(grows - 0.4) < 0.01));
+    if gone { return Stood(root, root, away, density, mine, 0.0, 0.0); }
     if laws.b.w > 0.0 {
         mine = own_of(v, root, away);
         // Flowers of a drift all come up into the light. An age above 1 says head, and that keeps its colour.
-        if kind > 0.0 { mine = Own(1.05, 1.0, mine.bend * 0.4, select(0.0, 1.0 + 2.0 / 63.0, abs(grows - 0.4) < 0.01)); }
+        if kind > 0.0 { mine = Own(1.05, 1.0, mine.bend * 0.4, select(select(0.0, 0.42, abs(grows - 0.9) < 0.01), 1.0 + 2.0 / 63.0, abs(grows - 0.4) < 0.01)); }
         // Patches end sooner or later, so that far off the blades don't stop at one line.
         let b = broad(root.xz, away, u32(laws.c.w)) * laws.b.w;
         tone = b.x / max(laws.b.w, 1e-3);

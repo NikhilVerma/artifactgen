@@ -12,7 +12,7 @@ import bevy_pbr::{
         view_transformations::position_world_to_view,
     },
 };
-import bevy_artifactgen::field::{hash, broad, broad_tint};
+import bevy_artifactgen::field::{hash, broad, broad_tint, wide_drift};
 struct Turf {
     // How uneven the meadow is, nothing, metres that the picture spans, light that passes a leaf.
     b: vec4<f32>,
@@ -21,6 +21,8 @@ struct Turf {
     // Average leaf colour that low looks meet, and average of the pictures. The last numbers are the two halves of the meadow's seed.
     color: vec4<f32>,
     mean: vec4<f32>,
+    // The share of the ground that white and yellow heads cover in a full drift.
+    bloom: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> turf: Turf;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var density_map: texture_2d<f32>;
@@ -79,7 +81,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let rank = clamp(above.a - 0.3 * clamp(blade, -1.0, 1.0) * (1.0 - grows), 0.0, 1.0);
     let dense = mix(clamp((grows * 1.15 - rank) / 0.15, 0.0, 1.0), grows, smoothstep(6.0, 25.0, d));
     // Broad patches: drier or lusher leaves, so only the colour differs.
-    let leaf = above.rgb * broad_tint(broad(p.xz, d, u32(turf.mean.w)).x, turf.b.x * smoothstep(1.0, 4.0, d));
+    var leaf = above.rgb * broad_tint(broad(p.xz, d, u32(turf.mean.w)).x, turf.b.x * smoothstep(1.0, 4.0, d));
+    // Far off, flowers are too small to draw, and only their colour is left. A low look meets more heads than one from above.
+    if d > 40.0 && turf.bloom.x + turf.bloom.y > 0.0 {
+        let low = smoothstep(40.0, 90.0, d) * min(2.0 / max(normalize(view.world_position - p).y, 0.05), 8.0);
+        if turf.bloom.x > 0.0 { leaf = mix(leaf, vec3(0.8, 0.79, 0.75), min(turf.bloom.x * low * wide_drift(p.xz, 1u, u32(turf.mean.w)), 0.5)); }
+        if turf.bloom.y > 0.0 { leaf = mix(leaf, vec3(0.85, 0.57, 0.02), min(turf.bloom.y * low * wide_drift(p.xz, 2u, u32(turf.mean.w)), 0.5)); }
+    }
     let soil = pbr.material.base_color.rgb;
     let up = normalize(pbr.world_normal);
     // Plants stand upright on a slope, and what lies low leans with it.

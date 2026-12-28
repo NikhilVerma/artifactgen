@@ -10,7 +10,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import bevy_artifactgen::blades::{Blade, SOUTH, stood, laws, merged, slope_at, pack, unpack};
+import bevy_artifactgen::blades::{Blade, SOUTH, head_strength, stood, laws, merged, slope_at, pack, unpack};
 import bevy_artifactgen::field::{broad_tint, aged};
 
 @if(ENVIRONMENT_MAP)
@@ -88,6 +88,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let sky = 1.0 - (1.0 - in.uv_b.y) * max(min(laws.a.w / distance(in.world_position.xyz, view.world_position), 1.0), laws.c.z);
     pbr.diffuse_occlusion *= sky;
     pbr.specular_occlusion *= sky;
+    if head { pbr.material.base_color = vec4(mix(laws.far.rgb, pbr.material.base_color.rgb, head_strength(distance(in.world_position.xyz, view.world_position))), 1.0); }
     if laws.c.z < 0.5 && !head {
         // A field from afar is one surface, and the ground lies there with this same colour: so blades can end without a line.
         let d = distance(in.world_position.xyz, view.world_position);

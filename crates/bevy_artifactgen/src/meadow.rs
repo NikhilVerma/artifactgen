@@ -2,7 +2,7 @@
 //! the meadow's average colour on the ground beyond.
 use crate::{cover::*, to_image, to_material, CoverHandles, cover_parts};
 use artifactgen::{cover::LEVELS, cover::single::{DISSOLVED, PlantBlades, Singles, level_at}, mesh::{PbrTextures, Tex}};
-use artifactgen::cover::meadow::{Blades, Density, Meadow, REPEAT, TILE};
+use artifactgen::cover::meadow::{Blades, Density, HEADS, Meadow, REPEAT, TILE};
 use bevy::asset::{RenderAssetUsages, embedded_asset, embedded_path};
 use bevy::camera::{primitives::Aabb, visibility::{NoAutoAabb, RenderLayers, VisibilityRange, VisibilitySystems}};
 use bevy::image::ImageSampler;
@@ -74,6 +74,7 @@ pub struct TurfUniform {
     area: Vec4,
     color: Vec4,
     mean: Vec4,
+    bloom: Vec4,
 }
 /// Lies over any `StandardMaterial` ground: your own colours show where the meadow is thin.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
@@ -192,7 +193,7 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
         density: density_map,
         above: images.add(above),
         shape: images.add(shape),
-        turf: TurfUniform { b: Vec4::new(uneven, 0.0, TILE, m.far.through), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((m.params.site.seed & 0xffff) as f32) },
+        turf: TurfUniform { b: Vec4::new(uneven, 0.0, TILE, m.far.through), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((m.params.site.seed & 0xffff) as f32), bloom: Vec4::new(m.bloom[0], m.bloom[1], 0.0, 0.0) },
     }
 }
 /// Single plants on the graphics card: `kinds[i][variant]`.
@@ -398,6 +399,11 @@ pub struct MeadowField {
 }
 #[derive(Component)]
 struct Patch;
+/// Flowers stand on squares of this many tiles, and on single tiles close by. Each square has its own mesh with what stands there, made anew
+/// when the eye crosses one of these distances. Making one takes a fraction of a millisecond, and a look makes no more than a few.
+const BED: i32 = 4;
+const BED_STEPS: [f32; 8] = [0.0, 3.2, 6.8, 10.6, 16.7, 26.1, 40.9, 64.2];
+const BEDS_A_LOOK: usize = 6;
 /// On all that must go when the meadow goes: tiles and plants, each with what hangs below it.
 #[derive(Component)]
 struct Root;
@@ -415,6 +421,10 @@ struct Standing {
     /// Lowest and highest ground below large pieces.
     ground: HashMap<(usize, IVec2), (f32, f32)>,
     plants: HashMap<(IVec2, u32), Entity>,
+    /// Flowers by size, 1 or `BED` tiles, and place: the step they were made for, and the entity, if any stand there.
+    flowers: HashMap<(i32, IVec2), (usize, Option<Entity>)>,
+    /// Some are still to be made.
+    late: bool,
 }
 /// Tiles keep a margin for an eye that has moved this far since the last look.
 const STEP: f32 = 0.2;
@@ -440,7 +450,7 @@ fn behind_a_hill(map: &[f32], step: f32, eye: Vec3, corner: Vec2, wide: f32, top
     })
 }
 #[allow(clippy::type_complexity)]
-fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&GlobalTransform, With<Walker>>, mut meshes: Query<&mut Mesh3d, With<Patch>>, mut mats: ResMut<Assets<BladeMaterial>>, mut images: ResMut<Assets<Image>>, mut now: Local<Standing>, old: Query<Entity, With<Root>>) {
+fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&GlobalTransform, With<Walker>>, mut meshes: Query<&mut Mesh3d, With<Patch>>, mut mats: ResMut<Assets<BladeMaterial>>, mut new: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut now: Local<Standing>, old: Query<Entity, With<Root>>) {
     let Some(f) = field else {
         if now.eye.take().is_some() { old.iter().for_each(|e| cmd.entity(e).despawn()); *now = default() }
         return;
@@ -454,7 +464,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
     if f.meadow.is_empty() { return }
     let Ok(eye) = eye.single() else { return };
     let e = eye.translation();
-    if now.eye.is_some_and(|o| o.distance(e) < STEP) { return }
+    if !now.late && now.eye.is_some_and(|o| o.distance(e) < STEP) { return }
     now.eye = Some(e);
     let m = &f.meadow;
     let here = Vec2::new(e.x, e.z) / TILE;
@@ -463,6 +473,14 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
         let n = (r / TILE).ceil() as i32 + 1;
         let c0 = here.floor().as_ivec2();
         (-n..=n).flat_map(move |x| (-n..=n).map(move |z| c0 + IVec2::new(x, z))).filter(move |c| (c.as_vec2() + 0.5 - here).length() * TILE < r)
+    };
+    let lie = |c: IVec2, turns: u32| {
+        let p = middle(c);
+        // The plane that lies best on the ground here.
+        let r = TILE * 0.35;
+        let h = [Vec2::ZERO, Vec2::X * r, -Vec2::X * r, Vec2::Y * r, -Vec2::Y * r].map(|o| (f.ground)(p + o));
+        let normal = Vec3::new((h[2] - h[1]) / (2.0 * r), 1.0, (h[4] - h[3]) / (2.0 * r)).normalize();
+        on_slope(Vec3::new(p.x, h.iter().sum::<f32>() / 5.0, p.y), normal, turns)
     };
     // Heights round the eye, for the large pieces. Only what is new gets asked for.
     let step = height_step(m);
@@ -553,15 +571,9 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
             now.patches.insert((k, c), Stand { root, blades: root, shade, tile, level: l });
             continue;
         }
-        let p = middle(c);
-        // The plane that lies best on the ground here.
-        let r = TILE * 0.35;
-        let h = [Vec2::ZERO, Vec2::X * r, -Vec2::X * r, Vec2::Y * r, -Vec2::Y * r].map(|o| (f.ground)(p + o));
-        let normal = Vec3::new((h[2] - h[1]) / (2.0 * r), 1.0, (h[4] - h[3]) / (2.0 * r)).normalize();
-        let y = h.iter().sum::<f32>() / 5.0;
         let (tile, turns) = m.at(c.x, c.y);
         let l = level(tile);
-        let (outer, inner) = on_slope(Vec3::new(p.x, y, p.y), normal, turns);
+        let (outer, inner) = lie(c, turns);
         let blades = (Patch, Mesh3d(levels(tile)[l].1.clone()), MeshMaterial3d(f.handles.material.clone()), NotShadowCaster);
         let shade = (Patch, Mesh3d(shade_of(levels(tile), l)), MeshMaterial3d(f.handles.material.clone()), RenderLayers::layer(crate::SHADOW_ONLY));
         // Level ground needs no second entity.
@@ -573,6 +585,59 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
         now.patches.insert((k, c), Stand { root, blades, shade, tile, level: l });
     }
     for s in left.into_values() { cmd.entity(s.root).despawn() }
+
+    if m.bloom != [0.0; 2] {
+        let first = now.flowers.is_empty();
+        let from_eye = |n: i32, c: IVec2| {
+            let half = n as f32 * TILE * 0.5;
+            let mid = (c.as_vec2() * 2.0 + 1.0) * half;
+            ((Vec2::new(e.x, e.z) - mid).abs() - half).max(Vec2::ZERO).extend((e.y - (f.ground)(mid)).max(0.0) * 0.7).length()
+        };
+        let wide = BED as f32 * TILE;
+        let (lo, hi) = (((Vec2::new(e.x, e.z) - HEADS[2]) / wide).floor().as_ivec2(), ((Vec2::new(e.x, e.z) + HEADS[2]) / wide).floor().as_ivec2());
+        let mut want: Vec<(f32, i32, IVec2)> = vec![];
+        for x in lo.x..=hi.x { for z in lo.y..=hi.y {
+            let c = IVec2::new(x, z);
+            let d = from_eye(BED, c);
+            if d > BED_STEPS[2] { if d < HEADS[2] { want.push((d, BED, c)) }; continue }
+            for i in 0..BED { for j in 0..BED { let c = c * BED + IVec2::new(i, j); want.push((from_eye(1, c), 1, c)) } }
+        } }
+        want.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut old = std::mem::take(&mut now.flowers);
+        let mut made = 0;
+        now.late = false;
+        for (d, n, c) in want {
+            let step = BED_STEPS.iter().rposition(|s| *s <= d).unwrap();
+            let have = old.remove(&(n, c));
+            if let Some(h) = have && h.0 == step { now.flowers.insert((n, c), h); continue }
+            if made >= BEDS_A_LOOK && !first {
+                now.late = true;
+                if let Some(h) = have { now.flowers.insert((n, c), h); }
+                continue;
+            }
+            if let Some((_, Some(e))) = have { cmd.entity(e).despawn() }
+            let b = m.flowers(c.x * n, c.y * n, n, BED_STEPS[step], |p| f.density.at(p));
+            made += 1;
+            let up = (!b.idx.is_empty()).then(|| {
+                let mesh = Mesh3d(new.add(blades_mesh(&b)));
+                if n == 1 {
+                    // It lies as the tile of grass does, and casts a shadow.
+                    let (outer, inner) = lie(c, 0);
+                    let mat = MeshMaterial3d(f.handles.material.clone());
+                    if inner == Transform::IDENTITY { return cmd.spawn((Root, Patch, mesh, mat, outer)).id() }
+                    return cmd.spawn((Root, outer, Visibility::default())).with_child((Patch, mesh, mat, inner)).id();
+                }
+                let half = wide * 0.5;
+                let mid = (c.as_vec2() + 0.5) * wide;
+                let h: Vec<f32> = (0..9).map(|i| (f.ground)(mid + Vec2::new((i % 3) as f32 - 1.0, (i / 3) as f32 - 1.0) * half)).collect();
+                let (lo, hi) = (h.iter().copied().fold(f32::MAX, f32::min) - 0.5, h.iter().copied().fold(f32::MIN, f32::max) + 1.5);
+                let bounds = Aabb::from_min_max(Vec3::new(-half - 0.5, lo, -half - 0.5), Vec3::new(half + 0.5, hi, half + 0.5));
+                cmd.spawn((Root, Patch, mesh, MeshMaterial3d(f.handles.far.clone()), Transform::from_xyz(mid.x, 0.0, mid.y), bounds, NoAutoAabb, NotShadowCaster)).id()
+            });
+            now.flowers.insert((n, c), (step, up));
+        }
+        for (_, up) in old.into_values() { if let Some(e) = up { cmd.entity(e).despawn() } }
+    }
 
     let mut left = std::mem::take(&mut now.plants);
     let near = m.laws.near;

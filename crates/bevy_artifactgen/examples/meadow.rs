@@ -42,7 +42,7 @@ fn layers() -> Vec<Layer> {
         "litter" => vec![l(Species::LeafLitter, 0.7), l(Species::DryGrass, 0.4)],
         "flowers" => {
             let tall = |species, amount, height| Layer { amount, plant: CoverParams { species, height, flowers: 1.0, texture_size: 1024, ..default() } };
-            vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4), tall(Species::Daisy, 0.7, 2.4), tall(Species::Dandelion, 0.8, 1.6)]
+            vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4), tall(Species::Daisy, 1.0, 2.4), tall(Species::Dandelion, 0.8, 1.6)]
         }
         "one" => vec![l(Species::Meadow, 1.0)],
         _ => vec![l(Species::Meadow, 0.9), l(Species::Clover, 0.3), l(Species::Lawn, 0.4)],
@@ -146,6 +146,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let m = Arc::new(meadow(&p, &layers, &covers, &soil));
     println!("meadow: {:.0} ms, {:?}, {:?}", m.ms, m.laws, m.far);
     for (i, t) in m.tiles.iter().enumerate() { println!("tile {i}: {} plants, levels {:?}", t.plants.len(), t.levels.iter().map(|(d, b)| (*d, b.tris())).collect::<Vec<_>>()) }
+    if !m.tiles[0].flowers.is_empty() { println!("flowers of tile 0: {:?}, ground covered {:?}", m.tiles[0].flowers.iter().map(|(d, b)| (*d, b.tris())).collect::<Vec<_>>(), m.bloom) }
     println!("meshes {:.1} MB, texture {:.1} MB", m.tiles.iter().flat_map(|t| &t.levels).map(|l| l.1.bytes()).sum::<usize>() as f32 / 1e6, [&m.tex.albedo, &m.tex.orm].iter().map(|t| t.bytes()).sum::<usize>() as f32 / 1e6);
     let density = Density::new(Vec2::splat(-60.0), Vec2::splat(120.0), (480, 480), thick);
     let truth = asked("truth");
