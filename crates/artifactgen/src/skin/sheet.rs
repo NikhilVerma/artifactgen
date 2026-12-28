@@ -294,15 +294,20 @@ pub(super) fn around(i: i64, n: usize, once: bool) -> usize {
     if once { i.clamp(0, n as i64 - 1) as usize } else { i.rem_euclid(n as i64) as usize }
 }
 /// Where to look for the horizon from a pixel: how many pixels along and down, and how many metres that is.
-/// Eight directions, each from near to far: 64 pixels, or `reach` metres if that is more, but no further than half the tile.
+/// Eight directions, each from near to far: steps that double up to 64 pixels, or to `reach` metres if that is more. A reach also
+/// looks at its very end, and nowhere further than half the tile.
 fn horizon(w: usize, h: usize, px: Vec2, reach: f32, turn: f32) -> [Vec<(i64, i64, f32)>; 8] {
     std::array::from_fn(|k| {
         let d = Vec2::from_angle((k as f32 + turn) * std::f32::consts::FRAC_PI_4);
         // In pixels, and the two sides of a pixel may differ.
         let half = (w as f32 * 0.5 / d.x.abs().max(1e-6)).min(h as f32 * 0.5 / d.y.abs().max(1e-6));
         let end = (reach / (d * px).length()).min(half);
-        let far = (0..16).map(|k| (k as f32).exp2()).filter(|f| *f <= 64.0 || *f < end - 0.5).chain((end > 64.5).then_some(end));
-        far.map(|f| ((d.x * f).round() as i64, (d.y * f).round() as i64)).filter(|o| *o != (0, 0)).map(|(i, j)| (i, j, (Vec2::new(i as f32, j as f32) * px).length())).collect()
+        let most = if reach > 0.0 { half } else { f32::MAX };
+        let far = (0..16).map(|k| (k as f32).exp2()).filter(|f| (*f <= 64.0 || *f < end) && *f <= most).chain((reach > 0.0).then_some(end));
+        let mut to: Vec<(i64, i64)> = far.map(|f| ((d.x * f).round() as i64, (d.y * f).round() as i64)).filter(|o| *o != (0, 0)).collect();
+        to.sort_by_key(|(i, j)| i * i + j * j);
+        to.dedup();
+        to.into_iter().map(|(i, j)| (i, j, (Vec2::new(i as f32, j as f32) * px).length())).collect()
     })
 }
 /// How much of the sky each spot sees: the horizon in eight directions, turned a little for every other pixel.
@@ -392,6 +397,59 @@ fn occlusion_reaches_a_metre() {
             }
         }
     }
+}
+/// A ridge a few centimetres wide, a metre away on the other side of the border. A picture that does not repeat must not see it.
+#[test]
+fn occlusion_finds_a_narrow_ridge_past_every_border() {
+    for (metres, n) in [(16.0f32, 1024usize), (18.0, 1024), (18.0, 2048), (30.0, 1024), (9.0, 256)] {
+        let px = Vec2::splat(metres / n as f32);
+        // Pixels to a metre, and the ridge one pixel to each side of it.
+        let long = (1.0 / px.x).round() as usize;
+        for upright in [true, false] {
+            for low in [true, false] {
+                // Standing 10 pixels from the border and looking across it.
+                let stand = if low { 10 } else { n - 11 };
+                let ridge = if low { stand + n - long } else { stand + long - n };
+                let high: Vec<f32> = (0..n * n).map(|o| if (if upright { o % n } else { o / n }).abs_diff(ridge) <= 1 { 0.5 } else { 0.0 }).collect();
+                let shade = |once: bool| {
+                    let open = openness(&high, n, n, px, once, 1.0);
+                    // Every other pixel looks straight along the rows and columns. The rest look past at an angle.
+                    (0..n).filter(|k| (k + stand) % 2 == 0).map(|k| 1.0 - open[if upright { k * n + stand } else { stand * n + k }]).fold(1f32, f32::min)
+                };
+                let what = format!("{metres} m, {n} pixels, upright {upright}, low {low}");
+                assert!(shade(false) > 0.01, "{what}: the ridge is not seen");
+                assert!(shade(true) == 0.0, "{what}: seen across a border that is an end");
+            }
+        }
+    }
+}
+#[test]
+fn horizon_steps_are_sound() {
+    for (w, h, metres) in [(64usize, 64usize, 2.0f32), (64, 64, 18.0), (1024, 512, 18.0), (2048, 2048, 16.0), (32, 256, 1.0)] {
+        let px = Vec2::new(metres / w as f32, metres / h as f32);
+        for turn in [0.0, 0.5] {
+            for way in horizon(w, h, px, 1.0, turn) {
+                assert!(!way.is_empty() && way.windows(2).all(|s| s[0].2 < s[1].2), "steps that repeat or go back: {way:?}");
+                assert!(way.iter().all(|s| s.0.unsigned_abs() as usize <= w / 2 && s.1.unsigned_abs() as usize <= h / 2), "past half the tile: {way:?}");
+            }
+        }
+    }
+}
+/// Under thick moss, relief and sky must not reach the colour: the bake itself is asked, so a shadow laid on afterwards shows too.
+#[test]
+fn sheet_moss_colour_knows_no_relief_and_no_sky() {
+    let bake = |relief: f32| generate_sheet(&SheetParams { metres: Vec2::splat(1.0), texture_size: 256, relief, growth: Growth { moss: 1.0, ..Growth::NONE }, ..Default::default() });
+    let (a, b) = (bake(0.4), bake(2.0));
+    let at = |t: &Tex, o: usize| [t.mips[0][o * 4], t.mips[0][o * 4 + 1], t.mips[0][o * 4 + 2], t.mips[0][o * 4 + 3]];
+    let (mut same, mut shaded) = (0, 0);
+    for o in 0..256 * 256 {
+        // Both wholly under moss, so nothing of the stone shows.
+        if at(&a.mask, o)[3] < 255 || at(&b.mask, o)[3] < 255 { continue }
+        assert_eq!(at(&a.tex.albedo, o), at(&b.tex.albedo, o), "pixel {o}");
+        same += 1;
+        shaded += (at(&a.tex.orm, o)[0].abs_diff(at(&b.tex.orm, o)[0]) > 12) as usize;
+    }
+    assert!(same > 3000 && shaded > 1000, "{same} pixels under moss, {shaded} with another sky");
 }
 #[test]
 fn pigment_sky_mask_follows_grown_height() {

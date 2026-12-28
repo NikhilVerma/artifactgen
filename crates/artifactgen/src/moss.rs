@@ -176,8 +176,17 @@ impl Patch {
         }
         sky / 8.0
     }
-    /// The colour of the moss at `t`, chosen at the seat of its tuft, so patches end between tufts.
+    /// The colour of the moss at `t`, chosen at the seat of its tuft, so patches end between tufts. Where tufts grow too small to
+    /// see, it goes over into the colour of the spot itself.
     pub fn pigment(&self, s: &Space, t: &Top, texel: f32) -> Vec3 {
+        let far = || pigment(s, self.p, 0.5, 0.32 + 0.10 * self.velvet, self.much, 0.0);
+        if self.seen == 0.0 {
+            return far();
+        }
+        let near = self.tufted(s, t, texel);
+        if self.seen < 1.0 { far().lerp(near, self.seen) } else { near }
+    }
+    fn tufted(&self, s: &Space, t: &Top, texel: f32) -> Vec3 {
         let seat = self.p + self.u * t.at.x + self.v * t.at.y;
         // Between the tufts stand single shoots, some of them young.
         let fine = resolved(0.0032, texel);
@@ -236,6 +245,28 @@ fn moss_keeps_its_colour_far_away() {
     for texel in [0.006, 0.012, 0.024] {
         let far = mean(texel);
         assert!(((far - near) / near).abs().max_element() < 0.08, "{texel} m: {far} from {near}");
+    }
+}
+/// The same spots a hair to either side of the size where tufts end. The mean would hide a spot that jumps.
+#[test]
+fn moss_colour_does_not_jump_where_tufts_end() {
+    let s = Space::solid(7, 0.001);
+    for i in 0..4000 {
+        let p = Vec3::new((i % 80) as f32, 0.0, (i / 80) as f32) * 0.0071;
+        let at = |texel: f32| { let m = Patch::new(&s, p, Vec3::Y, 1.0, texel, 0.0); m.pigment(&s, &m.top(Vec2::ZERO), texel) };
+        let (a, b) = (at(0.00799), at(0.00801));
+        assert!((a - b).abs().max_element() < 0.001, "{p}: {a} and {b}");
+    }
+}
+/// How high a tuft stands is relief. Its colour may not follow.
+#[test]
+fn moss_colour_knows_no_height() {
+    let s = Space::solid(7, 0.001);
+    for i in 0..500 {
+        let m = Patch::new(&s, Vec3::new((i % 25) as f32, 0.0, (i / 25) as f32) * 0.0037, Vec3::Y, 1.0, 0.001, REACH);
+        let t = m.top(Vec2::ZERO);
+        let c = m.pigment(&s, &t, 0.001);
+        assert_eq!(c, m.pigment(&s, &Top { height: t.height * 3.0 + 0.01, ..t }, 0.001));
     }
 }
 #[test]

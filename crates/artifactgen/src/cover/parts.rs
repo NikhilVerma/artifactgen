@@ -107,13 +107,15 @@ impl Builder {
         let reach = if y < c { y * y / c } else { 2.0 * y - c };
         Vec2::new(self.strand + (self.sway * reach).min(0.99), (-self.shade * 0.42 * (1.0 - h).powf(1.4)).exp())
     }
-    pub fn strip(&mut self, st: &[Station], slot: usize, half: usize) {
-        let row = half * 2 + 1;
+    pub(super) fn strip(&mut self, st: &[Station], slot: usize, half: usize, pointed: bool) {
+        // Zero means only the two edges survive. A midrib needs a third vertex.
+        let row = (half * 2 + 1).max(2);
         let first = self.m.pos.len() as u32;
-        for s in st {
+        for (i, s) in st.iter().enumerate() {
+            let tip = pointed && i + 1 == st.len();
             let n = s.side.cross(s.along).normalize_or(Vec3::Y);
-            for k in 0..row {
-                let u = k as f32 / half as f32 - 1.0;
+            for k in 0..if tip { 1 } else { row } {
+                let u = if tip { 0.0 } else if half == 0 { 2.0 * k as f32 - 1.0 } else { k as f32 / half as f32 - 1.0 };
                 let u = u * if u < 0.0 { s.edge.0 } else { s.edge.1 };
                 // A torn end is ragged: every strand let go at its own length.
                 let rag = if s.jag > 0.0 { s.jag * (unit(hash3(k as i32, slot as i32, (s.p.x * 9e4) as i32, 77)) - 0.75) } else { 0.0 };
@@ -123,14 +125,19 @@ impl Builder {
                 let t = (s.side - nn * s.side.dot(nn)).normalize_or(s.side);
                 let w = if nn.cross(t).dot(s.along) > 0.0 { -1.0 } else { 1.0 };
                 let a = self.aux(p);
-                self.m.push(p, nn, slot_uv(self.cols, (self.page, self.pages), slot, u * s.u, s.v), t.extend(w), a);
+                // A slot ends at 1.11. An edge that grew wider must not show the leaf next to it.
+                self.m.push(p, nn, slot_uv(self.cols, (self.page, self.pages), slot, (u * s.u).clamp(-1.08, 1.08), s.v), t.extend(w), a);
             }
         }
         for i in 0..st.len().saturating_sub(1) as u32 {
             for k in 0..row as u32 - 1 {
                 let a = first + i * row as u32 + k;
                 let (b, c, d) = (a + 1, a + row as u32, a + row as u32 + 1);
-                self.m.idx.extend([a, b, d, a, d, c]);
+                if pointed && i as usize + 2 == st.len() {
+                    self.m.idx.extend([a, b, c]);
+                } else {
+                    self.m.idx.extend([a, b, d, a, d, c]);
+                }
             }
         }
     }
@@ -161,9 +168,48 @@ impl Builder {
             m.push(p - d * 0.00006, d2, uv, t2.extend(-t.w), aux);
         }
     }
+    /// Keep the original spacing of the teeth where they are widest. On
+    /// the three tallest fronds take the teeth almost to the tip.
+    pub fn fern_leaflet(&mut self, mut st: Vec<Station>, slot: usize, upright: bool) {
+        let n = st.len() - 1;
+        // Teeth peak at odd stations. Reserve two spans for the taper.
+        let spans = (n as f32 * if upright { 0.94 } else { 0.52 }) as usize | 1;
+        let peak = spans - 2;
+        // Average the peak and the two adjacent valleys in the smooth taper.
+        let i = (peak + n) / 2;
+        let mut shoulder = st[i];
+        shoulder.w = (st[i - 1].w + 2.0 * st[i].w + st[i + 1].w) * 0.25;
+        let tip = st[n];
+        st.truncate(peak + 1);
+        st.extend([shoulder, tip]);
+        self.strip(&st, slot, 0, true);
+    }
+    /// A distant fallen needle keeps its bow. Spread the two edges of the
+    /// round section along the ground and retain their curved normals.
+    pub fn fallen_needle(&mut self, path: &[Vec3], width: f32, slot: usize) {
+        let n = path.len() - 1;
+        let st: Vec<_> = (0..=n).map(|i| {
+            let along = (path[(i + 1).min(n)] - path[i.saturating_sub(1)]).normalize_or(Vec3::X);
+            let side = along.cross(Vec3::Y).normalize_or(Vec3::Z);
+            let v = i as f32 / n as f32;
+            let w = width * (0.00071 - 0.00019 * v * v);
+            Station { p: path[i], along, side, w, fold: 0.65, v, u: 1.0, edge: (1.0, 1.0), jag: 0.0 }
+        }).collect();
+        self.strip(&st, slot, 0, false);
+    }
     /// A blade is a cantilever. It bends until its stiffness balances the weight beyond each point.
-    pub fn blade(&mut self, b: &Blade) {
-        let n = ((b.stations as f32 * self.detail.sqrt()).round() as usize).max(3);
+    pub fn blade(&mut self, b: &Blade, simplify: bool) {
+        // Keep the entire cantilever solution. Short thatch needs fewer spans.
+        let far = simplify && self.detail <= super::LOD_DETAIL[2];
+        let distant = self.detail == super::LOD_DETAIL[3];
+        let n = if !simplify {
+            ((b.stations as f32 * self.detail.sqrt()).round() as usize).max(3)
+        } else if distant && b.stations == 10 {
+            // Cut lawn retains the full width of its end.
+            2
+        } else if b.stations == 6 {
+            if distant { 2 } else { 3 }
+        } else if distant { 3 } else if far { 6 } else { 7 };
         const M: usize = 16;
         let ds = 1.0 / M as f32;
         let shape = |v: f32| if b.cut { (0.55 + 0.9 * v).min(1.0) * (1.0 - 0.28 * v * v) } else { ((v * 5.0 + 0.55).min(1.0)) * (1.0 - v.powf(2.6)).max(0.0).powf(0.75) };
@@ -197,9 +243,11 @@ impl Builder {
             pts[i] = (p, th[i]);
         }
         let id = b.turn * 13.7 + b.len * 900.0;
+        // Where a station lies along the blade, 0..1. A cut blade ends early on the picture, not in the wind.
+        let place = |i: usize| if n == 2 && i == 1 { 0.43 } else { i as f32 / n as f32 };
         let st: Vec<Station> = (0..=n)
             .map(|i| {
-                let v = i as f32 / n as f32;
+                let v = place(i);
                 let f = v * M as f32;
                 let k = (f as usize).min(M - 1);
                 let q = f - k as f32;
@@ -220,14 +268,36 @@ impl Builder {
             e.edge = if b.twist > 0.0 { (1.0, b.twist.min(0.8)) } else { ((-b.twist).min(0.8), 1.0) };
         }
         let from = self.m.pos.len();
-        self.strip(&st, b.slot, if b.width > 0.004 && self.detail > 0.5 { 2 } else { 1 });
+        if far {
+            if n == 3 {
+                // Straight chords cut inside a curved blade. Move the two bends
+                // towards the arc by the average error of the adjoining midpoints.
+                let error = |i: usize| {
+                    let f = (i as f32 + 0.5) * M as f32 / 3.0;
+                    let k = f as usize;
+                    pts[k].0.lerp(pts[k + 1].0, f.fract()) - st[i].p.lerp(st[i + 1].p, 0.5)
+                };
+                let [a, b, c] = [0, 1, 2].map(error);
+                st[1].p += (a + b) * 0.4;
+                st[2].p += (b + c) * 0.4;
+            }
+            // Compensate for the taper and the missing midrib. Centre the flat
+            // ribbon halfway between the old crease and the raised edges.
+            let width = if b.cut { if n == 2 { 1.18 } else { 1.04 } } else if n == 2 { 1.38 } else if n == 3 { 1.16 + 0.2 * (b.fold - 0.65).max(0.0) } else { 1.07 };
+            for s in &mut st {
+                s.p -= s.side.cross(s.along) * (s.fold * s.w * (width - 0.5));
+                s.w *= width;
+            }
+        }
+        let half = if far { 0 } else if !simplify && b.width > 0.004 && self.detail > 0.5 { 2 } else { 1 };
+        self.strip(&st, b.slot, half, far && !b.cut);
         // The shape a rod takes when wind pushes evenly along it: still at the root, most at the tip. A blade that lies down is held by what it lies on.
         let top = pts.iter().map(|p| p.0.y - b.base.y).fold(0.0, f32::max) / b.len.max(1e-4);
         let give = self.sway * b.len * ((top - 0.12) / 0.5).clamp(0.0, 1.0);
-        let row = (self.m.pos.len() - from) / st.len();
+        let row = (half * 2 + 1).max(2);
         self.stand(b.turn.to_bits());
         for (i, a) in self.m.aux[from..].iter_mut().enumerate() {
-            let v = (i / row) as f32 / n as f32;
+            let v = place(i / row);
             a.x = self.strand + (give * (6.0 * v * v - 4.0 * v.powi(3) + v.powi(4)) / 3.0).min(0.99);
         }
         self.strand = 0.0;
@@ -235,8 +305,14 @@ impl Builder {
     /// A broad leaf over a curved midrib. `outline(v)` gives the half width as a share of the widest point.
     #[allow(clippy::too_many_arguments)]
     pub fn leaf(&mut self, base: Vec3, along: Vec3, up: Vec3, len: f32, width: f32, droop: f32, fold: f32, wave: f32, slot: usize, stations: usize, half: usize, outline: &dyn Fn(f32) -> f32, seed: u32) {
-        let n = ((stations as f32 * self.detail.sqrt()).round() as usize).max(3);
-        let half = if self.detail < 0.5 { 1 } else { half };
+        let n = if half == 0 { stations } else { ((stations as f32 * self.detail.sqrt()).round() as usize).max(3) };
+        let half = if self.detail < 0.5 { half.min(1) } else { half };
+        let st = self.leaf_stations(base, along, up, len, width, droop, fold, wave, n, outline, seed);
+        // A ribbon tapering to a point only needs one vertex at its tip.
+        self.strip(&st, slot, half, half == 0 && outline(1.0) == 0.0);
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn leaf_stations(&self, base: Vec3, along: Vec3, up: Vec3, len: f32, width: f32, droop: f32, fold: f32, wave: f32, n: usize, outline: &dyn Fn(f32) -> f32, seed: u32) -> Vec<Station> {
         let mut d = along.normalize_or(Vec3::Y);
         let side = d.cross(up).normalize_or(d.cross(Vec3::X).normalize_or(Vec3::Z));
         let mut p = base;
@@ -256,7 +332,28 @@ impl Builder {
             d = (Quat::from_axis_angle(side, -droop / n as f32 * (0.5 + v)) * d).normalize();
             p += d * (len / n as f32);
         }
-        self.strip(&st, slot, half);
+        st
+    }
+    /// Keep the original bend and compensate the two chords for lost margin area.
+    pub fn short_rosette(&mut self, st: &[Station], slot: usize, shoulder: usize, pointed: bool) {
+        let n = st.len() - 1;
+        let mut short = [st[0], st[shoulder], st[n]];
+        // Blunt ends represent the first and last small bands of a broad leaf.
+        short[0].w = st[1].w;
+        short[0].u = st[1].u;
+        short[2].w = if pointed { 0.0 } else { st[n - 1].w };
+        short[2].u = st[n - 1].u;
+        let area = |samples: &[Station]| {
+            let width = |s: &Station| s.w * (s.edge.0 + s.edge.1);
+            samples.windows(2).map(|pair| (width(&pair[0]) + width(&pair[1])) * (pair[1].v - pair[0].v)).sum::<f32>()
+        };
+        // The triangular daisy tip also loses the convex sides of its spoon.
+        let gain = (area(st) / area(&short).max(1e-8)).clamp(0.7, 1.5) * if pointed { 1.10 } else { 1.0 };
+        for s in &mut short {
+            s.w *= gain;
+            s.fold *= 0.5;
+        }
+        self.strip(&short, slot, 0, pointed);
     }
     /// A whole leaflet as a curved skin: cupped, puckered, folded along the midrib, with a toothed and rolled margin.
     /// `x` runs across, `y` along, both in metres; the normals come from the finished surface.
@@ -266,6 +363,11 @@ impl Builder {
         // Stations crowd towards the round end, so the margin is sampled evenly.
         let (a, b) = if f.lobed { if fine { (0, 40) } else if mid { (0, 24) } else if self.detail > 0.2 { (0, 14) } else { (0, 5) } } else if fine { (12, 22) } else if mid { (5, 8) } else if self.detail > 0.2 { (3, 5) } else { (2, 2) };
         let n = a + b;
+        // Only the clover uses the unlobed leaflet at these levels.
+        let clover = !f.lobed && self.detail <= super::LOD_DETAIL[2];
+        let small = clover && self.detail < 0.2;
+        let litter = f.lobed && super::LOD_DETAIL[1..].contains(&self.detail);
+        let (a, b, n) = if litter { (0, 40, 40) } else if clover && !small { (2, 3, 5) } else { (a, b, n) };
         let us: &[f32] = if fine { &[-1.0, -0.95, -0.55, 0.0, 0.55, 0.95, 1.0] } else if mid { &[-1.0, -0.5, 0.0, 0.5, 1.0] } else { &[-1.0, 0.0, 1.0] };
         let peak = 0.58;
         let along = along.normalize_or(Vec3::X);
@@ -295,11 +397,42 @@ impl Builder {
             let z = half * (f.fold * ((w * w + 0.002).sqrt() - 0.045) + f.cup * w * w + rim) + len * (pucker - f.droop * 0.5 * r * r) + roll;
             (base + side * x + along * y + up * z, u * o, v)
         };
+        // Sample the surviving piece of each torn leaf on the same grid as
+        // the near mesh. A coarse grid over the whole leaf can skip a fragment.
+        let (start, end, spans) = if litter {
+            let alive = |i: &usize| outline(station(*i as f32)) >= 0.004;
+            let start = (0..=n).find(alive).unwrap_or(0).saturating_sub(1);
+            let end = ((0..=n).rfind(alive).unwrap_or(n) + 1).min(n);
+            let stride = if mid { 2 } else if self.detail > 0.2 { 4 } else { 10 };
+            (start, end, (end - start).div_ceil(stride).max(2))
+        } else { (0, n, n) };
+        let us = if litter && mid { &[-1.0, 0.0, 1.0][..] } else if litter { &[-1.0, 1.0][..] } else { us };
         let first = self.m.pos.len() as u32;
-        for i in 0..=n {
+        for step in 0..=spans {
+            let i = start + ((end - start) * step + spans / 2) / spans;
             let depth = if fine && i > 3 { if i % 2 == 0 { f.teeth * (0.6 + 0.8 * unit(hash_u32(seed ^ i as u32))) } else { 0.0 } } else { 0.0 };
             for &u in us {
-                let (p, tu, tv) = at(u, i as f32, depth);
+                if small && !matches!((i, u == 0.), (0 | 2 | 4, true) | (1 | 3, false)) { continue; }
+                let (mut p, mut tu, tv) = at(u, i as f32, depth);
+                // The six-sided clover outline cuts across the shoulders.
+                // Sample their full breadth so the pale mark keeps its area.
+                if small { tu = (tu * 1.19).clamp(-1.0, 1.0); }
+                if litter && !mid {
+                    // Average the ragged edges over the width of one sample.
+                    let radius = (end - start) / (2 * spans);
+                    let range = i.saturating_sub(radius).max(start)..=(i + radius).min(end);
+                    let mut sum = Vec3::ZERO;
+                    let mut tex = 0.0;
+                    let count = range.clone().count() as f32;
+                    for j in range {
+                        let (q, x, _) = at(u, j as f32, 0.0);
+                        sum += q;
+                        tex += x;
+                    }
+                    let delta = sum / count - p;
+                    p += delta - along * delta.dot(along);
+                    tu = tex / count;
+                }
                 let e = 0.35;
                 let (i0, i1) = ((i as f32 - e).max(0.02), (i as f32 + e).min(n as f32 - 0.02));
                 let dv = at(u, i1, 0.0).0 - at(u, i0, 0.0).0;
@@ -315,9 +448,17 @@ impl Builder {
             }
         }
         let row = us.len() as u32;
-        for i in 0..n as u32 {
+        if small {
+            // Six points around the margin and a low centre to retain the fold.
+            let rim = [0, 2, 5, 6, 4, 1];
+            for i in 0..rim.len() {
+                self.m.idx.extend([first + 3, first + rim[i], first + rim[(i + 1) % rim.len()]]);
+            }
+            return;
+        }
+        for i in 0..spans as u32 {
             // Where a piece has broken off there is nothing, not a thin strip.
-            if f.lobed && outline(station(i as f32)) < 0.004 && outline(station(i as f32 + 1.0)) < 0.004 {
+            if f.lobed && !litter && outline(station(i as f32)) < 0.004 && outline(station(i as f32 + 1.0)) < 0.004 {
                 continue;
             }
             for k in 0..row - 1 {
@@ -398,6 +539,16 @@ impl Builder {
     /// Any smooth skin over a grid. `at(x, y)`, both 0..1, gives the point, its place in the slot and how much sky it sees.
     /// `out` says roughly which way the skin faces; zero means away from its own axis.
     pub fn surface(&mut self, cols: usize, rows: usize, slot: usize, out: Vec3, at: &dyn Fn(f32, f32) -> (Vec3, Vec2, f32)) {
+        self.surface_grid(cols, rows, slot, out, false, at);
+    }
+    /// Give a surface the current stem's motion without replacing its sky exposure.
+    pub fn attach_surface(&mut self, from: usize) {
+        for i in from..self.m.pos.len() {
+            self.m.aux[i].x = self.aux(self.m.pos[i]).x;
+        }
+    }
+    /// A radial grid starts with a fan. Its first ring is one point.
+    pub fn surface_grid(&mut self, cols: usize, rows: usize, slot: usize, out: Vec3, fan: bool, at: &dyn Fn(f32, f32) -> (Vec3, Vec2, f32)) {
         let first = self.m.pos.len();
         let (ex, ey) = (0.25 / cols as f32, 0.25 / rows as f32);
         let mut vote = 0.0;
@@ -433,7 +584,8 @@ impl Builder {
         for j in 0..rows as u32 {
             for i in 0..cols as u32 {
                 let a = first as u32 + j * row + i;
-                self.m.idx.extend([a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+                if !fan || j != 0 { self.m.idx.extend([a, a + 1, a + row + 1]); }
+                self.m.idx.extend([a, a + row + 1, a + row]);
             }
         }
     }
@@ -455,7 +607,17 @@ impl Builder {
     }
     /// A broken stone: a ball cut by random planes.
     pub fn stone(&mut self, at: Vec3, r: f32, slot: usize, rng: &mut Rng) {
-        let (rows, cols) = if self.detail > 0.9 && r > 0.004 { (9, 14) } else if self.detail > 0.3 { (5, 8) } else { (3, 5) };
+        let far = self.detail <= super::LOD_DETAIL[2];
+        // Coarse inscribed polygons lose projected area. Compensate in radius.
+        let (rows, cols, radius_scale) = if self.detail > 0.9 && r > 0.004 {
+            (9, 14, 1.0)
+        } else if !far {
+            (5, 8, 1.0)
+        } else if self.detail == super::LOD_DETAIL[2] {
+            (4, 5, 1.11)
+        } else {
+            (3, 4, 1.23)
+        };
         let cuts: Vec<(Vec3, f32)> = (0..11).map(|_| (rng.dir(), rng.range(0.58, 0.98))).collect();
         let squash = Vec3::new(1.0, rng.range(0.5, 0.85), rng.range(0.65, 1.0));
         let turn = Quat::from_axis_angle(Vec3::Y, rng.range(0.0, 6.28)) * Quat::from_axis_angle(Vec3::X, rng.normal() * 0.3);
@@ -478,7 +640,10 @@ impl Builder {
         for i in 0..=rows {
             for k in 0..=cols {
                 let (fi, fk) = ((i as f32).clamp(0.02, rows as f32 - 0.02), k as f32);
-                let p = shape(dir(fi, fk));
+                let p = if far {
+                    // Collapse the tiny rings at the two poles to single points.
+                    shape(dir(i as f32, fk)) * radius_scale
+                } else { shape(dir(fi, fk)) };
                 let (du, dv) = (shape(dir(fi, fk + 0.2)) - shape(dir(fi, fk - 0.2)), shape(dir(fi + 0.2, fk)) - shape(dir(fi - 0.2, fk)));
                 let n = du.cross(dv).normalize_or(p.normalize_or(Vec3::Y));
                 let n = if n.dot(p) < 0.0 { -n } else { n };
@@ -491,7 +656,8 @@ impl Builder {
         for i in 0..rows as u32 {
             for k in 0..cols as u32 {
                 let a = first + i * row + k;
-                self.m.idx.extend([a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+                if !far || i != 0 { self.m.idx.extend([a, a + 1, a + row + 1]); }
+                if !far || i + 1 != rows { self.m.idx.extend([a, a + row + 1, a + row]); }
             }
         }
     }
@@ -514,7 +680,9 @@ impl Builder {
             let m = |f: &dyn Fn(usize) -> Vec3| f(a).lerp(f(b), u.fract()).lerp(f(c).lerp(f(d), u.fract()), v.fract());
             let (p, n) = (m(&|i| self.m.pos[i]), m(&|i| self.m.nrm[i]).normalize_or(Vec3::Y));
             let n = if n.y < 0.0 { -n } else { n };
-            let sway = self.m.aux[a];
+            // Both rows carry the same strand key. Use the longitudinal
+            // position on the mesh, independent of the blade texture.
+            let sway = lerp(self.m.aux[a].x, self.m.aux[c].x, v.fract());
             let size = r.log_normal(0.00045, 0.38).min(0.0010) * grow;
             let (x, y) = basis(n);
             let first = self.m.pos.len() as u32;
@@ -523,13 +691,32 @@ impl Builder {
                 let e = j as f32 / 5.0 * std::f32::consts::TAU;
                 let d = x * e.cos() + y * e.sin();
                 let nn = (d + n * 0.35).normalize();
-                self.m.push(p + d * size, nn, slot_uv(self.cols, (self.page, self.pages), slot, 0.0, 0.5), basis(nn).0.extend(1.0), Vec2::new(sway.x, 1.0));
+                self.m.push(p + d * size, nn, slot_uv(self.cols, (self.page, self.pages), slot, 0.0, 0.5), basis(nn).0.extend(1.0), Vec2::new(sway, 1.0));
             }
-            self.m.push(p + n * size * 0.95, n, slot_uv(self.cols, (self.page, self.pages), slot, 0.0, 0.6), x.extend(1.0), Vec2::new(sway.x, 1.0));
+            self.m.push(p + n * size * 0.95, n, slot_uv(self.cols, (self.page, self.pages), slot, 0.0, 0.6), x.extend(1.0), Vec2::new(sway, 1.0));
             for j in 0..5 {
                 self.m.idx.extend([first + j, first + (j + 1) % 5, first + 5]);
             }
         }
+    }
+    /// Distant sprays use one triangle per surviving scale. Spread the foot across
+    /// the shoot and keep the real tip, atlas slot, bend and wind anchor.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pointed(&mut self, base: Vec3, dir: Vec3, up: Vec3, len: f32, width: f32, slot: usize, bend: f32) {
+        let side = dir.cross(up).normalize_or(basis(dir).0);
+        let n = side.cross(dir).normalize_or(up);
+        let first = self.m.pos.len() as u32;
+        let tip = base + dir * len + n * (len * bend);
+        for (u, v) in [(-1.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
+            let p = if v == 1.0 { tip } else { base + side * (0.5 * width * u) };
+            let nn = (n + side * (0.25 * u) - dir * bend).normalize_or(n);
+            let t = (side - nn * side.dot(nn)).normalize_or(side);
+            let w = if nn.cross(t).dot(dir) > 0.0 { -1.0 } else { 1.0 };
+            // Match the diamond’s mean longitudinal texture coordinate (about 0.48).
+            let uv = slot_uv(self.cols, (self.page, self.pages), slot, 0.9 * u, 0.22 + 0.78 * v);
+            self.m.push(p, nn, uv, t.extend(w), self.aux(p));
+        }
+        self.m.idx.extend([first, first + 1, first + 2]);
     }
     /// Small pointed scale: two triangles with a fold. Used for spikelets, buds and moss leaves.
     pub fn scale(&mut self, base: Vec3, dir: Vec3, up: Vec3, len: f32, width: f32, slot: usize, bend: f32) {
@@ -546,5 +733,63 @@ impl Builder {
             self.m.push(p, nn, slot_uv(self.cols, (self.page, self.pages), slot, u, v), t.extend(w), a);
         }
         self.m.idx.extend([first, first + 1, first + 3, first, first + 3, first + 2]);
+    }
+}
+
+#[cfg(test)]
+mod wind_attachments {
+    use super::*;
+    use crate::cover::{CoverParams, Species, generate_cover};
+
+    #[test]
+    fn cranesbill_leaves_follow_the_end_of_their_stalk() {
+        let plant = generate_cover(&CoverParams { species: Species::Cranesbill, variants: 1, ..Default::default() });
+        let topology = [(6, 4, 56, 4), (3, 3, 42, 3), (2, 3, 14, 2), (1, 3, 10, 1)];
+        for (m, (spans, sides, cols, rows)) in plant.variants[0].iter().zip(topology) {
+            let first = (spans + 1) * (sides + 1);
+            let stride = first + (cols + 1) * (rows + 1);
+            // The fixed eight-sided crown follows the seventeen living stalks.
+            assert_eq!(m.pos.len(), stride * 17 + 18);
+            for start in (0..stride * 17).step_by(stride) {
+                assert!(m.pos[start..start + sides].iter().all(|p| p.length() < 0.0025));
+                let leaf = start + first;
+                // Ignore the duplicated seam vertex in the last stalk ring.
+                let ring = leaf - sides - 1..leaf - 1;
+                let tip = m.aux[ring.clone()].iter().map(|a| a.x).sum::<f32>() / sides as f32;
+                let centre = m.pos[ring].iter().copied().sum::<Vec3>() / sides as f32;
+                assert!((m.aux[leaf].x - tip).abs() < 0.00002, "leaf {} vs stalk {tip}", m.aux[leaf].x);
+                assert!(m.pos[leaf].distance(centre) < 1e-6);
+                assert!(m.aux[leaf..start + stride].iter().all(|a| a.x.floor() == tip.floor()));
+            }
+        }
+    }
+
+    #[test]
+    fn dew_follows_the_blade_between_rows_even_near_the_tip() {
+        // Horizontal strip with deliberately non-uniform sway and a short UV range.
+        for detail in [1.0, 0.60] {
+            let mut near_tip = false;
+            for seed in 0..8 {
+                let mut b = Builder::new(detail, 0.2, 1.0);
+                let travel = [0.0, 0.025, 0.12];
+                for (j, x) in travel.iter().enumerate() {
+                    for k in 0..3 {
+                        let p = Vec3::new(k as f32 * 0.002, 0.0, j as f32 * 0.1);
+                        b.m.push(p, Vec3::Y, Vec2::new(k as f32, 0.03 * j as f32), Vec3::X.extend(1.0), Vec2::new(7.0 + x, 1.0));
+                    }
+                }
+                b.beads(0, 1.0, 1.0, 0, seed);
+                for i in (9..b.m.pos.len()).step_by(6) {
+                    let row = b.m.pos[i + 5].z / 0.1;
+                    near_tip |= row > 1.8;
+                    let j = row as usize;
+                    let expected = 7.0 + lerp(travel[j], travel[j + 1], row.fract());
+                    for a in &b.m.aux[i..i + 6] {
+                        assert!((a.x - expected).abs() < 1e-6, "row {row}, {} vs {expected}", a.x);
+                    }
+                }
+            }
+            assert!(near_tip);
+        }
     }
 }

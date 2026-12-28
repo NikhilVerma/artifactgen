@@ -20,10 +20,29 @@ pub fn unwrap_folding(m: &mut MeshData, size: u32, fold: f32) -> f32 {
     lay_out(m, size, fold, false)
 }
 /// For rocks: a steep patch that is large enough to notice gets a chart that faces it. Walls keep the layout they always had.
+/// 0 if nothing fits, and then the mesh stays as it was.
 pub fn unwrap_steep(m: &mut MeshData, size: u32) -> f32 {
     lay_out(m, size, 1.0, true)
 }
+/// A tiny texture may have no room for so many charts and the space between them. Then fewer charts, and then less space.
 fn lay_out(m: &mut MeshData, size: u32, fold: f32, steep: bool) -> f32 {
+    // Less than this is no texture to speak of.
+    const ENOUGH: f32 = 0.05;
+    let mut best: Option<(f32, MeshData)> = None;
+    for (steep, room) in [(steep, 1.0), (false, 1.0), (false, 0.5), (false, 0.25), (false, 0.0)] {
+        if let Some((used, out)) = try_out(m, size, fold, steep, room) && best.as_ref().is_none_or(|b| used > b.0) {
+            best = Some((used, out));
+        }
+        if best.as_ref().is_some_and(|b| b.0 >= ENOUGH) {
+            break;
+        }
+    }
+    let Some((used, out)) = best else { return 0.0 };
+    *m = out;
+    used
+}
+/// `room` scales the space between charts.
+fn try_out(m: &MeshData, size: u32, fold: f32, steep: bool, room: f32) -> Option<(f32, MeshData)> {
     let nt = m.idx.len() / 3;
     let tri = |t: usize| [m.idx[t * 3] as usize, m.idx[t * 3 + 1] as usize, m.idx[t * 3 + 2] as usize];
     let fnrm: Vec<Vec3> = (0..nt).map(|t| { let [a, b, c] = tri(t); (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).normalize_or(Vec3::Y) }).collect();
@@ -238,7 +257,7 @@ fn lay_out(m: &mut MeshData, size: u32, fold: f32, steep: bool) -> f32 {
     let mut order: Vec<usize> = (0..nc).collect();
     order.sort_by(|a, b| dim[*b].y.total_cmp(&dim[*a].y));
     let sz = size as f32;
-    let pad = (sz / 256.0 * (60.0 / nc as f32).sqrt()).clamp(2.0, 10.0);
+    let pad = (sz / 256.0 * (60.0 / nc as f32).sqrt()).clamp(2.0, 10.0) * room;
     let pack = |scale: f32| -> Option<Vec<Vec2>> {
         // Skyline packing: keep the height of each column.
         let cols = 256usize;
@@ -279,6 +298,9 @@ fn lay_out(m: &mut MeshData, size: u32, fold: f32, steep: bool) -> f32 {
             None => b = mid,
         }
     }
+    if a <= 0.0 {
+        return None;
+    }
     let scale = a;
     let mut map = std::collections::HashMap::with_capacity(m.pos.len() + m.pos.len() / 8);
     let mut out = MeshData::default();
@@ -292,7 +314,7 @@ fn lay_out(m: &mut MeshData, size: u32, fold: f32, steep: bool) -> f32 {
             let q = q * dense[c];
             // V runs down the image, so the bitangent flips.
             let q = if turn[c] { Vec2::new(q.y, q.x) } else { q };
-            let uv = (place[c] + q * scale) / sz;
+            let uv = ((place[c] + q * scale) / sz).clamp(Vec2::ZERO, Vec2::ONE);
             uvs[k] = uv;
             let id = *map.entry((v as u32, c as u32)).or_insert_with(|| {
                 let n = m.nrm[v];
@@ -309,6 +331,30 @@ fn lay_out(m: &mut MeshData, size: u32, fold: f32, steep: bool) -> f32 {
         }
         used += ((uvs[1] - uvs[0]).perp_dot(uvs[2] - uvs[0])).abs() * 0.5;
     }
-    *m = out;
-    used
+    (used > 0.0).then_some((used, out))
+}
+
+/// Whatever the texture measures, a mesh gets UVs, inside the picture and with the area that was asked for.
+#[test]
+fn hundreds_of_charts_fit_a_tiny_texture() {
+    // Loose cubes: six charts each, and no two of them can join.
+    let mut m = MeshData::default();
+    for i in 0..60 {
+        let at = Vec3::new((i % 4) as f32, (i / 4 % 4) as f32, (i / 16) as f32) * 2.0;
+        for (n, u, v) in AX {
+            let k = m.pos.len() as u32;
+            for (a, b) in [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+                m.push(at + n * 0.5 + u * a + v * b, n, Vec2::ZERO, Vec4::ZERO, Vec2::ZERO);
+            }
+            m.idx.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+        }
+    }
+    for steep in [false, true] {
+        for size in [32, 64, 256] {
+            let mut m = m.clone();
+            let used = lay_out(&mut m, size, 1.0, steep);
+            assert!(used > 0.05, "{size}, steep {steep}: {used} of the texture");
+            assert!(m.uv.iter().all(|u| u.cmpge(Vec2::ZERO).all() && u.cmple(Vec2::ONE).all()));
+        }
+    }
 }

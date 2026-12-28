@@ -1,6 +1,6 @@
 //! Bake each level of detail: mesh from the field, then every texel looked up on the true surface.
 use super::lichen::{Growth, lichen};
-use super::material::{grain_height, shade};
+use super::material::{Green, grain_height, shade};
 use super::decimate::decimate;
 use super::{RockError, RockField, RockParams, atlas, surface};
 use crate::mesh::*;
@@ -181,12 +181,14 @@ pub(super) fn generate_small(p: &RockParams, least: u32, stop: &AtomicBool) -> R
             f.base = mesh.bounds().0.y;
         }
         let size = (tex >> l).clamp(least, 8192);
-        atlas::unwrap_steep(&mut mesh, size);
+        if atlas::unwrap_steep(&mut mesh, size) <= 0.0 {
+            return Err(RockError::NoRoom(size));
+        }
         if l0 && chopped {
             fresh = mesh.pos.par_iter().map(|p| f.fresh(*p).0).collect();
         }
         let far = l >= 4;
-        let (tex, mask, texel) = bake(&f, &mesh, size, far, stop);
+        let (tex, mask) = bake(&f, &mesh, size, far, stop);
         if stop.load(Ordering::Relaxed) {
             return Err(RockError::Stopped);
         }
@@ -216,7 +218,9 @@ pub(super) fn generate_small(p: &RockParams, least: u32, stop: &AtomicBool) -> R
                 stretch = k;
             }
         }
-        lods.push(BakedLod { mesh, tex, mask, texel_mm: texel * f.scale * 1e3, uv_metres: texel * f.scale * size as f32 });
+        // Measured last: filling the box stretched the mesh a little.
+        let uv_metres = metres_per_uv(&mesh);
+        lods.push(BakedLod { mesh, tex, mask, texel_mm: uv_metres / size as f32 * 1e3, uv_metres });
     }
     let near = &lods[0].mesh;
     let moss_spots = moss_spots.into_iter().map(|(i, m): (usize, f32)| (near.pos[i], near.nrm[i], m)).collect();
@@ -313,6 +317,16 @@ fn place(m: &mut MeshData, foot: Vec3, k: Vec3) {
         *t = (v - *n * v.dot(*n)).normalize_or(basis(*n).0).extend(t.w);
     }
 }
+/// How many metres one whole picture would cover, over all of the mesh.
+fn metres_per_uv(m: &MeshData) -> f32 {
+    let (mut real, mut flat) = (0f64, 0f64);
+    for t in m.idx.chunks_exact(3) {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize);
+        real += (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).length() as f64;
+        flat += (m.uv[b] - m.uv[a]).perp_dot(m.uv[c] - m.uv[a]).abs() as f64;
+    }
+    (real / flat.max(1e-12)).sqrt() as f32
+}
 pub(crate) fn smooth_shaded(pos: Vec<Vec3>, idx: Vec<u32>) -> MeshData {
     let mut nrm = vec![Vec3::ZERO; pos.len()];
     for t in idx.chunks_exact(3) {
@@ -344,7 +358,11 @@ struct Texel {
     mask: [f32; 4],
 }
 
-fn bake(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool) -> (PbrTextures, Tex, f32) {
+fn bake(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool) -> (PbrTextures, Tex) {
+    bake_under(f, m, size, far, stop, &|p, n| f.sky(p, n))
+}
+/// `sky`: how much of it a place sees that faces this way.
+fn bake_under(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool, sky: &(dyn Fn(Vec3, Vec3) -> f32 + Sync)) -> (PbrTextures, Tex) {
     let s = size as usize;
     // Which triangle covers each texel.
     let mut owner = vec![u32::MAX; s * s];
@@ -374,7 +392,7 @@ fn bake(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool) ->
     let texel = (a3 / a2.max(1e-9)).sqrt() as f32;
     let e = texel * 0.75;
     // Broad quantities change slowly, so the mesh vertices carry them.
-    let broad: Vec<(Vec3, f32)> = m.pos.par_iter().map(|p| { let b = f.coarse_normal(*p); (b, f.sky(*p + b * 0.004, b)) }).collect();
+    let broad: Vec<(Vec3, f32)> = m.pos.par_iter().map(|p| { let b = f.coarse_normal(*p); (b, sky(*p + b * 0.004, b)) }).collect();
     let grown = Growth::new(f, texel);
     // Moss counts in metres.
     let fine = texel * f.scale;
@@ -419,20 +437,21 @@ fn bake(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool) ->
             let grows = |q: Vec3| lichen(f, &grown, q, big, texel, age.clamp(0.0, 1.0));
             let li = grows(p);
             let (mu, mv) = basis(big);
-            let gh = |q: Vec3, li: &crate::rock::lichen::Lichen| {
+            // `top`: how high the tufts stand there, if that is known.
+            let gh = |q: Vec3, li: &crate::rock::lichen::Lichen, top: Option<f32>| {
                 let r = if moss < 1.0 { grain_height(f, q, texel, age, li) } else { 0.0 };
                 match &green {
                     Some((_, m, _)) if moss > 0.0 => {
                         let by = (q - p) * f.scale;
                         let to = Vec2::new(by.dot(mu), by.dot(mv));
-                        lerp(r, (m.top(to).height + m.shoots(&bed, to, fine) + dome(&bed, q * f.scale)) / f.scale, moss)
+                        lerp(r, (top.unwrap_or_else(|| m.top(to).height) + m.shoots(&bed, to, fine) + dome(&bed, q * f.scale)) / f.scale, moss)
                     }
                     _ => r,
                 }
             };
-            let h0 = gh(p, &li);
+            let h0 = gh(p, &li, green.as_ref().map(|(_, _, top)| top.height));
             // Lobes and rims are relief too, so look again beside this spot.
-            let near = |q: Vec3| gh(q, &grows(q));
+            let near = |q: Vec3| gh(q, &grows(q), None);
             let (hu, hv) = ((near(p + u * texel) - h0) / texel, (near(p + vv * texel) - h0) / texel);
             let mut d = (g - u * hu.clamp(-1.4, 1.4) - vv * hv.clamp(-1.4, 1.4)).normalize();
             // Never let a texel point away from its triangle.
@@ -440,7 +459,8 @@ fn bake(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool) ->
                 d = (d + nn * (0.14 - d.dot(nn))).normalize();
             }
             let open = broad[v[0] as usize].1 * w[0] + broad[v[1] as usize].1 * w[1] + broad[v[2] as usize].1 * w[2];
-            let sf = shade(f, p, d, big, texel, &li, green.as_ref().map_or((Vec3::ZERO, 0.0), |(t, m, top)| (m.pigment(&bed, top, fine), *t)));
+            let pigment = green.as_ref().filter(|g| g.0 > 0.0).map_or(Vec3::ZERO, |(_, m, top)| m.pigment(&bed, top, fine));
+            let sf = shade(f, p, d, big, texel, &li, Green { much, cover: moss, pigment });
             let frame = Mat3::from_cols(tan, n.cross(tan) * sign, n);
             let ts = (frame.inverse() * d).normalize_or(Vec3::Z);
             // How deep this texel sits below the smooth shape, plus what the whole rock blocks.
@@ -478,7 +498,7 @@ fn bake(f: &RockField, m: &MeshData, size: u32, far: bool, stop: &AtomicBool) ->
     let mut mask = Tex::new(size, size, TexKind::Linear, ma);
     mask.mips.remove(0);
     (mask.size, mask.height) = (size / 2, size / 2);
-    (PbrTextures { albedo: Tex::new(size, size, TexKind::Color, al), normal: Tex::new(size, size, TexKind::Normal, no), orm: Tex::new(size, size, TexKind::Linear, or) }, mask, texel)
+    (PbrTextures { albedo: Tex::new(size, size, TexKind::Color, al), normal: Tex::new(size, size, TexKind::Normal, no), orm: Tex::new(size, size, TexKind::Linear, or) }, mask)
 }
 
 /// Fill empty texels from the nearest full one, so mips never pull in black.
@@ -520,3 +540,68 @@ pub(crate) fn bleed(maps: &mut [&mut Vec<u8>], full: &mut [bool], s: usize) {
 #[cfg(test)]
 #[path = "moss_reference.rs"]
 mod moss_reference;
+
+/// The same rock under an open and under a shut sky: occlusion follows, and not one byte of colour does.
+#[test]
+fn rock_colour_knows_no_sky() {
+    let p = RockParams { seed: 14, moss: 1.0, sim_resolution: 56, mesh_resolution: 72, texture_size: 256, ..super::presets().into_iter().find(|p| p.0 == "Mossy quartzite").unwrap().1 };
+    let f = simulate(&p);
+    let mut m = surface::extract(&f, 72).0;
+    assert!(atlas::unwrap_steep(&mut m, 256) > 0.2);
+    let under = |sky: f32| bake_under(&f, &m, 256, false, &AtomicBool::new(false), &|_, _| sky);
+    let ((a, mask), (b, _)) = (under(1.0), under(0.3));
+    assert!(a.albedo.mips == b.albedo.mips, "the sky is in the colour");
+    let red = |t: &Tex| t.mips[0].iter().step_by(4).map(|v| *v as u64).sum::<u64>();
+    assert!(red(&b.orm) * 2 < red(&a.orm), "the sky is not in the occlusion");
+    assert!(mask.mips[0].chunks_exact(4).filter(|m| m[3] > 200).count() > 1000, "too little moss to say anything");
+}
+/// Under moss the slope of the relief changes nothing but the normal.
+#[test]
+fn rock_moss_colour_knows_no_relief() {
+    let p = RockParams { moss: 1.0, sim_resolution: 40, ..Default::default() };
+    let f = simulate(&p);
+    let li = crate::rock::lichen::Lichen { cover: 0.0, color: Vec3::ZERO, tall: 0.0, shut: 0.0 };
+    for i in 0..200 {
+        let q = Vec3::new((i % 20) as f32 * 0.03 - 0.3, 0.4, (i / 20) as f32 * 0.06 - 0.3);
+        let at = |n: Vec3| shade(&f, q, n, Vec3::Y, 0.002, &li, Green { much: 1.0, cover: 1.0, pigment: Vec3::new(0.05, 0.09, 0.03) }).albedo;
+        assert_eq!(at(Vec3::Y), at(Vec3::new(0.7, 0.2, -0.4).normalize()));
+    }
+}
+/// A game lays grain on a rock by `uv_metres`, and clamps the pictures at their edge.
+#[cfg(test)]
+fn uvs_are_true(m: &MeshData, uv_metres: f32, side: f32, what: &str) {
+    let (mut real, mut flat) = (0f64, 0f64);
+    for t in m.idx.chunks_exact(3) {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize);
+        real += (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).length() as f64;
+        flat += (m.uv[b] - m.uv[a]).perp_dot(m.uv[c] - m.uv[a]).abs() as f64;
+    }
+    assert!(flat * 0.5 > 0.05 * (side * side) as f64, "{what}: only {flat} of the texture is used");
+    let is = (real / flat).sqrt() as f32;
+    assert!((uv_metres / is - 1.0).abs() < 0.04, "{what}: uv_metres says {uv_metres}, the mesh {is}");
+    assert!(m.uv.iter().all(|u| u.cmpge(Vec2::ZERO).all() && u.cmple(Vec2::ONE).all()), "{what}: UVs leave the picture");
+}
+#[test]
+fn tiny_maps_keep_their_uvs() {
+    let go = AtomicBool::new(false);
+    for (name, p) in super::presets() {
+        for (size, moss) in [(32, 0.0), (32, 1.0), (64, 0.0), (64, 1.0), (256, p.moss)] {
+            let r = generate_small(&RockParams { moss, sim_resolution: 56, mesh_resolution: 72, texture_size: size, ..p.clone() }, 32, &go).unwrap();
+            for (i, l) in r.lods.iter().enumerate() {
+                uvs_are_true(&l.mesh, l.uv_metres, 1.0, &format!("{name}, {size} pixels, moss {moss}, level {i}"));
+            }
+        }
+    }
+}
+#[test]
+fn family_maps_keep_their_uvs() {
+    let style = super::presets().into_iter().find(|p| p.0 == "Mossy quartzite").unwrap().1;
+    let f = super::generate_family(&super::FamilyParams { style: RockParams { sim_resolution: 40, mesh_resolution: 48, ..style }, texture_size: 512, ..super::FamilyParams::new(super::RockKind::Quartzite, 3) }).unwrap();
+    for (i, s) in f.stones.iter().enumerate() {
+        for (l, (m, uv)) in s.lods.iter().zip(&s.uv_metres).enumerate() {
+            // Each level fills only its own tile of the shared texture.
+            let (lo, hi) = m.uv.iter().fold((Vec2::MAX, Vec2::MIN), |b, u| (b.0.min(*u), b.1.max(*u)));
+            uvs_are_true(m, *uv, (hi - lo).max_element(), &format!("stone {i}, level {l}"));
+        }
+    }
+}

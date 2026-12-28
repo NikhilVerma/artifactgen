@@ -21,3 +21,8 @@ serde.workspace = true
 serde_json.workspace = true
 miniz_oxide.workspace = true
 postcard = { version = "1", default-features = false, features = ["use-std"], optional = true }
+
+# Its tests guard the shape and the cost of plants at a distance. Cargo skips tests in examples unless told.
+[[example]]
+name = "levels"
+test = true
