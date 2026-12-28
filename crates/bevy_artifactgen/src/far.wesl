@@ -9,9 +9,11 @@ import bevy_pbr::render::{
 };
 import bevy_artifactgen::turn::{turn, give_at, find, is_leaf, color_at, normal_at, surface_at, shape};
 import bevy_artifactgen::crown::past_shadow_maps;
-import bevy_artifactgen::wind::bend;
+import bevy_artifactgen::wind::{bend, wind};
 
-import bevy_artifactgen::leaf::light_leaf;
+import bevy_artifactgen::leaf::{light_leaf, rougher};
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::render::mesh_view_bindings::{view, screen_space_ambient_occlusion_texture};
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::{ssao::utils::ssao_multibounce, render::pbr_lighting::perceptualRoughnessToRoughness};
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
@@ -65,11 +67,18 @@ fn fragment(in: Out) -> FragmentOutput {
     pbr.material.base_color = vec4<f32>(material.base_color.rgb * color_at(spot), 1.0);
     pbr.material.reflectance = material.reflectance;
     pbr.material.metallic = 0.0;
-    pbr.material.perceptual_roughness = min(surface.y * material.perceptual_roughness, 1.0);
+    pbr.material.perceptual_roughness = rougher(surface.y * material.perceptual_roughness, select(0.0, wind.before.z, surface.w > 0.05));
     pbr.material.diffuse_transmission = surface.w;
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
+    // As Bevy does it for every near mesh, so nothing changes where a tree switches.
+    let near = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy - view.viewport.xy), 0i).r;
+    let rough = perceptualRoughnessToRoughness(pbr.material.perceptual_roughness);
+    pbr.diffuse_occlusion = min(pbr.diffuse_occlusion, ssao_multibounce(near, pbr.material.base_color.rgb));
+    pbr.specular_occlusion = saturate(pow(max(dot(pbr.N, pbr.V), 0.0001) + near, exp2(-16.0 * rough - 1.0)) - 1.0 + near);
+}
     var out: FragmentOutput;
     let past = past_shadow_maps(pbr, metallic_roughness_texture, base_color_sampler, shape, m);
-    let color = light_leaf(pbr, surface.x, true) + vec4<f32>(past, 0.0);
+    let color = vec4<f32>(max(light_leaf(pbr, surface.x).rgb + past, vec3<f32>(0.0)), 1.0);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }

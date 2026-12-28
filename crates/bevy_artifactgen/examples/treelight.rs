@@ -2,13 +2,14 @@
 //! cargo run --release -p bevy_artifactgen --example treelight -- OUT TAG LIGHTS VIEWS [words]
 //! Lights: noon, low, cloud, colour (orange from one side, blue from the other, no sun), suns (two of them), or a SKY.hdr.
 //! Views: fern, near, canopy, middle, far, floor and leaves (shadows on the ground), row, walk0 to walk9 (68 to 50 m from a tree).
-//! Words: `noao` without the engine's occlusion. `through` lets leaves shadow the sunlight that shines through other leaves.
+//! Words: `noao` without the engine's occlusion.
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
 //! `dull` takes the gloss off leaves. `faces` gives every leaf the direction of its own face, not the soft one of the crown.
+//! `quality=100` keeps the finest mesh and its own shadows at every distance.
 //! `lawn` puts grass where the ferns stand.
 //! `rough=1.5` makes leaves that much rougher.
-//! `reach=300` lets the sun's shadow maps end at 300 m, not 60.
+//! `reach=300` lets the sun's shadow maps end at 300 m, not 60. `bare` takes the sky value out of every mesh and far picture.
 //! `raw` writes linear light as 32-bit floats. `truth` does too, and replaces the sky by 240 small suns that all cast shadows: slow,
 //! but Bevy's own lighting then gives the right occlusion on both sides of a leaf. It holds no light that bounces between leaves.
 //! `open` with `truth`: the same suns without shadows. truth / open is the share of the sky that arrives. Bevy shades suns and skies
@@ -16,7 +17,7 @@
 use bevy::anti_alias::fxaa::Fxaa;
 use bevy::camera::{Exposure, Hdr, RenderTarget, ShadowLodOrigin};
 use bevy::core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping};
-use bevy::light::{CascadeShadowConfigBuilder, EnvironmentMapLight, GeneratedEnvironmentMapLight, NotShadowCaster, Skybox, TransmittedShadowReceiver};
+use bevy::light::{CascadeShadowConfigBuilder, EnvironmentMapLight, GeneratedEnvironmentMapLight, NotShadowCaster, Skybox};
 use bevy::pbr::ScreenSpaceAmbientOcclusion;
 use bevy::prelude::*;
 use bevy::render::render_resource::{PollType, TextureFormat};
@@ -61,13 +62,22 @@ fn main() {
         .insert_resource(plan)
         .init_resource::<Tour>()
         .add_systems(Startup, setup)
-        .add_systems(Update, (through, drive).chain());
+        .add_systems(Update, drive);
     if timed { app.sub_app_mut(RenderApp).add_systems(Render, (|d: Res<RenderDevice>| { let _ = d.poll(PollType::wait_indefinitely()); }).in_set(RenderSystems::Cleanup)); }
     app.run();
 }
 #[allow(clippy::too_many_arguments)]
 fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>) {
-    let trees = [TreeKind::Oak, TreeKind::Pine].map(|k| { let t = Thing::Tree(TreeParams::fit(k, 11.0, 2)).bake(); upload_thing(&t, &mut meshes, &mut leaves, &mut far, &mut images) });
+    let bare = plan.says("bare") || plan.says("truth");
+    let trees = [TreeKind::Oak, TreeKind::Pine].map(|k| {
+        let mut t = Thing::Tree(TreeParams::fit(k, 11.0, 2)).bake();
+        // The far picture holds the same shade as the mesh.
+        if bare && let Some(far) = &mut t.turning {
+            far.tex.orm.unpack();
+            for m in &mut far.tex.orm.mips { m.chunks_exact_mut(4).for_each(|t| t[0] = 255) }
+        }
+        upload_thing(&t, &mut meshes, &mut leaves, &mut far, &mut images)
+    });
     let fern = upload_cover(&generate_cover(&CoverParams { species: if plan.says("lawn") { Species::Lawn } else { Species::Fern }, variants: 4, ..default() }), &mut meshes, &mut leaves, &mut images);
     let bytes = images.iter().map(|i| i.1.data.as_ref().map_or(0, Vec::len)).sum::<usize>() + meshes.iter().map(|m| m.1.get_vertex_buffer_size() + m.1.get_index_buffer_bytes().map_or(0, <[u8]>::len)).sum::<usize>();
     println!("{} MB for the graphics card", bytes >> 20);
@@ -75,7 +85,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     // To take the gloss of leaves apart. Before the sky value goes, which marks our meshes.
     for (_, m) in leaves.iter_mut() {
         if plan.says("dull") { m.base.reflectance = 0.0 }
-        if m.base.perceptual_roughness != 1.0 { println!("leaves {:.2} times as rough", m.base.perceptual_roughness) }
+        if m.extension.wind.before.z > 0.0 { println!("leaves spread {:.3} round their soft direction", m.extension.wind.before.z) }
         m.base.perceptual_roughness *= plan.number("rough=", 1.0);
     }
     if plan.says("faces") {
@@ -85,10 +95,10 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         }
     }
     // The canopy shade that comes with the mesh. There is no wind here, which sits beside it.
-    if plan.says("bare") || plan.says("truth") { for (_, m) in meshes.iter_mut() { m.remove_attribute(Mesh::ATTRIBUTE_UV_1); } }
+    if bare { for (_, m) in meshes.iter_mut() { m.remove_attribute(Mesh::ATTRIBUTE_UV_1); } }
     let turned = |x: f32, z: f32| Transform::from_xyz(x, 0.0, z).with_rotation(Quat::from_rotation_y(x * 1.7 + z));
-    for (kind, x, z) in [(0, 6.5, -13.0), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)] { spawn_thing(&mut cmd, &trees[kind], turned(x, z), 1.0); }
-    for i in 0..14 { spawn_thing(&mut cmd, &trees[i % 2], turned(i as f32 * 8.0 - 52.0 + (i * 5 % 3) as f32, -112.0 - (i * 7 % 5) as f32 * 4.0), 1.0); }
+    for (kind, x, z) in [(0, 6.5, -13.0), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)] { spawn_thing(&mut cmd, &trees[kind], turned(x, z), plan.number("quality=", 1.0)); }
+    for i in 0..14 { spawn_thing(&mut cmd, &trees[i % 2], turned(i as f32 * 8.0 - 52.0 + (i * 5 % 3) as f32, -112.0 - (i * 7 % 5) as f32 * 4.0), plan.number("quality=", 1.0)); }
     for i in 0..26 {
         let (a, r) = (i as f32 * 2.4, 0.26 * (i as f32).sqrt());
         spawn_cover(&mut cmd, &fern, i, turned(a.cos() * r - 1.0, a.sin() * r - 3.0), 2.0);
@@ -97,17 +107,16 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     // Bevy's sky light does not know of the ground either.
     if plan.says("truth") { ground.insert(NotShadowCaster); }
     let suns = if plan.says("truth") { ONCE + 2 } else { 2 };
+    // Far trees must stay clear of the last fifth, where our own shade begins. The reference is Bevy's light alone.
+    let reach = plan.number("reach=", if plan.says("truth") && plan.shots.iter().any(|s| s.0 == "far" || s.0 == "row") { 400.0 } else { 60.0 });
     for i in 0..suns {
-        cmd.spawn((Sun(i), DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() }, CascadeShadowConfigBuilder { maximum_distance: plan.number("reach=", 60.0), first_cascade_far_bound: 7.0, ..default() }.build(), Transform::default()));
+        cmd.spawn((Sun(i), DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() }, CascadeShadowConfigBuilder { maximum_distance: reach, first_cascade_far_bound: 7.0, ..default() }.build(), Transform::default()));
     }
     let big = if plan.says("big") { 2 } else { 1 };
     tour.target = images.add(Image::new_target_texture(SIZE.0 * big, SIZE.1 * big, if plan.linear() { TextureFormat::Rgba16Float } else { TextureFormat::Rgba8UnormSrgb }, None));
     let mut cam = cmd.spawn((Camera3d::default(), Hdr, Msaa::Off, DepthPrepass, ShadowLodOrigin, RenderTarget::Image(tour.target.clone().into()), Camera { clear_color: Color::BLACK.into(), ..default() }, if plan.linear() { Tonemapping::None } else { Tonemapping::AgX }));
     if !plan.linear() && big == 1 { cam.insert(Fxaa::default()); }
     if !plan.says("noao") && !plan.says("truth") { cam.insert(ScreenSpaceAmbientOcclusion::default()); }
-}
-fn through(mut cmd: Commands, plan: Res<Plan>, new: Query<Entity, Added<Mesh3d>>) {
-    if plan.says("through") || plan.says("truth") { for e in &new { cmd.entity(e).insert(TransmittedShadowReceiver); } }
 }
 fn view(name: &str) -> (Transform, f32) {
     let (from, to, fov) = match name {

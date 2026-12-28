@@ -5,6 +5,7 @@ mod foliage;
 mod grow;
 mod limbs;
 mod low;
+mod shade;
 
 pub use climb::{Climber, Ivy, hanging_moss};
 pub use far::{FarTree, TURNS, Turning};

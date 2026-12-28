@@ -1,4 +1,4 @@
-use super::{far::*, foliage::*, *};
+use super::{far::*, foliage::*, shade::Shade, *};
 use crate::skin::{Bark, Growth, Material, Sheet, SheetParams, TreeKind, generate_sheet};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -317,14 +317,15 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
             let along = (d * 0.8 + r.dir() * 0.75 + Vec3::Y * hang + away * 0.4).normalize();
             let front = (Vec3::Y * 0.7 + away * 0.6 + r.dir() * 0.55).normalize();
             let s = big * r.range(0.8, 1.25);
-            let sky = lerp(0.35, 1.0, smoothstep(0.25, 0.95, away.length() + 0.25 * away.y));
             let g = give(at);
-            card(&mut m, at, along, front, span * s, r.int(SLOTS), 0.22, if level == 0 { 2 } else { 1 }, away.normalize_or(Vec3::Y) * 1.1 + Vec3::Y * 0.25, [g, g + 0.02 * s], sky);
+            card(&mut m, at, along, front, span * s, r.int(SLOTS), 0.22, if level == 0 { 2 } else { 1 }, away.normalize_or(Vec3::Y) * 1.1 + Vec3::Y * 0.25, [g, g + 0.02 * s], 1.0);
         }
         m
     };
     let (bark, tex) = rayon::join(|| generate_sheet(&bark_params), || full.then(|| paint(leafage, p.seed, p.texture_size, p.tint)));
-    let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
+    let mut lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
+    // The finest leaves say how much sky each place sees, for every level alike, and for the wood under them.
+    if let Some(s) = tex.as_ref().and_then(|t| Shade::of(&lods[0].leaves, shade::solid(&t.albedo))) { lods.iter_mut().for_each(|l| { s.cast(&mut l.leaves); s.cast(&mut l.wood) }) }
     let whole = [(&lods[1].wood, &bark.tex), (&lods[0].leaves, tex.as_ref().unwrap_or(&bark.tex))];
     let far = FarTree::draw(&whole, (p.texture_size).max(512), &give);
     let turning = Turning::draw(&whole, p.texture_size * 2, give(Vec3::Y * h), h * 4.0);

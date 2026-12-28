@@ -4,12 +4,15 @@
 import bevy_pbr::render::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings::{lights, view},
+    mesh_view_types::{DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT, DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT},
     pbr_functions::{calculate_diffuse_color, calculate_F0_dielectric},
     pbr_lighting::{LightingInput, LAYER_BASE, F_AB, perceptualRoughnessToRoughness, directional_light},
     pbr_types::PbrInput,
     shadows::fetch_directional_shadow,
     view_transformations::position_world_to_view,
 };
+
+@if(CONTACT_SHADOWS && DEPTH_PREPASS) import bevy_pbr::render::{mesh_view_bindings::contact_shadows_settings, pbr_functions::calculate_contact_shadow};
 
 const VIEWS = 8.0;
 const RIM = 6.0 / 256.0;
@@ -62,17 +65,34 @@ fn own_shade(to: vec3<f32>, depths: texture_2d<f32>, way: sampler, shape: vec4<f
     return mix(1.0, lit, up);
 }
 
-// What has to be added to Bevy's light so that each sun keeps its shade past its shadow maps, on both sides of a leaf. It fades in
-// over the last fifth of their range, from Bevy's shadow to the tree's own, so there is no edge to walk through.
+// What to add to Bevy's light so that each sun keeps its shade past its shadow maps, on both sides of a leaf. Never above zero: it can
+// only take away sunlight that Bevy has let through, so a real shadow stays a shadow. It fades in over the last fifth of their range,
+// so there is no edge to walk through.
 fn past_shadow_maps(pbr: PbrInput, depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     if shape.y * shape.z <= 0.0 || (pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u { return sum; }
     let z = position_world_to_view(pbr.world_position.xyz).z;
     for (var i = 0u; i < lights.n_directional_lights; i++) {
+        let flags = lights.directional_lights[i].flags;
         let cascades = lights.directional_lights[i].num_cascades;
-        if cascades == 0u { continue; }
+        if cascades == 0u || (flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u { continue; }
         let end = lights.directional_lights[i].cascades[cascades - 1u].far_bound;
         if -z < 0.8 * end { continue; }
+        let to = lights.directional_lights[i].direction_to_light;
+        let hidden = (1.0 - own_shade(to, depths, way, shape, m, pbr.world_position.xyz)) * smoothstep(0.8 * end, end, -z);
+        if hidden <= 0.0 { continue; }
+        // What Bevy lets through on either side. Past its maps it takes everything for lit.
+        var there = vec2<f32>(fetch_directional_shadow(i, pbr.world_position, pbr.world_normal, z, pbr.frag_coord.xy) * pbr.directional_shadow_factor,
+            fetch_directional_shadow(i, pbr.world_position, -pbr.world_normal, z, pbr.frag_coord.xy));
+@if(CONTACT_SHADOWS && DEPTH_PREPASS) {
+        if contact_shadows_settings.linear_steps > 0u && there.x > 0.0 && (flags & DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u {
+            there.x *= calculate_contact_shadow(pbr.world_position.xyz, pbr.frag_coord.xy, to, contact_shadows_settings.linear_steps);
+        }
+}
+@if(LIGHTMAP)
+        let diffuse = (flags & DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT) != 0u;
+@else
+        let diffuse = true;
         // The two sides of a leaf, set up as Bevy does it.
         var front: LightingInput;
         front.P = pbr.world_position.xyz;
@@ -94,15 +114,7 @@ fn past_shadow_maps(pbr: PbrInput, depths: texture_2d<f32>, way: sampler, shape:
         back.layers[LAYER_BASE].roughness = 1.0;
         back.diffuse_color = pbr.material.base_color.rgb * pbr.material.diffuse_transmission;
         back.F_ab = vec2<f32>(0.1);
-        // Past its maps Bevy takes everything for lit.
-        var there = vec2<f32>(1.0);
-        if -z < end {
-            there = vec2<f32>(fetch_directional_shadow(i, pbr.world_position, pbr.world_normal, z, pbr.frag_coord.xy),
-                fetch_directional_shadow(i, pbr.world_position, -pbr.world_normal, z, pbr.frag_coord.xy));
-        }
-        let own = own_shade(lights.directional_lights[i].direction_to_light, depths, way, shape, m, pbr.world_position.xyz);
-        let change = (vec2<f32>(own) - there) * smoothstep(0.8 * end, end, -z);
-        sum += directional_light(i, &front, true) * change.x + directional_light(i, &back, true) * change.y;
+        sum -= (directional_light(i, &front, diffuse) * there.x + directional_light(i, &back, diffuse) * there.y) * hidden;
     }
     return sum * view.exposure;
 }

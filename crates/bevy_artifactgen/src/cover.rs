@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Clone, Copy, ShaderType, Debug, Default)]
 pub struct WindUniform {
     pub now: Vec4,
-    /// `y` holds how many times a second this kind of plant swings.
+    /// `y` holds how many times a second this kind of plant swings, `z` how far its leaves spread round their soft direction.
     pub before: Vec4,
 }
 /// The wind and shade of leaves and wood. A tree's depth pictures sit in `StandardMaterial::depth_map`, with 0 parallax layers: that
@@ -161,7 +161,7 @@ fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<CoverMaterial>
     let d = wind.direction.normalize_or(Vec2::X);
     let t = time.elapsed_secs_wrapped();
     for w in mats.iter_mut().map(|m| &mut m.1.extension.wind).chain(far.iter_mut().map(|m| &mut m.1.extension.wind)) {
-        *w = WindUniform { now: Vec4::new(d.x, d.y, wind.strength, t), before: Vec4::new(t - time.delta_secs(), w.before.y, 0.0, 0.0) };
+        *w = WindUniform { now: Vec4::new(d.x, d.y, wind.strength, t), before: Vec4::new(t - time.delta_secs(), w.before.y, w.before.z, 0.0) };
     }
 }
 /// Every light must see the shadow stand-ins, or near plants would cast no shadow.

@@ -108,50 +108,84 @@ fn every_material_draws_with_sixteen_textures() {
     assert!(draw(15).is_none(), "15 textures are enough now: lower the number in this test");
 }
 
-/// A near oak 70 m away, in the light of these suns, each with the range of its shadow maps. `own`: with the shade it casts on itself
-/// past them.
-fn oak_at_70_m(suns: &'static [(Vec3, f32)], own: bool) -> Vec<[u8; 3]> {
+/// A sun: where it stands, how far its shadow maps reach (0: it has none), and whether a wall hides the tree from it.
+type Sun = (Vec3, f32, bool);
+/// An oak 70 m away under these suns. `quality` 1000 draws the near mesh, 1 the far picture.
+fn oak_at_70_m(suns: &[Sun], quality: f32) -> Vec<f32> {
+    let suns = suns.to_vec();
     let mut app = app(16);
-    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>| {
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut plain: ResMut<Assets<StandardMaterial>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>| {
         let mut picture = Image::new_target_texture(300, 300, TextureFormat::Rgba8UnormSrgb, None);
         picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         let picture = images.add(picture);
         cmd.spawn((Camera3d::default(), Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, Projection::from(PerspectiveProjection { fov: 0.12, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 3.0, 70.0).looking_at(Vec3::Y * 3.0, Vec3::Y)));
         cmd.insert_resource(Target(picture));
-        for (from, range) in suns {
-            cmd.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, bevy::light::CascadeShadowConfigBuilder { maximum_distance: *range, ..default() }.build(), Transform::from_translation(*from).looking_at(Vec3::ZERO, Vec3::Z)));
+        for (from, range, wall) in &suns {
+            cmd.spawn((DirectionalLight { shadow_maps_enabled: *range > 0.0, ..default() }, bevy::light::CascadeShadowConfigBuilder { maximum_distance: range.max(1.0), ..default() }.build(), Transform::from_translation(*from).looking_at(Vec3::ZERO, Vec3::Z)));
+            // Outside the picture.
+            if *wall { cmd.spawn((Mesh3d(meshes.add(Cuboid::new(14.0, 14.0, 1.0))), MeshMaterial3d(plain.add(StandardMaterial::default())), Transform::from_translation(Vec3::Y * 3.0 + from.normalize() * 16.0).looking_at(Vec3::Y * 3.0, Vec3::Z))); }
         }
         let oak = Thing::Tree(TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Oak, 6.0, 1) }).bake();
         let h = upload_thing(&oak, &mut meshes, &mut leaves, &mut far, &mut images);
-        // A crown without width in its pictures has nothing to read. It must stay a tree, or its sky light would change too.
-        if !own { for (_, m) in leaves.iter_mut() { m.extension.shape.z = 0.0 } }
-        spawn_thing(&mut cmd, &h, Transform::default(), 1000.0);
+        spawn_thing(&mut cmd, &h, Transform::default(), quality);
     });
     app.insert_resource(Wind { strength: 0.0, ..default() });
-    photo(app).expect("the device refused").0
+    photo(app).expect("the device refused").0.iter().map(|c| c.iter().map(|v| *v as f32).sum()).collect()
+}
+const LEFT: Vec3 = Vec3::new(-3.0, 2.0, 1.0);
+const RIGHT: Vec3 = Vec3::new(3.0, 2.0, 1.0);
+/// Mean over the places `which` picks.
+fn mean(p: &[f32], which: &[bool]) -> f32 {
+    p.iter().zip(which).filter(|x| *x.1).map(|x| x.0).sum::<f32>() / which.iter().filter(|w| **w).count().max(1) as f32
+}
+/// The oak past the maps of its suns, against maps that reach it. Lit and shaded places are taken apart, so a crown that is dark all
+/// over, or on the wrong side, fails.
+fn keeps_its_shade(what: &str, quality: f32, short: &[Sun]) {
+    let bare = oak_at_70_m(&short.iter().map(|s| if s.1 < 87.0 { (s.0, 0.0, s.2) } else { *s }).collect::<Vec<_>>(), quality);
+    let own = oak_at_70_m(short, quality);
+    let maps = oak_at_70_m(&short.iter().map(|s| (s.0, 150.0, s.2)).collect::<Vec<_>>(), quality);
+    let shaded: Vec<bool> = bare.iter().zip(&maps).map(|(b, m)| b - m > 45.0).collect();
+    // The corner shows what lies behind the tree.
+    let lit: Vec<bool> = bare.iter().zip(&maps).map(|(b, m)| (b - bare[0]).abs() > 12.0 && (b - m).abs() < 10.0).collect();
+    let count = |w: &[bool]| w.iter().filter(|x| **x).count();
+    let (dark, light) = (mean(&bare, &shaded) - mean(&maps, &shaded), mean(&bare, &lit) - mean(&own, &lit));
+    let kept = (mean(&bare, &shaded) - mean(&own, &shaded)) / dark;
+    println!("{what}: {} shaded places keep {kept:.2} of their shade, {} lit ones lose {:.2} of it", count(&shaded), count(&lit), light / dark);
+    assert!(count(&shaded) > 1000 && count(&lit) > 1000, "{what}: the maps shade {} places and leave {} lit, too few to tell", count(&shaded), count(&lit));
+    assert!((0.5..1.3).contains(&kept), "{what}: shaded places keep {kept:.2} of their shade");
+    assert!(light / dark < 0.45 && light / dark < kept * 0.6, "{what}: lit places lose {:.2}", light / dark);
 }
 #[test]
 #[ignore = "needs a graphics card"]
-fn past_the_shadow_maps_a_tree_keeps_its_shade_under_every_sun() {
-    const LEFT: Vec3 = Vec3::new(-3.0, 2.0, 1.0);
-    const RIGHT: Vec3 = Vec3::new(3.0, 2.0, 1.0);
-    let light = |p: &[[u8; 3]]| p.iter().map(|c| c.iter().map(|v| *v as f32).sum::<f32>()).sum::<f32>();
-    // The oak is 70 m away. Shadow maps that reach 150 m say how it should look.
-    const CASES: [(&str, &[(Vec3, f32)], &[(Vec3, f32)]); 3] = [
-        ("one sun", &[(LEFT, 40.0)], &[(LEFT, 150.0)]),
-        ("two suns", &[(LEFT, 40.0), (RIGHT, 40.0)], &[(LEFT, 150.0), (RIGHT, 150.0)]),
-        ("one of two past its maps", &[(LEFT, 40.0), (RIGHT, 150.0)], &[(LEFT, 150.0), (RIGHT, 150.0)]),
-    ];
-    for (what, short, long) in CASES {
-        let (bare, own, maps) = (light(&oak_at_70_m(short, false)), light(&oak_at_70_m(short, true)), light(&oak_at_70_m(long, true)));
-        let kept = (bare - own) / (bare - maps);
-        println!("{what}: {kept:.2} of the shade that shadow maps give");
-        assert!((0.6..1.4).contains(&kept), "{what}: {kept:.2} of the shade that shadow maps give");
-    }
-    // Within the maps it must stay out of it, and nobody drew the tree from below.
-    const NONE: [(&str, &[(Vec3, f32)]); 2] = [("within the maps", &[(LEFT, 150.0)]), ("a sun below the ground", &[(Vec3::new(-3.0, -1.0, 1.0), 40.0)])];
-    for (what, suns) in NONE {
-        let n = oak_at_70_m(suns, true).iter().zip(&oak_at_70_m(suns, false)).filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 8)).count();
-        assert!(n < 20, "{what}: {n} pixels changed");
+fn past_the_shadow_maps_a_near_tree_keeps_its_shade() {
+    keeps_its_shade("one sun", 1000.0, &[(LEFT, 40.0, false)]);
+    keeps_its_shade("two suns", 1000.0, &[(LEFT, 40.0, false), (RIGHT, 40.0, false)]);
+    // Whichever comes first.
+    keeps_its_shade("the first past its maps", 1000.0, &[(LEFT, 40.0, false), (RIGHT, 150.0, false)]);
+    keeps_its_shade("the second past its maps", 1000.0, &[(RIGHT, 150.0, false), (LEFT, 40.0, false)]);
+}
+#[test]
+#[ignore = "needs a graphics card"]
+fn past_the_shadow_maps_a_far_tree_keeps_its_shade() {
+    keeps_its_shade("far picture, one sun", 1.0, &[(LEFT, 40.0, false)]);
+    // Maps that end at 80 m fade over from 64 m on.
+    keeps_its_shade("far picture, in the fade", 1.0, &[(LEFT, 80.0, false)]);
+}
+#[test]
+#[ignore = "needs a graphics card"]
+fn our_shade_only_ever_takes_light_away() {
+    for quality in [1000.0, 1.0] {
+        // In the fade a wall's shadow stays as dark as with maps that reach far.
+        let (fade, maps, open) = (oak_at_70_m(&[(LEFT, 80.0, true)], quality), oak_at_70_m(&[(LEFT, 150.0, true)], quality), oak_at_70_m(&[(LEFT, 150.0, false)], quality));
+        let sunny: Vec<bool> = open.iter().map(|o| o - open[0] > 60.0).collect();
+        assert!(sunny.iter().filter(|s| **s).count() > 2000 && mean(&maps, &sunny) < mean(&open, &sunny) * 0.5, "the wall shades nothing: {} to {}", mean(&open, &sunny), mean(&maps, &sunny));
+        let brighter = fade.iter().zip(&maps).filter(|(f, m)| **f > **m + 12.0).count();
+        println!("quality {quality}: {brighter} places brighter in the fade than in the wall's shadow");
+        assert!(brighter < 90, "quality {quality}: {brighter} places got sunlight back behind a wall");
+        // A sun below the ground: nobody drew the tree from below, so it takes nothing.
+        let under = Vec3::new(-3.0, -1.0, 1.0);
+        let (none, own) = (oak_at_70_m(&[(under, 0.0, false)], quality), oak_at_70_m(&[(under, 40.0, false)], quality));
+        let changed = none.iter().zip(&own).filter(|(a, b)| (*a - *b).abs() > 24.0).count();
+        assert!(changed < 20, "quality {quality}: a sun below the ground changed {changed} places");
     }
 }

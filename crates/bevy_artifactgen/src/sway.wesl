@@ -8,11 +8,12 @@ import bevy_pbr::render::{
     pbr_bindings::{base_color_sampler, depth_map_texture, metallic_roughness_texture},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
+    pbr_types::STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT,
 };
 import bevy_artifactgen::crown::past_shadow_maps;
-import bevy_artifactgen::wind::bend;
+import bevy_artifactgen::wind::{bend, wind};
 
-import bevy_artifactgen::leaf::light_leaf;
+import bevy_artifactgen::leaf::{light_leaf, rougher};
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -72,17 +73,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.base_color = alpha_discard(pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
 @if(ALREADY_CUT)
     pbr.material.base_color.a = 1.0;
+    var sky = 1.0;
 @if(VERTEX_UVS_A) {
     // The packed texture's alpha says how much light each texel lets through. Bevy's own way of reading it costs three more textures.
     // No `if` around it: browsers refuse a texture read that only some pixels do.
-    pbr.material.diffuse_transmission *= textureSampleBias(metallic_roughness_texture, base_color_sampler, in.uv, view.mip_bias).a;
+    let packed = textureSampleBias(metallic_roughness_texture, base_color_sampler, in.uv, view.mip_bias);
+    pbr.material.diffuse_transmission *= packed.a;
+    if (pbr.material.flags & STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT) != 0u { sky = packed.r; }
 }
-    var sky = 1.0;
+    pbr.material.perceptual_roughness = rougher(pbr.material.perceptual_roughness, wind.before.z);
 @if(VERTEX_UVS_B)
-    sky = in.uv_b.y;
+    sky *= in.uv_b.y;
     let past = past_shadow_maps(pbr, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
     var out: FragmentOutput;
-    let color = light_leaf(pbr, sky, shape.y > 0.0) + vec4<f32>(past, 0.0);
+    let lit = light_leaf(pbr, sky);
+    let color = vec4<f32>(max(lit.rgb + past, vec3<f32>(0.0)), lit.a);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }
