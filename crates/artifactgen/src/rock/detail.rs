@@ -85,8 +85,8 @@ pub fn generate_detail(kind: RockKind, seed: u32, size: u32) -> Detail {
                 let own = |k: u32| unit(hash_u32(id ^ k));
                 let pit = if own(21) < 0.04 + 0.42 * groups { smoothstep(lerp(0.12, 0.42, own(22) * own(22)), 0.03, a) * lerp(0.25, 1.0, own(23)) } else { 0.0 };
                 // Weather leaves it uneven at the size of a thumb.
-                let worn = fbm_wrap(u, v, cells(26.0), 3, 1.25, seed ^ 24);
-                (1.0 + 0.10 * fine + 0.12 * broad + 0.10 * worn + 0.12 * shell - 0.10 * pit, 0.14 * fine + 1.6 * broad + 1.0 * worn + 0.3 * shell - 1.0 * pit, 0.0)
+                let worn = fbm_wrap(u, v, cells(26.0), 2, 1.4, seed ^ 24);
+                (1.0 + 0.10 * fine + 0.12 * broad + 0.10 * worn + 0.12 * shell - 0.10 * pit, 0.07 * fine + 1.6 * fbm_wrap(u, v, 6, 3, 1.1, seed ^ 1) + 1.0 * worn + 0.2 * shell - 0.8 * pit, 0.0)
             }
             RockKind::Basalt => {
                 let (a, _, id) = grains(u, v, cells(4.5), seed ^ 11);

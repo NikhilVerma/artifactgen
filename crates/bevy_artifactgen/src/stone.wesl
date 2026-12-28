@@ -60,6 +60,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         lean = vec3(0.0, bx.y, bx.x) * w.x + vec3(by.x, 0.0, -by.y) * w.y + vec3(bz, 0.0) * w.z;
         grain *= 1.0 - smoothstep(0.5 * stone.detail.z, stone.detail.z, distance(view.world_position, in.world_position.xyz));
         color *= mix(vec3(1.0), fine * 2.0, grain);
+        // What is finer than the grain itself scatters light: a little rougher, not more bumps.
+        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 1.0, 0.35 * grain);
     } else {
         let fine = from_srgb(textureSample(detail_map, base_color_sampler, in.uv * stone.detail.x, 0).rgb);
         let bump = textureSample(detail_map, base_color_sampler, in.uv * stone.detail.x, 1).xy * 2.0 - 1.0;

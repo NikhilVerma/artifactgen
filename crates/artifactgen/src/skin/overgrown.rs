@@ -43,11 +43,13 @@ pub struct Place {
     pub crack: f32,
     /// Share of the upper sky it sees.
     pub day: f32,
+    /// How near a damp ledge, crack or streak above is, from where moss creeps down a face.
+    pub root: f32,
 }
 impl Place {
     fn mix(p: [&Place; 3], w: Vec3) -> Place {
         let m = |f: fn(&Place) -> f32| f(p[0]) * w.x + f(p[1]) * w.y + f(p[2]) * w.z;
-        Place { slope: m(|p| p.slope), ledge: m(|p| p.ledge), shelter: m(|p| p.shelter), damp: m(|p| p.damp), crack: m(|p| p.crack), day: m(|p| p.day) }
+        Place { slope: m(|p| p.slope), ledge: m(|p| p.ledge), shelter: m(|p| p.shelter), damp: m(|p| p.damp), crack: m(|p| p.crack), day: m(|p| p.day), root: m(|p| p.root) }
     }
     /// How well something can hold on here.
     fn hold(&self) -> f32 {
@@ -56,7 +58,7 @@ impl Place {
     /// How well moss does here, 0..1. It wants water and something to hold on to, both. Total darkness kills it.
     pub fn fit(&self) -> f32 {
         let dry = 0.45 * smoothstep(0.45, 0.85, self.day) * (1.0 - self.shelter);
-        ((0.16 + (1.0 - 0.16) * self.hold()) * (self.damp + 0.25 * self.shelter * self.damp.sqrt() - dry * (1.0 - self.damp)) * smoothstep(0.0, 0.10, self.day)).clamp(0.0, 1.0)
+        ((0.32 * self.root).max(self.hold()).max(0.02) * (self.damp + 0.25 * self.shelter * self.damp.sqrt() - dry * (1.0 - self.damp)) * smoothstep(0.0, 0.10, self.day)).clamp(0.0, 1.0)
     }
 }
 /// One small triangle of the field.
@@ -176,7 +178,7 @@ impl GrowthField {
             ledge = (0..4).map(|k| { let (s, c) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos(); let d = Vec3::new(c, 0.0, s); reach(d) + reach(-d) }).fold(9f32, f32::min) * smoothstep(0.3, 0.6, n.y);
         }
         // A joint in the map alone holds less than one that the shape shows too.
-        Place { slope: n.y, ledge, shelter, damp: 0.0, crack: smoothstep(0.35, 0.9, grip) * lerp(0.45, 1.0, shelter), day: sky / all }
+        Place { slope: n.y, ledge, shelter, damp: 0.0, crack: smoothstep(0.35, 0.9, grip) * lerp(0.45, 1.0, shelter), day: sky / all, root: 0.0 }
     }
     /// Rain runs down the surface, joins, drips from lips and stays in nooks.
     fn water(&mut self, seed: u32) {
@@ -213,7 +215,8 @@ impl GrowthField {
         }).collect();
         let mut order: Vec<u32> = (0..n as u32).collect();
         order.par_sort_unstable_by(|a, b| self.points[*b as usize].y.total_cmp(&self.points[*a as usize].y).then(a.cmp(b)));
-        for i in order {
+        for i in &order {
+            let i = *i;
             let i = i as usize;
             if let Some(j) = falls[i] { flow[j as usize] += flow[i] * 0.85; continue }
             let p = self.points[i];
@@ -235,6 +238,32 @@ impl GrowthField {
             wet = (0..n).into_par_iter().map(|i| { let v = &next[i]; if v.is_empty() { return wet[i] } wet[i] * 0.55 + 0.45 * v.iter().map(|j| wet[*j as usize]).sum::<f32>() / v.len() as f32 }).collect();
         }
         self.places.iter_mut().zip(wet).for_each(|(l, w)| l.damp = w.clamp(0.0, 1.0));
+        // Moss on a sheer face starts at something that holds it, and thins out below.
+        let mut root: Vec<f32> = self.places.iter().map(|l| l.hold() * smoothstep(0.15, 0.5, l.damp)).collect();
+        // At a sharp edge every face has a point of its own in the same place. Moss creeps over it all the same.
+        let mut twins: HashMap<[u32; 3], Vec<u32>> = HashMap::new();
+        for (i, p) in self.points.iter().enumerate() { twins.entry((*p + 0.0).to_array().map(f32::to_bits)).or_default().push(i as u32) }
+        let twins: Vec<Vec<u32>> = twins.into_values().filter(|t| t.len() > 1).collect();
+        for _ in 0..3 {
+            for t in &twins {
+                let most = t.iter().map(|i| root[*i as usize]).fold(0.0, f32::max);
+                for i in t { root[*i as usize] = most }
+            }
+            for i in &order {
+                let i = *i as usize;
+                let (p, l) = (self.points[i], &self.places[i]);
+                // Where water keeps running it reaches further.
+                let reach = lerp(0.16, 0.70, smoothstep(0.3, 0.9, l.damp));
+                for j in &next[i] {
+                    let q = self.points[*j as usize];
+                    if q.y < p.y { root[*j as usize] = root[*j as usize].max(root[i] * (-p.distance(q) / reach).exp()) }
+                }
+            }
+        }
+        for _ in 0..2 {
+            root = (0..n).into_par_iter().map(|i| { let v = &next[i]; if v.is_empty() { return root[i] } root[i] * 0.6 + 0.4 * v.iter().map(|j| root[*j as usize]).sum::<f32>() / v.len() as f32 }).collect();
+        }
+        self.places.iter_mut().zip(root).for_each(|(l, r)| l.root = r);
     }
     fn place(&self, b: &Bit, w: Vec3) -> Place {
         Place::mix(b.nodes.map(|i| &self.places[i as usize]), w)
@@ -296,7 +325,7 @@ fn moss(l: &Place, p: Vec3, amount: f32, seed: u32) -> f32 {
     let fit = l.fit();
     if fit <= 0.02 { return 0.0 }
     let fray = 0.09 * fbm(p * 1.7, 4, 0.7, seed ^ 0x30c) + 0.10 * fbm(p * 14.0, 4, 0.7, seed ^ 0x30d);
-    let rim = lerp(0.46, 0.17, amount) + lerp(0.26, -0.11, rich(p, seed));
+    let rim = lerp(0.38, 0.14, amount) + lerp(0.26, -0.11, rich(p, seed));
     smoothstep(rim - 0.06, rim + 0.20, fit + fray)
 }
 /// Grows moss into the maps of `host` and finds the places of its plants.
@@ -395,14 +424,16 @@ const STAR: u32 = 0;
 const FEATHER: u32 = 1;
 const FERN: u32 = 2;
 const BEARD: u32 = 3;
+/// Last year's crowns, half brown.
+const OLD: u32 = 4;
 /// Lengths of the hanging tufts in metres, longest first, and how many of each.
 const BEARDS: [f32; 4] = [0.55, 0.36, 0.22, 0.12];
 const EACH: u32 = 3;
 /// Half the width of a hanging tuft.
 const HALF: f32 = 0.06;
 fn kinds(seed: u32) -> Vec<Kind> {
-    let plant = |name, species, variants, height| {
-        let c = generate_cover(&CoverParams { species, seed, variants, height, dryness: 0.15, ..Default::default() });
+    let plant = |name, species, variants, height, dryness| {
+        let c = generate_cover(&CoverParams { species, seed, variants, height, dryness, ..Default::default() });
         Kind { name, variants: c.variants.into_iter().map(Vec::from).collect(), tex: c.tex, transmission: c.transmission, cutout: false }
     };
     // A bunch: threads of unequal length from one root, long in the middle and short at the hem. Not a row along an edge, that reads
@@ -427,7 +458,7 @@ fn kinds(seed: u32) -> Vec<Kind> {
     let tint = hex(0x5d6a2a) / hex(0x7c8768);
     for m in &mut tex.albedo.mips { m.chunks_exact_mut(4).for_each(|p| for k in 0..3 { p[k] = to_srgb8(hex((p[k] as u32) << 16).x * tint[k]) }) }
     let meshes: Vec<_> = (0..BEARDS.len() as u32 * EACH).map(|i| vec![bunch(i)]).collect();
-    vec![plant("star moss", Species::StarMoss, 4, 1.0), plant("feather moss", Species::FeatherMoss, 4, 1.0), plant("fern", Species::Fern, 6, 1.0), Kind { name: "beard moss", variants: meshes, tex, transmission: 0.3, cutout: true }]
+    vec![plant("star moss", Species::StarMoss, 4, 1.0, 0.15), plant("feather moss", Species::FeatherMoss, 4, 1.0, 0.15), plant("fern", Species::Fern, 6, 1.0, 0.10), Kind { name: "beard moss", variants: meshes, tex, transmission: 0.3, cutout: true }, plant("old fern", Species::Fern, 4, 1.0, 0.65)]
 }
 /// Keeps what comes first and drops what stands too close to it.
 struct Crowd {
@@ -485,7 +516,7 @@ fn settle(f: &GrowthField, mesh: &MeshData, kinds: &[Kind], amount: f32, p: &Ove
             if dice < 0.16 * amount && fern > 0.2 {
                 let up = (Vec3::Y + away * 0.55 * (1.0 - l.slope.max(0.0) * 0.6)).normalize();
                 // A crown is 54 cm wide at size 1. Shelves in rich spots carry full ones, cracks and dry spots small ones.
-                let mut size = big * lerp(0.45, 1.25, smoothstep(0.25, 0.8, fern));
+                let mut size = big * big * lerp(0.45, 1.25, smoothstep(0.25, 0.8, fern));
                 let (s, c) = basis(up);
                 while size > 0.4 {
                     // Leaves must not end up inside the rock. A few may touch the wall behind.
@@ -493,11 +524,12 @@ fn settle(f: &GrowthField, mesh: &MeshData, kinds: &[Kind], amount: f32, p: &Ove
                     if shut <= 3 && free(at + up * 0.03, Vec3::Y, 0.30 * size) { break }
                     size *= 0.8;
                 }
-                if size > 0.4 { add(FERN, r.int(6) as u32, at - up * 0.008, Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(turn), size, sort * 0.6 + 1.0 - fern, b.of) }
+                let old = r.chance(0.14);
+                if size > 0.4 { add(if old { OLD } else { FERN }, r.int(if old { 4 } else { 6 }) as u32, at - up * 0.008, Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(turn), size, sort * 0.6 + 1.0 - fern, b.of) }
                 continue;
             }
             // Beard moss: under a lip, where the rock draws back and there is air below.
-            if dice > 0.80 && m > 0.3 && l.slope < 0.45 && l.slope > -0.75 && l.damp > lerp(0.45, 0.14, rich(at, p.seed)) && away != Vec3::ZERO {
+            if dice > 0.72 && m.max(l.root) > 0.18 && l.slope < 0.45 && l.slope > -0.75 && l.damp > lerp(0.45, 0.14, rich(at, p.seed)) && away != Vec3::ZERO {
                 let side = away.cross(Vec3::Y);
                 let holds = |x: f32| !free(at + side * x + away * 0.05 + Vec3::Y * 0.02, -away, 0.11);
                 let back = |y: f32| free(at + away * 0.04 - Vec3::Y * y, -away, 0.04 + 0.5 * y);
@@ -526,7 +558,7 @@ fn settle(f: &GrowthField, mesh: &MeshData, kinds: &[Kind], amount: f32, p: &Ove
                 continue;
             }
             // Shoots stand only well inside the patch that the maps show.
-            if m > 0.75 && dice < 0.80 {
+            if m > 0.75 && dice < 0.72 {
                 let kind = if fbm(at * 2.2, 2, 0.6, p.seed ^ 0x77) > 0.05 { STAR } else { FEATHER };
                 // Shoots make a cushion together: long at its crown, short at its hem, and leaning out from its middle.
                 let swell = |q: Vec3| crate::moss::dome(&solid, q) / 0.0198;
@@ -540,8 +572,8 @@ fn settle(f: &GrowthField, mesh: &MeshData, kinds: &[Kind], amount: f32, p: &Ove
         out
     }).collect();
     let mut out = vec![];
-    for (kind, room) in [(FERN, 0.24f32), (BEARD, 0.10), (STAR, 0.042), (FEATHER, 0.055)] {
-        let mut mine: Vec<&Try> = found.iter().filter(|t| t.stand.kind == kind).collect();
+    for (kind, room) in [(FERN, 0.24f32), (BEARD, 0.09), (STAR, 0.042), (FEATHER, 0.055)] {
+        let mut mine: Vec<&Try> = found.iter().filter(|t| t.stand.kind == kind || kind == FERN && t.stand.kind == OLD).collect();
         mine.sort_unstable_by(|a, b| a.first.total_cmp(&b.first).then(a.id.cmp(&b.id)));
         let mut crowd = Crowd::new(room * 1.4);
         out.extend(mine.into_iter().filter(|t| crowd.take(t.stand.pos, room * t.stand.scale.min(1.3))).take(p.most as usize).map(|t| t.stand));

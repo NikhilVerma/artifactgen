@@ -147,7 +147,7 @@ fn ferns_have_room_over_them() {
     let g = overgrow(Host { mesh: &shelf, tex: maps(256), mask: None }, &much(1.0));
     let mut seen = 0;
     for (g, m) in [(&g, &shelf), (&cliff().grown, &cliff().mesh)] {
-        for s in of(g, "fern") {
+        for s in of(g, "fern").into_iter().chain(of(g, "old fern")) {
             seen += 1;
             let foot = s.pos + s.rot * Vec3::Y * 0.04;
             assert!(!meets(m, foot, foot + Vec3::Y * 0.25 * s.scale), "a fern grows into the rock above");

@@ -68,7 +68,10 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     if has("grain") {
         // The bare rock alone: before without the grain of its stone, after with it.
         let detail = upload_detail(&rock::generate_detail(plan.kind, plan.seed, 1024), &mut images);
-        let grained = upload_grained(&sheet.tex, &sheet.mask, &detail, WHOLE.x * 1000.0 / sheet.tex.albedo.size as f32, 5.0, &mut stones, &mut images);
+        // "even": the grain on a sheet without bumps of its own, to see which of the two a mark comes from.
+        let mut tex = sheet.tex.clone();
+        if has("even") { tex.normal.mips.iter_mut().for_each(|m| m.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[128, 128, 255, 255]))) }
+        let grained = upload_grained(&tex, &sheet.mask, &detail, WHOLE.x * 1000.0 / sheet.tex.albedo.size as f32, 5.0, &mut stones, &mut images);
         cmd.spawn((Side(true), Mesh3d(shape.clone()), MeshMaterial3d(grained)));
     }
     let over = to_material(&grown.tex, &mut images, false);
