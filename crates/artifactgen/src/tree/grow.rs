@@ -518,16 +518,19 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
             let sky = lerp(0.35, 1.0, smoothstep(0.25, 0.95, away.length() + 0.25 * away.y));
             let g = give(at);
             let soft = away.normalize_or(Vec3::Y) * 1.1 + Vec3::Y * 0.25;
+            // A far pine is a dark soft mass: its few cards must not flash one by one.
+            let soft = if p.kind == TreeKind::Pine && level > 0 { soft * 2.4 } else { soft };
             let wind = [g, g + 0.02 * s];
             if p.kind == TreeKind::Oak {
                 // A small group of ageing leaves belongs to one twig, not every spray.
-                let slot = if hash_u32(i as u32 ^ p.seed) % 90 == 0 && r.chance(0.42) { 0 } else { 1 + r.int(SLOTS - 1) };
+                let slot = if hash_u32(i as u32 ^ p.seed) % 90 == 0 && r.chance(0.42) { 0 } else { 1 + r.int(if level == 0 { NEAR } else { SLOTS - NEAR } - 1) };
+                let slot = if level == 0 { slot } else { NEAR + slot };
                 card(&mut m, at, along, front, span * s, slot, bend, if level == 0 { 2 } else { 1 }, soft, wind, sky);
             } else if p.kind == TreeKind::Pine && level == 0 {
                 // Cross two planes through each bud for the price of one bent card.
                 let across = along.cross(front).normalize_or(basis(along).0);
                 for face in [front, across] {
-                    card(&mut m, at, along, face, span * s, r.int(SLOTS), 0.08, 1, soft, wind, sky);
+                    card(&mut m, at, along, face, span * s, r.int(NEAR), 0.08, 1, soft, wind, sky);
                 }
             } else {
                 // Let the broader middle-distance spray straddle its bud.
@@ -537,7 +540,8 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
                     let chord = along - side.cross(along) * bend;
                     at - chord * (0.31 * span.y * s)
                 } else { at };
-                card(&mut m, at, along, front, span * s, r.int(SLOTS), bend, if level == 0 { 2 } else { 1 }, soft, wind, sky);
+                let slot = if p.kind == TreeKind::Pine { NEAR + r.int(SLOTS - NEAR) } else { r.int(SLOTS) };
+                card(&mut m, at, along, front, span * s, slot, bend, if level == 0 { 2 } else { 1 }, soft, wind, sky);
             }
         }
         m

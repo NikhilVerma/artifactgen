@@ -744,6 +744,28 @@ fn tree_mip_coverage_tracks_the_full_spray() {
     }
 }
 
+/// A far card is large. A picture made for close by would show one tuft or leaf blown up on it.
+#[test]
+fn far_cards_show_whole_twigs() {
+    for p in [TreeParams::fit(TreeKind::Pine, 16., 2), TreeParams::fit(TreeKind::Oak, 12., 1)] {
+        let t = generate_tree(&TreeParams { texture_size: 512, ..p });
+        let a = &t.leaves.as_ref().unwrap().albedo;
+        let cell = a.size as usize / 4;
+        let share: Vec<f32> = (0..16).map(|i| (0..cell * cell).filter(|o| a.mips[0][((i / 4 * cell + o / cell) * a.size as usize + i % 4 * cell + o % cell) * 4 + 3] >= 128).count() as f32 / (cell * cell) as f32).collect();
+        let green: Vec<f32> = t.lods.iter().enumerate().map(|(level, l)| {
+            let m = &l.leaves;
+            m.idx.chunks_exact(3).map(|q| {
+                let [a, b, c] = [0, 1, 2].map(|k| q[k] as usize);
+                let uv = (m.uv[a] + m.uv[b] + m.uv[c]) / 3. * 4.;
+                let slot = uv.y as usize * 4 + uv.x as usize;
+                assert_eq!(slot >= 10, level > 0, "{:?} level {level} uses picture {slot}", t.params.kind);
+                (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).length() * 0.5 * share[slot]
+            }).sum()
+        }).collect();
+        assert!((0.7..1.15).contains(&(green[1] / green[0])), "{:?} has {green:?} square metres of green", t.params.kind);
+    }
+}
+
 #[test]
 fn pine_mip_needles_keep_open_edges() {
     let t = generate_tree(&TreeParams::fit(TreeKind::Pine, 16., 2)).leaves.unwrap().albedo;
