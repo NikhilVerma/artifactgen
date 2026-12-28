@@ -45,9 +45,13 @@ fn wider(d: f32) -> f32 {
     if d > laws.spare.x && laws.spare.y > 0.0 { return pow(d / laws.spare.x, laws.spare.y); }
     return 1.0;
 }
-// The share of all ranks that stands at `d` metres.
+// Is this a sun's shadow map? Its view has no perspective.
+fn is_shade() -> bool {
+    return laws.c.z < 0.5 && view.clip_from_view[3][3] == 1.0;
+}
+// The share of all ranks that stands at `d` metres. Shadows come from three in ten of them, each wider.
 fn share_at(d: f32) -> f32 {
-    return min(pow(laws.b.z / max(d, 1e-3), laws.a.y), 1.0) / wider(d);
+    return min(pow(laws.b.z / max(d, 1e-3), laws.a.y), 1.0) / wider(d) * select(1.0, 0.3, is_shade());
 }
 fn width(d: f32, rank: f32) -> f32 {
     let near = abs(laws.a.x);
@@ -88,9 +92,19 @@ fn root_of(v: Blade, m: mat4x4<f32>) -> vec3<f32> {
 fn own_of(v: Blade, root: vec3<f32>, away: f32) -> Own {
     return own(root.xz, away, v.rank.y, laws.b.w * smoothstep(0.8, 1.6, away), u32(laws.c.w), laws.ground.z, laws.ground.w);
 }
-struct Stood { p: vec3<f32>, root: vec3<f32>, away: f32, density: f32, own: Own }
+struct Stood { p: vec3<f32>, root: vec3<f32>, away: f32, density: f32, own: Own, broad: f32, tuft: f32 }
 fn stand(v: Blade, m: mat4x4<f32>, back: f32) -> vec3<f32> {
     return stood(v, m, back).p;
+}
+// Three small numbers in one, the same on all corners of a plant: age, broad patches, tufts.
+fn pack(s: Stood) -> f32 {
+    let q = round(clamp(vec3(s.own.age * 0.5 + 0.5, s.broad * 0.25 + 0.5, s.tuft * 0.5 + 0.5), vec3(0.0), vec3(1.0)) * vec3(63.0, 127.0, 127.0));
+    return q.x * 16384.0 + q.y * 128.0 + q.z;
+}
+fn unpack(x: f32) -> vec3<f32> {
+    let k = u32(round(x));
+    let q = vec3(f32(k >> 14u) / 63.0, f32((k >> 7u) & 127u) / 127.0, f32(k & 127u) / 127.0);
+    return vec3(q.x * 2.0 - 1.0, q.y * 4.0 - 2.0, q.z * 2.0 - 1.0);
 }
 // `back` = 1 gives last frame.
 fn stood(v: Blade, m: mat4x4<f32>, back: f32) -> Stood {
@@ -104,16 +118,20 @@ fn stood(v: Blade, m: mat4x4<f32>, back: f32) -> Stood {
     var tall = 1.0;
     var mine = Own(1.0, 1.0, vec2(0.0), 0.0);
     let density = density_at(root.xz);
+    var tone = 0.0;
+    var tuft = 0.0;
     // Most blades of a mesh are there for its nearest edge. Those that have no width here, up to their tips, need no more thought: all
     // their corners fall on one point.
-    if laws.c.z < 0.5 && (density <= 0.0 || v.rank.x >= share_at(max(distance(foot, eye) - 1.0, 0.0))) { return Stood(root, root, away, density, mine); }
+    if laws.c.z < 0.5 && (density <= 0.0 || v.rank.x >= share_at(max(distance(foot, eye) - 1.0, 0.0))) { return Stood(root, root, away, density, mine, 0.0, 0.0); }
     if laws.b.w > 0.0 {
         mine = own_of(v, root, away);
         // Patches end sooner or later, so that far off the blades don't stop at one line.
         let b = broad(root.xz, away, u32(laws.c.w)) * laws.b.w;
+        tone = b.x / max(laws.b.w, 1e-3);
+        tuft = tufts(root.xz, away, u32(laws.c.w));
         up = grown(away * (1.0 + 0.5 * max(0.4 * laws.b.w - b.y, 0.0)), density, v.rank.y);
         // The last ones sink into the ground's grain.
-        tall = (1.0 + 0.6 * b.y) * (1.0 + 0.6 * laws.b.w / 0.6 * tufts(root.xz, away, u32(laws.c.w))) * mine.tall * mix(1.0, 0.25, smoothstep(laws.b.y * 0.6, laws.b.y, away));
+        tall = (1.0 + 0.6 * b.y) * (1.0 + laws.b.w * tuft) * mine.tall * mix(1.0, 0.25, smoothstep(laws.b.y * 0.6, laws.b.y, away));
     } else {
         up = grown(away, density, v.rank.y);
     }
@@ -126,8 +144,9 @@ fn stood(v: Blade, m: mat4x4<f32>, back: f32) -> Stood {
         d = away / length(m[1].xyz);
         rank += bitcast<f32>(mesh_functions::get_tag(v.instance_index));
     }
+    let shade = select(1.0, 2.7, is_shade());
     let low = vec3<f32>(v.position.x, v.position.y * mix(0.4, 1.0, up) * tall, v.position.z);
-    var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), v.rank.w) * mine.wide * up, 1.0)).xyz;
+    var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(low + v.spread * pow(width(d, rank), v.rank.w) * mine.wide * shade * up, 1.0)).xyz;
     if laws.ground.x > 0.0 { p.y += root.y; }
     if laws.b.w > 0.0 {
         // It hangs over further up more than below, and keeps its length.
@@ -136,5 +155,5 @@ fn stood(v: Blade, m: mat4x4<f32>, back: f32) -> Stood {
         let over = mine.bend * far;
         p = vec3<f32>(p.x + over.x, p.y - 0.5 * dot(over, over) / max(h, 0.02), p.z + over.y);
     }
-    return Stood(bend_at(p, v.aux.x, back, v.rank.z), root, away, density, mine);
+    return Stood(bend_at(p, v.aux.x, back, v.rank.z), root, away, density, mine, tone, tuft);
 }

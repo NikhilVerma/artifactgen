@@ -10,8 +10,8 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import bevy_artifactgen::blades::{Blade, stood, laws, merged, slope_at};
-import bevy_artifactgen::field::{broad, broad_tint, aged, tufts};
+import bevy_artifactgen::blades::{Blade, stood, laws, merged, slope_at, pack, unpack};
+import bevy_artifactgen::field::{broad_tint, aged};
 
 @if(ENVIRONMENT_MAP)
 import bevy_artifactgen::leaf::sky_through_leaf;
@@ -40,7 +40,7 @@ fn vertex(v: Blade) -> Placed {
     // How a blade sways is of no use to its colour. How old its plant is, is.
     if laws.b.w > 0.0 {
         let d = s.away;
-        out.uv_b.x = s.own.age;
+        out.uv_b.x = pack(s);
         // Its face to the eye first: turned the other way it would pull the shared normal away from the light. Blades too thin to see one by
         // one shade like the field they make.
         let leaf = out.world_normal * select(-1.0, 1.0, dot(out.world_normal, view.world_position - out.world_position.xyz) > 0.0);
@@ -64,10 +64,12 @@ fn sun_height() -> f32 {
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
     pbr.material.base_color.a = 1.0;
+    var plant = vec3(0.0);
+    if laws.b.w > 0.0 { plant = unpack(in.uv_b.x); }
     if laws.b.w > 0.0 {
         let d = distance(in.world_position.xyz, view.world_position);
         // The plants at arm's length have their own colour, so the patches come up behind them.
-        pbr.material.base_color = vec4(mix(pbr.material.base_color.rgb, aged(pbr.material.base_color.rgb, in.uv_b.x), smoothstep(0.8, 1.6, d)) * broad_tint(broad(in.world_position.xz, d, u32(laws.c.w)).x, laws.b.w * smoothstep(1.0, 4.0, d)), 1.0);
+        pbr.material.base_color = vec4(mix(pbr.material.base_color.rgb, aged(pbr.material.base_color.rgb, plant.x), smoothstep(0.8, 1.6, d)) * broad_tint(plant.y, laws.b.w * smoothstep(1.0, 4.0, d)), 1.0);
     }
     if laws.b.w > 0.0 {
         let d = distance(in.world_position.xyz, view.world_position);
@@ -86,7 +88,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // A field from afar is one surface, and the ground lies there with this same colour: so blades can end without a line.
         let d = distance(in.world_position.xyz, view.world_position);
         let far = merged(d);
-        pbr.material.base_color = vec4(mix(pbr.material.base_color.rgb, laws.far.rgb, far) * (1.0 + laws.b.w / 0.6 * tufts(in.world_position.xz, d, u32(laws.c.w)) * vec3(0.55, 0.45, 0.25)), 1.0);
+        pbr.material.base_color = vec4(mix(pbr.material.base_color.rgb, laws.far.rgb, far) * (1.0 + laws.b.w / 0.6 * plant.z * vec3(0.55, 0.45, 0.25)), 1.0);
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, laws.matter.x, far);
         pbr.material.diffuse_transmission = mix(pbr.material.diffuse_transmission, laws.matter.y, far);
         pbr.diffuse_occlusion = mix(pbr.diffuse_occlusion, vec3(laws.far.w), far);

@@ -401,9 +401,9 @@ struct Patch;
 /// On all that must go when the meadow goes: tiles and plants, each with what hangs below it.
 #[derive(Component)]
 struct Root;
-/// What stands: its root, the entity with the mesh, which tile or piece, and its level.
+/// What stands: its root, the entity with the mesh, the one for its shadow, which tile or piece, and its level.
 #[derive(Clone, Copy)]
-struct Stand { root: Entity, blades: Entity, tile: usize, level: usize }
+struct Stand { root: Entity, blades: Entity, shade: Option<Entity>, tile: usize, level: usize }
 #[derive(Default)]
 struct Standing {
     eye: Option<Vec3>,
@@ -494,13 +494,18 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
         }
         want.push((k, c, lo, hi));
     }
+    // Shadows come from three in ten blades, as the shader has it. The mesh for twice the distance holds at least those.
+    let shade_of = |levels: &[(f32, Handle<Mesh>)], l: usize| { let from = levels[l].0.max(1.5) * 2.2; levels.iter().rfind(|s| s.0 <= from).unwrap_or(&levels[0]).1.clone() };
     let mut left = std::mem::take(&mut now.patches);
     for (k, c, lo, hi) in want {
         let levels = |tile: usize| if k == 0 { &f.handles.tiles[tile] } else { &f.handles.pieces[k - 1][tile] };
         let level = |tile: usize| { let d = gap(k, c, lo, hi); levels(tile).iter().rposition(|l| l.0 <= d).unwrap_or(0) };
         if let Some(s) = left.remove(&(k, c)) {
             let l = level(s.tile);
-            if l != s.level && let Ok(mut mesh) = meshes.get_mut(s.blades) { mesh.0 = levels(s.tile)[l].1.clone() }
+            if l != s.level {
+                if let Ok(mut mesh) = meshes.get_mut(s.blades) { mesh.0 = levels(s.tile)[l].1.clone() }
+                if let Some(e) = s.shade && let Ok(mut mesh) = meshes.get_mut(e) { mesh.0 = shade_of(levels(s.tile), l) }
+            }
             now.patches.insert((k, c), Stand { level: l, ..s });
             continue;
         }
@@ -516,7 +521,12 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
             let more = (hi - lo) * 0.25 + 0.3;
             let bounds = Aabb::from_min_max(Vec3::new(-half - 1.0, lo - more, -half - 1.0), Vec3::new(half + 1.0, hi + more + m.far.tall * 2.0, half + 1.0));
             let root = cmd.spawn((Root, Patch, Mesh3d(levels(tile)[l].1.clone()), MeshMaterial3d(f.handles.far.clone()), Transform::from_xyz(mid.x, 0.0, mid.y), bounds, NoAutoAabb)).id();
-            now.patches.insert((k, c), Stand { root, blades: root, tile, level: l });
+            // The largest pieces stand farther off than shadows usually reach, and cast their own.
+            let shade = (k == 1).then(|| {
+                cmd.entity(root).insert(NotShadowCaster);
+                cmd.spawn((Patch, Mesh3d(shade_of(levels(tile), l)), MeshMaterial3d(f.handles.far.clone()), Transform::IDENTITY, bounds, NoAutoAabb, RenderLayers::layer(crate::SHADOW_ONLY), ChildOf(root))).id()
+            });
+            now.patches.insert((k, c), Stand { root, blades: root, shade, tile, level: l });
             continue;
         }
         let p = middle(c);
@@ -528,13 +538,15 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<&Glob
         let (tile, turns) = m.at(c.x, c.y);
         let l = level(tile);
         let (outer, inner) = on_slope(Vec3::new(p.x, y, p.y), normal, turns);
-        let blades = (Patch, Mesh3d(levels(tile)[l].1.clone()), MeshMaterial3d(f.handles.material.clone()));
+        let blades = (Patch, Mesh3d(levels(tile)[l].1.clone()), MeshMaterial3d(f.handles.material.clone()), NotShadowCaster);
+        let shade = (Patch, Mesh3d(shade_of(levels(tile), l)), MeshMaterial3d(f.handles.material.clone()), RenderLayers::layer(crate::SHADOW_ONLY));
         // Level ground needs no second entity.
         let (root, blades) = if inner == Transform::IDENTITY { let id = cmd.spawn((Root, blades, outer)).id(); (id, id) } else {
             let up = cmd.spawn((Root, outer, Visibility::default())).id();
             (up, cmd.spawn((blades, inner, ChildOf(up))).id())
         };
-        now.patches.insert((k, c), Stand { root, blades, tile, level: l });
+        let shade = Some(cmd.spawn((shade, inner, ChildOf(root))).id());
+        now.patches.insert((k, c), Stand { root, blades, shade, tile, level: l });
     }
     for s in left.into_values() { cmd.entity(s.root).despawn() }
 

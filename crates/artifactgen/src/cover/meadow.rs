@@ -38,7 +38,7 @@ pub struct MeadowParams {
 }
 impl Default for MeadowParams {
     fn default() -> Self {
-        MeadowParams { site: Site { gaps: 0.0, ..Site::default() }, variants: 4, per_100m2: 300_000.0, near: 1.1, fade: (212.0, 400.0), texture_size: 512, uneven: 0.6 }
+        MeadowParams { site: Site { gaps: 0.0, ..Site::default() }, variants: 4, per_100m2: 300_000.0, near: 1.1, fade: (160.0, 300.0), texture_size: 512, uneven: 0.6 }
     }
 }
 /// Side of a tile in metres.
@@ -475,7 +475,7 @@ impl Density {
 /// every distance, or one would see it change.
 const PLAIN: (f32, f32) = (0.05, 0.04);
 /// In meshes for this many metres and more no blade bows: there a bow is a pixel or two.
-const FLAT: f32 = f32::MAX;
+const FLAT: f32 = 7.5;
 /// Up to this rank blades bow. The many others fill in as single triangles.
 const BOWED: f32 = 0.35;
 /// Blades are this much wider than real ones, since there are fewer. Some stand for others and are wider still, up to `WIDEST`.
@@ -658,11 +658,15 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
         own[k as usize].push(q);
     }
     let shapes: Vec<Vec<(Vec<Part>, Vec<u32>)>> = covers.par_iter().map(|c| c.variants.par_iter().map(|v| { let p = parts(&v[1]); if matches!(c.params.species, super::Species::Daisy | super::Species::Dandelion) { heads(p, &c.tex.albedo) } else { p } }).collect()).collect();
-    let (tex, side) = sheet(covers, p.texture_size);
+    let (mut tex, side) = sheet(covers, p.texture_size);
+    for c in tex.albedo.mips.iter_mut().flat_map(|m| m.chunks_exact_mut(4)) {
+        let mixed = in_a_field(linear([c[0], c[1], c[2], 0]));
+        c[..3].copy_from_slice(&mixed.to_array().map(to_srgb8));
+    }
     let place = |l: usize, uv: Vec2| (Vec2::new((l % side) as f32, (l / side) as f32) + uv) / side as f32;
 
     let near = p.near.max(0.3);
-    let laws = Laws { near, crowd: near.max(1.5), fall: 1.4, full: 4.0, thin: 0.9, spare: (8.0, 0.12), fade: p.fade, lost: (0.0, 1.0) };
+    let laws = Laws { near, crowd: near.max(1.5), fall: 1.4, full: 4.0, thin: 0.9, spare: (8.0, 0.25), fade: p.fade, lost: (0.0, 1.0) };
     let mut starts = vec![0.0, laws.crowd + SLACK];
     while starts.last().unwrap() * 1.35 < p.fade.1 * 0.8 { starts.push(starts.last().unwrap() * 1.35) }
     let holds = |from: f32| laws.share((from - SLACK).max(1e-3));
@@ -845,6 +849,13 @@ pub fn meadow(p: &MeadowParams, layers: &[Layer], covers: &[Arc<CoverAsset>], gr
     let low = far.color * 0.4;
     let (above, ground) = from_above(&tiles.iter().map(|t| real(t, 2)).collect::<Vec<_>>(), &tex, low, far.tall);
     Meadow { params: p.clone(), tiles, laws, tex, far, above, ground, ms: t0.ms() }
+}
+/// A leaf's green as it is on average in a field of many kinds and ages: less yellow and less pure than that of one fresh leaf. Straw and
+/// petals stay as they are.
+fn in_a_field(c: Vec3) -> Vec3 {
+    let green = smoothstep(0.05, 0.3, (c.y - c.x.max(c.z)) / c.y.max(1e-4));
+    let bright = c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    c.lerp(c.lerp(bright * Vec3::new(0.7, 1.05, 0.6), 0.2) * Vec3::new(0.93, 1.0, 1.0), green)
 }
 /// All sheets side by side, small. Returns how many lie along each side.
 pub(super) fn sheet(covers: &[Arc<CoverAsset>], size: u32) -> (PbrTextures, usize) {
