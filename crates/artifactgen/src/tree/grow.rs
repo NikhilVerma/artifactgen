@@ -732,16 +732,19 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             let sky = lerp(0.35, 1.0, smoothstep(0.25, 0.95, away.length() + 0.25 * away.y));
             let g = give(at);
             let soft = away.normalize_or(Vec3::Y) * 1.1 + Vec3::Y * 0.25;
+            // A far pine is a dark soft mass: its few cards must not flash one by one.
+            let soft = if p.kind == TreeKind::Pine && level > 0 { soft * 2.4 } else { soft };
             let wind = [g, g + 0.02 * s];
             if p.kind == TreeKind::Oak {
                 // A small group of ageing leaves belongs to one twig, not every spray.
-                let slot = if hash_u32(i as u32 ^ p.seed) % 90 == 0 && r.chance(0.42) { 0 } else { 1 + r.int(SLOTS - 1) };
+                let slot = if hash_u32(i as u32 ^ p.seed) % 90 == 0 && r.chance(0.42) { 0 } else { 1 + r.int(if level == 0 { NEAR } else { SLOTS - NEAR } - 1) };
+                let slot = if level == 0 { slot } else { NEAR + slot };
                 card(&mut m, at, along, front, span * s, slot, bend, if level == 0 { 2 } else { 1 }, soft, wind, sky);
             } else if p.kind == TreeKind::Pine && level == 0 {
                 // Cross two planes through each bud for the price of one bent card.
                 let across = along.cross(front).normalize_or(basis(along).0);
                 for face in [front, across] {
-                    card(&mut m, at, along, face, span * s, r.int(SLOTS), 0.08, 1, soft, wind, sky);
+                    card(&mut m, at, along, face, span * s, r.int(NEAR), 0.08, 1, soft, wind, sky);
                 }
             } else {
                 // Let the broader middle-distance spray straddle its bud.
@@ -751,7 +754,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                     let chord = along - side.cross(along) * bend;
                     at - chord * (0.31 * span.y * s)
                 } else { at };
-                card(&mut m, at, along, front, span * s, r.int(SLOTS), bend, if level == 0 { 2 } else { 1 }, soft, wind, sky);
+                let slot = if p.kind == TreeKind::Pine { NEAR + r.int(SLOTS - NEAR) } else { r.int(SLOTS) };
+                card(&mut m, at, along, front, span * s, slot, bend, if level == 0 { 2 } else { 1 }, soft, wind, sky);
             }
         }
         m
@@ -764,6 +768,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     above.pos.iter_mut().for_each(|p| p.y = p.y.max(-0.04));
     let whole = [(&above, &bark.tex), (&lods[0].leaves, tex.as_ref().unwrap_or(&bark.tex))];
     let far = FarTree::draw(&whole, p.texture_size.clamp(512,4096), &give);
+    // The turning picture takes over from level 1 in a cross-fade. A pine made of the near tufts would look different and show the fade as speckle.
+    let whole = if p.kind == TreeKind::Pine { [whole[0], (&lods[1].leaves, whole[1].1)] } else { whole };
     let turning = Turning::draw(&whole, p.texture_size.min(2048) * 2, give(Vec3::Y * h), h * 4.0);
     TreeAsset { params: p.clone(), bark, leaves: tex, lods, far, turning, trunk: base, foot, ms: clock.ms() }
 }

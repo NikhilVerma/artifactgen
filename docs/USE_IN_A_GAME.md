@@ -176,6 +176,32 @@ Red belongs to the rock as baked. For a rock that rolls, fade the foot out when 
 
 **Big rocks up close.** `generate_detail(kind, seed, 1024)` makes a small repeating texture of the stone's grain. Multiply the rock's colour by twice this colour, and add its normal's x and y to the rock's, in the same tangent space. Scale the rock's UVs by `detail.uv_scale(lod.uv_metres)`. `Detail::strength(texel_mm)` says how much to use. In Bevy, pass `upload_detail(..)` to `upload_stone`.
 
+**Cliffs up close.** A cliff sheet has few pixels per metre, so from 2 m it looks soft. Use the same grain there, laid from three sides by its place in the world, because the sheet stretches on steep places. Fade it out by about 5 m, and keep it off moss with the alpha of `Sheet::mask`. In Bevy: `upload_grained(&sheet.tex, &sheet.mask, &detail, texel_mm, 5.0, ..)`. It is for things that stand still.
+
+**Let a cliff grow over.** Bake the cliff without moss of its own, and hand over its final triangles and its maps:
+
+```rust
+let sheet = generate_sheet(&SheetParams { growth: Growth::NONE, ..params });
+let mesh = sheet.relief(320, 240);
+let grown = overgrow(Host { mesh: &mesh, tex: sheet.tex.clone(), mask: Some(&sheet.mask) }, &Overgrown { amount: 1.0, seed: 7, ..Default::default() })?;
+```
+
+- `amount` goes from 0, untouched, to 1, all that can live there. 0.3 looks like a dry place. There is no wetter setting than 1.
+- **Every place on the mesh needs a spot of its own in the picture.** UVs from 0 to 1, no repeats, no two faces on one spot, at most two million triangles, maps and mask not packed or compressed yet. Otherwise you get a `GrowError` that says what is wrong. The check for overlaps is approximate: it looks at a grid of 1024 x 1024 points and lets half a percent pass, so it can miss thin overlaps. Leave a gap of some 16 pixels between the pieces of an atlas.
+- **Panels that meet: join them into one mesh with one picture first**, and grow them together. Grown one by one, water, moss and plants stop at the joint.
+- Draw the cliff with `grown.tex` in place of the old maps, and clamp them at the rim, don't repeat them. In Bevy, `upload_grained` does that and adds the grain of the stone.
+- `grown.stands` says where each plant stands: `kind` and `variant` pick a mesh from `grown.kinds[kind].variants[variant]`, finest level first. Draw them as instances. Kinds with `cutout` need an alpha cut at one half. Kinds that stand nowhere are not in the list.
+- **Switch levels by distance, or it costs far too much.** `kind.end(level, stand.scale)` says up to how many metres a level shows. Fade over about a seventh of that. After the last one draw nothing: the moss in the maps carries on. It rounds sizes to a few steps, so an engine that keeps a table of distances, as Bevy does, never fills it.
+- Small moss has its own maps for its last level, in `light`. Cut them at one half, draw front faces only, and dim sky light by red and by `aux.y`. For a material that knows nothing of `aux.y`, take `light.plain()`, with `light.transmission` for the light that comes through. Let that light mesh cast the shadow at every distance, seen only by lights, and let neither level you see cast one. Then the shadow never doubles or goes out where the levels switch.
+- If a kind has `shadows`, let that one light mesh cast the shadow at every distance, in place of all levels.
+- `low` and `high` of a stand hold all its levels. Use them to cull.
+- The plants of one cliff take about 45 MB of meshes and 46 MB of maps, all kinds together. That is unpacked. Block-compress the maps in a game: that takes about a quarter. The example prints the size of each.
+- Red in `grown.moss` is the moss. If you lay stone grain on the cliff, put that red into the alpha of the mask, so the grain stays off the moss.
+- It takes about two seconds for 16 by 12 metres with 4096 pixels, so do it while loading, not while playing. A larger cliff takes longer. Past some 4000 square metres plants stand further apart, because the places tried have a limit.
+- `grown.field` says in `spacing` how far apart its points lie, in metres. 0.09 is normal. More means that the cliff was too large, or its triangles too long and thin, for two million pieces. Then small ledges and thin wet streaks may be missed: split the cliff, or give it more even triangles.
+
+The example `overgrown` in the playground shows all of it.
+
 **Shade at the foot.** Start with engine contact shadows. If you need extra sky occlusion around a rock, wall or trunk, project the red channel of `ground_shade(&far_mesh, 128)` over `metres`, centred on `mid`. Apply it only to sky light. Leave base colour, sunlight and lamps alone. Skip it when the engine already accounts for that occlusion.
 
 **One texture less.** `rock.pack_moss()` copies the moss mask into the blue channel of `orm`, where metal would be. For your own shader only.
@@ -204,6 +230,8 @@ For mushrooms, `height` stretches the stem, `width` the cap, `density` the numbe
 **Soil**: `GroundParams`, from `generate_ground`. The tile repeats. `Ground::height(x, z)` gives the height anywhere.
 
 **Wind**: change the `Wind` resource. `strength: 0.0` stops it, 0.35 is a light breeze, 1 is a strong wind. Long grass gives most, moss hardly moves, and mushrooms, litter and stones stay put (`Species::give`). If you write your own shader: in `aux` (the second UV), the fraction of `x` is how far a point moves in full wind, in metres, and the whole part numbers the stem it belongs to.
+
+**Plants without our shader.** Turn on your engine's screen-space occlusion and set the light that passes through leaves to about 0.1. In Bevy: `ScreenSpaceAmbientOcclusion` on the camera and `diffuse_transmission: 0.1` on a `StandardMaterial`. Why so little: engines add sky light through a leaf without any occlusion, so with the true share (about 0.3) plants glow and look flat under a cloudy sky. Our `CoverMaterial` dims that light as well, so it can use the true share; it looks best together with the engine's occlusion.
 
 **Plants in your own shader.** Draw both sides, and turn the normal round on the side seen from behind. Let light through: the alpha of the `orm` texture is the share, texel by texel. `CoverAsset::transmission` is its average, for shaders without room for the texture. Use one of them, not both. Without these two, blades turned away from the sun go almost black. `aux.y` is the shade inside the tuft. Multiply only sky light with it, not the sun. `sway.wesl` shows all of it.
 
@@ -351,16 +379,16 @@ Measured on an Apple M3 Pro with 18 GB, release build. Seconds are bake time. MB
 |---|---|---|---|---|
 | Lawn | 0.055 | 0.2 | [4688, 3100, 1318, 414] | 64 |
 | Meadow | 0.07 | 0.2 | [6480, 2608, 1028, 476] | 64 |
-| DryGrass | 0.08 | 0.2 | [4176, 2352, 928, 432] | 64 |
+| DryGrass | 0.08 | 0.2 | [4180, 2356, 932, 436] | 64 |
 | Fescue | 0.06 | 0.2 | [9456, 5448, 2150, 1002] | 64 |
-| Clover | 0.09 | 0.2 | [40160, 11728, 2688, 804] | 64 |
-| Daisy | 0.045 | 0.1 | [2040, 1578, 714, 377] | 64 |
-| Dandelion | 0.11 | 0.1 | [3240, 2520, 1320, 270] | 64 |
-| Plantain | 0.1 | 0.1 | [1808, 1384, 678, 208] | 64 |
+| Clover | 0.09 | 0.2 | [41456, 11728, 2688, 804] | 64 |
+| Daisy | 0.045 | 0.1 | [2102, 1690, 712, 373] | 64 |
+| Dandelion | 0.11 | 0.1 | [3480, 2580, 1320, 270] | 64 |
+| Plantain | 0.1 | 0.1 | [1812, 1388, 682, 212] | 64 |
 | StarMoss | 0.035 | 0.1 | [8108, 4920, 2376, 1176] | 64 |
-| FeatherMoss | 0.05 | 0.1 | [25936, 17103, 8409, 4534] | 64 |
-| Fern | 0.22 | 0.1 | [36248, 12833, 4821, 2673] | 64 |
-| Heather | 0.12 | 0.1 | [34256, 20342, 10263, 5411] | 64 |
+| FeatherMoss | 0.05 | 0.1 | [25936, 17103, 2850, 1330] | 64 |
+| Fern | 0.22 | 0.1 | [37826, 12371, 5285, 2895] | 64 |
+| Heather | 0.12 | 0.1 | [33796, 21889, 10430, 5509] | 64 |
 | LeafLitter | 0.075 | 0.3 | [2096, 420, 98, 50] | 64 |
 | Twigs | 0.16 | 0.1 | [754, 312, 156, 66] | 64 |
 | Gravel | 0.045 | 0.3 | [572, 320, 150, 80] | 64 |
@@ -368,8 +396,8 @@ Measured on an Apple M3 Pro with 18 GB, release build. Seconds are bake time. MB
 | Cones | 0.05 | 0.3 | [28120, 17250, 11164, 2578] | 64 |
 | Needles | 0.06 | 0.1 | [12680, 2868, 1248, 416] | 64 |
 | RoughGrass | 0.075 | 0.2 | [9000, 3396, 1343, 633] | 64 |
-| Cranesbill | 0.055 | 0.1 | [8432, 3876, 918, 272] | 64 |
-| Oxtongue | 0.1 | 0.2 | [4624, 1428, 748, 221] | 64 |
+| Cranesbill | 0.055 | 0.1 | [7488, 3884, 926, 280] | 64 |
+| Oxtongue | 0.1 | 0.2 | [5470, 2070, 758, 231] | 64 |
 
 The last rock row is a family: ten stones in one 2048 texture, with the finest level of each. Packed means after `compress()`.
 
@@ -382,7 +410,7 @@ Start with rocks at `texture_size: 1024` and a small planted area. Clover, Fern,
 
 ## 6. Other ways to use it
 
-- **Files instead of code.** The `artifactgen` command writes `.glb` files with levels of detail, and dresses an `.obj` mesh of yours; `README.md` shows how. The playground's Export GLB button writes `.glb` files, and so does `artifactgen::export::write_glb`. Plants from GLB have no wind.
+- **Files instead of code.** The `artifactgen` command writes `.glb` files with levels of detail, and dresses an `.obj` mesh of yours; `README.md` shows how. The playground's Export GLB button writes `.glb` files, and so does `artifactgen::export::write_glb`. Plants from GLB have no wind. A GLB or PNG holds each texture at full size only. For pine and oak leaves the smaller copies in `Tex::mips` are drawn anew from the same needles and leaves, not averaged. If your engine can take them, upload them all: copies it makes itself can turn far pine tufts into lobes.
 - **A cache.** `generate_cached(&params, folder)` loads the rock, or bakes, packs and keeps it. New settings or new generator code bake again. Old files stay until you empty the folder. Plants and soil have no cache yet.
 - **Your own renderer.** `rock.save(path)` writes one plain file: a JSON list, then textures, vertices and indices. The layout is at the top of `crates/artifactgen/src/rock/store.rs`.
 - **Packed textures.** `rock.compress()` turns colour, roughness and mask into BC7, and normals into BC5. That is a quarter of the memory. BC5 holds x and y only: rebuild z in the shader, as Bevy's `StandardMaterial` does. Export GLB files before you compress.
@@ -439,6 +467,8 @@ Please do not spend time finding these again.
 - Thin parts of a broken shape, such as a rabbit's ear, can stand where a real one would have snapped.
 - **Big cliffs can show their tile at middle distance.** The wide layer hides the repeat from 10 m and from 300 m. At about 50 m a careful eye still finds it.
 - **Thatch edges have a few small dents** where two rows overlap.
+- **The leaf maps of pine and oak end at 32 x 32 pixels on purpose.** Sixteen pictures share them, and in smaller copies the neighbours run into each other. Upload `Tex::mips` as it is and let your engine make no smaller ones.
+- **Open: we have not checked the cut-out of pine and oak leaves after BC7.** Their smaller copies are drawn with an exact edge at one half, and compression may shift a few pixels across it.
 - **Far trees in exported files are three crossed cards.** From closer than their switch distance you see the cards. Bevy uses `Turning` instead.
 
 ## 8. Your task

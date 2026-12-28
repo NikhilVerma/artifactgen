@@ -80,8 +80,13 @@ pub fn generate_detail(kind: RockKind, seed: u32, size: u32) -> Detail {
             RockKind::Limestone => {
                 let (a, _, id) = grains(u, v, cells(7.0), seed ^ 10);
                 let shell = if unit(id) < 0.16 { smoothstep(0.42, 0.30, a) } else { 0.0 };
-                let pit = if unit(id) > 0.72 { smoothstep(0.36, 0.05, a) } else { 0.0 };
-                (1.0 + 0.09 * fine + 0.12 * broad + 0.12 * shell - 0.14 * pit, 0.3 * fine + 1.6 * broad + 0.3 * shell - 1.5 * pit, 0.0)
+                // Pits come in groups and in all sizes, most of them shallow. Even ones look like a punched sheet.
+                let groups = smoothstep(0.05, 0.55, fbm_wrap(u, v, 5, 3, 0.7, seed ^ 20));
+                let own = |k: u32| unit(hash_u32(id ^ k));
+                let pit = if own(21) < 0.04 + 0.42 * groups { smoothstep(lerp(0.12, 0.42, own(22) * own(22)), 0.03, a) * lerp(0.25, 1.0, own(23)) } else { 0.0 };
+                // Weather leaves it uneven at the size of a thumb.
+                let worn = fbm_wrap(u, v, cells(26.0), 2, 1.4, seed ^ 24);
+                (1.0 + 0.10 * fine + 0.12 * broad + 0.10 * worn + 0.12 * shell - 0.10 * pit, 0.07 * fine + 1.6 * fbm_wrap(u, v, 6, 3, 1.1, seed ^ 1) + 1.0 * worn + 0.2 * shell - 0.8 * pit, 0.0)
             }
             RockKind::Basalt => {
                 let (a, _, id) = grains(u, v, cells(4.5), seed ^ 11);

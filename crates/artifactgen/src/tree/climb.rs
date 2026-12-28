@@ -117,6 +117,10 @@ impl Ivy {
 }
 /// Beard moss along the underside of limbs or ledges. Give the edge it hangs from, in metres.
 pub fn hanging_moss(edge: &[Vec3], longest: f32, amount: f32, seed: u32, texture_size: u32) -> Leaves {
+    Leaves { mesh: hanging_threads(edge, longest, amount, seed), tex: paint(Leafage::Beard, seed, texture_size, Vec3::ONE) }
+}
+/// Its mesh alone, for many that share one picture.
+pub(crate) fn hanging_threads(edge: &[Vec3], longest: f32, amount: f32, seed: u32) -> MeshData {
     let mut mesh = MeshData::default();
     let mut rng = Rng::new(seed as u64 ^ 0xbea2);
     let span = Leafage::Beard.span();
@@ -139,5 +143,5 @@ pub fn hanging_moss(edge: &[Vec3], longest: f32, amount: f32, seed: u32, texture
         }
         run += l;
     }
-    Leaves { mesh, tex: paint(Leafage::Beard, seed, texture_size, Vec3::ONE) }
+    mesh
 }
