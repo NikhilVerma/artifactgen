@@ -1882,6 +1882,15 @@ mod tests {
         assert!(bad == 0, "{bad} of {} trees jump", all.len());
     }
     #[test]
+    fn an_oak_is_as_tall_as_you_ask() {
+        // Clumps that hung lower once took a twentieth off every oak, and no test saw it.
+        for h in [6.0, 9.5, 13.5, 20.0] { for seed in 1..=12 {
+            let p = TreeParams::fit(TreeKind::Oak, h, seed);
+            let top = life::oak(&p, life::age(&p)).0.iter().map(|n| n.p.y).fold(0.0, f32::max) / h;
+            assert!((0.93..1.05).contains(&top), "seed {seed}: {top:.3} of {h} m");
+        } }
+    }
+    #[test]
     fn big_oak_limbs_do_not_grow_through_each_other() {
         // What one sees: both thicker than 4 cm, sharing more than a third of the thinner one, away from the fork they have in common.
         // What one sees from afar: both thicker than 1 percent of the height, and more than 0.2 of the height from that fork along the wood.
