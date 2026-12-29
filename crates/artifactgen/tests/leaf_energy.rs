@@ -8,7 +8,8 @@ fn burley(rough: f32, nv: f32, nl: f32, lh: f32) -> f32 {
     s(nl) * s(nv)
 }
 /// What a white leaf sends out for each unit of sunlight that its card catches. `card` and `soft` are unit directions.
-fn sent(card: Vec3, soft: Vec3, sun: Vec3, true_front: bool, views: &[Vec3]) -> f32 {
+/// `front` and `back` say which of the two each side goes by: true is the card.
+fn sent(card: Vec3, soft: Vec3, sun: Vec3, (front, back): (bool, bool), views: &[Vec3]) -> f32 {
     const THROUGH: f32 = 0.65;
     let got = card.dot(sun).abs();
     let (x, y) = card.any_orthonormal_pair();
@@ -17,7 +18,7 @@ fn sent(card: Vec3, soft: Vec3, sun: Vec3, true_front: bool, views: &[Vec3]) -> 
         let v = x * v.x + y * v.y + card * v.z * side;
         // Bevy turns the soft direction with the side that one sees.
         let (n, c) = (soft * side, card * side);
-        let front = if true_front { c } else { n };
+        let (front, c) = (if front { c } else { n }, if back { c } else { n });
         let h = (sun + v).normalize_or(front);
         let bounced = (1.0 - THROUGH) * front.dot(sun).max(0.0) * burley(0.36, front.dot(v).max(1e-4), front.dot(sun).max(0.0), sun.dot(h).max(0.0));
         let back = (sun - v).normalize_or(-c);
@@ -62,7 +63,7 @@ fn a_crown_gives_back_no_more_sun_than_it_gets() {
                     } }
                 }
                 // Each texel is one unit of light that comes in.
-                let (mut soft, mut own, mut hit) = (0.0f64, 0.0f64, 0);
+                let (mut sum, mut hit) = ([0.0f64; 3], 0);
                 for (_, i, w) in first.iter().filter(|f| f.0 > f32::MIN) {
                     let v = [0, 1, 2].map(|k| m.idx[*i as usize * 3 + k] as usize);
                     let card = (m.pos[v[1]] - m.pos[v[0]]).cross(m.pos[v[2]] - m.pos[v[0]]).normalize();
@@ -70,12 +71,11 @@ fn a_crown_gives_back_no_more_sun_than_it_gets() {
                     // The mesh's front is where its soft direction points.
                     let card = if card.dot(n) < 0.0 { -card } else { card };
                     if card.dot(sun).abs() < 1e-4 { continue }
-                    soft += sent(card, n, sun, false, &views) as f64;
-                    own += sent(card, n, sun, true, &views) as f64;
+                    for (s, sides) in sum.iter_mut().zip([(false, false), (false, true), (true, true)]) { *s += sent(card, n, sun, sides, &views) as f64 }
                     hit += 1;
                 }
-                let (soft, own) = (soft / hit as f64, own / hit as f64);
-                println!("{kind:?}, level {level}, sun {height} degrees high, {hit} beams: out over in {soft:.3} with the soft front, {own:.3} with the card's own");
+                let [both, soft, own] = sum.map(|s| s / hit as f64);
+                println!("{kind:?}, level {level}, sun {height} degrees high, {hit} beams: out over in {both:.3} with both sides soft, {soft:.3} with a soft front, {own:.3} with the card's own");
                 worst = worst.max(soft as f32);
             }
         }
