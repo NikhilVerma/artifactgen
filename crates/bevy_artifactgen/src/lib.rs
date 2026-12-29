@@ -172,8 +172,6 @@ pub fn carpet_ranges() -> [VisibilityRange; 3] {
 }
 /// Shadow stand-ins live on this layer. Keep your cameras off it.
 pub const SHADOW_ONLY: usize = 31;
-/// A tree's far card casts its shadow from this share of the distance on at which it shows: 30 of 44 m for an oak of 11 m.
-const CARD_CASTS: f32 = 0.68;
 /// Every entity that makes up one plant. The two near levels cast no shadow; a light stand-in that only lights see does it
 /// for them. Feather moss has a second one for level 2, and none at level 3. `spawn` also hears whether the part casts a shadow; if not, add `NotShadowCaster`. That more than halves the cost of a leafy scene. `CoverPlugin` lets every light see the stand-ins.
 pub fn cover_parts<M: Material>(c: &CoverHandles<M>, variant: usize, q: f32, mut spawn: impl FnMut((Mesh3d, MeshMaterial3d<M>, VisibilityRange, RenderLayers), bool)) {
@@ -217,6 +215,8 @@ use artifactgen::{thing::Baked, tree::Turning};
 pub struct ThingHandles {
     /// Place, then levels: mesh (none shows nothing), material, and how far it shows. The flag says if it is made of leaves.
     parts: Vec<(Vec3, bool, Vec<(Option<Handle<Mesh>>, Handle<CoverMaterial>, f32)>)>,
+    /// For each part, what casts the shadow of a tree's leaves behind its first level.
+    casters: Vec<Option<Handle<Mesh>>>,
     /// A tree's far shape, and from where on it stands in for the whole tree.
     far: Option<(Handle<Mesh>, Handle<FarMaterial>, f32)>,
 }
@@ -248,6 +248,24 @@ impl ThingHandles {
         if let Some(mut m) = self.far.as_ref().and_then(|f| far.get_mut(&f.1)) { m.extension.cut_once = true }
     }
 }
+/// Every other leaf card, each with twice the area. From far enough away its shadow covers as much, for half the triangles.
+fn half_the_cards(leaves: &artifactgen::mesh::MeshData) -> artifactgen::mesh::MeshData {
+    let mut m = leaves.clone();
+    m.idx.clear();
+    // A card is a run of triangles that share corners. The next one starts with a corner beyond all of them.
+    let (mut card, mut last) = (0, 0);
+    for t in leaves.idx.chunks_exact(3) {
+        if t.iter().min() > Some(&last) { card += 1 }
+        last = last.max(*t.iter().max().unwrap());
+        if card % 2 == 0 { m.idx.extend(t) }
+    }
+    // Four corners make a card on these levels.
+    for c in m.pos.chunks_exact_mut(4) {
+        let mid = c.iter().copied().sum::<artifactgen::glam::Vec3>() / 4.0;
+        for p in c { *p = mid + (*p - mid) * std::f32::consts::SQRT_2 }
+    }
+    m
+}
 /// How far the true directions of leaves spread round the soft direction of the crown that their cards share. Side by side, leaves that
 /// point every way look dull together; with one direction they all shine at once, and a crown at the edge of a low sun looks frosted. So
 /// the shader adds this to the roughness, as when a normal map is made smaller: the shorter the mean of all directions, the wider they
@@ -276,7 +294,9 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
     });
     let own = far.as_ref().and_then(|f: &(_, Handle<FarMaterial>, _)| far_mats.get(&f.1)).map(|m| (m.extension.shape, m.base.metallic_roughness_texture.clone())).unwrap_or_default();
     // The turning picture replaces the crossed ones, which are there for engines without it.
-    let parts = b.parts.iter().filter(|p| b.turning.is_none() || p.name != "far").map(|p| {
+    let shown = || b.parts.iter().filter(|p| b.turning.is_none() || p.name != "far");
+    let casters = shown().map(|p| p.levels.iter().rfind(|l| p.leafy && b.turning.is_some() && !l.mesh.idx.is_empty()).map(|l| meshes.add(to_mesh(&half_the_cards(&l.mesh), p.swings > 0.0)))).collect();
+    let parts = shown().map(|p| {
         let levels = p.levels.iter().map(|l| {
             let key = (l.tex, p.leafy, p.swings.to_bits());
             let mat = made.iter().find(|m| m.0 == key).map(|m| m.1.clone()).unwrap_or_else(|| {
@@ -296,7 +316,7 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
         }).collect();
         (p.at, p.leafy, levels)
     }).collect();
-    ThingHandles { parts, far }
+    ThingHandles { parts, casters, far }
 }
 /// Spawns a thing with all its levels of detail. `quality` stretches the switch distances.
 pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality: f32) -> Entity {
@@ -304,7 +324,7 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
     let edge = |d: f32| if d == 0.0 { 0.0..0.0 } else { d * 0.93..d };
     cmd.spawn((at, Visibility::default()))
         .with_children(|c| {
-            for (place, _, levels) in &h.parts {
+            for ((place, _, levels), caster) in h.parts.iter().zip(&h.casters) {
                 let mut from = 0.0;
                 for (i, (mesh, mat, until)) in levels.iter().enumerate() {
                     let to = h.far.as_ref().map_or(*until, |f| until.min(f.2)) * q;
@@ -313,12 +333,12 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
                         if levels.len() > 1 { e.insert(VisibilityRange { start_margin: edge(from), end_margin: if i + 1 == levels.len() && h.far.is_none() { to..to + 1.0 } else { edge(to) }, use_aabb: false }); }
                         // Behind the first level a lighter one casts the shadow, seen by lights only. Bevy lets both levels cast in full while they
                         // fade, and each would shade the other's leaves. So this one begins where the level before is gone and ends where the
-                        // far card takes over the shadow.
-                        if i > 0 && let Some(far) = &h.far {
+                        // far card comes in.
+                        if i > 0 && h.far.is_some() {
                             e.insert(NotShadowCaster);
                             let (light, mat) = levels.get(i + 1).and_then(|l| l.0.as_ref().map(|m| (m, &l.1))).unwrap_or((m, mat));
-                            let end = edge(to).start.min(far.2 * q * CARD_CASTS);
-                            if end <= from { from = to; continue }
+                            let light = caster.as_ref().unwrap_or(light);
+                            let end = edge(to).start;
                             c.spawn((Mesh3d(light.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place), VisibilityRange { start_margin: from..from, end_margin: end..end, use_aabb: false }, RenderLayers::layer(SHADOW_ONLY)));
                         }
                     }
@@ -329,9 +349,6 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
                 // This card casts a shadow only where it is the tree. Over the real leaves of a nearer level its shadow lit the top of the crown in
                 // one patch and left the middle dark.
                 c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: edge(from * q), end_margin: 1e5..1e5 + 1.0, use_aabb: false }));
-                // And a little before that, where leaves are too small on the screen to pay for their own shadows.
-                let (near, here) = (from * q * CARD_CASTS, edge(from * q).start);
-                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: near..near, end_margin: here..here, use_aabb: false }, RenderLayers::layer(SHADOW_ONLY)));
             }
         })
         .id()
