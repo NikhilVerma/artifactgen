@@ -259,8 +259,8 @@ fn snow_lies_on_top_only() {
 #[test]
 fn tree_guard_pine_bands_wrap_independently() {
     // Horizontal and vertical bounds in units of 1/256 of the width.
-    let bands = [(0., 256., 1., 125.), (1., 127., 127., 135.), (1., 127., 137., 145.),
-                 (129., 255., 127., 145.), (1., 127., 147., 155.), (129., 255., 147., 155.)];
+    let bands = [(0., 256., 1., 125.), (1., 33., 127., 155.), (35., 67., 127., 155.),
+                 (69., 189., 127., 155.), (191., 221., 127., 155.), (223., 255., 127., 155.)];
     for height in [3., 9., 25.] {
         let tree = generate_tree(&TreeParams {
             texture_size: 256,
@@ -293,6 +293,15 @@ fn tree_guard_pine_bands_wrap_independently() {
             assert_eq!(map.height as usize, 156 * g);
             for (l, r, a, b) in bands {
                 let (left, right) = (l as usize * g, r as usize * g);
+                if left > 0 {
+                    // Pine's upper rings run vertically in the map.
+                    for col in [left - 1, right] {
+                        let column = (g..29 * g).map(|y| &map.mips[0][4 * (y*n + col)..][..4]);
+                        let first = column.clone().next().unwrap();
+                        assert!(column.clone().all(|p| p[3] == 255));
+                        assert!(column.clone().any(|p| p[..3] != first[..3]));
+                    }
+                }
                 for line in [(156 - a as usize) * g, (156 - b as usize) * g - 1] {
                     let row = &map.mips[0][(line * n + left) * 4..(line * n + right) * 4];
                     assert!(row.chunks_exact(4).all(|p| p[3] == 255));
@@ -741,11 +750,11 @@ fn pine_levels_share_bark_height() {
             if y > 1.5 && prev.0 <= 1.5 {
                 chest = Some(prev.1 + (v - prev.1) * (1.5 - prev.0) / (y - prev.0));
             }
-            let span = if y > 2.45 { 126. / 256. } else { 1. };
-            if y > 2.45 && [127., 137., 147.].iter().any(|r| ((1. - v) * 156. - r).abs() < 1e-4) {
+            let span = if y > 2.45 { Vec2::new(0., 28. / 156.) } else { Vec2::X };
+            if y > 2.45 && [1., 35., 69., 191., 223.].iter().any(|r| (m.uv[a].x * 256. - r).abs() < 1e-4) {
                 joins.push((y, m.uv[a]));
             }
-            if (m.uv[a + sides].x - m.uv[a].x - span).abs() > 1e-5 {
+            if (m.uv[a + sides] - m.uv[a] - span).length() > 1e-5 {
                 break;
             }
             prev = (y, v);
@@ -754,7 +763,7 @@ fn pine_levels_share_bark_height() {
     };
     let (chest, reference, top) = sample(&tree.lods[0].wood);
     assert!((chest - (1. - (1. + 107. * 1.5 / 1.8) / 156.)).abs() < 1e-4);
-    assert!(reference.len() >= 5 && reference.iter().any(|j| j.1.x == 129. / 256. && ((1. - j.1.y) * 156. - 127.).abs() < 1e-4));
+    assert!(reference.len() >= 5 && reference.iter().any(|j| j.1.x == 69. / 256. && (j.1.y * 156. - 1.).abs() < 1e-4));
     for l in &tree.lods[1..] {
         let (v, joins, end) = sample(&l.wood);
         assert!((v - chest).abs() < 1e-4);
@@ -764,7 +773,7 @@ fn pine_levels_share_bark_height() {
         for (a, b) in reference.iter().filter(below).zip(joins.iter().filter(below)) {
             assert!((a.0 - b.0).abs() < 0.001 && a.1 == b.1, "wrap moved {a:?} vs {b:?}");
         }
-        assert!(joins.iter().any(|j| j.1.x == 129. / 256. && ((1. - j.1.y) * 156. - 127.).abs() < 1e-4));
+        assert!(joins.iter().any(|j| j.1.x == 69. / 256. && (j.1.y * 156. - 1.).abs() < 1e-4));
     }
 }
 
