@@ -67,8 +67,8 @@ fn own_shade(to: vec3<f32>, depths: texture_2d<f32>, way: sampler, shape: vec4<f
 
 // What to add to Bevy's light so that each sun keeps its shade past its shadow maps, on both sides of a leaf. Never above zero: it can
 // only take away sunlight that Bevy has let through, so a real shadow stays a shadow. It fades in over the last fifth of their range,
-// so there is no edge to walk through.
-fn past_shadow_maps(pbr: PbrInput, depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<f32>) -> vec3<f32> {
+// so there is no edge to walk through. `card`: as in `light_crown`.
+fn past_shadow_maps(pbr: PbrInput, card: vec3<f32>, depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     if shape.y * shape.z <= 0.0 || (pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u { return sum; }
     let z = position_world_to_view(pbr.world_position.xyz).z;
@@ -108,7 +108,7 @@ fn past_shadow_maps(pbr: PbrInput, depths: texture_2d<f32>, way: sampler, shape:
         var back: LightingInput;
         back.P = pbr.world_position.xyz;
         back.V = -pbr.V;
-        back.layers[LAYER_BASE].N = -pbr.N;
+        back.layers[LAYER_BASE].N = -card;
         back.layers[LAYER_BASE].NdotV = 1.0;
         back.layers[LAYER_BASE].perceptual_roughness = 1.0;
         back.layers[LAYER_BASE].roughness = 1.0;

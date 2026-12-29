@@ -81,8 +81,8 @@ fn fragment(in: Out) -> FragmentOutput {
     pbr.specular_occlusion = saturate(pow(max(dot(pbr.N, pbr.V), 0.0001) + near, exp2(-16.0 * rough - 1.0)) - 1.0 + near);
 }
     var out: FragmentOutput;
-    let past = past_shadow_maps(pbr, metallic_roughness_texture, base_color_sampler, shape, m);
-    let color = vec4<f32>(max(light_crown(pbr, vec2<f32>(surface.x), leaf).rgb + past, vec3<f32>(0.0)), 1.0);
+    let past = past_shadow_maps(pbr, pbr.N, metallic_roughness_texture, base_color_sampler, shape, m);
+    let color = vec4<f32>(max(light_crown(pbr, vec2<f32>(surface.x), leaf, pbr.N).rgb + past, vec3<f32>(0.0)), 1.0);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }

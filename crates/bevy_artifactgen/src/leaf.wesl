@@ -98,22 +98,26 @@ fn light_leaf(leaf: PbrInput) -> vec4<f32> {
     let color = apply_pbr_lighting(pbr);
     return vec4(max(color.rgb + more, vec3(0.0)), color.a);
 }
+// The far side of a leaf that faces us along `n`, as Bevy lights it.
+fn far_side(leaf: PbrInput, at: vec3<f32>, n: vec3<f32>) -> LightingInput {
+    var l: LightingInput;
+    l.P = at;
+    l.V = -leaf.V;
+    l.diffuse_color = leaf.material.base_color.rgb * (1.0 - leaf.material.metallic) * (1.0 - leaf.material.specular_transmission) * leaf.material.diffuse_transmission;
+    l.layers[LAYER_BASE].NdotV = 1.0;
+    l.layers[LAYER_BASE].N = -n;
+    l.layers[LAYER_BASE].perceptual_roughness = 1.0;
+    l.layers[LAYER_BASE].roughness = 1.0;
+    l.F_ab = vec2(0.1);
+    return l;
+}
 // Sunlight through a leaf with its shadow, less what Bevy adds without a shadow and dimmed by `seen`. It takes the looks into shadow maps that
 // Bevy need not do any more out of `flags`.
 fn sun_through_leaf(leaf: PbrInput, z: f32, seen: f32, flags: ptr<function, u32>) -> vec3<f32> {
     const BOTH = MESH_FLAGS_SHADOW_RECEIVER_BIT | MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT;
     let shaded = (leaf.flags & BOTH) == BOTH;
-    // The far side of the leaf, as Bevy lights it.
     let back = leaf.world_position - vec4(leaf.world_normal * leaf.material.thickness, 0.0);
-    var l: LightingInput;
-    l.P = back.xyz;
-    l.V = -leaf.V;
-    l.diffuse_color = leaf.material.base_color.rgb * (1.0 - leaf.material.metallic) * (1.0 - leaf.material.specular_transmission) * leaf.material.diffuse_transmission;
-    l.layers[LAYER_BASE].NdotV = 1.0;
-    l.layers[LAYER_BASE].N = -leaf.N;
-    l.layers[LAYER_BASE].perceptual_roughness = 1.0;
-    l.layers[LAYER_BASE].roughness = 1.0;
-    l.F_ab = vec2(0.1);
+    var l = far_side(leaf, back.xyz, leaf.N);
     var sun = vec3(0.0);
     var before = false;
     for (var i = 0u; i < lights.n_directional_lights; i++) {
@@ -147,11 +151,46 @@ fn kept(open: vec2<f32>, n: vec3<f32>, down: vec3<f32>, up: vec3<f32>, own: vec3
     return (above * open.y / (1.0 - own * hidden.y) + below * open.x / (1.0 - own * hidden.x)) / max(above + below, vec3<f32>(1e-9));
 }
 
-// Light for a tree, near and far.
+// The true direction of the triangle at this pixel, on the side that we see. Call it where every pixel comes by: browsers insist.
+fn card_normal(world: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let n = cross(dpdx(world), dpdy(world));
+    return n * (select(-1.0, 1.0, dot(n, v) >= 0.0) / max(length(n), 1e-20));
+}
+
+// Sunlight through the leaf of a crown, less what Bevy adds for it. A crown lends its leaves a soft direction, so that it looks round. But
+// whether the sun stands behind a leaf, and how squarely, only its own card knows: with the soft one, a leaf in low sun lost a fifth of its
+// glow. Takes out of `flags` the looks into shadow maps that Bevy need not do any more.
+fn sun_by_card(leaf: PbrInput, card: vec3<f32>, z: f32, flags: ptr<function, u32>) -> vec3<f32> {
+    let shaded = (leaf.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u;
+    // Lamps need Bevy's looks from both sides. Without a lamp ours are enough.
+    let lamp = lamp_near(leaf, z);
+    var soft = far_side(leaf, leaf.world_position.xyz, leaf.N);
+    var own = far_side(leaf, leaf.world_position.xyz, card);
+    var sun = vec3(0.0);
+    var before = false;
+    for (var i = 0u; i < lights.n_directional_lights; i++) {
+        let light = lights.directional_lights[i].flags;
+        let casts = (light & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
+        let to_sun = lights.directional_lights[i].direction_to_light;
+        let front = dot(leaf.N, to_sun) > 0.0;
+        before = before || (front && (casts || (light & DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u));
+        if front && dot(card, to_sun) > 0.0 { continue; }
+        var open = 1.0;
+        if shaded && casts { open = fetch_directional_shadow(i, leaf.world_position, -leaf.world_normal, z, leaf.frag_coord.xy); }
+        sun += directional_light(i, &own, true) * open - directional_light(i, &soft, true) * select(1.0, open, lamp);
+    }
+    if shaded && !lamp {
+        *flags &= ~MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT;
+        if !before { *flags &= ~MESH_FLAGS_SHADOW_RECEIVER_BIT; }
+    }
+    return sun;
+}
+
+// Light for a tree, near and far. `card`: the leaf's own direction, for light through it.
 // `sky`: the share of the lower half and of the upper one that the plant itself leaves open here, from its mesh or its picture. `leaf`: this is a leaf, not wood or
 // stone. `in.diffuse_occlusion` is what the engine knows of everything around, a wall too. The darker of the two counts: both see the
 // leaves close by. That is how Bevy treats every baked occlusion, and it is the same near and far.
-fn light_crown(in: PbrInput, sky: vec2<f32>, leaf: bool) -> vec4<f32> {
+fn light_crown(in: PbrInput, sky: vec2<f32>, leaf: bool, card: vec3<f32>) -> vec4<f32> {
     var pbr = in;
     let open = saturate(sky);
     // Where the plant hides the sky stand leaves like this one. They bounce a part of their light and let a part through, together the
@@ -165,7 +204,15 @@ fn light_crown(in: PbrInput, sky: vec2<f32>, leaf: bool) -> vec4<f32> {
     pbr.specular_occlusion = min(pbr.specular_occlusion, mix(open.x, open.y, 0.5 + 0.5 * reflect(-pbr.V, pbr.N).y));
     // Sunlight through a leaf meets the engine's shadow map like all other sunlight.
     pbr.flags |= MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT;
-    let color = apply_pbr_lighting(pbr).rgb;
+    var more = vec3(0.0);
+@if(!LIGHTMAP) {
+    if leaf {
+        var flags = pbr.flags;
+        more = sun_by_card(pbr, card, position_world_to_view(pbr.world_position.xyz).z, &flags) * view.exposure;
+        pbr.flags = flags;
+    }
+}
+    let color = apply_pbr_lighting(pbr).rgb + more;
     // What a leaf lets through comes from its other side.
     pbr.diffuse_occlusion = min(engine, kept(open, -pbr.N, down, up, own));
     return vec4(max(color - sky_through_leaf(pbr) * (vec3(1.0) - pbr.diffuse_occlusion), vec3(0.0)), pbr.material.base_color.a);
