@@ -393,8 +393,9 @@ fn old_oaks_have_a_clear_stem() {
     for seed in 1..=20 {
         let t = generate_tree(&TreeParams { texture_size: 64, bark_size: Some(256), ..TreeParams::fit(TreeKind::Oak, 13.5, seed) });
         let m = &t.lods[0].leaves;
-        let there: Vec<Vec3> = m.idx.chunks_exact(3).map(|q| (m.pos[q[0] as usize] + m.pos[q[1] as usize] + m.pos[q[2] as usize]) / 3.0).filter(|c| c.y < 1.8 && c.x.hypot(c.z) < 1.5).collect();
-        if !there.is_empty() { low.push(format!("seed {seed}: {} leaf triangles at the stem, down to {:.2} m", there.len(), there.iter().map(|c| c.y).fold(9.0, f32::min))) }
+        // Every corner of a leaf counts, not just its middle.
+        let there: Vec<Vec3> = m.idx.iter().map(|i| m.pos[*i as usize]).filter(|c| c.y < 1.8 && c.x.hypot(c.z) < 1.5).collect();
+        if !there.is_empty() { low.push(format!("seed {seed}: {} leaf corners at the stem, down to {:.2} m", there.len(), there.iter().map(|c| c.y).fold(9.0, f32::min))) }
     }
     println!("clear stem: {} of 20 old oaks have low leaves {low:#?}", low.len());
     assert!(low.len() <= 4, "{low:#?}");
@@ -411,6 +412,11 @@ fn a_record_without_width_and_stem_keeps_the_old_numbers() {
     assert_eq!((was.spread, was.girth), (0.95, 0.055));
     // No number for an age is no age.
     assert_eq!(TreeParams::fit(TreeKind::Oak, 9.0, 3).aged(f32::NAN), TreeParams::fit(TreeKind::Oak, 9.0, 3));
+    // No number for the height either: it once called itself for ever. Now `validate` refuses it.
+    for kind in TreeKind::ALL { for height in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -3.0] { for age in [f32::NAN, f32::INFINITY, 0.5] {
+        let p = TreeParams::fit(kind, height, 1);
+        assert!(p.validate().is_err() && p.clone().aged(age).validate().is_err() && p.dead().aged(age).validate().is_err(), "{kind:?}, {height} m, age {age}");
+    } } }
 }
 /// An oak that swells or thins where a level changes catches the eye as one walks past.
 #[test]

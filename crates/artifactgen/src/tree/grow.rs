@@ -60,11 +60,12 @@ impl TreeParams {
     /// The same pine or oak at another age, from 0 (young) to 1 (old), with the crown and the stem that go with it. Dead trees and other kinds stay as they are.
     pub fn aged(self, age: f32) -> TreeParams {
         if !matches!(self.kind, TreeKind::Pine | TreeKind::Oak) || self.dead { return self }
-        // An age that is no number counts as none.
-        if !age.is_finite() { return TreeParams { age: None, ..self.clone().aged(if self.kind == TreeKind::Oak { life::age(&TreeParams { age: None, ..self }) } else { ripe(self.height) }) } }
-        let age = age.clamp(0.0, 1.0);
+        // An age that is no number counts as none. If the height is none either, `validate` says so.
+        let set = age.is_finite();
+        let age = if set { age } else if self.kind == TreeKind::Oak { life::age(&TreeParams { age: None, ..self.clone() }) } else { ripe(self.height) };
+        let age = if age.is_nan() { 1.0 } else { age.clamp(0.0, 1.0) };
         let (spread, girth) = if self.kind == TreeKind::Oak { life::figure(self.height, Some(age)) } else { figure(age) };
-        TreeParams { age: Some(age), spread, girth, ..self }
+        TreeParams { age: set.then_some(age), spread, girth, ..self }
     }
     /// Reject invalid world dimensions before allocating mesh or material data.
     pub fn validate(&self) -> Result<(), &'static str> {
@@ -1112,6 +1113,48 @@ fn demand(p: &TreeParams) -> f32 {
 pub(super) fn oak_scale(p: &TreeParams) -> f32 {
     if p.kind == TreeKind::Oak { (demand(p) / 9000.).cbrt().clamp(1., 2.1) } else { 1. }
 }
+/// Half the width of the thinnest twig.
+fn twig(p: &TreeParams) -> f32 {
+    // Keep taper positive on saplings thinner than the nominal twig.
+    (p.height * 0.00055).max(0.0035).min(p.height * p.girth * 0.5 * 0.9)
+}
+/// Gives each piece of wood its thickness from the twigs it carries.
+fn thicken(nodes: &mut [Node], load: &[f32], p: &TreeParams, age: f32) {
+    let (base, tip) = (p.height * p.girth * 0.5, twig(p));
+    let power = load[0].max(2.0).ln() / (base / tip).ln();
+    for i in 0..nodes.len() {
+        nodes[i].r = tip * load[i].powf(1.0 / power);
+        // The few limbs of an old pine have grown for a century longer than their twigs.
+        if age > 0.0 { nodes[i].r *= 1.0 + 0.45 * age * smoothstep(6.0, 40.0, load[i]) * smoothstep(0.55, 0.25, load[i] / load[0]) }
+    }
+    if p.kind == TreeKind::Oak && !p.dead { let stem = stem_of(nodes); oak_wood(nodes, load, stem) }
+}
+/// The way on is the heaviest child. On an oak a big limb can carry more than the rest of the stem, but the stem stays the stem.
+fn way_on(at: usize, stem: usize, kids: &[Vec<usize>], load: &[f32]) -> Option<usize> {
+    if at + 1 < stem { Some(at + 1) } else { kids[at].iter().copied().max_by(|a, b| load[*a].total_cmp(&load[*b])) }
+}
+/// How much the kinks of an oak limb give way.
+const OAK_SOFT: f32 = 0.12;
+/// Draws each piece towards the middle between the one before and the one after.
+fn soften(nodes: &mut [Node], next: &dyn Fn(usize) -> Option<usize>, soft: f32) {
+    let old: Vec<Vec3> = nodes.iter().map(|n| n.p).collect();
+    for i in 1..nodes.len() {
+        if let Some(k) = next(i) { nodes[i].p = old[i] * (1.0 - soft) + (old[nodes[i].up] + old[k]) * (soft * 0.5) }
+    }
+}
+/// How many sprays the crown gets.
+fn sprays_wanted(p: &TreeParams, age: f32) -> f32 {
+    // Old pines let the light through.
+    (demand(p).clamp(700.0, 9000.0) * p.leaves * if p.kind == TreeKind::Oak { 0.86 } else { lerp(1.0, 0.80, age) }).min(36000.0)
+}
+/// The sprays of a live pine or oak: the piece of wood each one stands on, its number there, and its own dice. `much` says how many leaves a piece has.
+fn sprays_of(young: &[usize], much: &dyn Fn(usize) -> f32, names: &[u32], want: f32, seed: u32) -> Vec<(usize, u32, Rng)> {
+    let each = want / young.iter().map(|i| much(*i)).sum::<f32>();
+    young.iter().flat_map(|&i| {
+        let n = (each * much(i) + unit(hash_u32(names[i] ^ 0x51ed))) as u32;
+        (0..n).map(move |j| (i, j, Rng::new((seed as u64) << 32 | hash_u32(names[i] ^ (j + 1).wrapping_mul(0x9e37_79b9)) as u64)))
+    }).collect()
+}
 fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     p.validate().expect("invalid tree parameters");
     let clock = Clock::start();
@@ -1133,17 +1176,10 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let mut gone = vec![false; nodes.len()];
     weigh(&kids, &mut load, &gone);
     let base = p.height * p.girth * 0.5;
-    // Keep taper positive on saplings thinner than the nominal twig.
-    let tip = (p.height * 0.00055).max(0.0035).min(base * 0.9);
+    let tip = twig(p);
     let oak = p.kind == TreeKind::Oak && !p.dead;
-    let power = load[0].max(2.0).ln() / (base / tip).ln();
-    for i in 0..nodes.len() {
-        nodes[i].r = tip * load[i].powf(1.0 / power);
-        // The few limbs of an old pine have grown for a century longer than their twigs.
-        if age > 0.0 { nodes[i].r *= 1.0 + 0.45 * age * smoothstep(6.0, 40.0, load[i]) * smoothstep(0.55, 0.25, load[i] / load[0]) }
-    }
+    thicken(&mut nodes, &load, p, age);
     let stem = if oak { stem_of(&nodes) } else { 0 };
-    if oak { oak_wood(&mut nodes, &load, stem) }
     if !p.dead {
         for node in &mut nodes {
             if node.torn { node.r = tip * 1.85 }
@@ -1162,19 +1198,10 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         }
         kids.iter_mut().for_each(|k| k.retain(|i| !gone[*i]));
     }
-    // The way on is the heaviest child. On an oak a big limb can carry more than the rest of the stem, but the stem stays the stem.
-    let next = |at: usize| if at + 1 < stem { Some(at + 1) } else { kids[at].iter().copied().max_by(|a, b| load[*a].total_cmp(&load[*b])) };
+    let next = |at: usize| way_on(at, stem, &kids, &load);
     // Steps make corners; growing wood does not.
     // An oak is the exception: its limbs keep their kinks.
-    let soft = if oak { 0.12 } else { 0.5 };
-    for _ in 0..if oak { 1 } else { 2 } {
-        let old: Vec<Vec3> = nodes.iter().map(|n| n.p).collect();
-        for i in 1..nodes.len() {
-            if let Some(k) = next(i) {
-                nodes[i].p = old[i] * (1.0 - soft) + (old[nodes[i].up] + old[k]) * (soft * 0.5);
-            }
-        }
-    }
+    for _ in 0..if oak { 1 } else { 2 } { soften(&mut nodes, &next, if oak { OAK_SOFT } else { 0.5 }) }
     // Follow the thickest child for as long as there is one; every other child starts a limb.
     let mut limbs: Vec<Vec<usize>> = vec![];
     let mut start: Vec<(usize, Option<usize>)> = vec![(0, None)];
@@ -1435,15 +1462,10 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         let natural = if alive { natural.min(0.30 * h / span.y) } else if p.kind == TreeKind::Oak { natural.min(0.15 * h / span.y) } else { natural };
         // Fewer but larger cards cover the same sky.
         let big = natural * (1.0 / share as f32).powf(0.44);
-        // Old pines let the light through.
-        let want = (want * p.leaves * if p.kind == TreeKind::Oak { 0.86 } else { lerp(1.0, 0.80, age) }).min(36000.0);
+        let want = sprays_wanted(p, age);
         // The sprays of a live pine or oak belong to their twig, so they stay in place when another twig comes or goes. Other trees draw a twig for each.
         let sprays: Vec<(usize, Rng)> = if !names.is_empty() {
-            let each = want / sum;
-            young.iter().flat_map(|&i| {
-                let n = (each * much(i) + unit(hash_u32(names[i] ^ 0x51ed))) as u32;
-                (0..n).map(move |j| (i, j))
-            }).map(|(i, j)| (i, Rng::new((p.seed as u64) << 32 | hash_u32(names[i] ^ (j + 1).wrapping_mul(0x9e37_79b9)) as u64))).collect()
+            sprays_of(&young, &much, &names, want, p.seed).into_iter().map(|(i, _, r)| (i, r)).collect()
         } else {
             (0..want as u32).map(|j| { let mut r = Rng::new((p.seed as u64) << 20 ^ j as u64); (young[r.int(young.len())], r) }).collect()
         };
@@ -1844,42 +1866,99 @@ mod tests {
         let bad: Vec<&String> = found.iter().flat_map(|f| &f.1).collect();
         assert!(bad.is_empty(), "{bad:#?}");
     }
+    /// Where the sprays of an oak stand on their wood. Each has a name of its own.
     type Sprigs = std::collections::BTreeMap<(u32, u32), Vec3>;
-    /// The leaves of an oak, each with a name of its own and its place.
-    fn sprigs(seed: u32, h: f32, age: f32) -> Sprigs {
-        let p = TreeParams::fit(TreeKind::Oak, h, seed).aged(age);
-        let (nodes, names, leaf, _) = life::oak(&p, age);
-        assert!(nodes.len() == names.len() && nodes.len() == leaf.len());
-        let each = 7740.0 / leaf.iter().sum::<f32>();
-        (1..nodes.len()).flat_map(|i| (0..(each * leaf[i] + unit(hash_u32(names[i] ^ 0x51ed))) as u32).map(move |j| (i, j))).map(|(i, j)| ((names[i], j), nodes[i].p)).collect()
+    /// A live oak as `generate_tree` builds it: its wood with the thickness and the places it gets, the names of the pieces, and its sprays. Only the arcs that round the kinks are missing.
+    fn real_oak(p: &TreeParams) -> (Vec<Node>, Vec<u32>, Sprigs) {
+        let (mut nodes, names, leaf, _) = life::oak(p, life::age(p));
+        let (load, stem) = (twigs(&nodes), stem_of(&nodes));
+        let mut kids: Vec<Vec<usize>> = vec![vec![]; nodes.len()];
+        for i in 1..nodes.len() { kids[nodes[i].up].push(i) }
+        thicken(&mut nodes, &load, p, 0.0);
+        soften(&mut nodes, &|at| way_on(at, stem, &kids, &load), OAK_SOFT);
+        let young: Vec<usize> = (1..nodes.len()).filter(|&i| leaf[i] > 0.0 && nodes[i].p.y > p.height * 0.07).collect();
+        let sprigs = sprays_of(&young, &|i| leaf[i], &names, sprays_wanted(p, 0.0), p.seed).into_iter().map(|(i, j, mut r)| {
+            // The first number says how far away one still sees it.
+            r.f();
+            ((names[i], j), nodes[nodes[i].up].p.lerp(nodes[i].p, r.range(0.1, 1.0)))
+        }).collect();
+        (nodes, names, sprigs)
     }
-    /// A tree may glide as it ages, that is growth, but nothing in it may jump. At a step of 0.001 no leaf moves by more than 2 percent of the height and no limb by more than 1.5, and twice the step gives about twice the change.
+    /// What changes from one oak to the next at a height of `h`: the share of sprays that come or go, the farthest a spray moves, the share of sprays that move more than 2 percent, and the farthest a piece of wood of more than 4 cm moves.
+    /// A piece can also lose its name, when it melts into the one beside it. Then the other tree must have wood at least half as thick near that place, and the way there counts. A limb that is gone counts with the way to what is left. Lengths are shares of the height.
+    fn change(a: &(Vec<Node>, Vec<u32>, Sprigs), b: &(Vec<Node>, Vec<u32>, Sprigs), h: f32) -> [f32; 4] {
+        let (x, y) = (&a.2, &b.2);
+        let gone = |a: &Sprigs, b: &Sprigs| a.keys().filter(|k| !b.contains_key(k)).count() as f32 / a.len() as f32;
+        let ways: Vec<f32> = x.iter().filter_map(|(k, p)| y.get(k).map(|q| q.distance(*p) / h)).collect();
+        let mut limb = 0f32;
+        for (one, two) in [(a, b), (b, a)] {
+            let there: std::collections::HashMap<u32, Vec3> = two.1.iter().copied().zip(two.0.iter().map(|n| n.p)).collect();
+            for (n, k) in one.0.iter().zip(&one.1).filter(|(n, _)| n.r > 0.02) {
+                let way = there.get(k).map(|at| at.distance(n.p)).unwrap_or_else(|| two.0[1..].iter().filter(|m| m.r > n.r * 0.5).map(|m| gap((n.p, n.p), (two.0[m.up].p, m.p))).fold(h, f32::min));
+                limb = limb.max(way / h);
+            }
+        }
+        [gone(x, y).max(gone(y, x)), ways.iter().copied().fold(0.0, f32::max), ways.iter().filter(|w| **w > 0.02).count() as f32 / ways.len() as f32, limb]
+    }
+    /// The nearest two lines come to each other.
+    fn gap((a, b): (Vec3, Vec3), (c, d): (Vec3, Vec3)) -> f32 {
+        let (u, v, w) = (b - a, d - c, a - c);
+        let (uu, vv, uv, uw, vw) = (u.length_squared().max(1e-12), v.length_squared().max(1e-12), u.dot(v), u.dot(w), v.dot(w));
+        let flat = uu * vv - uv * uv;
+        let mut s = if flat > 1e-9 * uu * vv { ((uv * vw - uw * vv) / flat).clamp(0.0, 1.0) } else { 0.0 };
+        let t = ((uv * s + vw) / vv).clamp(0.0, 1.0);
+        s = ((uv * t - uw) / uu).clamp(0.0, 1.0);
+        (a + u * s).distance(c + v * t)
+    }
+    /// Places where wood goes through other wood, away from the fork the two have in common: how many there are with more than 4 cm of thickness, sharing more than a third of the thinner one.
+    /// And those one sees from afar: both thicker than 1 percent of the height, and more than 0.2 of the height from that fork along the wood. Each with the thickness of the thinner one and its place.
+    fn through(p: &TreeParams) -> (usize, Vec<(f32, Vec3)>) {
+        let (nodes, h) = (real_oak(p).0, p.height);
+        let big: Vec<usize> = (1..nodes.len()).filter(|&i| nodes[i].r > 0.02).collect();
+        let mut deep = vec![0f32; nodes.len()];
+        for i in 1..nodes.len() { deep[i] = deep[nodes[i].up] + nodes[i].p.distance(nodes[nodes[i].up].p) }
+        let (mut places, mut seen) = (0, vec![]);
+        for (k, &a) in big.iter().enumerate() { for &b in &big[..k] {
+            let (n, m) = (&nodes[a], &nodes[b]);
+            let wide = n.r + m.r;
+            if n.p.distance(m.p) > wide + n.p.distance(nodes[n.up].p) + m.p.distance(nodes[m.up].p) { continue }
+            let thin = 2.0 * n.r.min(m.r);
+            if wide - gap((nodes[n.up].p, n.p), (nodes[m.up].p, m.p)) <= thin / 3.0 { continue }
+            // The way along the wood from one to the other.
+            let (mut x, mut y) = (a, b);
+            while x != y { if x > y { x = nodes[x].up } else { y = nodes[y].up } }
+            let way = deep[a] + deep[b] - 2.0 * deep[x];
+            if way < wide * 4.0 + h * 0.04 { continue }
+            places += 1;
+            if way > h * 0.2 && thin > h * 0.01 { seen.push((thin, n.p)) }
+        } }
+        (places, seen)
+    }
+    /// A tree may glide as it ages, that is growth, but nothing in it may jump. These are samples: 421 steps of 0.001 at a height of 12 m, on the leaves one sees close by.
+    /// No limb moves by more than 1.5 percent of the height or goes missing, and twice the step gives about twice the change. A leaf moves with the piece of wood it stands on: at most 3.5 percent, and no more than 3 in 1000 leaves by more than 2 percent.
     /// From age 0.5 on at most 1 percent of the leaves come or go. Below that it is 2 percent: the leaves sit on this year's shoots, and a young tree renews all of them every year.
     #[test]
     fn an_oak_is_the_same_tree_at_two_close_ages() {
         let h = 12.0;
         // Both sides of every year of its history and the middle of each year, and a pair that once gave another crown.
         let spots: Vec<(u32, f32)> = (1..=12u32).flat_map(|s| (1..36).map(move |k| (s, k as f32 / 36.0))).chain([(74, 0.65614)]).collect();
-        let gone = |a: &Sprigs, b: &Sprigs| { let g = |a: &Sprigs, b: &Sprigs| a.keys().filter(|k| !b.contains_key(k)).count() as f32 / a.len() as f32; g(a, b).max(g(b, a)) };
-        let mut all: Vec<(f32, f32, f32, f32, u32, f32)> = spots.into_par_iter().map(|(seed, a)| {
-            let (x, y, z) = (sprigs(seed, h, a - 0.0005), sprigs(seed, h, a + 0.0005), sprigs(seed, h, a + 0.0015));
-            let far = x.iter().filter_map(|(k, p)| y.get(k).map(|q| q.distance(*p) / h)).fold(0.0, f32::max);
-            let wood = |a: f32| { let p = TreeParams::fit(TreeKind::Oak, h, seed).aged(a); let (n, names, ..) = life::oak(&p, a); (thick_oak(n, &p), names) };
-            let ((n, names), (m, others)) = (wood(a - 0.0005), wood(a + 0.0005));
-            let there: std::collections::HashMap<u32, Vec3> = others.into_iter().zip(m.iter().map(|m| m.p)).collect();
-            let limb = n.iter().zip(&names).filter(|(n, _)| n.r > 0.02).filter_map(|(n, k)| there.get(k).map(|q| q.distance(n.p) / h)).fold(0.0, f32::max);
-            (gone(&x, &y), gone(&x, &z), far, limb, seed, a)
+        let all: Vec<(u32, f32, [f32; 4], f32)> = spots.into_par_iter().map(|(seed, a)| {
+            let tree = |a: f32| real_oak(&TreeParams::fit(TreeKind::Oak, h, seed).aged(a));
+            let (x, y, z) = (tree(a - 0.0005), tree(a + 0.0005), tree(a + 0.0015));
+            (seed, a, change(&x, &y, h), change(&x, &z, h)[0])
         }).collect();
+        let mut bad = vec![];
         for part in 0..4 {
-            let v: Vec<_> = all.iter().filter(|x| ((x.5 * 4.0) as usize).min(3) == part).collect();
-            let (one, two) = (v.iter().map(|x| x.0).sum::<f32>() / v.len() as f32, v.iter().map(|x| x.1).sum::<f32>() / v.len() as f32);
-            println!("close ages from {:.2} on: {one:.4} of the leaves come or go, worst {:.4}, over 1 percent at {} of {}; twice the step {:.2} times; farthest leaf {:.4}, limb {:.4}, over 1 percent at {} and {}", part as f32 / 4.0,
-                v.iter().map(|x| x.0).fold(0.0, f32::max), v.iter().filter(|x| x.0 > 0.01).count(), v.len(), two / one, v.iter().map(|x| x.2).fold(0.0, f32::max), v.iter().map(|x| x.3).fold(0.0, f32::max), v.iter().filter(|x| x.2 > 0.01).count(), v.iter().filter(|x| x.3 > 0.01).count());
+            let v: Vec<_> = all.iter().filter(|x| ((x.1 * 4.0) as usize).min(3) == part).collect();
+            let most = |k: usize| v.iter().map(|x| x.2[k]).fold(0.0, f32::max);
+            let twice = v.iter().map(|x| x.3).sum::<f32>() / v.iter().map(|x| x.2[0]).sum::<f32>();
+            println!("close ages from {:.2} on, {} steps: at most {:.4} of the leaves come or go; farthest leaf {:.4}, at most {:.5} of them over 2 percent; farthest limb {:.4}; twice the step {twice:.2} times", part as f32 / 4.0, v.len(), most(0), most(1), most(2), most(3));
+            if !(1.6..2.4).contains(&twice) { bad.push(format!("from age {:.2} on twice the step changes {twice:.2} times as much", part as f32 / 4.0)) }
         }
-        let bad = all.iter().filter(|x| x.0 > if x.5 >= 0.5 { 0.01 } else { 0.02 } || x.2 > 0.02 || x.3 > 0.015).count();
-        all.sort_by(|a, b| b.2.max(b.3).total_cmp(&a.2.max(a.3)));
-        println!("close ages: farthest {:.4?}", &all[..4]);
-        assert!(bad == 0, "{bad} of {} trees jump", all.len());
+        for (seed, a, c, _) in &all {
+            if c[0] > if *a >= 0.5 { 0.01 } else { 0.02 } || c[1] > 0.035 || c[2] > 0.003 || c[3] > 0.015 { bad.push(format!("seed {seed} at age {a:.3}: {c:.4?}")) }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
     #[test]
     fn an_oak_is_as_tall_as_you_ask() {
@@ -1892,41 +1971,25 @@ mod tests {
     }
     #[test]
     fn big_oak_limbs_do_not_grow_through_each_other() {
-        // What one sees: both thicker than 4 cm, sharing more than a third of the thinner one, away from the fork they have in common.
-        // What one sees from afar: both thicker than 1 percent of the height, and more than 0.2 of the height from that fork along the wood.
-        let mut all: Vec<(usize, Option<String>)> = [9.5f32, 13.5].into_par_iter().flat_map_iter(|h| (1..=30u32).map(move |s| (h, s)).collect::<Vec<_>>()).map(|(h, seed)| {
-            let p = TreeParams::fit(TreeKind::Oak, h, seed);
-            let nodes = thick_oak(life::oak(&p, life::age(&p)).0, &p);
-            let big: Vec<usize> = (1..nodes.len()).filter(|&i| nodes[i].r > 0.02).collect();
-            let mut deep = vec![0f32; nodes.len()];
-            for i in 1..nodes.len() { deep[i] = deep[nodes[i].up] + nodes[i].p.distance(nodes[nodes[i].up].p) }
-            let (mut places, mut worst) = (0, (0f32, 0f32, Vec3::ZERO));
-            for (k, &a) in big.iter().enumerate() { for &b in &big[..k] {
-                let (n, m) = (&nodes[a], &nodes[b]);
-                let wide = n.r + m.r;
-                if n.p.distance(m.p) > wide + n.p.distance(nodes[n.up].p) + m.p.distance(nodes[m.up].p) { continue }
-                let thin = 2.0 * n.r.min(m.r);
-                let share = ((wide - between((nodes[n.up].p, n.p), (nodes[m.up].p, m.p))) / thin).min(1.0);
-                if share <= 1.0 / 3.0 { continue }
-                // The way along the wood from one to the other.
-                let (mut x, mut y) = (a, b);
-                while x != y { if x > y { x = nodes[x].up } else { y = nodes[y].up } }
-                let way = deep[a] + deep[b] - 2.0 * deep[x];
-                if way < wide * 4.0 + h * 0.04 { continue }
-                places += 1;
-                if way > h * 0.2 && thin > h * 0.01 && thin > worst.0 { worst = (thin, share, n.p) }
-            } }
-            (places, (worst.0 > 0.0).then(|| format!("seed {seed}, {h} m: {:.0} cm thick, {:.0} percent shared, at {:.1}", worst.0 * 100.0, worst.1 * 100.0, worst.2)))
-        }).collect();
-        let places: usize = all.iter().map(|x| x.0).sum();
-        let mut bad: Vec<String> = all.drain(..).filter_map(|x| x.1).collect();
-        bad.sort();
-        println!("through each other: {} of 60 trees with big limbs {bad:#?}, {places} places in all", bad.len());
-        // Two trees are a known limit, with limbs of 16 and 14 cm that go through another.
-        bad.retain(|b| !["seed 18, 9.5 m:", "seed 2, 13.5 m:"].iter().any(|known| b.starts_with(known)));
-        assert!(bad.is_empty(), "{bad:#?}");
-        // The oaks the judges chose had 2651 of the small ones. It must not get worse.
-        assert!(places <= 2651, "{places} places where wood goes through wood");
+        let all: Vec<(u32, f32, (usize, Vec<(f32, Vec3)>))> = [9.5f32, 13.5].into_par_iter().flat_map_iter(|h| (1..=30u32).map(move |s| (s, h)).collect::<Vec<_>>())
+            .map(|(seed, h)| (seed, h, through(&TreeParams::fit(TreeKind::Oak, h, seed)))).collect();
+        let places: usize = all.iter().map(|x| x.2.0).sum();
+        println!("through each other: {places} places in 60 trees, big ones: {:.3?}", all.iter().filter(|x| !x.2.1.is_empty()).collect::<Vec<_>>());
+        // One is a known limit: seed 18 at 9.5 m, a limb of 13.5 cm, at one place where two pairs of pieces meet.
+        let known = |seed: u32, h: f32, seen: &[(f32, Vec3)]| seed == 18 && h == 9.5 && seen.len() <= 2 && seen.iter().all(|(thick, at)| *thick < 0.145 && at.distance(Vec3::new(-0.90, 5.29, -1.76)) < 0.3);
+        let bad: Vec<_> = all.iter().filter(|x| !x.2.1.is_empty() && !known(x.0, x.1, &x.2.1)).collect();
+        assert!(bad.is_empty(), "{bad:.3?}");
+        // The trees the judges chose have 1033 of the small ones. It must not get worse.
+        assert!(places <= 1060, "{places} places where wood goes through wood");
+    }
+    #[test]
+    fn the_gap_between_two_lines_is_exact() {
+        let v = Vec3::new;
+        // They cross halfway, run side by side, stand end to end, and one is a point.
+        for (a, b, is) in [((v(0., 0., 0.), v(1., 0., 0.)), (v(0.56, -0.5, 0.01), v(0.56, 0.5, 0.01)), 0.01), ((v(0., 0., 0.), v(1., 0., 0.)), (v(0.2, 0.3, 0.), v(3., 0.3, 0.)), 0.3),
+            ((v(0., 0., 0.), v(1., 0., 0.)), (v(2., 0., 0.), v(3., 1., 0.)), 1.0), ((v(0.5, 2., 0.), v(0.5, 2., 0.)), (v(0., 0., 0.), v(1., 0., 0.)), 2.0)] {
+            assert!((gap(a, b) - is).abs() < 1e-5 && (gap(b, a) - is).abs() < 1e-5, "{a:?} {b:?}: {}", gap(a, b));
+        }
     }
     #[test]
     fn an_oak_of_any_size_and_age_stands() {
@@ -1961,7 +2024,7 @@ mod tests {
                     bare[u] = bare[u].min(bare[i] + nodes[i].p.distance(nodes[u].p));
                 }
                 let long = (1..nodes.len()).filter(|&i| nodes[i].dead == 0.0 && load[i] < 12.0).map(|i| bare[i]).fold(0.0, f32::max);
-                // A young tree may show a little more of its wood.
+                // A young tree may show a little more of its wood. The manager of the oak round looked at the worst 6 m tree and accepted it by eye: this number is a choice, not a law.
                 if long > h * if h > 6.0 { 0.10 } else { 0.16 } {
                     let i = (1..nodes.len()).filter(|&i| nodes[i].dead == 0.0 && load[i] < 12.0).max_by(|a, b| bare[*a].total_cmp(&bare[*b])).unwrap();
                     bad.push(format!("seed {seed}, {h} m, age {:.2}: thin wood without a leaf for {long:.2} m, from {:.1} on, a piece of {:.2} m with {} twigs", life::age(&p), nodes[i].p, nodes[i].p.distance(nodes[nodes[i].up].p), load[i]))

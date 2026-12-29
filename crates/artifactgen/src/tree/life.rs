@@ -522,7 +522,8 @@ fn crossed(p: &TreeParams, n: &[Node], marks: &[Mark]) -> Vec<Part> {
     let h = p.height;
     let mut long = vec![0f32; n.len()];
     for i in 1..n.len() { long[i] = long[n[i].up] + n[i].p.distance(n[n[i].up].p) }
-    let big: Vec<usize> = (1..n.len()).filter(|&i| n[i].r > h * 0.005).collect();
+    // A short shoot is no part of its own.
+    let big: Vec<usize> = (1..n.len()).filter(|&i| n[i].r > h * 0.005 && marks[i].shoot >= 0.0).collect();
     let part = |i: usize| if marks[i].limb == NONE { Part::Clump(marks[i].at as usize) } else { Part::Limb(marks[i].limb) };
     // How thick a part is where it starts.
     let foot = |mut i: usize| { while i > 0 && part(n[i].up) == part(i) { i = n[i].up } n[i].r };
