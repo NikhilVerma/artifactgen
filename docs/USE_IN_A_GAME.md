@@ -442,6 +442,12 @@ spawn_thing(&mut commands, &handles, transform, 1.0);                           
 
 300 oaks add 4.5 ms a frame at 1920 x 1080 on an M3 Pro, and 300 pines 7.2 ms, with shadows on. If no two trees stand at the very same place, call `handles.cut_once(..)` after `upload_thing`: then it is 3.8 and 6.3. One oak close by adds about 1.2 ms. **Give your camera `DepthPrepass` and `Msaa::Off`**: Bevy does neither by itself, and leaves are lit once only after a prepass. A kind of tree takes 12.6 MB for its far picture, on top of its bark and leaves. `examples/forest300.rs` measures it on your machine. To pay less, pass a lower `quality` to `spawn_thing`: every switch to a lighter level then comes sooner.
 
+**Living oak and pine bark.** Keep each mesh with its own atlas. Pass external settings through `TreeParams::validate()` before calling `generate_tree`, which panics on invalid dimensions. For unusually tall trees the upper bark stretches after 32 pairs of strips per region. With `bark_size: None` the width defaults to twice `texture_size` up to 2048. Use `Some(width)` to change bark alone. Width rounds up to a power of two between 256 and 4096. Read the actual width from `tree.bark.params.texture_size`.
+
+At width 2048 the three compressed material maps with mips take 9.75 MiB. At 4096 the foot pass alone needs about 510 MiB of temporary and output buffers before worker scratch and leaf generation. Bake one at a time on small machines. Use the supplied mip chain to keep adjacent strips separate. Once the filtering margin would shrink below a texel, all strips share the same distant material. GLB carries only the largest PNGs. Importers that rebuild mips across the whole atlas lose this protection.
+
+Split choices use integer identifiers. Floating-point growth and thresholds can still differ across processors. For identical assets across devices, distribute one bake and pin its generator version.
+
 **Trees in your own engine.** Two things save most of the time:
 
 - **Draw a depth prepass, then light only where the depth is equal.** Write no depth in that second pass. Keep the alpha test in it. You may leave it out, for a sixth less time, if no two cards ever lie in one plane: no two trees at the very same place, and no flat (orthographic) camera. Mark the position `@invariant` in both passes. Otherwise you light every hole in every leaf card.
@@ -612,6 +618,8 @@ Please do not spend time finding these again.
 - **Big cliffs can show their tile at middle distance.** The wide layer hides the repeat from 10 m and from 300 m. At about 50 m a careful eye still finds it.
 - **Thatch edges have a few small dents** where two rows overlap.
 - **The leaf maps of pine and oak end at 32 x 32 pixels on purpose.** Sixteen pictures share them, and in smaller copies the neighbours run into each other. Upload `Tex::mips` as it is and let your engine make no smaller ones.
+- **Small oaks look old.** An oak of 3 to 8 m has the broad dome and the wide foot of an old tree. A real young oak is slim, with a clear leader up to its top. An age for oaks, as pines have it, is planned.
+- **Leaves of a tall oak are larger than real ones.** Up to 12 m a leaf is about 9 cm long close by, as in nature. A crown has at most 9,000 cards, so on a 20 m oak they grow to about 14 cm. The furthest level draws fewer and larger leaves on every tree.
 - **Open: we have not checked the cut-out of pine and oak leaves after BC7.** Their smaller copies are drawn with an exact edge at one half, and compression may shift a few pixels across it.
 - **Far trees in exported files are three crossed cards.** From closer than their switch distance you see the cards. Bevy uses `Turning` instead.
 

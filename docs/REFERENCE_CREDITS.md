@@ -1,6 +1,6 @@
 # Thank you to the photographers
 
-We learn how real things look from photos. These 279 are by 181 people. We look at them, measure them and compare our own work with them.
+We learn how real things look from photos. These 289 are by 191 people. We look at them, measure them and compare our own work with them.
 
 - The photos are not in this project and in no release. No asset holds any part of them.
 - Each photo belongs to its author and keeps its own licence. Follow the link for the terms.
@@ -37,6 +37,8 @@ We learn how real things look from photos. These 279 are by 181 people. We look 
 | [Steinfeld (Pfalz) Spielböhl 003 2018 08 01.jpg](https://commons.wikimedia.org/wiki/File:Steinfeld_%28Pfalz%29_Spielb%C3%B6hl_003_2018_08_01.jpg) | Friedrich Haag | CC BY-SA 4.0 |
 | [Trunk base of Grimberg natural monument Scots pine (Pinus sylvestris).jpg](https://commons.wikimedia.org/wiki/File:Trunk_base_of_Grimberg_natural_monument_Scots_pine_%28Pinus_sylvestris%29.jpg) | Pinecone23 | CC0 |
 | [Quercus robur in Christchurch Botanic Gardens 01.jpg](https://commons.wikimedia.org/wiki/File:Quercus_robur_in_Christchurch_Botanic_Gardens_01.jpg) | Krzysztof Golik | CC BY-SA 4.0 |
+| [FagusSylvaticaBark.jpg](https://commons.wikimedia.org/wiki/File:FagusSylvaticaBark.jpg) | Awinch1001 | CC BY-SA 4.0 |
+| [Bark of Birch.jpg](https://commons.wikimedia.org/wiki/File:Bark_of_Birch.jpg) | Slottsviken51 | CC BY-SA 4.0 |
 
 ## Basalt
 
@@ -328,6 +330,19 @@ We learn how real things look from photos. These 279 are by 181 people. We look 
 | [Mushroom Under Pine Needles (Unsplash).jpg](https://commons.wikimedia.org/wiki/File:Mushroom_Under_Pine_Needles_%28Unsplash%29.jpg) | Tania Alieksanenko broken_statue | CC0 |
 | [Natural Cup.jpg](https://commons.wikimedia.org/wiki/File:Natural_Cup.jpg) | Gallpix | CC BY-SA 4.0 |
 | [Treading on needles (Unsplash) (cropped).jpg](https://commons.wikimedia.org/wiki/File:Treading_on_needles_%28Unsplash%29_%28cropped%29.jpg) | Lana Campher lana_c | CC0 |
+
+## Oak crown
+
+| Photo | By | Licence |
+|---|---|---|
+| [2018 Oak from Cajvana RO.jpg](https://commons.wikimedia.org/wiki/File:2018_Oak_from_Cajvana_RO.jpg) | Nicolae Robu | CC BY-SA 4.0 |
+| [A guiding oak - geograph.org.uk - 5452517.jpg](https://commons.wikimedia.org/wiki/File:A_guiding_oak_-_geograph.org.uk_-_5452517.jpg) | Neil Owen | CC BY-SA 2.0 |
+| [Brockwell Oak (1).jpg](https://commons.wikimedia.org/wiki/File:Brockwell_Oak_%281%29.jpg) | Hopefully Acceptable Username | CC BY-SA 4.0 |
+| [Carvalho de Calvos 2.jpg](https://commons.wikimedia.org/wiki/File:Carvalho_de_Calvos_2.jpg) | Joseolgon | CC BY-SA 3.0 |
+| [Dąb w Baniach.jpg](https://commons.wikimedia.org/wiki/File:D%C4%85b_w_Baniach.jpg) | Maxx0207 | CC BY-SA 4.0 |
+| [Eiche am Ortseingang zu Martinfeld im Eichsfeld.jpg](https://commons.wikimedia.org/wiki/File:Eiche_am_Ortseingang_zu_Martinfeld_im_Eichsfeld.jpg) | Barbara Arand | CC BY-SA 4.0 |
+| [Eiche in Suffolk.jpg](https://commons.wikimedia.org/wiki/File:Eiche_in_Suffolk.jpg) | Arquus | CC BY-SA 4.0 |
+| [Ek i Gysinge naturreservat.jpg](https://commons.wikimedia.org/wiki/File:Ek_i_Gysinge_naturreservat.jpg) | Flygekorren | CC BY 4.0 |
 
 ## Parasol
 

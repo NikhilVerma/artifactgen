@@ -7,6 +7,20 @@ use serde::{Deserialize, Serialize};
 
 /// Colour, normal and surface of one texel, and how far it stands out towards the eye.
 type Dot = ([u8; 4], [u8; 4], [u8; 4], f32);
+// The bark atlas is rectangular. Measure each edge in source texels.
+fn picture_mip(t: &Tex, a: Vec2, b: Vec2, px: f32) -> usize {
+    let size = Vec2::new(t.size as f32, t.height as f32);
+    let span = (a * size).length().max((b * size).length());
+    ((span / px.max(0.5)).max(1.).log2() as usize).min(t.mips.len() - 1)
+}
+
+#[test]
+fn rectangular_mip_uses_both_dimensions() {
+    let t = Tex::new(256, 156, TexKind::Linear, vec![0; 256 * 156 * 4]);
+    assert_eq!(picture_mip(&t, Vec2::Y, Vec2::ZERO, 64.), 1);
+    assert_eq!(picture_mip(&t, Vec2::ZERO, Vec2::X, 64.), 2);
+}
+
 /// Draws the parts into `n` x `n` texels, without perspective. The view is right, up and towards the eye; `mid` and `reach` frame it in metres.
 /// `true_sides` keeps the back of a leaf dark, as a renderer shows it. Otherwise every normal turns to the eye, for cards seen from both sides.
 #[allow(clippy::too_many_arguments)]
@@ -16,7 +30,6 @@ fn picture(parts: &[(&MeshData, &PbrTextures)], (x, y, z): (Vec3, Vec3, Vec3), m
     for (m, t) in parts {
         let leafy = t.albedo.mips[0].iter().skip(3).step_by(4).take(4096).any(|a| *a < 128);
         let to = |p: Vec3| Vec3::new((p.dot(x) - mid.x) / reach.x * s + n as f32 * 0.5, n as f32 * 0.5 - (p.dot(y) - mid.y) / reach.y * s, p.dot(z));
-        let level = |t: &Tex, uv: f32, px: f32| { let r = (uv * t.size as f32 / px.max(0.5)).max(1.0).log2(); (r as usize).min(t.mips.len() - 1) };
         for i in m.idx.chunks_exact(3) {
             let v = [0, 1, 2].map(|k| i[k] as usize);
             let q = v.map(|v| to(m.pos[v]));
@@ -24,7 +37,7 @@ fn picture(parts: &[(&MeshData, &PbrTextures)], (x, y, z): (Vec3, Vec3, Vec3), m
             if area.abs() < 1e-6 { continue }
             let back = true_sides && leafy && (m.pos[v[1]] - m.pos[v[0]]).cross(m.pos[v[2]] - m.pos[v[0]]).dot(z) < 0.0;
             let (a, b) = (q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]));
-            let l = level(&t.albedo, m.uv[v[0]].distance(m.uv[v[1]]).max(m.uv[v[0]].distance(m.uv[v[2]])), (b - a).truncate().length());
+            let l = picture_mip(&t.albedo, m.uv[v[0]] - m.uv[v[1]], m.uv[v[0]] - m.uv[v[2]], (b - a).truncate().length());
             let read = |t: &Tex, uv: Vec2| { let l = l.min(t.mips.len() - 1); let (w, h) = (((t.size >> l).max(1)) as f32, ((t.height >> l).max(1)) as f32); let o = ((uv.y.rem_euclid(1.0) * h) as usize).min(h as usize - 1) * w as usize + ((uv.x.rem_euclid(1.0) * w) as usize).min(w as usize - 1); std::array::from_fn::<u8, 4, _>(|c| t.mips[l][o * 4 + c]) };
             for py in (a.y.floor().max(0.0) as usize)..=(b.y.ceil().min(n as f32 - 1.0).max(0.0) as usize) {
                 for px in (a.x.floor().max(0.0) as usize)..=(b.x.ceil().min(n as f32 - 1.0).max(0.0) as usize) {
@@ -72,11 +85,12 @@ impl FarTree {
         let n = size.next_power_of_two().clamp(128, 4096) as usize;
         let half = n / 2;
         let (lo, hi) = parts.iter().filter(|p| !p.0.pos.is_empty()).map(|p| p.0.bounds()).fold((Vec3::MAX, Vec3::MIN), |(a, b), c| (a.min(c.0), b.max(c.1)));
-        let lo = Vec3::new(lo.x, lo.y.max(-0.02 * hi.y), lo.z);
-        let wide = [lo.x, hi.x, lo.z, hi.z].iter().fold(0f32, |a, v| a.max(v.abs())) * 1.03;
         let (y0, y1) = (lo.y, hi.y + (hi.y - lo.y) * 0.01);
         // Right, up and towards the eye.
         let views: Vec<(Vec3, Vec3, Vec3)> = (0..3).map(|k| { let a = k as f32 * std::f32::consts::PI / 3.0; let x = Vec3::new(a.cos(), 0.0, a.sin()); (x, Vec3::Y, x.cross(Vec3::Y)) }).chain([(Vec3::X, Vec3::NEG_Z, Vec3::Y)]).collect();
+        // As wide as the widest view, so a lopsided crown is not cut at a slant.
+        let reach = parts.iter().flat_map(|p| &p.0.pos).flat_map(|q| views[..3].iter().map(|v| q.dot(v.0).abs())).fold(0f32, f32::max);
+        let wide = [lo.x, hi.x, lo.z, hi.z].iter().fold(reach, |a, v| a.max(v.abs())) * 1.03;
         // The one from above lies apart: seen from the side it would draw a line through the crown.
         let pictures: Vec<Vec<Dot>> = views.par_iter().enumerate().map(|(k, v)| {
             let (cy, sy) = if k == 3 { (0.0, wide) } else { ((y0 + y1) * 0.5, (y1 - y0) * 0.5) };
@@ -153,7 +167,8 @@ impl Turning {
     pub fn draw(parts: &[(&MeshData, &PbrTextures)], size: u32, give: f32, from: f32) -> Turning {
         let n = size.next_power_of_two().clamp(512, 4096) as usize;
         let t = n / TURNS as usize;
-        let all = || parts.iter().flat_map(|p| &p.0.pos).filter(|p| p.y > -0.05);
+        // The frame holds all of it, down to the lowest wood: a tree on a slope needs that on its downhill side.
+        let all = || parts.iter().flat_map(|p| &p.0.pos);
         let wide = all().map(|p| p.x.hypot(p.z)).fold(0.05, f32::max) * 1.01;
         let (y0, y1) = all().fold((0f32, 0.05f32), |(a, b), p| (a.min(p.y), b.max(p.y)));
         let (centre, tall) = (Vec3::Y * (y0 + y1) * 0.5, (y1 - y0) * 0.505);
