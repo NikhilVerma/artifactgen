@@ -9,6 +9,7 @@
 //! `ground` lights the lower half of the sky map like the ground of this scene: by its real suns and sky. The painted one gets about a
 //! third of the noon sun.
 //! `sunonly` takes the sky's light away and leaves the sun, `front` stops light through leaves.
+//! `nofloor` takes the light from the lower half of the sky map away.
 //! `quality=100` keeps the finest mesh and its own shadows at every distance.
 //! `lawn` puts grass where the ferns stand.
 //! `rough=1.5` makes leaves that much rougher.
@@ -207,6 +208,7 @@ fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query
     let truth = plan.says("truth");
     let (radiance, real, ev) = if t.frame == 0 || truth && !t.waits { if plan.says("ground") { over_real_ground(light(&l)) } else { light(&l) } } else { (Box::new(|_: Vec3| Vec3::ZERO) as Light, vec![], 0.0) };
     let radiance: Light = if plan.says("sunonly") { Box::new(|_: Vec3| Vec3::ZERO) } else { radiance };
+    let radiance: Light = if plan.says("nofloor") { Box::new(move |d: Vec3| if d.y < 0.0 { Vec3::ZERO } else { radiance(d) }) } else { radiance };
     if t.frame == 0 {
         let (place, fov) = view(&v);
         *at = place;
