@@ -56,14 +56,15 @@ fn scattered(uv: vec2<f32>) -> f32 {
 }
 
 @if(VISIBILITY_RANGE_DITHER && SUN_SHADOW)
-// How much the depth is scattered: in full over real leaves, and not at all once the far picture itself shows. Its own smooth depth would cross
-// the scattered one again and again, and each crossing draws a line. `spawn_thing` hides the distance from which it shows in the far end of
+// How much the depth is scattered and moved: in full as far as real leaves show, and less and less over the 16 m behind that, for an oak of
+// 11 m. Any sooner, and the last real leaves stand in too much sun. On the far picture its own smooth depth crosses the scattered one again and
+// again, and each crossing draws a line. One sees those only in an enlargement. `spawn_thing` hides the distance from which it shows in the far end of
 // the caster's range.
 fn scatter_at(instance_index: u32, at: vec3<f32>) -> f32 {
     if !has_range(instance_index) { return 0.0; }
     let end = far_end(instance_index);
     let shows = end.y - end.x;
-    return 1.0 - smoothstep(0.8 * shows, 0.93 * shows, length(view.lod_view_world_position.xyz - at));
+    return 1.0 - smoothstep(shows, 1.364 * shows, length(view.lod_view_world_position.xyz - at));
 }
 
 @vertex
