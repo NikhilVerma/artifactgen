@@ -352,6 +352,92 @@ fn tree_guard_triangle_limits() {
     }
 }
 
+/// How much sky the leaves cover, seen from four sides. Gaps under 20 cm are closed.
+fn leaf_outline(m: &MeshData, tex: &artifactgen::PbrTextures, h: f32) -> f32 {
+    const W: usize = 420;
+    let (n, px) = (tex.albedo.size as usize, W as f32 / (h * 1.9));
+    let g = (0.10 * px).round().max(1.0) as i32;
+    let grow = |on: &[bool], want: bool| -> Vec<bool> {
+        (0..W * W).map(|o| {
+            let (x, y) = ((o % W) as i32, (o / W) as i32);
+            let near = [(0, 0), (g, 0), (-g, 0), (0, g), (0, -g)].iter().any(|(a, b)| {
+                let (x, y) = (x + a, y + b);
+                (0..W as i32).contains(&x) && (0..W as i32).contains(&y) && on[y as usize * W + x as usize] == want
+            });
+            near == want
+        }).collect()
+    };
+    (0..4).map(|k| {
+        let side = Vec3::new((k as f32 * 0.785).cos(), 0.0, (k as f32 * 0.785).sin());
+        let mut on = vec![false; W * W];
+        for q in m.idx.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| q[k] as usize);
+            let e = (m.pos[b].distance(m.pos[a]).max(m.pos[c].distance(m.pos[a])) * px * 1.3).ceil().max(1.0) as usize;
+            for i in 0..=e { for j in 0..=e - i {
+                let (u, v) = (i as f32 / e as f32, j as f32 / e as f32);
+                let uv = m.uv[a] * (1.0 - u - v) + m.uv[b] * u + m.uv[c] * v;
+                let at = |x: f32| ((x.rem_euclid(1.0) * n as f32) as usize).min(n - 1);
+                if tex.albedo.mips[0][(at(uv.y) * n + at(uv.x)) * 4 + 3] < 128 { continue }
+                let p = m.pos[a] * (1.0 - u - v) + m.pos[b] * u + m.pos[c] * v;
+                let (x, y) = (W as f32 * 0.5 + p.dot(side) * px, W as f32 * 0.95 - p.y * px);
+                if x >= 0.0 && y >= 0.0 && (x as usize) < W && (y as usize) < W { on[y as usize * W + x as usize] = true }
+            } }
+        }
+        grow(&grow(&on, true), false).iter().filter(|b| **b).count() as f32
+    }).sum()
+}
+/// One can walk up to four in five old oaks: no leaf hangs lower than 1.8 m within 1.5 m of the middle of the stem.
+#[test]
+fn old_oaks_have_a_clear_stem() {
+    let mut low = vec![];
+    for seed in 1..=20 {
+        let t = generate_tree(&TreeParams { texture_size: 64, bark_size: Some(256), ..TreeParams::fit(TreeKind::Oak, 13.5, seed) });
+        let m = &t.lods[0].leaves;
+        // Every corner of a leaf counts, not just its middle.
+        let there: Vec<Vec3> = m.idx.iter().map(|i| m.pos[*i as usize]).filter(|c| c.y < 1.8 && c.x.hypot(c.z) < 1.5).collect();
+        if !there.is_empty() { low.push(format!("seed {seed}: {} leaf corners at the stem, down to {:.2} m", there.len(), there.iter().map(|c| c.y).fold(9.0, f32::min))) }
+    }
+    println!("clear stem: {} of 20 old oaks have low leaves {low:#?}", low.len());
+    assert!(low.len() <= 4, "{low:#?}");
+}
+/// Old records leave fields out. The numbers they get must never change, whatever tree it is.
+#[test]
+fn a_record_without_width_and_stem_keeps_the_old_numbers() {
+    for kind in ["Pine", "Oak", "Beech", "Birch"] { for dead in [false, true] {
+        let p: TreeParams = serde_json::from_str(&format!(r#"{{"kind":"{kind}","dead":{dead}}}"#)).unwrap();
+        assert_eq!((p.height, p.spread, p.girth, p.gnarl, p.roots, p.age), (12.0, 1.17, 0.088, 0.8, 0.6, None), "{kind}, dead: {dead}");
+    } }
+    // An oak saved before oaks had an age dies as it did then.
+    let was = TreeParams { spread: 1.17, girth: 0.088, ..TreeParams::fit(TreeKind::Oak, 12.0, 3) }.dead();
+    assert_eq!((was.spread, was.girth), (0.95, 0.055));
+    // No number for an age is no age.
+    assert_eq!(TreeParams::fit(TreeKind::Oak, 9.0, 3).aged(f32::NAN), TreeParams::fit(TreeKind::Oak, 9.0, 3));
+    // No number for the height either: it once called itself for ever. Now `validate` refuses it.
+    for kind in TreeKind::ALL { for height in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -3.0] { for age in [f32::NAN, f32::INFINITY, 0.5] {
+        let p = TreeParams::fit(kind, height, 1);
+        assert!(p.validate().is_err() && p.clone().aged(age).validate().is_err() && p.dead().aged(age).validate().is_err(), "{kind:?}, {height} m, age {age}");
+    } } }
+}
+/// An oak that swells or thins where a level changes catches the eye as one walks past.
+#[test]
+fn an_oak_keeps_its_outline_from_level_to_level() {
+    let mut bad = vec![];
+    for (h, age) in [(5.0, 0.2), (9.5, 0.5), (11.0, 0.8), (13.5, 1.0)] {
+        let mut all = [vec![], vec![]];
+        for seed in 1..=6 {
+            let t = generate_tree(&TreeParams { texture_size: 256, bark_size: Some(256), ..TreeParams::fit(TreeKind::Oak, h, seed).aged(age) });
+            let tex = t.leaves.as_ref().unwrap();
+            let near = leaf_outline(&t.lods[0].leaves, tex, h);
+            for level in [1, 2] { all[level - 1].push(leaf_outline(&t.lods[level].leaves, tex, h) / near) }
+        }
+        for (level, v) in all.iter().enumerate() {
+            let mean = v.iter().sum::<f32>() / v.len() as f32;
+            println!("{h} m, level {}: {mean:.3} of the near outline, single oaks {v:.3?}", level + 1);
+            if (mean - 1.0).abs() > 0.03 { bad.push(format!("{h} m, level {}: {mean:.3} of the near outline", level + 1)) }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
 #[test]
 fn trees_get_light_enough_for_the_distance() {
     for kind in TreeKind::ALL {
@@ -1017,27 +1103,34 @@ fn crossed_pictures_hold_a_lopsided_crown() {
     }
 }
 
-/// A far card is large. A picture made for close by would show one tuft or leaf blown up on it.
+/// A far card is large. A picture made for close by would show one tuft or leaf blown up on it. And a crown must not get much greener or thinner where the level changes.
+/// Dice choose the sprays that stay, so the mean of twelve trees counts, and no single one may be far off.
 #[test]
 fn far_cards_show_whole_twigs() {
-    for p in [TreeParams::fit(TreeKind::Pine, 16., 2), TreeParams::fit(TreeKind::Oak, 12., 1)] {
-        let t = generate_tree(&TreeParams { texture_size: 512, ..p });
-        let a = &t.leaves.as_ref().unwrap().albedo;
-        let cell = a.size as usize / 4;
-        let share: Vec<f32> = (0..16).map(|i| (0..cell * cell).filter(|o| a.mips[0][((i / 4 * cell + o / cell) * a.size as usize + i % 4 * cell + o % cell) * 4 + 3] >= 128).count() as f32 / (cell * cell) as f32).collect();
-        let green: Vec<f32> = t.lods.iter().enumerate().map(|(level, l)| {
-            let m = &l.leaves;
-            m.idx.chunks_exact(3).map(|q| {
-                let [a, b, c] = [0, 1, 2].map(|k| q[k] as usize);
-                let uv = (m.uv[a] + m.uv[b] + m.uv[c]) / 3. * 4.;
-                let slot = uv.y as usize * 4 + uv.x as usize;
-                assert_eq!(slot >= 10, level > 0, "{:?} level {level} uses picture {slot}", t.params.kind);
-                (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).length() * 0.5 * share[slot]
-            }).sum()
+    use rayon::prelude::*;
+    for (kind, h) in [(TreeKind::Pine, 16.), (TreeKind::Oak, 9.5), (TreeKind::Oak, 12.), (TreeKind::Oak, 16.), (TreeKind::Beech, 12.), (TreeKind::Birch, 12.)] {
+        let steps: Vec<[f32; 2]> = (1..=12u32).into_par_iter().map(|seed| {
+            let t = generate_tree(&TreeParams { texture_size: 512, bark_size: Some(256), ..TreeParams::fit(kind, h, seed) });
+            let a = &t.leaves.as_ref().unwrap().albedo;
+            let cell = a.size as usize / 4;
+            let share: Vec<f32> = (0..16).map(|i| (0..cell * cell).filter(|o| a.mips[0][((i / 4 * cell + o / cell) * a.size as usize + i % 4 * cell + o % cell) * 4 + 3] >= 128).count() as f32 / (cell * cell) as f32).collect();
+            let green: Vec<f32> = t.lods.iter().enumerate().map(|(level, l)| {
+                let m = &l.leaves;
+                m.idx.chunks_exact(3).map(|q| {
+                    let [a, b, c] = [0, 1, 2].map(|k| q[k] as usize);
+                    let uv = (m.uv[a] + m.uv[b] + m.uv[c]) / 3. * 4.;
+                    let slot = uv.y as usize * 4 + uv.x as usize;
+                    // Only pines and oaks have pictures of their own for far away.
+                    if matches!(kind, TreeKind::Pine | TreeKind::Oak) { assert_eq!(slot >= 10, level > 0, "{kind:?} level {level} uses picture {slot}") }
+                    (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).length() * 0.5 * share[slot]
+                }).sum()
+            }).collect();
+            [green[1] / green[0], green[2] / green[1]]
         }).collect();
-        println!("{:?}: {green:?} square metres of green", t.params.kind);
-        for (near, far) in [(0, 1), (1, 2)] {
-            assert!((0.7..1.15).contains(&(green[far] / green[near])), "{:?} has {green:?} square metres of green, too great a step from level {near} to {far}", t.params.kind);
+        for level in [0, 1] {
+            let (mean, most) = (steps.iter().map(|s| s[level]).sum::<f32>() / 12., steps.iter().map(|s| s[level]).fold(0., f32::max));
+            println!("{kind:?} {h} m, level {level} to {}: {mean:.3} times the green, at most {most:.3}", level + 1);
+            assert!((0.7..1.15).contains(&mean) && most < 1.25, "{kind:?} {h} m has {mean:.3} times the green from level {level} to {}, at most {most:.3}: too great a step", level + 1);
         }
     }
 }
@@ -1477,6 +1570,18 @@ fn trees_are_the_same_on_any_number_of_threads() {
     }
 }
 
+/// Prints a number for the shape of six oaks. Run it with `--nocapture` on two kinds of computer to see whether they grow the same trees.
+#[test]
+fn six_oaks_have_a_print() {
+    let print = |t: &TreeAsset| t.lods.iter().flat_map(|l| [&l.wood, &l.leaves]).flat_map(|m| m.pos.iter().flat_map(|v| v.to_array()).map(f32::to_bits).chain(m.idx.iter().copied())).fold(0xcbf2_9ce4_8422_2325u64, |h, v| (h ^ v as u64).wrapping_mul(0x100_0000_01b3));
+    for (h, seed) in [(5.0, 1), (5.0, 9), (9.5, 5), (9.5, 11), (13.5, 1), (13.5, 9)] {
+        let make = || print(&generate_tree(&TreeParams { texture_size: 64, ..TreeParams::fit(TreeKind::Oak, h, seed) }));
+        let (one, two) = (make(), make());
+        println!("oak print: {h} m, seed {seed}: {one:016x}");
+        assert_eq!(one, two, "{h} m, seed {seed}");
+    }
+}
+
 #[test]
 fn pine_foot_has_texels_on_both_axes() {
     let t = generate_tree(&TreeParams::fit(TreeKind::Pine, 16., 2));
@@ -1504,4 +1609,26 @@ fn pine_foot_has_texels_on_both_axes() {
     // At least 98% of the triangles must keep 2 mm per texel around
     // the flare and about 4.2 mm up it. Check chest height separately.
     assert!(around >= 500. && along >= 240., "texels per metre around {around}, up {along}");
+}
+
+/// The roots of an oak keep their places and only grow. They once followed the strongest limb of the day, and all swapped places when two limbs swapped ranks.
+#[test]
+fn the_foot_of_an_oak_never_hops() {
+    use rayon::prelude::*;
+    (1..=12u32).into_par_iter().for_each(|seed| {
+        let mut was: Option<Vec<f32>> = None;
+        let mut roots = None;
+        // At 0.326 and at 0.352 seed 5 once had a hop.
+        for age in [0.0, 0.1, 0.2, 0.3, 0.326, 0.347, 0.352, 0.357, 0.45, 0.6, 0.75, 0.9, 1.0] {
+            let p = TreeParams { texture_size: 64, leaves: 0.0, ..TreeParams::fit(TreeKind::Oak, 12.0, seed).aged(age) };
+            let t = generate_tree(&p);
+            let now: Vec<f32> = (0..96).map(|i| t.foot.outline(i as f32 / 96.0 * std::f32::consts::TAU, 0.0) * t.foot.base / p.height).collect();
+            if let Some(was) = &was { for (a, b) in was.iter().zip(&now) { assert!(b >= &(a - 1e-4), "seed {seed}: the foot gets smaller at age {age}, from {a:.4} to {b:.4} of the height") } }
+            // In stem radii they are the same at every age, so between two close ages nothing can hop.
+            let all = t.foot.roots.clone();
+            if let Some(first) = &roots { assert_eq!(first, &all, "seed {seed}: other roots at age {age}") }
+            roots.get_or_insert(all);
+            was = Some(now);
+        }
+    });
 }
