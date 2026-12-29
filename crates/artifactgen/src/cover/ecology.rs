@@ -71,6 +71,7 @@ impl Obstacle {
         d.length() - self.reach[a as usize % 64]
     }
 }
+#[cfg_attr(feature = "job", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone)]
 pub struct Plant {
     pub layer: usize,

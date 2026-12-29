@@ -213,7 +213,7 @@ fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
                 wood(&mut out, fork, root, 0.0015, twig);
                 wood(&mut out, root, tip, 0.0013, twig);
                 let flush = grown(r);
-                let n = 84 + r.int(16);
+                let n = 64 + r.int(12);
                 // How far each needle stands towards us comes first, so that the front ones cover the back ones.
                 let mut needles: Vec<(f32, Leaf)> = (0..n).filter_map(|q| {
                     let v = (q as f32 + r.f()) / n as f32;

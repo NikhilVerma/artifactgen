@@ -227,6 +227,133 @@ For mushrooms, `height` stretches the stem, `width` the cap, `density` the numbe
 
 **A budget for plants.** `ecology::afford(plants, &covers, area_m2, 200_000.0)` picks the finest level of detail at which 100 m² cost at most that many triangles. If even the lightest is too dear, some plants go and the rest grow a little. It returns the plants and the level to draw them with.
 
+**A whole meadow.** `cover::meadow` carries plants on to the horizon. Bake it once from the same layers as `ecology::plant`:
+
+```rust
+let m = Arc::new(meadow(&MeadowParams::default(), &layers, &covers, &soil));   // 3 to 5 s
+// Where it grows: 0 bare, 1 full. Paths, rock feet, bare spots.
+let density = Density::new(Vec2::splat(-64.0), Vec2::splat(128.0), (512, 512), |p| if on_path(p) { 0.0 } else { 1.0 });
+
+// Bevy: add `CoverPlugin` and `MeadowPlugin`, and put `Walker` on the camera.
+let h = upload_meadow(&m, &density, &mut meshes, &mut blades, &mut images);
+let ground = turf_materials.add(h.turf(your_ground_material));       // lies over your own ground, by density
+let near = covers.iter().map(|c| upload_cover(c, &mut meshes, &mut leaves, &mut images)).collect();
+cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: near, density, ground: Box::new(|p| height(p)) });
+```
+
+- Tiles come and go round the camera. Beyond the density picture its rim goes on for ever, so leave a border of 0 where the meadow must end.
+- The ground may slope and bend. Each 2 m tile tilts to fit it, so bumps smaller than that poke through a little. From 7 m on flowers, and from 12 m on grass, stand on heights that the meadow asks for 1 m apart up to about 100 m, and 4 m apart beyond. On waves 8 m long and 1 m high that is at most 4 cm off near by, and up to half a metre in the distance.
+- Light shines through leaves. So that it stops where something hides the sun, put `TransmittedShadowReceiver` on your ground too, as the plugin does on all blades and plants.
+- Blades cast and catch the engine's shadows. How far is up to your light: `CascadeShadowConfigBuilder { num_cascades: 2, maximum_distance: 15.0, .. }` is a good start. Under a low sun you may see a faint line where the shadows end, since Bevy does not fade them out. 40 m moves it to where nobody looks. Judges who compared both by eye liked them equally.
+- **Smooth the edges.** Blades end in points thinner than a pixel, so without smoothing they break into dotted lines. Four samples a pixel (`Msaa::Sample4`) look best. TAA is good while one stands in the wind, and the blades give it their motion, but near grass smears while one walks. SMAA and FXAA leave the dots. Open: the motion that TAA gets leaves out how blades widen and shrink as you walk, a wind that stops at once, and a mesh that takes over from another.
+- **Flowers.** Add `Species::Daisy` and `Species::Dandelion` to the layers, with `flowers: 1.0` and tall stalks: `height: 2.4` for daisies, which a meadow draws at twice their size, and 1.6 for dandelions. They stand in loose drifts, each kind in its own, with single flowers between, and push no grass aside. `meadow.drift(layer, place)` says where. `amount` says how dense a drift is. Heads have petals up to 6 m, keep their size, and end at 90 m. From 45 m on the blades take on their colour bit by bit. Each square of flowers is a mesh of its own, made while you walk: at most two in a frame. After a jump of the camera the first picture already shows all of them, about 200 meshes and two new maps of the ground, so that one frame takes longer.
+- `plain_ground(&m, 0, &mut images)` is the ground of a full meadow, a `StandardMaterial`; its UVs are metres / 2. For paths and bare spots use `h.turf(your_ground)`.
+- `per_100m2` is the budget for the 100 m² round the eye (300,000, heads of flowers not counted). `fade` says where the blades end (212 to 400 m) and the ground goes on alone. `near` says where the plants themselves take over: at 1.1 m only low cameras see them. They cost a lot, about 6 ms at 1.5 m.
+- **Grass and flowers are the finished mixes**: `Meadow`, `Clover` and `Lawn` with `Daisy` and `Dandelion`. A meadow of mostly clover, or of leaf litter, works, but looks flat from about 5 m on.
+- An empty mix, or one where every amount is 0, gives a meadow with `is_empty()`. Bevy then shows your ground alone.
+- With no `covers` in `MeadowField`, blades go on up to the eye.
+- One camera at a time. Move it before `PostUpdate`, or the meadow follows a frame late. Draw depth first (`DepthPrepass`), as for trees.
+- `CoverParams::texture_size` sets the size of a plant's own textures: 2048 is 64 MB for each kind, 1024 is 16 MB. A meadow needs little of them, since its blades share one small sheet.
+
+*In your own renderer*, all of it is data in `Meadow`:
+
+1. `at(x, z)` names the tile on each 2 m square and its quarter turns. `tiles[i].levels` are its meshes, each with the metres from which it will do. Pick by the distance from the eye to the nearest point of the tile, and switch without a fade: each mesh holds the first blades of the finer one. A few of them get plainer there, none moves.
+2. A corner stands at `pos + spread * width(d, rank.x) ^ (rank.w % 2) * up`, with its height times `mix(0.4, 1, up)`, and `d` from the eye to `pos`. The height is scaled before `spread` is added:
+
+```wgsl
+fn width(d: f32, rank: f32) -> f32 {
+    let wider = pow(max(d / spare.x, 1.0), spare.y);    // fewer and wider blades from spare.x metres on
+    let share = min(pow(crowd / max(d, 1e-3), fall), 1.0) / wider;
+    return clamp((share - rank) / (0.2 * share), 0.0, 1.0) * pow(max(d / full, 1.0), thin) * wider * smoothstep(near * 0.85, near * 1.15, d);
+}
+// up = grown(metres from the eye to root, density at root, rank.y): a plant thins out as one
+fn grown(d: f32, density: f32, plant: f32) -> f32 {
+    return clamp((density * (1.0 - smoothstep(fade_from, fade_to, d)) * 1.15 - plant) / 0.15, 0.0, 1.0);
+}
+```
+
+3. Wind is as for the plants (`aux.x`, and `rank.z` swings a second). `orm` alpha is the light a leaf lets through, `aux.y` its share of the sky: use it as occlusion for sky light only, never for the sun.
+4. **Your engine does the light.** Nothing in the meadow holds a shadow or a highlight, so it works under any sun and sky. Let the blades cast and catch ordinary shadows: that is where the dark depth at their feet comes from. Work out a blade's width from the **camera** in the shadow pass too, not from the light, or shadow and blade won't match. A shadow needs fewer blades: ours come from four in ten, each twice as wide, on a coarser mesh of the same tile.
+5. The ground between the blades: `above[i]` is an ordinary material for each tile, 2 m wide: leaf colour, normal, and occlusion, roughness and height in one picture. The green of the normal map points to -z of the tile. Where the meadow is full, one tile over and over will do. For paths and bare spots, lay the tile that `meadow.at(x, z)` names, with the same quarter turns, and mix it over your soil by density. The colour's alpha says how dense the meadow must be before that spot turns green. Begin at a density of about 0.45, so that the first plants stand on bare soil. `turf.wesl` does this. Its colour is that of a deep layer of leaves, which gives back less light than one leaf and is greener (`deep_layer`). Let far blades go to `m.ground`, the same colour, but only halfway: that half is our choice by eye and holds no light. The shadows and the occlusion among the blades already do part of the layer's work, and all of it makes the middle distance a dark carpet.
+   A flat ground can't look like standing grass from far away: it shines against the sun and is too bright by day. So let blades run on to where you stop looking, 400 m by default. On the way they take on the colour of the far ground, `m.ground`, up to half of it between 6 and 150 m, or single blades glitter on the next hill. `merged` in `blades.wesl` does this. Known gap: a far hill still flickers a little as you walk. In our film a dot on it changes by 5.2 of 255 grey steps from frame to frame, against 3.5 before the ground got the colour of a layer, because light blades stand out from it more. The pattern stays in its place.
+6. **Far off, join tiles.** Every mesh costs its share in the picture and in each shadow map. `meadow.piece(x, z, n, from)` gives `n` x `n` tiles as one mesh with the same blades, so nothing jumps where it takes over. The order of tiles begins anew after `REPEAT` (16) tiles, so 16 pieces of 8 m, four of 16 m and one of 32 m do for any field. We take them from 12, 28 and 90 m on. Lift each corner by the height of your ground at its `root`.
+7. **Broad patches and groups** (`MeadowParams::uneven`, 0.6 unless you say otherwise, 0 for a lawn): `meadow.broad(place, metres from the eye)` says how dry and how tall the meadow is over several metres. `own` in `field.wesl` gives each plant its height, bend and age, and makes groups and thin places about a metre wide. It is in the shader only, so carry it over from there.
+8. **Flowers in drifts** are not in `levels`. `meadow.flowers(x, z, n, from, density)` gives those that stand on `n` x `n` tiles, as one mesh for `from` metres and further, or an empty one. The world decides where they stand and not the tile, so make each square when the eye comes near and keep it until it leaves. We take squares of 2 m up to 7 m, 8 m up to 26 m, and 16 m up to `HEADS[2]` (90 m), and make them anew at 3.2, 6.8, 10.6, 16.7, 26.1, 40.9 and 64.2 m. Their `rank.w` is 2 higher for daisies, 4 higher for dandelions. A head has 0.4 on top of that: its width is `Laws::head`, without the power, and its colour does not take part in patches and age. A stem has 0.9. Beyond 45 m the field carries the colour: `meadow.bloom` times `meadow.blooms(place)` is the share of the ground that white and yellow heads cover. `bloom_at` in `blades.wesl` does this, from a small map round the eye.
+
+*Without any shader of ours*: `blades.open(&laws, metres, density)` gives a tile's blades at one distance as an ordinary mesh for a two-sided material. `plain_ground` and `plain_blades` are the two `StandardMaterial`s for Bevy. You lose wind, the smooth change with distance, and the groups. A plain material also has no place for `aux.y`, so switch on your engine's ambient occlusion: without it our test field was about a fifth too bright under clouds.
+
+**Single plants among other grass.** `cover::single` turns each plant you baked into a few narrow blades, about 120 triangles at 3 m, and 5 to 30 at 40 m. Your game places them one by one:
+
+```rust
+let s = singles(&SingleParams::default(), &covers);        // the `CoverAsset`s you have; about 1 s for 46 plants
+let blades = &s.kinds[kind][variant];                      // levels, pieces, tint, laws
+// Bevy: `upload_singles`, then for each plant, with its own fixed u from 0 up to but not including 1:
+spawn_single(&mut cmd, &real[kind], variant, &handles.kinds[kind][variant], at, u, SingleView::default());
+```
+
+- `triangles` is for each plant (120), and ferns get `fronds` times as many. `fade` says where the plants shrink away.
+- **Each plant has its own `laws`.** `laws.near` is where its blades may begin: 3 m, or what you set as `near`. The finest blades hold from 2 m, so move it by eye. A fern begins further off, about 15 m, because its leaflets are finer than any blade: draw its lightest real mesh until there. That distance is for a screen 1080 high. On a sharper screen, or with a narrow view, take it further.
+- Everything comes from the plants themselves: any settings, any number of variants, any size of texture. All kinds share one small picture. Numbers that make no sense become the nearest that do (`SingleParams::checked`), and `s.params` says what was used. A plant can end up with 0 `pieces`, for example if it is smaller than a few millimetres or `triangles` is 0: `seam` then says to keep the real mesh. Don't divide by `pieces` in that case.
+- **The change-over.** With `near` for `laws.near * scale`, and all distances from the eye to the plant's root:
+
+| Metres | Real plant | Blades |
+|---|---|---|
+| below 0.85 `near` | full | not drawn |
+| 0.85 to 1.0 `near` | full | grow in behind it |
+| 1.0 to 1.15 `near` | dissolves | complete at the end of it |
+| 1.15 to 1.2 `near` | last dots go | full |
+| beyond | gone | full |
+
+  `blades.seam(scale)` gives the two distances between which the real plant dissolves. Dissolve it by dots, in the depth pass and the main pass alike; `gone` below is what Bevy does. Don't draw it in full to the end and then drop it: that is the jump you want to avoid. And don't switch from one to the other at `near`: the blades have only half their width there, and the plant loses half of what it covers in one step. If your real plants have levels of their own, the one that stands in full at `near` is the one that dissolves.
+- **The shadow never changes.** Blades cast none. Let light meshes of their own cast it, and let the visible ones cast none: `CoverAsset::shadows` up to about 2 m, then the plant's lightest level. Change from one to the other outside the seam, and let the shadow thin out over the last half of its way, so that nobody sees it end. Don't draw `shadows` far: for a tuft it has six times the triangles of the lightest level.
+- **Sizes.** Scale a plant the same in all directions, by more than 0. The seam grows with it, but `fade` is in plain metres. So `blades.seam(scale)` gives nothing where the change-over would end after `fade.0`: at the defaults above a scale of 16.6, for a fern of the usual size above about 3.4. It also gives nothing if there are no blades. Draw the real plant all the way then, and take it away between `fade.0` and `fade.1` as the blades would go.
+- **More than one camera.** Width, change-over and fade belong to each view, so work them out for each. The mesh may be shared: pick it for the nearest eye, since the finer mesh is right for all others too. A mesh picked for a far camera lacks blades for a near one. `spawn_single` does so for all cameras.
+- **In Bevy, sizes go in steps.** `spawn_single` rounds a plant's scale to the nearest of eight steps for each doubling (`scale_step`), at most 4.4 % off. Bevy keeps a slot for each `VisibilityRange` that differs, never frees one, and has 65,535 of them, or 64 in WebGL 2. Our meadow grass, clover and fern in sizes from 0.8 to 1.2 need 58 together, so on such a device keep to few kinds of fern, or fewer sizes. The distances follow when the plant or its parent changes size.
+- **When blades pay, and when they don't.** In Bevy, on an M3 Pro, with the meadow's mix of plants to 27 m, over the empty scene:
+
+| | ms |
+|---|---|
+| real plants alone, with their shadows | 3.9 |
+| real and blades, shadows to 12 m (what `SingleView` sets) | 3.7 to 3.8 |
+| real and blades, shadows to 20 m | 4.2 |
+| real and blades, shadows to 40 m | 4.7 |
+| real and blades, no shadows | 2.9 |
+
+  So blades pay clearly where plants cast no shadow, or only close by. With shadows to 12 m it is nearly a tie, and you gain the look: far off a plant keeps more of its shape than its lightest level does. With shadows beyond that, real plants alone are faster. In Bevy each part of a plant is an object of its own, and that is much of the cost. A renderer that draws all plants of a kind at once will see other numbers: measure there.
+- **Some kinds stay real.** Few triangles cannot follow leaves that lie flat. So if the blades of any variant cover less than `least` (0.7) of the real plant from their worst side, the whole kind keeps its real meshes: `seam` gives nothing, `good` is false. Leaf litter and fescue are such kinds. Litter loses little by it, since its lightest level has about 100 triangles. Set `least` to 0 to take the blades all the same.
+- `seam` says how well the blades stand in for each plant, seen from all sides: what they cover, and their mean colour.
+
+*In your own renderer*, take the same shader lines as for a meadow, with these changes:
+
+1. **Rank.** The mesh holds `i / n`, the order of a piece among the `n` of its plant. Add `u / n`, with a fixed `u` in the plant's record, from 0 up to but **not including 1**: at 1 the last piece is gone even close by. Never wrap it round. Without `u` all plants of a kind lose the same blade at the same step.
+2. **Distance.** Measure `d` from the eye to the plant's **root**, the same for all its corners, not to each blade as in a meadow. Otherwise the tips of a tall plant ask for blades that its mesh has left out. Then use `d / scale`, both to pick the level (`blades.level(d, scale)`) and in `width()`. A plant at half its size looks from 5 m as a full one does from 10 m, so it may have as few blades. The fade at the far end uses plain `d`.
+3. **Laws.** Take all numbers from the plant's own `laws`. Large leaves stay longer than thin blades, and `lost` is measured on this plant: alone it takes less sun from itself than a full stand does. `aux.y` is its sky light as it is. Don't flatten it with distance.
+4. **Colour.** Multiply by `tint`. Few blades cannot carry every shade of the plant, and this brings the mean back.
+5. **Textures.** Some blades sit on one single spot of the picture, for the plant's mean colour. That is meant so.
+
+```wgsl
+// The blades. `width` and `grown` are the two functions above, with the numbers in this plant's `laws`.
+let root = model[3].xyz;
+let d = distance(root, eye);                               // metres
+let w = width(d / scale, rank.x + min(u, 0.999) / f32(n));
+let up = grown(d, 1.0, 0.0);                               // 1, and down to 0 between fade_from and fade_to: the plant sinks and goes
+let foot = vec3(pos.x, pos.y * mix(0.4, 1.0, up), pos.z);
+let still = (model * vec4(foot + spread * pow(w, rank.w) * up, 1.0)).xyz;
+let corner = bend_at(still, aux.x, 0.0, rank.z);           // wind last, in the world: `wind.wesl`, or your own
+let sun = pow(sky, laws.lost.x * pow(max(sun_height, 0.08), -laws.lost.y));
+
+// The real plant, in the fragment shader of both passes: discard if gone(...). `pixel` is @builtin(position).xy.
+const DOTS = array<vec4<i32>, 4>(vec4(0, 8, 2, 10), vec4(12, 4, 14, 6), vec4(3, 11, 1, 9), vec4(15, 7, 13, 5));
+fn gone(d: f32, seam_from: f32, seam_to: f32, pixel: vec2<f32>) -> bool {
+    let step = clamp(i32(round((d - seam_from) / (seam_to - seam_from) * 16.0)), 0, 16);
+    let at = vec2<u32>(floor(pixel)) % 4u;
+    var dots = DOTS;
+    return step > 0 && step + dots[at.y][at.x] >= 16;
+}
+```
+
+Gravel and twigs have no blades worth making: their lightest mesh has 60 and 84 to 114 triangles already.
+
 **Soil**: `GroundParams`, from `generate_ground`. The tile repeats. `Ground::height(x, z)` gives the height anywhere.
 
 **Wind**: change the `Wind` resource. `strength: 0.0` stops it, 0.35 is a light breeze, 1 is a strong wind. Long grass gives most, moss hardly moves, and mushrooms, litter and stones stay put (`Species::give`). If you write your own shader: in `aux` (the second UV), the fraction of `x` is how far a point moves in full wind, in metres, and the whole part numbers the stem it belongs to.
@@ -315,6 +442,12 @@ spawn_thing(&mut commands, &handles, transform, 1.0);                           
 
 300 oaks add 4.5 ms a frame at 1920 x 1080 on an M3 Pro, and 300 pines 7.2 ms, with shadows on. If no two trees stand at the very same place, call `handles.cut_once(..)` after `upload_thing`: then it is 3.8 and 6.3. One oak close by adds about 1.2 ms. **Give your camera `DepthPrepass` and `Msaa::Off`**: Bevy does neither by itself, and leaves are lit once only after a prepass. A kind of tree takes 12.6 MB for its far picture, on top of its bark and leaves. `examples/forest300.rs` measures it on your machine. To pay less, pass a lower `quality` to `spawn_thing`: every switch to a lighter level then comes sooner.
 
+**Living oak and pine bark.** Keep each mesh with its own atlas. Pass external settings through `TreeParams::validate()` before calling `generate_tree`, which panics on invalid dimensions. For unusually tall trees the upper bark stretches after 32 pairs of strips per region. With `bark_size: None` the width defaults to twice `texture_size` up to 2048. Use `Some(width)` to change bark alone. Width rounds up to a power of two between 256 and 4096. Read the actual width from `tree.bark.params.texture_size`.
+
+At width 2048 the three compressed material maps with mips take 9.75 MiB. At 4096 the foot pass alone needs about 510 MiB of temporary and output buffers before worker scratch and leaf generation. Bake one at a time on small machines. Use the supplied mip chain to keep adjacent strips separate. Once the filtering margin would shrink below a texel, all strips share the same distant material. GLB carries only the largest PNGs. Importers that rebuild mips across the whole atlas lose this protection.
+
+Split choices use integer identifiers. Floating-point growth and thresholds can still differ across processors. For identical assets across devices, distribute one bake and pin its generator version.
+
 **Trees in your own engine.** Two things save most of the time:
 
 - **Draw a depth prepass, then light only where the depth is equal.** Write no depth in that second pass. Keep the alpha test in it. You may leave it out, for a sixth less time, if no two cards ever lie in one plane: no two trees at the very same place, and no flat (orthographic) camera. Mark the position `@invariant` in both passes. Otherwise you light every hole in every leaf card.
@@ -400,6 +533,29 @@ Soil, 4096 texture, 2 m tile: 3.4 s, [125000, 968] triangles (near, far), 256 MB
 
 Run it yourself: `cargo run --release -p artifactgen --example cost`.
 
+A meadow without end, on an M3 Pro at 1920 x 1080, seen from 1.5 m (`cargo run --release -p bevy_artifactgen --example meadow -- x time`):
+
+| | triangles |
+|---|---|
+| plants close to the eye, below 1.3 m only | up to 6,480 each |
+| blades in view, to 400 m | 570,000 |
+| flowers in view, on top of that | 190,000 |
+| ground | none of its own |
+
+The example prints the memory of your mix.
+
+What blades and their shadows add to a plain ground. Each number is the mean of two to four runs, which differ by up to 0.8 ms:
+
+| | shadows to | grass | grass and flowers |
+|---|---|---|---|
+| no smoothing | 15 m | 5.9 ms | 7.1 ms |
+| four samples | 15 m | 7.6 ms | 9.0 ms |
+| four samples | 40 m | 7.7 ms | 10.0 ms |
+
+**To save time, shorten the range first.** `fade: (106.0, 200.0)`, blades to 200 m instead of 400, saves about 1.2 of 9.9 ms (four samples and flowers, on a slower day). Shadows to 15 m instead of 40 save 1.0, no smoothing saves 1.9, no flowers 1.2 to 1.4. Half the blades (`per_100m2: 150_000`) saves most, 3.3 ms, but one clearly sees it: flat green ground shows between them, and judges chose the full meadow every time.
+
+On a walk over hills, with four samples and trees, 99 of 100 frames stay below 21.2 ms with flowers and 19.6 without, against 19.1 and 17.5 in the middle. The slowest frames are those that lay new tiles of grass (`-- x time rolling walk=40:600`).
+
 Start with rocks at `texture_size: 1024` and a small planted area. Clover, Fern, Heather and FeatherMoss cost the most triangles.
 
 ## 6. Other ways to use it
@@ -451,7 +607,7 @@ for piece in &hit.pieces {
 Please do not spend time finding these again.
 
 - **It does not pass for a photo yet.** In a blind test on 25 December 2026, two AI judges spotted every render. A second test asked only how believable each asset is, whatever the light: real photos scored about 9.7 out of 10, our slate, lichen rock and limestone 7.4, lava 6.7. Main complaints: slate grain looks like wood, limestone slots are too straight, cracks do not shift the rock, small bubbles in lava look flat, leaf veins are faint.
-- **Dense plants are slow.** The example in section 3 plants 4,275 tufts in a 4 m circle and runs at 26 frames per second. Use a smaller radius or lower `amount` first.
+- **Dense plants are slow.** The example in section 3 plants 4,275 tufts in a 4 m circle and runs at 26 frames per second. Use a smaller radius or lower `amount` first, or `cover::meadow` for a whole field.
 - **Baking uses every CPU core.** It runs in the background, but the loading screen can stutter while it works. The example takes about 12 seconds the first time and 2 after that, when the rock comes from the cache.
 - **Some pillars get stretched to reach their box.** `rock.stretch` shows by how much. In our tests one of six did, twice its height. Try another seed if a side is above 1.2.
 - **Pillars and slabs have less detail for their size**, because the mesh grid follows the longest side. Raise `mesh_resolution` if you see it.

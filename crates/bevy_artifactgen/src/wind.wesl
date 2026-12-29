@@ -19,6 +19,10 @@ fn gust(p: vec2<f32>, t: f32) -> f32 {
 // Time and place only ever set one lean for the whole stem. How that spreads from root to tip is in the mesh, so nothing ripples.
 // `back` = 1 gives last frame, for motion vectors.
 fn bend(p: vec3<f32>, part: f32, back: f32) -> vec3<f32> {
+    return bend_at(p, part, back, wind.before.y);
+}
+// `swings`: how many times a second this plant swings by itself.
+fn bend_at(p: vec3<f32>, part: f32, back: f32, swings: f32) -> vec3<f32> {
     let strand = floor(part);
     let give = part - strand;
     if give <= 0.0 || wind.now.z <= 0.0 { return p; }
@@ -26,7 +30,7 @@ fn bend(p: vec3<f32>, part: f32, back: f32) -> vec3<f32> {
     let own = fract(strand * 0.618);
     let g = gust(p.xz, t);
     // The wind pushes a stem over, and the stem springs around that lean at its own speed.
-    let w = 6.2832 * wind.before.y * (0.8 + 0.4 * own);
+    let w = 6.2832 * swings * (0.8 + 0.4 * own);
     let at = strand * 2.4 + dot(p.xz, vec2<f32>(1.9, 1.3));
     // It dies down and starts again, since air pushes unevenly. A steady swing looks like a pendulum.
     let burst = 0.5 + 0.5 * sin(t * (0.7 + 0.5 * own) + at * 3.1);

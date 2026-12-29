@@ -379,3 +379,17 @@ The passes below were traced before the last changes, at 3.5 and 5.8 ms.
 - **Cutting leaves a second time in the lighting pass** costs 0.7 to 0.9 ms for 300 trees. Trees at the very same place and flat cameras need it, so it is the default.
 - **Without a window, frames pile up.** The processor runs ahead of the card, and the next thing you measure pays. Wait for the card in each frame.
 - **Compare the files before you believe that two builds take the same time.** Once they were the same build.
+
+## Meadows, 27 December 2026
+
+Goal: grass to the horizon without a line, a pop or a change of colour, for 200,000 triangles per 100 m². Judged beside the truth: the full plants everywhere, at a hundred times the triangles and more.
+
+- **Far blades may be few, because one looks along the ground.** A look from 1.5 m up crosses more meadow the further off it lands. So blades keep their true width to 4 m and still thin out as `1 / d^1.4`. Our first try kept the covered area the same with fewer and wider blades. It read as young reeds.
+- **Ranks instead of levels.** Each blade narrows to nothing before its rank goes, so meshes change unseen. Over 120 frames of walking, the change from frame to frame shows no spike.
+- **What fills the gaps matters more than more blades.** Soil between blades looked bald, plain green looked painted. A picture of the same plants from above, lit as a whole, made it a meadow.
+- **One flat colour cannot follow the sun.** Tuned to fit by day, it gives a third of the light at low sun and a thirteenth against the sun, because light comes through the blades there. A table of 100 colours, measured on the plants for any sun and any view, brings the glow back. It holds no light of its own.
+- **Choose blades by what one sees of them.** Picked by their size, fallen leaves lay on top of everything. Now we look at the tile from three heights and count.
+- **Faces must look the way their normals do.** Half of ours did not, and the field was about 15 percent too dark.
+- **Large leaves must not grow or tilt like blades.** Few blades hide little, so a fallen leaf far off stood out as a black plate. Now large leaves hardly grow with distance and lie flatter.
+- **Entities cost more than triangles.** Six levels for each of 10,000 tiles took 9 of 10.5 ms. One entity for each tile, with its mesh swapped, takes under 2.
+- **Still visible:** on dead flat ground, a thin band past the last blades is smoother than the rest. On hills it is hard to find.
