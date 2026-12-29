@@ -1654,7 +1654,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     // to it, on pine and birch it gets too weak.
     let nearer = if matches!(p.kind, TreeKind::Oak | TreeKind::Beech) { 0.05 } else { 0.0 };
     // The same way from 52 and 68 m, as a player sees it: the crown comes nearer to its own leaves, but a birch moves away from them.
-    let turning = Turning { nearer, every_way: p.kind != TreeKind::Birch, ..Turning::draw(&whole, p.texture_size.min(2048) * 2, give(Vec3::Y * h), h * 4.0) };
+    // For a pine judges chose, without knowing which was which: the crown's soft direction won 10 to 5 (a draw at 46 m, 6 to 1 at 60 m). Leaf by leaf its tips looked dusty.
+    let turning = Turning { nearer, every_way: matches!(p.kind, TreeKind::Oak | TreeKind::Beech), ..Turning::draw(&whole, p.texture_size.min(2048) * 2, give(Vec3::Y * h), h * 4.0) };
     TreeAsset { params: p.clone(), bark, leaves: tex, lods, far, turning, trunk: base, foot, ms: clock.ms() }
 }
 
