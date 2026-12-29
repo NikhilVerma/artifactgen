@@ -318,25 +318,43 @@ fn live_pine(p: &TreeParams, age: f32) -> (Vec<Node>, Vec<u32>) {
         }
         sign(&mut names, &nodes, Part::Stub, i);
     }
-    // One or two whole limbs died too and still hang there.
+    const YEARS: usize = 14;
+    let weak = |k: usize| (0..lost).any(|i| ((i as f32 + skip) * YEARS as f32 / lost as f32) as usize == k);
+    // The start of a live limb: how its place on the stem differs, from which age it gets heavy, whether it may stand on the second leader, and its way.
+    let limb = |k: usize| {
+        let mut rng = own(Part::Limb, k);
+        let (shift, from_age, other) = (rng.range(-0.3, 0.3), rng.range(0.05, 0.35), rng.chance(0.5));
+        let turn = spin + k as f32 * 2.399 + rng.normal() * 0.45;
+        (shift, from_age, other, turn, rng)
+    };
+    // One or two whole limbs died too and still hang there: straight, bare and broken off.
+    // Each hangs in the widest gap between the lowest live limbs, and the second far round from the first.
+    let low: Vec<f32> = (0..5).filter(|&k| !weak(k)).map(|k| limb(k).3).collect();
+    let mut hung: Option<f32> = None;
     for i in 0..2 {
         let mut rng = own(Part::Dead, i);
         let grown = since(0.35 + 0.1 * i as f32, 0.85);
         if grown <= 0.0 || i == 1 && rng.chance(0.5) { continue }
-        let turn = lumps[1] + i as f32 * 2.399 + rng.normal() * 0.5;
-        let mut d = Vec3::new(turn.cos(), rng.range(-0.25, 0.15), turn.sin()).normalize();
-        let mut at = near(&nodes, &leaders[0], h * (bare - rng.range(0.01, 0.07)));
-        let n = 5 + rng.int(6);
+        let apart = |a: f32, b: f32| ((a - b + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI).abs();
+        // A limb further up counts less.
+        let room = |a: f32| low.iter().enumerate().map(|(k, b)| apart(a, *b) + 0.35 * k as f32).fold(9.0, f32::min);
+        let ways = (0..48).map(|j| spin + j as f32 * std::f32::consts::TAU / 48.0).filter(|a| hung.is_none_or(|b| apart(*a, b) > 2.0));
+        let turn = ways.max_by(|a, b| room(*a).total_cmp(&room(*b))).unwrap_or(spin);
+        hung = Some(turn);
+        let mut d = Vec3::new(turn.cos(), rng.range(-0.35, -0.05), turn.sin()).normalize();
+        let mut at = near(&nodes, &leaders[0], h * (bare - rng.range(0.025, 0.08)));
+        // Only the first is long.
+        let n = if i == 0 { 5 + rng.int(4) } else { 3 + rng.int(2) };
         let (seg, thick) = (step * lerp(0.15, 1.0, grown), lerp(0.4, 1.0, grown));
         for k in 0..n {
-            d = (d + rng.dir() * 0.30 + Vec3::Y * 0.03).normalize();
-            nodes.push(Node { dead: lerp(7.0, 2.2, k as f32 / n as f32) * thick, ..node(nodes[at].p + d * seg, at) });
+            d = (d + rng.dir() * 0.10).normalize();
+            // The last piece is torn and still thick: the thin end fell off long ago.
+            nodes.push(Node { dead: lerp(7.0, 3.6, k as f32 / n as f32) * thick, torn: k + 1 == n, ..node(nodes[at].p + d * seg, at) });
             at = nodes.len() - 1;
-            if k > 1 && rng.chance(0.4) {
-                let e = (d + d.cross(Vec3::Y).normalize_or(Vec3::X) * rng.range(-1.2, 1.2)).normalize();
-                nodes.push(Node { dead: 2.2 * thick, ..node(nodes[at].p + e * seg, at) });
-                let b = nodes.len() - 1;
-                nodes.push(Node { dead: 2.0 * thick, ..node(nodes[b].p + (e + rng.dir() * 0.4).normalize() * seg, b) });
+            // Of its twigs only short snags are left.
+            if k > 0 && k + 2 < n && rng.chance(0.4) {
+                let e = (d * 0.6 + d.cross(Vec3::Y).normalize_or(Vec3::X) * if rng.chance(0.5) { 1.0 } else { -1.0 } + Vec3::Y * rng.range(-0.3, 0.3)).normalize();
+                nodes.push(Node { torn: true, dead: 2.4 * thick, ..node(nodes[at].p + e * seg * 0.7, at) });
             }
         }
         sign(&mut names, &nodes, Part::Dead, i);
@@ -359,11 +377,9 @@ fn live_pine(p: &TreeParams, age: f32) -> (Vec<Node>, Vec<u32>) {
     let mut plates: Vec<(Vec<usize>, f32, Part, usize)> = vec![];
     let plate = |rng: &mut Rng, big: f32| h * big * lerp(0.55, 1.0, age) * rng.range(0.80, 1.22);
     // Fourteen years of limbs. An old tree keeps nine to twelve heavy ones: the others never grew strong, and lie well apart.
-    const YEARS: usize = 14;
-    let weak = |k: usize| (0..lost).any(|i| ((i as f32 + skip) * YEARS as f32 / lost as f32) as usize == k);
     for k in 0..YEARS {
-        let mut rng = own(Part::Limb, k);
-        let t = ((k as f32 + rng.range(-0.3, 0.3) * lerp(0.15, 1.0, age)) / (YEARS - 1) as f32).clamp(0.0, 1.0);
+        let (shift, from_age, other, turn, mut rng) = limb(k);
+        let t = ((k as f32 + shift * lerp(0.15, 1.0, age)) / (YEARS - 1) as f32).clamp(0.0, 1.0);
         let y = h * lerp(bare, end - 0.01, t);
         // The ring of a young tree: four to six even limbs from one place. One after the other dies back.
         let mut yr = own(Part::Ring, k);
@@ -403,7 +419,6 @@ fn live_pine(p: &TreeParams, age: f32) -> (Vec<Node>, Vec<u32>) {
         }
         if weak(k) { continue }
         // From year to year one more limb gets heavy.
-        let (from_age, other) = (rng.range(0.05, 0.35), rng.chance(0.5));
         let mut grown = since(from_age, from_age + 0.40);
         let mut stem = 0;
         if twin.is_some_and(|low| y > h * (low + 0.03)) && other {
@@ -412,7 +427,6 @@ fn live_pine(p: &TreeParams, age: f32) -> (Vec<Node>, Vec<u32>) {
             grown *= second;
         }
         let from = near(&nodes, &leaders[stem], y);
-        let turn = spin + k as f32 * 2.399 + rng.normal() * 0.45;
         let out = Vec3::new(turn.cos(), 0.0, turn.sin());
         // Some limbs win, some stay short. That makes the outline uneven.
         let luck = lerp(rng.range(0.78, 1.10), rng.range(0.40, 0.60), if rng.chance(0.22) { age } else { 0.0 });
@@ -938,5 +952,38 @@ mod tests {
                 assert!(each.len() + 3 > nodes.len(), "seed {seed}: twigs share a name");
             }
         }
+    }
+    #[test]
+    fn dead_pine_limbs_are_straight_and_far_apart() {
+        let mut pairs = 0;
+        for seed in 1..=40 {
+            for age in [0.6, 1.0] {
+                let p = TreeParams::fit(TreeKind::Pine, 16.0, seed).aged(age);
+                let (nodes, _) = live_pine(&p, age);
+                let mut ways = vec![];
+                for first in (1..nodes.len()).filter(|&i| nodes[i].dead > 0.0 && nodes[nodes[i].up].dead == 0.0) {
+                    // Along the limb. Its snags are torn at their first piece, so the limb is the child that goes on, or the last torn one.
+                    let (mut at, mut long) = (first, nodes[first].p.distance(nodes[nodes[first].up].p));
+                    while let Some(next) = (at + 1..nodes.len()).rfind(|&i| nodes[i].up == at) {
+                        long += nodes[next].p.distance(nodes[at].p);
+                        at = next;
+                    }
+                    let chord = nodes[at].p - nodes[nodes[first].up].p;
+                    assert!(nodes[at].torn, "seed {seed}: a dead limb with a whole tip");
+                    assert!(chord.length() > long * 0.95, "seed {seed} at age {age}: a dead limb is bent, {:.2} of its length", chord.length() / long);
+                    // No live wood runs along its outer half.
+                    let half = nodes[at].p - chord * 0.4;
+                    let next = nodes[1..].iter().filter(|n| n.dead == 0.0 && !n.torn).map(|n| n.p.distance(half).min(n.p.distance(nodes[at].p))).fold(9.0, f32::min);
+                    assert!(next > 16.0 * 0.02, "seed {seed} at age {age}: a live limb runs {next:.2} m beside a dead one");
+                    ways.push(chord.with_y(0.0).normalize());
+                }
+                assert!(ways.len() <= 2);
+                if let [a, b] = ways[..] {
+                    pairs += 1;
+                    assert!(a.dot(b) < -0.17, "seed {seed} at age {age}: two dead limbs on one side");
+                }
+            }
+        }
+        assert!(pairs > 10, "too few pairs to say anything");
     }
 }
