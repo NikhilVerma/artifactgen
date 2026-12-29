@@ -431,6 +431,7 @@ pub(super) fn paint_tree(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f
         let p = Vec2::new(u * span.x * 0.5, v * span.y);
         let mut hit: Option<(Vec3, Vec3, f32)> = None;
         let mut owner = NONE;
+        let mut wood_alpha = 0u8;
         if u.abs() <= 1.0 && (0.0..=1.0).contains(&v) {
             for (j, l) in things[i].iter().enumerate() {
                 let q = p - l.at;
@@ -443,6 +444,12 @@ pub(super) fn paint_tree(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f
                     let half = if k == Leafage::Pine {
                         half * smoothstep(1.0, 0.90, along)
                     } else { half };
+                    if l.wood && half > 0. {
+                        // A one-texel ramp across the edge of a twig.
+                        // Keep the same side of the cut even at a tie.
+                        let a = to_u8(0.5 + (half - side.abs()) / texel);
+                        wood_alpha = wood_alpha.max(if side.abs() < half { a.max(128) } else { a.min(127) });
+                    }
                     if side.abs() < half {
                         let t = side / half;
                         let across = Vec2::new(l.dir.y, -l.dir.x) * t * 0.7;
@@ -490,20 +497,23 @@ pub(super) fn paint_tree(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f
         }
         match hit {
             Some((c, m, r)) => {
+                let alpha = if owner != NONE && things[i][owner as usize].wood { wood_alpha } else { 255 };
                 let c = c * tint;
                 let m = m * 0.5 + 0.5;
-                ([to_srgb8(c.x), to_srgb8(c.y), to_srgb8(c.z), 255], [to_u8(m.x), to_u8(m.y), to_u8(m.z), 255], [255, to_u8(r), 0, to_u8(through)], owner)
+                ([to_srgb8(c.x), to_srgb8(c.y), to_srgb8(c.z), alpha], [to_u8(m.x), to_u8(m.y), to_u8(m.z), 255], [255, to_u8(r), 0, to_u8(through)], owner)
             }
-            None => ([0; 4], [128, 128, 255, 255], [255, 150, 0, 0], NONE),
+            None => ([0, 0, 0, wood_alpha], [128, 128, 255, 255], [255, 150, 0, 0], NONE),
         }
     }).collect();
-    let mut full: Vec<bool> = dots.iter().map(|d| d.0[3] > 0).collect();
-    let cut = full.clone();
+    // Build every smaller mip from the original solid mask, so a thin
+    // twig cannot lose its place in the distance through averaging.
+    let coverage: Vec<_> = dots.iter().map(|d| d.0[3]).collect();
+    let mut full: Vec<bool> = coverage.iter().map(|&a| a >= 128).collect();
     let owner: Vec<u16> = dots.iter().map(|d| d.3).collect();
     let mut maps = [0, 1, 2].map(|k| dots.iter().flat_map(|d| [d.0, d.1, d.2][k]).collect::<Vec<u8>>());
     let [a, b, c] = &mut maps;
     bleed(&mut [a, b, c], &mut full, n);
-    a.chunks_exact_mut(4).zip(&cut).for_each(|(t, c)| t[3] = if *c { 255 } else { 0 });
+    a.chunks_exact_mut(4).zip(&dots).for_each(|(t, d)| t[3] = if d.0[3] >= 128 { 255 } else { 0 });
     let [a, b, c] = maps;
     let mut tex = PbrTextures {
         albedo: Tex::new(n as u32, n as u32, TexKind::Color, a),
@@ -511,6 +521,9 @@ pub(super) fn paint_tree(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f
         orm: Tex::new(n as u32, n as u32, TexKind::Linear, c),
     };
     if matches!(k, Leafage::Pine | Leafage::Oak) { spray_mips(&mut tex, k, &things, &owner, tint) } else { keep_cover(&mut tex.albedo) }
+    for (p, d) in tex.albedo.mips[0].chunks_exact_mut(4).zip(coverage) {
+        p[3] = d;
+    }
     tex
 }
 /// Which stroke shows in each pixel of picture `i`, `cell` pixels wide, and how deep inside it the pixel lies, in pixels.
