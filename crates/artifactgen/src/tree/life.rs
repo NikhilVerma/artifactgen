@@ -470,10 +470,9 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> (Vec<Node>, Vec<u32>, Vec<f32>, V
     let all = |history: &History| rayon::join(|| rayon::join(|| ask(history, &old, KEYS).0, || ask(history, &half, KEYS * 0.5).0), || rayon::join(|| ask(history, p, low).1, || ask(history, p, low + 1.0).1));
     let (mut z, mut ab) = all(&history);
     // Where two big parts of the old tree go through each other, the weaker one was never born, at no age.
-    let mut whole = dress(&old, &history, 1.0, Laid { nodes: z.0.nodes.clone(), marks: z.0.marks.clone(), stem: z.0.stem }, &z.0, &z.1);
+    let whole = dress(&old, &history, 1.0, Laid { nodes: z.0.nodes.clone(), marks: z.0.marks.clone(), stem: z.0.stem }, &z.0, &z.1);
     // Its clumps end a little under the height one asks for. The upper crown makes up for it, by the same share at every age.
     let rise = (0.96 * old.height / whole.0.iter().map(|n| n.p.y).fold(0.0, f32::max) - 1.0).clamp(0.0, 0.09);
-    raise(&mut whole.0, old.height, rise);
     let wood = thick_oak(whole.0, &old);
     // The roots follow its limbs, so they have one place and one share at every age.
     let pulls = pulls(&wood, &whole.1);
