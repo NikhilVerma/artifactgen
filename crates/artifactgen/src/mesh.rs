@@ -12,7 +12,7 @@ pub struct MeshData {
     /// x: the fraction is how far the vertex moves in full wind, in metres. The whole part names the stem or blade it belongs to
     /// (0..64), so that all of it moves as one. y: sky visibility 0..1. Empty for rocks.
     pub aux: Vec<Vec2>,
-    /// How much of the lower half each vertex sees, 0..1: the ground, past the plant's own leaves. Only trees have it. `aux.y` is then the upper half.
+    /// How much of the ground's light reaches each vertex, 0..1: past the plant's own leaves, from ground that the plant itself keeps darker. Only trees have it. `aux.y` is then the upper half.
     pub below: Vec<f32>,
     pub idx: Vec<u32>,
 }
