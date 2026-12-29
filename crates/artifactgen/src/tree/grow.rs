@@ -123,7 +123,7 @@ fn oak_figure(height: f32) -> (f32, f32) {
 fn figure(age: f32) -> (f32, f32) { (lerp(0.42, 0.60, age), lerp(0.021, 0.030, age)) }
 pub struct TreeLod {
     pub wood: MeshData,
-    /// Empty on a bare tree.
+    /// Winter birches keep twig pictures. Other bare trees have none.
     pub leaves: MeshData,
     /// Draw this level up to this many metres away.
     pub until: f32,
@@ -134,7 +134,7 @@ pub struct TreeAsset {
     /// stumps or roots, `generate_sheet(&tree.bark.params)` gives the plain
     /// repeating bark tile without growth along the stem.
     pub bark: Sheet,
-    /// Cut-out pictures: draw them double sided with an alpha cut at one half. Empty on a bare tree.
+    /// Cut-out pictures: draw them double sided with an alpha cut at one half. Winter birches keep twig pictures. Other bare trees have none.
     pub leaves: Option<PbrTextures>,
     /// Finest first. `aux` holds the wind, as for ground cover: use `SWINGS` with the same shader.
     pub lods: Vec<TreeLod>,
@@ -1425,7 +1425,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 let n = pts.len();
                 pts = pts.into_iter().enumerate().filter(|(i, _)| i % every == 0 || i + 1 == n).map(|p| p.1).collect();
             }
-            if radius >= thin && pts.last().unwrap().1 < thin { let keep = pts.iter().position(|p| p.1 < thin).unwrap().max(1) + 1; pts.truncate(keep) }
+            if !(silver && k == 0) && radius >= thin && pts.last().unwrap().1 < thin { let keep = pts.iter().position(|p| p.1 < thin).unwrap().max(1) + 1; pts.truncate(keep) }
             let mut distances=vec![];
             let mut joins = Vec::new();
             if grown && k == 0 {
@@ -1448,7 +1448,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             let sides = [(if oak && !p.dead && k > 0 { 3.0 } else { 4.0 } + 11.0 * (r0 / base).sqrt() + if k == 0 { 13.0 } else { 0.0 }) as u32, (3.0 + 7.0 * (r0 / base).sqrt() + if k == 0 { 4.0 } else { 0.0 }) as u32, if k == 0 { 6 } else { 3 }][level].min(32);
             let sides = if silver && k > 0 {
                 if level > 0 || load[l[1]] < 9. {3} else {5}
-            } else if silver && level == 2 {if pts.len() > 20 {3} else {4}} else {sides};
+            } else if silver && level == 2 { 3 } else if silver && level == 1 { sides - 1 } else {sides};
             // Trade facets for the vertical wraps on long distant trunks.
             let sides = if stub && level == 1 { 3 }
                 else if !silver && level == 2 && joins.len() > 16 { 4 }
@@ -1542,7 +1542,9 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     // multiplier. Beyond that point only the area of each card grows.
     let demand = h * h * h * p.spread * p.spread * if p.kind == TreeKind::Pine { 15.0 } else { 7.5 };
     let oak_scale = if p.kind == TreeKind::Oak { (demand / 9000.).cbrt().clamp(1., 2.1) } else { 1. };
-    let leaves = |level: usize| {
+    let (mut curtain, fans) = if silver { birch::curtain(p,&nodes,&young,&load,mid,demand,&give,stem) } else { Default::default() };
+    let mut leaves = |level: usize| {
+        if silver { return std::mem::take(&mut curtain[level]) }
         let mut m = MeshData::default();
         if !full || young.is_empty() { return m }
         let mut span = leafage.span();
@@ -1655,7 +1657,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let bark_sheet = || if grown {
         bark::bake(&bark_params, &foot, paired, p.tint, &lengths, h, &diameter, paper.then_some((p.kind == TreeKind::Birch,years,scars.as_slice())))
     } else { generate_sheet(&bark_params) };
-    let (bark, tex) = rayon::join(bark_sheet, || full.then(|| paint_tree(leafage, p.seed, p.texture_size.min(4096), p.tint, oak_scale)));
+    let (bark, tex) = rayon::join(bark_sheet, || (full || silver).then(|| paint_sprays(leafage, p.seed, p.texture_size.min(if full {4096} else {512}), p.tint, oak_scale, silver.then_some((!full,&fans)))));
     let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l, Some(&bark),&gone), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
     // Show only the buried wood a 20 degree slope can expose.
     let mut above = lods[1].wood.clone();

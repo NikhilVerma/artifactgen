@@ -304,3 +304,321 @@ pub(super) fn elbows(nodes: &mut [Node], stem: usize) {
         nodes[i + 1].p += shift * 0.57;
     }
 }
+
+// A sample is a bud on an actual wand. Keep the same outermost buds at
+// each distance. In the interior a bigger picture replaces several sprays.
+struct Bud {
+    at: Vec3,
+    along: Vec3,
+    front: Vec3,
+    size: f32,
+    id: usize,
+    node: usize,
+}
+impl Bud {
+    fn half(&self) -> Vec3 {
+        self.along
+            .cross(self.front)
+            .normalize_or(basis(self.along).0)
+            * (self.size * 0.11)
+    }
+    fn chord(&self) -> Vec3 {
+        self.along * (self.size * 0.34)
+    }
+    fn support(&self, d: Vec3) -> f32 {
+        self.at.dot(d) + self.half().dot(d).abs() + self.chord().dot(d).max(0.)
+    }
+}
+pub(super) fn curtain(
+    p: &TreeParams,
+    nodes: &[Node],
+    young: &[usize],
+    load: &[f32],
+    mid: Vec3,
+    demand: f32,
+    give: &dyn Fn(Vec3) -> f32,
+    stem: usize,
+) -> ([MeshData; 3], Fans) {
+    let mut levels = std::array::from_fn(|_| MeshData::default());
+    if young.is_empty() {
+        return (levels, vec![]);
+    }
+    let bare = p.leaves <= 0.;
+    let age = p
+        .age
+        .filter(|a| a.is_finite())
+        .unwrap_or((p.height - 6.) / 14.)
+        .clamp(0., 1.);
+    let want = (demand.clamp(700., 9000.) * p.leaves).clamp(0., 36000.);
+    let count = if bare {
+        400
+    } else {
+        (lerp(1.07, 1.48, age) * want) as usize
+    };
+    if count == 0 {
+        return (levels, vec![]);
+    }
+
+    let mut buds = Vec::with_capacity(count);
+    for j in 0..count {
+        let mut r = Rng::new(((p.seed as u64) << 32) ^ j as u64 ^ 0x377);
+        let mut i = young[r.int(young.len())];
+        if load[i] > 1. && r.chance(0.68) {
+            i = young[r.int(young.len())]
+        }
+        // Long wands carry more buds than an incipient shoot.
+        if nodes[i].p.distance(nodes[nodes[i].up].p) < 0.012 * p.height {
+            i = young[r.int(young.len())];
+        }
+        let a = nodes[nodes[i].up].p;
+        let b = nodes[i].p;
+        let d = (b - a).normalize_or(Vec3::Y);
+        let at = a.lerp(b, 1. - r.f().powf(1.38));
+        let along = (d * 0.65 + r.dir() * 0.91 - Vec3::Y * lerp(0.19, 0.89, age)).normalize_or(d);
+        let front = r.dir();
+        let size = if bare {
+            r.range(1.45, 2.15) * p.height.min(12.) / 12.
+        } else {
+            1.26 * r.range(0.92, 1.08) * p.height.min(2.) / 2.
+        };
+        buds.push(Bud {
+            at,
+            along,
+            front,
+            size,
+            id: r.int(4),
+            node: i,
+        });
+    }
+    let mut edge = vec![false; count];
+    let mut limits = Vec::new();
+    for d in (0..48)
+        .map(|k| heading(k as f32 * std::f32::consts::TAU / 48.))
+        .chain([Vec3::Y, -Vec3::Y])
+    {
+        let (j, max) = buds
+            .iter()
+            .enumerate()
+            .map(|(j, b)| (j, b.support(d)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        edge[j] = true;
+        limits.push((d, max));
+    }
+    for (level, m) in levels.iter_mut().enumerate() {
+        let target = if level == 0 {
+            count
+        } else if bare {
+            0
+        } else {
+            (want * [1., 0.34, 0.10][level]) as usize
+        };
+        let mut left = target.saturating_sub(edge.iter().filter(|&&e| e).count());
+        if target == 0 {
+            continue;
+        }
+        for (j, b) in buds.iter().enumerate() {
+            if !edge[j] {
+                if left == 0 {
+                    continue;
+                }
+                left -= 1;
+            }
+            let mut slot = b.id;
+            let mut at = b.at;
+            if level > 0 && !edge[j] {
+                for group in (1..=level).rev() {
+                    let k = 2 + 2 * group + b.id % 2;
+                    let growth = birch_size(k) - 1.;
+                    let shift = b.chord() * (0.52 * growth);
+                    if limits.iter().all(|&(d, limit)| {
+                        b.support(d) + growth * (b.support(d) - b.at.dot(d)) - shift.dot(d) <= limit
+                    }) {
+                        slot = k;
+                        at -= shift;
+                        break;
+                    }
+                }
+            }
+            let away = (b.at - mid).normalize_or(Vec3::Y);
+            let wind = give(b.at);
+            let size = Leafage::Birch.span() * b.size * birch_size(slot);
+            card(
+                m,
+                at,
+                b.along,
+                b.front,
+                size,
+                slot,
+                0.,
+                1,
+                away * 0.87 + Vec3::Y * 0.27,
+                [wind, wind + 0.04 * size.y],
+                0.78 + 0.20 * away.y,
+            );
+        }
+    }
+    let fans = fans(nodes, stem, &buds, &mut levels, give, bare);
+    (levels, fans)
+}
+
+// Trace a small number of outer buds back to the leader. Each distant
+// picture contains complete paths from one socket, never loose sticks.
+fn fans(
+    nodes: &[Node],
+    stem: usize,
+    buds: &[Bud],
+    levels: &mut [MeshData; 3],
+    give: &dyn Fn(Vec3) -> f32,
+    bare: bool,
+) -> Fans {
+    let mut socket = vec![0; nodes.len()];
+    for (i, site) in socket.iter_mut().enumerate().take(stem) {
+        *site = i;
+    }
+    for i in stem..nodes.len() {
+        let parent = nodes[i].up;
+        socket[i] = if parent < stem {
+            parent
+        } else {
+            socket[parent]
+        };
+    }
+    let mut tips: Vec<_> = (stem..nodes.len()).map(|i| (i, nodes[i].p)).collect();
+    if bare {
+        tips.extend(buds.iter().map(|b| (b.node, b.at + b.chord() * 0.91)));
+    }
+    let horizontal = |p: Vec3| Vec3::new(p.x, 0., p.z);
+    let mut ends = Vec::new();
+    // Once the horizontal outline is secure, spend the remaining
+    // winter pictures on the shoulders of the crown and the low tips.
+    let directions = (0..72).map(|k| heading(k as f32 * std::f32::consts::TAU / 72.));
+    for d in directions.clone().chain(
+        directions
+            .step_by(3)
+            .flat_map(|v| [v + Vec3::Y * 0.65, v - Vec3::Y * 0.42]),
+    ) {
+        let &(i, q) = tips
+            .iter()
+            .max_by(|a, b| a.1.dot(d).total_cmp(&b.1.dot(d)))
+            .unwrap();
+        ends.push((d, i, q));
+    }
+    let first = if bare { 4 } else { 8 };
+    // Always keep a path to the highest point before filling out the sides.
+    let highest = tips
+        .iter()
+        .max_by(|a, b| a.1.y.total_cmp(&b.1.y))
+        .copied()
+        .unwrap();
+    let mut rays = Vec::<Vec3>::new();
+    let mut result = Vec::new();
+    for _ in first..SLOTS {
+        let gap = |(d, _, p): &(Vec3, usize, Vec3)| {
+            p.dot(*d) - rays.iter().map(|v| v.dot(*d)).fold(0., f32::max)
+        };
+        let side_gap = ends[..72].iter().map(gap).fold(0., f32::max);
+        let shoulders = bare && side_gap < nodes[stem - 1].p.y * 0.006;
+        let &(_, j, end) = ends[..if shoulders { ends.len() } else { 72 }]
+            .iter()
+            .max_by(|a, b| gap(a).total_cmp(&gap(b)))
+            .unwrap();
+        let top = rays.is_empty() && bare;
+        let (i, tip) = if top { highest } else { (j, end) };
+        if rays.contains(&tip) {
+            break;
+        }
+        rays.push(tip);
+        let root = socket[i];
+        let base = horizontal(nodes[root].p);
+        let ray = horizontal(tip) - base;
+        let width = ray.length();
+        if width < 1e-6 {
+            continue;
+        }
+        let axis = ray / width;
+        let project = |p: Vec3| Vec2::new((p - base).dot(axis).clamp(0., width), p.y);
+        let mut strokes = vec![];
+        let mut visited = vec![false; nodes.len()];
+        let mut points = vec![];
+        let mut trace = |mut j: usize, end: Vec3| {
+            if end != nodes[j].p {
+                strokes.push((project(nodes[j].p), project(end), 0.002))
+            }
+            while j > root && !visited[j] {
+                visited[j] = true;
+                let n = &nodes[j];
+                strokes.push((project(nodes[n.up].p), project(n.p), n.r));
+                j = n.up;
+            }
+        };
+        trace(i, tip);
+        points.push(project(tip));
+        // Keep widely spaced ends from this side of the same arm.
+        let candidates: Vec<_> = tips
+            .iter()
+            .filter(|&&(j, q)| {
+                socket[j] == socket[i] && horizontal(q - base).normalize_or(axis).dot(axis) > 0.60
+            })
+            .collect();
+        for _ in 0..if bare { 16 } else { 5 } {
+            let room = |q: Vec3| {
+                points
+                    .iter()
+                    .map(|p| p.distance_squared(project(q)))
+                    .fold(f32::INFINITY, f32::min)
+            };
+            let Some(&&(j, q)) = candidates
+                .iter()
+                .max_by(|a, b| room(a.1).total_cmp(&room(b.1)))
+            else {
+                break;
+            };
+            if room(q) < (width * 0.05).powi(2) {
+                break;
+            }
+            trace(j, q);
+            points.push(project(q));
+        }
+        let lo = strokes
+            .iter()
+            .map(|(a, b, _)| a.y.min(b.y))
+            .fold(f32::INFINITY, f32::min);
+        let hi = strokes
+            .iter()
+            .map(|(a, b, _)| a.y.max(b.y))
+            .fold(f32::NEG_INFINITY, f32::max);
+        // Keep the cutout clear of both edges. At winter distances
+        // include the fine laterals lost when flattening to the midrib.
+        let reach = if bare { 1.019 } else { 1. };
+        let size = Vec2::new(width, (hi - lo).max(0.001));
+        let ratio = Leafage::Birch.span() / size;
+        for (a, b, r) in &mut strokes {
+            let map = |p: Vec2| {
+                let q = (p - Vec2::new(size.x * 0.5, lo)) * ratio;
+                Vec2::new(q.x.max(-0.108), q.y)
+            };
+            *a = map(*a);
+            *b = map(*b);
+            *r *= ratio.x.min(ratio.y);
+        }
+        for m in &mut levels[if bare { 1 } else { 2 }..] {
+            let origin = base + ray * (reach * 0.5) + Vec3::Y * lo;
+            card(
+                m,
+                origin,
+                Vec3::Y,
+                axis.cross(Vec3::Y),
+                Vec2::new(size.x * reach, size.y),
+                first + result.len(),
+                0.,
+                1,
+                axis * 0.5,
+                [give(origin), give(origin + Vec3::Y * size.y)],
+                0.8,
+            );
+        }
+        result.push(strokes);
+    }
+    result
+}

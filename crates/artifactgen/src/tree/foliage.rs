@@ -1,4 +1,6 @@
 //! Paints sprigs, leaves, reeds and beard moss into one cut-out texture. A tree has too many leaves to model each.
+mod birch;
+pub(super) use birch::size as birch_size;
 use crate::mesh::*;
 use crate::rock::bake::bleed;
 use crate::util::*;
@@ -417,11 +419,26 @@ pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures
     paint_tree(k, seed, size, tint, 1.)
 }
 pub(super) fn paint_tree(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f32) -> PbrTextures {
+    paint_sprays(k,seed,size,tint,growth,None)
+}
+pub(super) type Fans = Vec<Vec<(Vec2,Vec2,f32)>>;
+pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f32, branches: Option<(bool,&Fans)>) -> PbrTextures {
     let n = size.next_power_of_two().clamp(256, 4096) as usize;
     let cell = n / SIDE;
     let span = k.span();
     let through = k.colors().2;
-    let things: Vec<Vec<Leaf>> = (0..SLOTS).map(|i| arrange(k, i, &mut Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf), growth)).collect();
+    let things: Vec<Vec<Leaf>> = (0..SLOTS).map(|i| {
+        let mut rng = Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf);
+        if let Some((bare,fans)) = branches {
+            let start = if bare {4} else {8};
+            if i < start { return birch::spray(i,&mut rng,bare) }
+            let mut strokes=Vec::new();
+            if let Some(lines)=fans.get(i-start) {
+                for &(a,b,r) in lines {wood(&mut strokes,a,b,r,hex(0x8f8276))}
+            }
+            strokes
+        } else { arrange(k,i,&mut rng,growth) }
+    }).collect();
     let texel = (span.x / 0.94 / cell as f32).max(span.y / 0.97 / cell as f32);
     let dots: Vec<([u8; 4], [u8; 4], [u8; 4], u16)> = (0..n * n).into_par_iter().map(|o| {
         let (x, y) = (o % n, o / n);
