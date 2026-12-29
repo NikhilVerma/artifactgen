@@ -1,5 +1,5 @@
 //! How much sun the leaves that one sees get, when another level of detail casts the shadow. `cargo test --release --test level_sun -- --ignored --nocapture`
-use artifactgen::{glam::*, skin::TreeKind, thing::*, tree::*};
+use artifactgen::{MeshData, Tex, glam::*, skin::TreeKind, thing::*, tree::*};
 
 const N: usize = 900;
 /// The first leaf along a direction for every 1.5 cm: how far along, and where.
