@@ -113,6 +113,9 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         m.base.perceptual_roughness *= plan.number("rough=", 1.0);
         m.extension.wind.before.w = plan.number("nearer=", 0.0) + plan.number("leaves=", 0.0);
     }
+    // Once `dull` missed the far cards, and glossy cards were measured against dull leaves for days.
+    let glossy = leaves.iter().map(|m| m.1.base.reflectance).chain(far.iter().map(|m| m.1.base.reflectance)).filter(|r| *r > 0.0).count();
+    if plan.says("dull") { assert!(!leaves.is_empty() && !far.is_empty() && glossy == 0, "dull left {glossy} materials with gloss"); }
     let turned = |x: f32, z: f32| Transform::from_xyz(x, 0.0, z).with_rotation(Quat::from_rotation_y(x * 1.7 + z));
     for (kind, x, z) in [(plan.says("pine") as usize, 6.5, -13.0), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)] { spawn_thing(&mut cmd, &trees[kind], turned(x, z), plan.number("quality=", 1.0)); }
     if plan.shots.iter().any(|s| s.0 == "thirty") { spawn_thing(&mut cmd, &trees[plan.says("pine") as usize], turned(60.0, -36.0), plan.number("quality=", 1.0)); }
