@@ -548,8 +548,8 @@ fn leaves(nodes: &[Node], marks: &[Mark], full: f32) -> (Vec<f32>, Vec<f32>, Vec
         // A short shoot does not take the leaves from the wood it stands on.
         load[i] = load[i].max(marks[i].bear);
         leaf[i] = marks[i].own * ((most - load[i]) / (most - 2.0)).clamp(0.0, 1.0);
-        // Just a few leaves do not hide it.
-        bare[i] *= 1.0 - smoothstep(0.15, 0.45, leaf[i]);
+        // Just a few leaves do not hide it, least of all on a young tree, where each twig stands alone.
+        bare[i] *= 1.0 - smoothstep(lerp(0.30, 0.15, full), 0.45, leaf[i]);
         if i == 0 { break }
         let u = nodes[i].up;
         if marks[i].shoot >= 0.0 { load[u] += load[i] }
@@ -565,7 +565,7 @@ fn shoots(nodes: &mut Vec<Node>, marks: &mut Vec<Mark>, inner: &[f32], trunk: &[
         // None low at the stem.
         let clear = smoothstep(0.135, 0.17, nodes[i].p.y / h).max(smoothstep(0.11, 0.15, aside(trunk, nodes[i].p) / h));
         // On a young tree only where the wood is bare for a tenth of the height.
-        let pole = smoothstep(0.055, 0.085, bare[i] / h) * wire;
+        let pole = smoothstep(lerp(0.035, 0.055, full), 0.085, bare[i] / h) * wire;
         let much = marks[i].shoot * (1.0 - leaf[i]) * (full * (inner[i] * 0.5).max(wire)).max(pole) * clear;
         if much <= 0.0 { continue }
         // Its numbers come from the wood it stands on, so it stays the same shoot while others come and go.
