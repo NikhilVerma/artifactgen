@@ -6,15 +6,16 @@
 //! `canopy` looks up from under the near tree, as `treelight` does.
 //! `gloss` adds the sheen of leaves and wood, with the engine's own numbers: 4 % seen from the front (GGX and Schlick), roughness and normals
 //! from the textures. What it does not mirror goes on as before.
-//! Each pixel has 22 numbers: all light; straight from the sun; straight from the sky; sun by way of leaves; sky by way of
+//! Each pixel has 25 numbers: all light; straight from the sun; straight from the sky; sun by way of leaves; sky by way of
 //! leaves; anything that touched the ground (three colours each); how much of the pixel is the near tree's leaves, how much of that the sun reaches,
-//! and the mean share of the upper sky those leaves see, and of the whole sphere.
+//! and the mean share of the upper sky those leaves see, and of the whole sphere. Last the sunlight that shines straight through a leaf
+//! (three colours): it is part of `straight from the sun`.
 use bevy::math::Vec3;
 use bevy_artifactgen::artifactgen::{self, skin::TreeKind, thing::Thing, tree::TreeParams};
 use bevy_artifactgen::sky::Sky;
 use rayon::prelude::*;
 
-const OUT: usize = 22;
+const OUT: usize = 25;
 const BOUNCES: usize = 24;
 
 struct Skin { rgba: Vec<u8>, pass: Vec<u8>, rough: Vec<u8>, turn: Vec<[i8; 2]>, w: usize, h: usize, leaf: bool }
@@ -263,7 +264,9 @@ fn main() {
                     let side = if cos > 0.0 { n } else { -n };
                     if s.hit(at + side * 1e-3, to_sun, true).is_none() {
                         if step == 0 && near { sum[19] += 1.0 }
-                        add(&mut sum, w * sun * (cos.abs() * share / std::f32::consts::PI * show), if soil { 5 } else if step == 0 { 1 } else { 3 });
+                        let light = w * sun * (cos.abs() * share / std::f32::consts::PI * show);
+                        if step == 0 && cos <= 0.0 { for c in 0..3 { sum[22 + c] += light[c] as f64 } }
+                        add(&mut sum, light, if soil { 5 } else if step == 0 { 1 } else { 3 });
                     }
                 }
                 let side = if r.f() < through { -n } else { n };

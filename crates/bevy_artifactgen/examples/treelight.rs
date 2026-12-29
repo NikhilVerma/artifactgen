@@ -8,6 +8,7 @@
 //! `dull` takes the gloss off leaves. `faces` gives every leaf the direction of its own face, not the soft one of the crown.
 //! `ground` lights the lower half of the sky map like the ground of this scene: by its real suns and sky. The painted one gets about a
 //! third of the noon sun.
+//! `sunonly` takes the sky's light away and leaves the sun, `front` stops light through leaves.
 //! `quality=100` keeps the finest mesh and its own shadows at every distance.
 //! `lawn` puts grass where the ferns stand.
 //! `rough=1.5` makes leaves that much rougher.
@@ -88,6 +89,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     // To take the gloss of leaves apart. Before the sky value goes, which marks our meshes.
     for (_, m) in leaves.iter_mut() {
         if plan.says("dull") { m.base.reflectance = 0.0 }
+        if plan.says("front") { m.base.diffuse_transmission = 0.0 }
         if m.extension.wind.before.z > 0.0 { println!("leaves spread {:.3} round their soft direction", m.extension.wind.before.z) }
         m.base.perceptual_roughness *= plan.number("rough=", 1.0);
     }
@@ -203,6 +205,7 @@ fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query
     let Some((v, l)) = plan.shots.get(t.step).cloned() else { t.frame += 1; if t.frame > 200 { exit.write(AppExit::Success); } return };
     let truth = plan.says("truth");
     let (radiance, real, ev) = if t.frame == 0 || truth && !t.waits { if plan.says("ground") { over_real_ground(light(&l)) } else { light(&l) } } else { (Box::new(|_: Vec3| Vec3::ZERO) as Light, vec![], 0.0) };
+    let radiance: Light = if plan.says("sunonly") { Box::new(|_: Vec3| Vec3::ZERO) } else { radiance };
     if t.frame == 0 {
         let (place, fov) = view(&v);
         *at = place;
