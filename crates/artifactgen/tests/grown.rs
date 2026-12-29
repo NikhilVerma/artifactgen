@@ -343,6 +343,60 @@ fn tree_guard_triangle_limits() {
     }
 }
 
+/// How much sky the leaves cover, seen from four sides. Gaps under 20 cm are closed.
+fn leaf_outline(m: &MeshData, tex: &artifactgen::PbrTextures, h: f32) -> f32 {
+    const W: usize = 420;
+    let (n, px) = (tex.albedo.size as usize, W as f32 / (h * 1.9));
+    let g = (0.10 * px).round().max(1.0) as i32;
+    let grow = |on: &[bool], want: bool| -> Vec<bool> {
+        (0..W * W).map(|o| {
+            let (x, y) = ((o % W) as i32, (o / W) as i32);
+            let near = [(0, 0), (g, 0), (-g, 0), (0, g), (0, -g)].iter().any(|(a, b)| {
+                let (x, y) = (x + a, y + b);
+                (0..W as i32).contains(&x) && (0..W as i32).contains(&y) && on[y as usize * W + x as usize] == want
+            });
+            near == want
+        }).collect()
+    };
+    (0..4).map(|k| {
+        let side = Vec3::new((k as f32 * 0.785).cos(), 0.0, (k as f32 * 0.785).sin());
+        let mut on = vec![false; W * W];
+        for q in m.idx.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| q[k] as usize);
+            let e = (m.pos[b].distance(m.pos[a]).max(m.pos[c].distance(m.pos[a])) * px * 1.3).ceil().max(1.0) as usize;
+            for i in 0..=e { for j in 0..=e - i {
+                let (u, v) = (i as f32 / e as f32, j as f32 / e as f32);
+                let uv = m.uv[a] * (1.0 - u - v) + m.uv[b] * u + m.uv[c] * v;
+                let at = |x: f32| ((x.rem_euclid(1.0) * n as f32) as usize).min(n - 1);
+                if tex.albedo.mips[0][(at(uv.y) * n + at(uv.x)) * 4 + 3] < 128 { continue }
+                let p = m.pos[a] * (1.0 - u - v) + m.pos[b] * u + m.pos[c] * v;
+                let (x, y) = (W as f32 * 0.5 + p.dot(side) * px, W as f32 * 0.95 - p.y * px);
+                if x >= 0.0 && y >= 0.0 && (x as usize) < W && (y as usize) < W { on[y as usize * W + x as usize] = true }
+            } }
+        }
+        grow(&grow(&on, true), false).iter().filter(|b| **b).count() as f32
+    }).sum()
+}
+/// An oak that swells or thins where a level changes catches the eye as one walks past.
+#[test]
+fn an_oak_keeps_its_outline_from_level_to_level() {
+    let mut bad = vec![];
+    for (h, age) in [(5.0, 0.2), (9.5, 0.5), (11.0, 0.8), (13.5, 1.0)] {
+        let mut all = [vec![], vec![]];
+        for seed in 1..=6 {
+            let t = generate_tree(&TreeParams { texture_size: 256, bark_size: Some(256), ..TreeParams::fit(TreeKind::Oak, h, seed).aged(age) });
+            let tex = t.leaves.as_ref().unwrap();
+            let near = leaf_outline(&t.lods[0].leaves, tex, h);
+            for level in [1, 2] { all[level - 1].push(leaf_outline(&t.lods[level].leaves, tex, h) / near) }
+        }
+        for (level, v) in all.iter().enumerate() {
+            let mean = v.iter().sum::<f32>() / v.len() as f32;
+            println!("{h} m, level {}: {mean:.3} of the near outline, single oaks {v:.3?}", level + 1);
+            if (mean - 1.0).abs() > 0.03 { bad.push(format!("{h} m, level {}: {mean:.3} of the near outline", level + 1)) }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
 #[test]
 fn trees_get_light_enough_for_the_distance() {
     for kind in TreeKind::ALL {
