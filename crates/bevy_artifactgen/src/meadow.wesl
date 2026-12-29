@@ -10,7 +10,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::main_pass_post_lighting_processing,
 };
-import bevy_artifactgen::blades::{Blade, SOUTH, head_strength, stood, laws, merged, slope_at, share_at, bloom_at, pack, unpack};
+import bevy_artifactgen::blades::{Packed, opened, SOUTH, head_strength, stood, laws, merged, slope_at, share_at, bloom_at, pack, unpack};
 import bevy_artifactgen::field::{broad_tint, aged};
 
 import bevy_artifactgen::leaf::{light_leaf, unpushed};
@@ -29,7 +29,8 @@ struct Placed {
     @location(8) bloom: vec3<f32>,
 }
 @vertex
-fn vertex(v: Blade) -> Placed {
+fn vertex(packed: Packed) -> Placed {
+    let v = opened(packed);
     var out: Placed;
     let m = mesh_functions::get_world_from_local(v.instance_index);
     let s = stood(v, m, 0.0);
