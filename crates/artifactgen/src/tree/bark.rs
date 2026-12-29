@@ -1521,6 +1521,294 @@ pub(super) fn uv(oak: bool, band: usize, u: f32, t: f32) -> Vec2 {
     Vec2::new(x, 1. - y / ROWS_IN_MAP as f32)
 }
 
+// A branch emerges through the carved surface, often partway between two
+// rings. Sample the triangle it actually pierces, including the UV wrap.
+struct Collar {
+    at: Vec3,
+    normal: Vec3,
+    tangent: Vec3,
+    band: usize,
+    u: f32,
+    t: f32,
+    distance: f32,
+}
+
+fn collar(
+    m: &MeshData,
+    stem: usize,
+    pts: &[(Vec3, f32)],
+    oak: bool,
+    column: Option<(usize, usize)>,
+) -> Option<Collar> {
+    let mut distance = 0.;
+    for (ring, pair) in pts.windows(2).enumerate() {
+        let (a, b) = if let Some((first, row)) = column {
+            let i = first + ring * row;
+            (m.pos[i], m.pos[i + row])
+        } else {
+            (pair[0].0, pair[1].0)
+        };
+        let d = b - a;
+        let mut best = 1.0001;
+        let mut hit = None;
+        for tri in m.idx[..stem].chunks_exact(3) {
+            let [i, j, k] = [tri[0], tri[1], tri[2]].map(|i| i as usize);
+            let p = m.pos[i];
+            if p.y.min(m.pos[j].y).min(m.pos[k].y) > a.y.max(b.y)
+                || p.y.max(m.pos[j].y).max(m.pos[k].y) < a.y.min(b.y)
+            {
+                continue;
+            }
+            let e = m.pos[j] - p;
+            let f = m.pos[k] - p;
+            let n = e.cross(f);
+            let den = d.dot(n);
+            if den <= 1e-12 {
+                continue;
+            }
+            let q = a - p;
+            let t = -q.dot(n) / den;
+            if !(0.0..=1.).contains(&t) || t >= best {
+                continue;
+            }
+            let u = q.cross(f).dot(d) / den;
+            let v = e.cross(q).dot(d) / den;
+            if u < 0. || v < 0. || u + v > 1. {
+                continue;
+            }
+            let w = 1. - u - v;
+            let uv0 = m.uv[i] * w + m.uv[j] * u + m.uv[k] * v;
+            let normal = (m.nrm[i] * w + m.nrm[j] * u + m.nrm[k] * v).normalize_or(m.nrm[i]);
+            let tangent = (m.tan[i] * w + m.tan[j] * u + m.tan[k] * v)
+                .truncate()
+                .normalize_or(m.tan[i].truncate());
+            for band in 0..=upper(oak).len() {
+                let lo = uv(oak, band, 0., 0.);
+                let hi = uv(oak, band, 1., 1.);
+                let local = (uv0 - lo) / (hi - lo);
+                if local.min_element() >= -0.0001 && local.max_element() <= 1.0001 {
+                    best = t;
+                    hit = Some(Collar {
+                        at: a + d * t,
+                        normal,
+                        tangent,
+                        band,
+                        u: local.x.clamp(0., 1.),
+                        t: local.y.clamp(0., 1.),
+                        distance: distance + pair[0].0.distance(pair[1].0) * t,
+                    });
+                    break;
+                }
+            }
+        }
+        if hit.is_some() {
+            return hit;
+        }
+        distance += pair[0].0.distance(pair[1].0);
+    }
+    None
+}
+
+// A complete strip is about a metre of wood. Put each change of strip on
+// the closest existing ring, copying just its corners for the other UVs.
+pub(super) fn limb(
+    m: &mut MeshData,
+    stem: usize,
+    first: usize,
+    indices: usize,
+    sides: usize,
+    pts: &[(Vec3, f32)],
+    oak: bool,
+    base: f32,
+    border: f32,
+    whorl: f32,
+    seed: u32,
+) {
+    let row = sides + 1;
+    let end = m.pos.len();
+    let last = pts.len() - 1;
+    let mut dist = Vec::with_capacity(pts.len());
+    dist.push(0.);
+    for pair in pts.windows(2) {
+        dist.push(dist.last().unwrap() + pair[0].0.distance(pair[1].0));
+    }
+    let site = if stem > 0 {
+        collar(m, stem, pts, oak, None)
+    } else {
+        None
+    };
+    // On a sloping bough the lower and upper edges can leave the
+    // parent a whole ring apart. Use the skin under each edge.
+    let mut edges = Vec::new();
+    if let Some(hit) = &site {
+        if pts[0].1 > 0.025 {
+            let count = dist.partition_point(|&s| s <= hit.distance + 0.42);
+            for j in 0..sides {
+                edges.push(collar(
+                    m,
+                    stem,
+                    &pts[..(count + 1).min(pts.len())],
+                    oak,
+                    Some((first + j, row)),
+                ));
+            }
+        }
+    }
+    let mut band = site
+        .as_ref()
+        .map_or(if !oak && pts[0].0.y > whorl { 4 } else { 1 }, |s| s.band);
+    // The parent's tangent can point towards either end of the
+    // unrolled half-ring. Match it before blending or the grain folds.
+    let reverse = site
+        .as_ref()
+        .is_some_and(|s| (m.pos[first] - pts[0].0).dot(s.tangent) > 0.);
+    let phase = site.as_ref().map_or_else(|| unit(hash_u32(seed)), |s| s.u);
+    let span = |band: usize| {
+        if oak {
+            [border, 1.05, 1.05][band]
+        } else {
+            [border, 0.99, 0.99, 3.78, 1.06, 1.06][band]
+        }
+    };
+    let mut from = site.as_ref().map_or(0., |s| s.distance - s.t * span(band));
+    let mut a = 0;
+    loop {
+        let target = from + span(band);
+        let mut b = a + 1;
+        while b < last && (dist[b] + dist[b + 1]) * 0.5 < target {
+            b += 1
+        }
+        // The branch starts inside its parent. Never spend a whole strip
+        // inside the trunk, even if the exit lies just below a strip edge.
+        if let Some(s) = &site {
+            while b < last && dist[b] < s.distance + 0.09 {
+                b += 1
+            }
+        }
+        let start = from.min(dist[a]);
+        let length = if b == last {
+            (dist[b] + 2. * pts[b].1 - start).max(span(band))
+        } else {
+            dist[b] - start
+        };
+        let length = length.max(1e-6);
+        let copy = m.pos.len();
+        let until = if b == last {
+            end
+        } else {
+            first + (b + 1) * row
+        };
+        for i in first + a * row..until {
+            let ring = ((i - first) / row).min(last);
+            let j = (i - first) % row;
+            let radius = pts[ring].1;
+            let cap = i >= first + pts.len() * row;
+            let s = dist[ring]
+                + if cap {
+                    if i == end - 1 { 2. * radius } else { radius }
+                } else {
+                    0.
+                };
+            let t = ((s - start) / length).clamp(0., 1.);
+            // Borrow a narrow piece of the strip for thinner wood. Turn
+            // back on the opposite side to close it without a vertical seam.
+            let half = sides / 2;
+            let turn = if j <= half {
+                j as f32 / half as f32
+            } else {
+                (sides - j) as f32 / (sides - half) as f32
+            };
+            let turn = if reverse { 1. - turn } else { turn };
+            let width = (0.78 * radius / base).clamp(0.007, 1.);
+            let mid = phase.clamp(0.5 * width, 1. - 0.5 * width);
+            let mut u = if i == end - 1 {
+                mid
+            } else {
+                mid + (turn - 0.5) * width
+            };
+            let mut v = t;
+            let mut n = m.nrm[i];
+            let mut tan = m.tan[i];
+            if (j > half) != reverse {
+                tan = -tan;
+            }
+            let edge = edges.get(j % sides).and_then(Option::as_ref);
+            if let Some(site) = edge.or(site.as_ref()) {
+                let blend = 1. - smoothstep(0., 0.42, s - site.distance);
+                let grain = blend * (1. - 0.62 * smoothstep(0., 0.17, s - site.distance));
+                if blend > 0. {
+                    let delta = m.pos[i] - site.at;
+                    let along = site.normal.cross(site.tangent);
+                    // Project across the collar at the exit, then let the
+                    // grain run along the limb as it turns away.
+                    let projected =
+                        site.u + delta.dot(site.tangent) / (std::f32::consts::TAU * base);
+                    if (u - projected).abs() < 0.5 {
+                        u = lerp(u, projected.clamp(0., 1.), 0.92 * grain);
+                    }
+                    if a == 0 && site.band == band {
+                        let p = site.t + delta.dot(along) / span(band);
+                        v = lerp(
+                            t,
+                            p.clamp(0., 1.),
+                            0.87 * grain * (1. - smoothstep(0.84, 1., t)),
+                        );
+                    }
+                    let w = blend * 0.95 * smoothstep(-0.98, -0.60, n.dot(site.normal));
+                    n = n.lerp(site.normal, w).normalize_or(n);
+                    let axis = tan.truncate().lerp(site.tangent, w);
+                    tan = (axis - n * axis.dot(n))
+                        .normalize_or(basis(n).0)
+                        .extend(tan.w);
+                }
+            }
+            let tex = uv(oak, band, u, v);
+            if ring == b && b < last {
+                m.push(m.pos[i], n, tex, tan, m.aux[i]);
+            } else {
+                m.uv[i] = tex;
+                m.nrm[i] = n;
+                m.tan[i] = tan;
+            }
+        }
+        if b == last {
+            break;
+        }
+        let offset = indices + (b - 1) * sides * 6;
+        for index in &mut m.idx[offset..offset + sides * 6] {
+            if *index as usize >= first + b * row {
+                *index += (copy - first - b * row) as u32
+            }
+        }
+        a = b;
+        from = dist[b];
+        band = match band {
+            0 | 2 => 1,
+            1 => 2,
+            3 | 5 => 4,
+            _ => 5,
+        };
+    }
+    // Texture direction reverses at the fold. The two faces there
+    // need opposite tangents, as at the cut along the first column.
+    let mut previous = None;
+    for segment in 0..last {
+        let offset = indices + (segment * sides + sides / 2) * 6;
+        for k in [0, 5] {
+            let i = m.idx[offset + k] as usize;
+            let copy = match previous {
+                Some((p, c)) if p == i => c,
+                _ => m.push(m.pos[i], m.nrm[i], m.uv[i], -m.tan[i], m.aux[i]),
+            };
+            m.idx[offset + k] = copy;
+            if k == 0 {
+                m.idx[offset + 3] = copy;
+            }
+            previous = Some((i, copy));
+        }
+    }
+}
+
 // Every boundary is a multiple of one guard width. Until the guard is
 // one pixel wide, every 2x2 reduction therefore belongs to one strip.
 // Reconcile the two edge rows at each scale, then use a shared distant
@@ -1943,31 +2231,41 @@ pub(super) fn bake(
                         }
                         sky += 1. / (1. + slope * slope);
                     }
-                    let joint = smoothstep(0.5, 8., -a.z);
-                    let patch = grain(7. * x as f32 / w as f32, samples[y] * 0.055, 7, p.seed);
-                    let moss = if !oak {
-                        // Moisture persists in broad sheltered patches. The
-                        // crevices contribute shade but cannot draw the colony.
-                        let u = x as f32 / w as f32;
-                        let shade = (u * std::f32::consts::TAU - trunk.shaded).cos();
-                        let damp = grain(u * 3., samples[y] * 0.026, 3, p.seed ^ 412);
-                        let cover = p.growth.moss * 0.71
-                            + 0.24 * shade
-                            + 0.44 * damp
-                            + 0.34 * patch
-                            + 0.04 * joint;
-                        (1. - smoothstep(42., 204., samples[y]))
-                            * smoothstep(0., 0.2, p.growth.moss)
-                            * smoothstep(0.42, 0.96, cover)
+                    // Algae spread over damp patches, including the tops of
+                    // the plates. Depth affects the lighting, never the mask.
+                    let u = x as f32 / w as f32;
+                    let shade = (u * std::f32::consts::TAU - trunk.shaded).cos();
+                    let wet = p.growth.moss.clamp(0., 1.);
+                    let h = samples[y];
+                    let moss = if h < 204. && wet > 0. {
+                        // Old plates differ in how long they stay wet. Retain
+                        // that difference across an entire plate. Fine patches
+                        // spread from those damp spots, not along the clefts.
+                        let damp = grain(u * 5., h * 0.026, 5, p.seed ^ 412);
+                        let tuft = grain(u * 21., h * 0.116, 21, p.seed ^ 910);
+                        let dust = grain(u * 57., h * 0.31, 57, p.seed ^ 818);
+                        let broken = grain(u * 131., h * 0.73, 131, p.seed ^ 427);
+                        let cover = 0.58 * wet
+                            + 0.23 * shade
+                            + 0.29 * damp
+                            + 0.40 * a.weathering
+                            + 0.36 * tuft
+                            + 0.23 * dust
+                            + 0.14 * broken;
+                        let strength =
+                            smoothstep(0., 0.25, wet) * (0.57 + 0.43 * smoothstep(0.25, 0.90, wet));
+                        strength * (1. - smoothstep(0., 204., h)) * smoothstep(0.115, 0.73, cover)
                     } else {
-                        (1. - smoothstep(65., 219., samples[y]))
-                            * smoothstep(0.72, 1.18, p.growth.moss * 0.88 + patch + 0.36 * joint)
+                        0.
                     };
-                    let c = a.colour * Vec3::new(0.96, 0.91, 0.86) * tint;
+                    let c = a.colour * Vec3::new(0.96, 0.91, 0.86);
+                    // Even dense growth follows the light and dark of the
+                    // plate, but has its own pigment over the orange cork.
+                    let value = c.dot(Vec3::new(0.213, 0.715, 0.072));
+                    let algae = value.min(c.y * 1.07) * Vec3::new(0.61, 0.89, 0.52);
                     let j = col * 4;
-                    rgb[j..j + 3].copy_from_slice(
-                        &c.lerp(hex(0x526131), moss * 0.82).to_array().map(to_srgb8),
-                    );
+                    rgb[j..j + 3]
+                        .copy_from_slice(&(c.lerp(algae, moss) * tint).to_array().map(to_srgb8));
                     nrm[j..j + 3].copy_from_slice(
                         &normal.to_array().map(|v| (127.5 + 127.5 * v).round() as u8),
                     );
@@ -1978,7 +2276,7 @@ pub(super) fn bake(
                         (255. * rough).round() as u8,
                         0,
                     ]);
-                    mask[j] = (joint * 255.) as u8;
+                    mask[j] = (smoothstep(0.5, 8., -a.z) * 255.) as u8;
                     mask[j + 3] = (moss * 255.) as u8;
                     height[col] = a.z * 0.001;
                 }
@@ -2213,5 +2511,100 @@ fn a_split_between_rows_keeps_its_area() {
                 assert!((area - inner - outer).abs() < 1e-4);
             }
         }
+    }
+}
+
+#[test]
+fn long_limbs_repeat_by_distance_and_leave_the_parent_skin_gradually() {
+    for oak in [true, false] {
+        let mut mesh = MeshData::default();
+        // A flat piece of the trunk, crossed normally at 20 cm.
+        for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (0., 0.5)] {
+            mesh.push(
+                Vec3::new(x, y, 0.2),
+                Vec3::Z,
+                uv(oak, 1, 0.5 + x / std::f32::consts::TAU, 0.5 + y),
+                Vec3::X.extend(-1.),
+                Vec2::ZERO,
+            );
+        }
+        mesh.idx.extend([0, 1, 2]);
+        let pts: Vec<_> = (0..=60)
+            .map(|i| (Vec3::Z * (i as f32 * 0.1), 0.05))
+            .collect();
+        let sides = 8;
+        tube(
+            &mut mesh,
+            &Tube {
+                pts: &pts,
+                sides,
+                tile: Vec2::ONE,
+                round: 1.,
+                swell: &|_, _| 1.,
+                give: &|_| 0.,
+                torn: None,
+            },
+        );
+        let before = mesh.tris();
+        limb(
+            &mut mesh,
+            3,
+            3,
+            3,
+            sides as usize,
+            &pts,
+            oak,
+            1.,
+            2.5,
+            6.,
+            123,
+        );
+        assert_eq!(mesh.tris(), before);
+        let corner = |ring: usize| 3 + ring * (sides as usize + 1);
+        let at = corner(2);
+        assert!(mesh.nrm[at].z > 0.95);
+        assert!(mesh.uv[at].distance(uv(oak, 1, 0.5 + 0.05 / std::f32::consts::TAU, 0.5)) < 0.003);
+        assert!(mesh.nrm[corner(4)].z > 0.3 && mesh.nrm[corner(4)].z < 0.95);
+        assert!(mesh.nrm[corner(7)].z.abs() < 0.001);
+        let pitch = if oak { 1.05 } else { 0.99 };
+        let collar = (mesh.uv[at].y - mesh.uv[corner(4)].y)
+            / (uv(oak, 1, 0., 0.).y - uv(oak, 1, 0., 1.).y)
+            * pitch;
+        println!("oak={oak}, 20 cm collar uses {collar:.3} m of bark");
+        assert!((0.15..0.25).contains(&collar));
+        let mut wraps = 0;
+        let mut metres = 0.;
+        let strip = |pos: Vec2| {
+            (1..=2)
+                .find(|&k| {
+                    pos.x >= uv(oak, k, 0., 0.).x
+                        && pos.x <= uv(oak, k, 1., 0.).x
+                        && pos.y <= uv(oak, k, 0., 0.).y
+                        && pos.y >= uv(oak, k, 0., 1.).y
+                })
+                .unwrap()
+        };
+        for (ring, block) in mesh.idx[3..].chunks_exact(6 * sides as usize).enumerate() {
+            let a = mesh.uv[block[0] as usize];
+            let b = mesh.uv[block[5] as usize];
+            let band = strip(a);
+            assert_eq!(strip(b), band);
+            if ring >= 7 {
+                let length = if oak { 1.05 } else { 0.99 };
+                metres +=
+                    (a.y - b.y) / (uv(oak, band, 0., 0.).y - uv(oak, band, 0., 1.).y) * length;
+            }
+            if b != mesh.uv[corner(ring + 1)] {
+                let next = mesh.uv[corner(ring + 1)];
+                assert_eq!(strip(next), 3 - band);
+                assert_eq!(b.y, uv(oak, band, 0., 1.).y);
+                assert_eq!(next.y, uv(oak, 3 - band, 0., 0.).y);
+                wraps += 1;
+            }
+        }
+        assert!(
+            wraps >= 5 && (metres - 5.3).abs() < 0.32,
+            "{wraps} wraps, {metres} m"
+        );
     }
 }

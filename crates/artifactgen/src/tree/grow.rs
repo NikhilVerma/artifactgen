@@ -1150,6 +1150,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         let mut m = MeshData::default();
         // From the middle distance on, clouds hide the twigs of a live oak.
         let thin = [0.0, tip * if p.kind == TreeKind::Oak && !p.dead { 2.6 } else { 1.9 }, tip * 5.0][level];
+        let mut stem_indices = 0;
         for (k, l) in limbs.iter().enumerate() {
             let r0 = nodes[l[if k == 0 { 0 } else { 1 }]].r;
             // A very small tree is thinner than the limit for twigs, but its leader always stays.
@@ -1215,6 +1216,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 else { sides };
             let end = !stub && nodes[*l.last().unwrap()].torn && pts.last().unwrap().1 > tip * 1.5;
             let start = m.pos.len();
+            let indices = m.idx.len();
             let round = (std::f32::consts::TAU * r0 / tile.x).round().max(1.0);
             tube(&mut m, &Tube { pts: &pts, sides, tile, round, swell: &|_, _| 1.0, give: &give, torn: end.then_some(p.seed ^ k as u32 * 31) });
             if stub {
@@ -1237,12 +1239,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 if k == 0 {
                     leader_uv(&mut m, &distances, sides as usize, &joins, oak, &lengths);
                 } else {
-                    // One complete periodic turn, even for a limb whose tube
-                    // originally wrapped several times. Include torn tips.
-                    let last = m.uv[start..].iter().map(|uv| uv.y).fold(-1., f32::min);
-                    for uv in &mut m.uv[start..] {
-                        *uv = bark::uv(oak, 1, uv.x / round, uv.y / last);
-                    }
+                    let stem = if limbs[0].contains(&l[0]) { stem_indices } else { 0 };
+                    bark::limb(&mut m, stem, start, indices, sides as usize, &pts, oak, base, foot.bark_end(oak), whorl, p.seed ^ l[1] as u32);
                 }
             }
             if k == 0 && low > 0 && level < 2 {
@@ -1266,6 +1264,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             }
             if k == 0 && grown {
                 bark::carve(&mut m, bark, oak, base, foot.bark_end(oak), &pts, &distances, carve_detail && level == 0);
+                stem_indices = m.idx.len();
             }
         }
         m
