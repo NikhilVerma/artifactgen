@@ -314,6 +314,11 @@ fn crooked(nodes: &mut Vec<Node>, from: usize, goal: Vec3, step: f32, rng: &mut 
     }
     path
 }
+/// How far a place is from the axis of the stem, level with it. Above the stem the axis goes straight up.
+fn off_axis(trunk: &[Vec3], q: Vec3) -> f32 {
+    let i = trunk.partition_point(|p| p.y < q.y).min(trunk.len() - 1);
+    (q.x - trunk[i].x).hypot(q.z - trunk[i].z)
+}
 /// How many nodes the stem of a live oak has. They come first, each on the one before.
 fn stem_of(nodes: &[Node]) -> usize { (1..nodes.len()).find(|&i| nodes[i].up + 1 != i).unwrap_or(nodes.len()) }
 /// The wood of a live oak gets its shape from what it carries, but not step by step: the stem tapers smoothly past its limbs, heavy limbs are thicker than their twigs ask for, and no wood is thicker than the wood it grows from.
@@ -443,14 +448,18 @@ fn live_oak(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
     // Inner ones first, so the way to the outer ones is short. Each hangs on the nearest wood that lies further in.
     clouds.sort_by(|a, b| (a.0 - middle).length().total_cmp(&(b.0 - middle).length()));
     let mut forks = vec![0u32; nodes.len()];
+    let trunk: Vec<Vec3> = nodes[..stem].iter().map(|n| n.p).collect();
     for (c, r) in clouds {
         let foot = c - Vec3::Y * r * 0.35;
         let deep = foot.distance(middle);
         // A shoot goes on the way its limb was going. Forks lie apart along a limb, so it gets thinner bit by bit and never ends in a thick stump.
         let ahead = |i: usize| (nodes[i].p - nodes[nodes[i].up].p).normalize_or(Vec3::Y);
+        // Wood does not turn back to its own stem: a cloud close to the stem hangs on the stem or on wood that is just as close.
+        let near = off_axis(&trunk, foot);
         let cost = |i: usize| {
             let (way, far) = (foot - nodes[i].p, nodes[i].p.distance(foot));
-            far * (1.0 + 3.0 * (0.75 - ahead(i).dot(way.normalize_or(Vec3::Y))).max(0.0)) + 1.2 * (nodes[i].p.distance(middle) - deep + r).max(0.0) + h * 0.05 * forks[i] as f32
+            let back = if i < stem { 0.0 } else { (off_axis(&trunk, nodes[i].p) - near - h * 0.03).max(0.0) };
+            far * (1.0 + 3.0 * (0.75 - ahead(i).dot(way.normalize_or(Vec3::Y))).max(0.0)) + 1.2 * (nodes[i].p.distance(middle) - deep + r).max(0.0) + h * 0.05 * forks[i] as f32 + 8.0 * back
         };
         let Some(at) = (1..nodes.len()).filter(|&i| nodes[i].p.y > h * 0.15 && nodes[i].dead == 0.0).min_by(|a, b| cost(*a).total_cmp(&cost(*b))) else { continue };
         forks[at] += 1;
@@ -1561,6 +1570,29 @@ mod tests {
                 assert!(h > 5.0 || lean < 0.30, "seed {seed}, {h} m: the stem leans {lean:.2}");
             }
         }
+    }
+    #[test]
+    fn no_oak_limb_turns_back_to_its_stem() {
+        let mut worst = (0f32, 0, 0.0);
+        for h in [5.0, 12.0, 20.0] {
+            for seed in 1..=20 {
+                let p = TreeParams::fit(TreeKind::Oak, h, seed);
+                let nodes = live_oak(&p, &mut Rng::new(seed as u64 ^ 0x7ee5));
+                let (load, stem) = (leafless(&nodes).0, stem_of(&nodes));
+                let trunk: Vec<Vec3> = nodes[..stem].iter().map(|n| n.p).collect();
+                // The farthest out this wood has been since it left the stem.
+                let mut out = vec![0f32; nodes.len()];
+                for i in stem..nodes.len() {
+                    let here = off_axis(&trunk, nodes[i].p);
+                    out[i] = out[nodes[i].up].max(here);
+                    if load[i] < 8.0 { continue }
+                    let back = (out[i] - here) / h;
+                    if back > worst.0 { worst = (back, seed, h) }
+                }
+            }
+        }
+        // Without the limit the worst of these limbs came back by 8 percent of the height, with it by 5.3.
+        assert!(worst.0 < 0.065, "seed {}, {} m: a limb comes back to its stem by {:.1} percent of the height", worst.1, worst.2, worst.0 * 100.0);
     }
     #[test]
     fn the_kinks_of_an_oak_limb_are_round() {
