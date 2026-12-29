@@ -3,6 +3,7 @@
 //! cargo run --release -p bevy_artifactgen --example crown_truth -- OUT.f32 noon|cloud|low [paths a pixel] [green=0.177 red=.. blue=.. through=0.66]
 //! [seed=2] [pine] [size=400x250] [rows=0..250]. `pine` puts a pine where the near oak stands.
 //! `thirty` takes that view of `treelight`, one oak 30 m away, and counts its leaves in place of the near tree's.
+//! `canopy` looks up from under the near tree, as `treelight` does.
 //! `gloss` adds the sheen of leaves and wood, with the engine's own numbers: 4 % seen from the front (GGX and Schlick), roughness and normals
 //! from the textures. What it does not mirror goes on as before.
 //! Each pixel has 22 numbers: all light; straight from the sun; straight from the sky; sun by way of leaves; sky by way of
@@ -179,7 +180,7 @@ fn main() {
     build(&mut s.tris, 0, &mut nodes);
     s.nodes = nodes;
     println!("{} triangles, {paths} paths a pixel", s.tris.len());
-    let (eye, to, fov) = if thirty { (Vec3::new(78.0, 1.7, -12.0), Vec3::new(60.0, 5.2, -36.0), 0.45f32) } else { (Vec3::new(0.0, 1.7, 1.0), Vec3::new(5.4, 5.4, -13.0), 0.85) };
+    let (eye, to, fov) = if thirty { (Vec3::new(78.0, 1.7, -12.0), Vec3::new(60.0, 5.2, -36.0), 0.45f32) } else if a.iter().any(|w| w == "canopy") { (Vec3::new(4.9, 1.5, -10.6), Vec3::new(6.9, 7.0, -13.4), 1.0) } else { (Vec3::new(0.0, 1.7, 1.0), Vec3::new(5.4, 5.4, -13.0), 0.85) };
     let front = (to - eye).normalize();
     let right = front.cross(Vec3::Y).normalize();
     let up = right.cross(front);
