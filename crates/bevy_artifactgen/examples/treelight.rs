@@ -92,7 +92,6 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     let bytes = images.iter().map(|i| i.1.data.as_ref().map_or(0, Vec::len)).sum::<usize>() + meshes.iter().map(|m| m.1.get_vertex_buffer_size() + m.1.get_index_buffer_bytes().map_or(0, <[u8]>::len)).sum::<usize>();
     println!("{} MB for the graphics card", bytes >> 20);
     assert!(bytes < 1 << 31, "too much for a shared machine");
-    for (_, m) in far.iter_mut() { m.extension.wind.before.w = plan.number("scatter=", 0.0) }
     // To take the gloss of leaves apart. Before the sky value goes, which marks our meshes.
     for (_, m) in leaves.iter_mut() {
         if plan.says("dull") { m.base.reflectance = 0.0 }
