@@ -256,7 +256,7 @@ fn upload_far(t: &Turning, swings: f32, spread: f32, meshes: &mut Assets<Mesh>, 
     filter_less(&base, images);
     let base = StandardMaterial { opaque_render_method: OpaqueRendererMethod::Forward, alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, double_sided: true, cull_mode: None, occlusion_texture: None, ..base };
     let shape = Vec4::new(t.centre.y, t.wide, t.tall, t.give);
-    let mat = mats.add(FarMaterial { base, extension: Turn { wind: WindUniform { before: Vec4::new(0.0, swings, spread, 0.0), ..default() }, shape, ..default() } });
+    let mat = mats.add(FarMaterial { base, extension: Turn { wind: WindUniform { before: Vec4::new(0.0, swings, spread, t.nearer), ..default() }, shape, ..default() } });
     // The shader turns the card, so its corners here only span the space the tree takes. Bevy leaves out what it cannot see by that.
     let (w, a, b) = (t.wide, t.centre.y - t.tall, t.centre.y + t.tall);
     let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)

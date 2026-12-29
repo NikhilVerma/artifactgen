@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Clone, Copy, ShaderType, Debug, Default)]
 pub struct WindUniform {
     pub now: Vec4,
-    /// `y` holds how many times a second this kind of plant swings, `z` how far its leaves spread round their soft direction.
+    /// `y` holds how many times a second this kind of plant swings, `z` how far its leaves spread round their soft direction,
+    /// `w` on a far picture `Turning::nearer`.
     pub before: Vec4,
 }
 /// The wind and shade of leaves and wood. A tree's depth pictures sit in `StandardMaterial::depth_map`, with 0 parallax layers: that

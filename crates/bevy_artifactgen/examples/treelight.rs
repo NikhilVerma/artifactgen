@@ -112,7 +112,6 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     for (_, m) in far.iter_mut() {
         if plan.says("dull") { m.base.reflectance = 0.0 }
         m.base.perceptual_roughness *= plan.number("rough=", 1.0);
-        m.extension.wind.before.w = plan.number("nearer=", 0.0) + plan.number("leaves=", 0.0);
     }
     // Once `dull` missed the far cards, and glossy cards were measured against dull leaves for days.
     let glossy = leaves.iter().map(|m| m.1.base.reflectance).chain(far.iter().map(|m| m.1.base.reflectance)).filter(|r| *r > 0.0).count();

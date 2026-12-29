@@ -180,16 +180,15 @@ fn glossy_side(leaf: PbrInput) -> LightingInput {
     l.F_ab = F_AB(leaf.material.perceptual_roughness, l.layers[LAYER_BASE].NdotV);
     return l;
 }
-// How much of a sun reaches the near side and the far side, as Bevy finds it. `deep`: look from so many metres nearer to the sun.
-fn sun_seen(pbr: PbrInput, i: u32, z: f32, deep: f32) -> vec2<f32> {
+// How much of a sun reaches the near side and the far side, as Bevy finds it.
+fn sun_seen(pbr: PbrInput, i: u32, z: f32) -> vec2<f32> {
     if (pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u { return vec2(1.0); }
     let flags = lights.directional_lights[i].flags;
     var seen = vec2(1.0);
-    let at = pbr.world_position + vec4(lights.directional_lights[i].direction_to_light * deep, 0.0);
     if (flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
-        seen.x = fetch_directional_shadow(i, at, pbr.world_normal, z, pbr.frag_coord.xy);
+        seen.x = fetch_directional_shadow(i, pbr.world_position, pbr.world_normal, z, pbr.frag_coord.xy);
         // Without the push both sides look at the same place.
-        if any(pbr.world_normal != vec3(0.0)) { seen.y = fetch_directional_shadow(i, at, -pbr.world_normal, z, pbr.frag_coord.xy); } else { seen.y = seen.x; }
+        if any(pbr.world_normal != vec3(0.0)) { seen.y = fetch_directional_shadow(i, pbr.world_position, -pbr.world_normal, z, pbr.frag_coord.xy); } else { seen.y = seen.x; }
         seen.x *= pbr.directional_shadow_factor;
     }
 @if(CONTACT_SHADOWS && DEPTH_PREPASS) {
@@ -203,7 +202,7 @@ fn sun_seen(pbr: PbrInput, i: u32, z: f32, deep: f32) -> vec2<f32> {
 // sky and in its gloss. But on which side of a leaf the sun stands, and how squarely, only its own card knows. With the soft one a leaf in
 // low sun lost a fifth of its glow, and a crown gave back up to a third more sun than it got. Takes out of `flags` the looks into shadow
 // maps that Bevy need not do any more.
-fn sun_by_card(leaf: PbrInput, card: vec3<f32>, z: f32, deep: f32, flags: ptr<function, u32>) -> vec3<f32> {
+fn sun_by_card(leaf: PbrInput, card: vec3<f32>, z: f32, flags: ptr<function, u32>) -> vec3<f32> {
     var own = near_side(leaf, card);
     var soft_far = far_side(leaf, leaf.world_position.xyz, leaf.N);
     var own_far = far_side(leaf, leaf.world_position.xyz, card);
@@ -213,7 +212,7 @@ fn sun_by_card(leaf: PbrInput, card: vec3<f32>, z: f32, deep: f32, flags: ptr<fu
         // Bevy's lamps need its flags. So its suns keep their looks too, and only the difference is added.
         var soft = near_side(leaf, leaf.N);
         for (var i = 0u; i < lights.n_directional_lights; i++) {
-            let seen = sun_seen(leaf, i, z, deep);
+            let seen = sun_seen(leaf, i, z);
             sun += (directional_light(i, &own, true) - directional_light(i, &soft, true)) * seen.x;
             sun += (directional_light(i, &own_far, true) - directional_light(i, &soft_far, true)) * seen.y;
         }
@@ -222,7 +221,7 @@ fn sun_by_card(leaf: PbrInput, card: vec3<f32>, z: f32, deep: f32, flags: ptr<fu
     // Without lamps one look is enough. Bevy takes every leaf for lit, and all of that goes out again.
     *flags &= ~(MESH_FLAGS_SHADOW_RECEIVER_BIT | MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT);
     for (var i = 0u; i < lights.n_directional_lights; i++) {
-        let seen = sun_seen(leaf, i, z, deep);
+        let seen = sun_seen(leaf, i, z);
         sun -= directional_light(i, &glossy, true) + directional_light(i, &soft_far, true);
         if seen.x > 0.0 { sun += (directional_light(i, &glossy, false) + directional_light(i, &own, true)) * seen.x; }
         if seen.y > 0.0 { sun += directional_light(i, &own_far, true) * seen.y; }
@@ -230,11 +229,11 @@ fn sun_by_card(leaf: PbrInput, card: vec3<f32>, z: f32, deep: f32, flags: ptr<fu
     return sun;
 }
 
-// Light for a tree, near and far. `card`: the leaf's own direction, for sunlight. `deep`: see `sun_seen`.
+// Light for a tree, near and far. `card`: the leaf's own direction, for sunlight.
 // `sky`: the share of the lower half and of the upper one that the plant itself leaves open here, from its mesh or its picture. `leaf`: this is a leaf, not wood or
 // stone. `in.diffuse_occlusion` is what the engine knows of everything around, a wall too. The darker of the two counts: both see the
 // leaves close by. That is how Bevy treats every baked occlusion, and it is the same near and far.
-fn light_crown(in: PbrInput, sky: vec2<f32>, leaf: bool, card: vec3<f32>, deep: f32) -> vec4<f32> {
+fn light_crown(in: PbrInput, sky: vec2<f32>, leaf: bool, card: vec3<f32>) -> vec4<f32> {
     var pbr = in;
     let open = saturate(sky);
     // Where the plant hides the sky stand leaves like this one. They bounce a part of their light and let a part through, together the
@@ -252,7 +251,7 @@ fn light_crown(in: PbrInput, sky: vec2<f32>, leaf: bool, card: vec3<f32>, deep: 
 @if(!LIGHTMAP) {
     if leaf {
         var flags = pbr.flags;
-        more = sun_by_card(pbr, card, position_world_to_view(pbr.world_position.xyz).z, deep, &flags) * view.exposure;
+        more = sun_by_card(pbr, card, position_world_to_view(pbr.world_position.xyz).z, &flags) * view.exposure;
         pbr.flags = flags;
     }
 }

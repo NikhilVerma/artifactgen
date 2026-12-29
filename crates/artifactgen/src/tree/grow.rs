@@ -1650,7 +1650,10 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let far = FarTree::draw(&whole, p.texture_size.clamp(512,4096), &give);
     // The turning picture takes over from level 1 in a cross-fade. Made of the near tufts, a pine would look different and show the fade as speckle. The small leaves of an oak's far twigs keep their grain, where near sprays melt into patches.
     let whole = if matches!(p.kind, TreeKind::Pine | TreeKind::Oak) { [whole[0], (&lods[1].leaves, whole[1].1)] } else { whole };
-    let turning = Turning::draw(&whole, p.texture_size.min(2048) * 2, give(Vec3::Y * h), h * 4.0);
+    // Measured on 11 m trees from 30 m, at noon and with the sun 14 degrees high, against the shadow of their own leaves: the sun on oak and beech comes nearer
+    // to it, on pine and birch it gets too weak.
+    let nearer = if matches!(p.kind, TreeKind::Oak | TreeKind::Beech) { 0.05 } else { 0.0 };
+    let turning = Turning { nearer, ..Turning::draw(&whole, p.texture_size.min(2048) * 2, give(Vec3::Y * h), h * 4.0) };
     TreeAsset { params: p.clone(), bark, leaves: tex, lods, far, turning, trunk: base, foot, ms: clock.ms() }
 }
 

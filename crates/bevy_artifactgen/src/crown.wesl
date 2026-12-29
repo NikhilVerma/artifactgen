@@ -66,7 +66,7 @@ fn own_shade(to: vec3<f32>, depths: texture_2d<f32>, way: sampler, shape: vec4<f
 // What to add to Bevy's light so that each sun keeps its shade past its shadow maps, on both sides of a leaf. Never above zero: it can
 // only take away sunlight that Bevy has let through, so a real shadow stays a shadow. It fades in over the last fifth of their range,
 // so there is no edge to walk through. `card`: as in `light_crown`.
-fn past_shadow_maps(pbr: PbrInput, card: vec3<f32>, deep: f32, depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<f32>) -> vec3<f32> {
+fn past_shadow_maps(pbr: PbrInput, card: vec3<f32>, depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     if shape.y * shape.z <= 0.0 || (pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u { return sum; }
     let z = position_world_to_view(pbr.world_position.xyz).z;
@@ -80,7 +80,7 @@ fn past_shadow_maps(pbr: PbrInput, card: vec3<f32>, deep: f32, depths: texture_2
         let hidden = (1.0 - own_shade(to, depths, way, shape, m, pbr.world_position.xyz)) * smoothstep(0.8 * end, end, -z);
         if hidden <= 0.0 { continue; }
         // What Bevy lets through on either side. Past its maps it takes everything for lit.
-        let there = sun_seen(pbr, i, z, deep);
+        let there = sun_seen(pbr, i, z);
 @if(LIGHTMAP)
         let diffuse = (flags & DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT) != 0u;
 @else

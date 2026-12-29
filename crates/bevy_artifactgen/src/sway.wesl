@@ -95,8 +95,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr.world_normal = unpushed(pbr.world_normal, leaf);
 @if(VERTEX_UVS_B)
         sky *= in.uv_b;
-        let past = past_shadow_maps(pbr, card, 0.0, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
-        let lit = light_crown(pbr, sky, leaf, card, 0.0);
+        let past = past_shadow_maps(pbr, card, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
+        let lit = light_crown(pbr, sky, leaf, card);
         color = vec4<f32>(max(lit.rgb + past, vec3<f32>(0.0)), lit.a);
     } else {
         // No tree: the same light as the blades of a meadow, which take over from these plants further off.

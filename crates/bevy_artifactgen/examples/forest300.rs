@@ -81,8 +81,6 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<A
         let e = spawn_thing(&mut cmd, &kinds[1], Transform::from_xyz(0.0, 0.0, -22.0), quality);
         cmd.entity(all).add_child(e);
     }
-    let trial = std::env::args().find_map(|a| a.strip_prefix("leaves=")?.parse::<f32>().ok()).unwrap_or(0.0);
-    for (_, m) in far.iter_mut() { m.extension.wind.before.w = trial }
     for i in 0..if asked("wide") { 3000u32 } else { 0 } {
         let (x, z) = ((i % 60) as f32, (i / 60) as f32);
         let e = spawn_thing(&mut cmd, &kinds[(i % 3) as usize], Transform::from_xyz((x - 29.5) * 6.0, 0.0, -52.0 - z * 6.0).with_rotation(Quat::from_rotation_y(i as f32)), quality);
