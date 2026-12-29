@@ -419,7 +419,7 @@ fn ivy(p: Vec2, seed: u32) -> (f32, f32) {
 const FLAT: f32 = 0.875;
 /// Nothing drawn.
 const NONE: u16 = u16::MAX;
-/// All sixteen pictures of one kind. Cut-out: alpha is 1 on the leaf and 0 beside it. The packed map's alpha says how much light passes.
+/// All sixteen pictures of one kind. Cut-out, for an alpha cut at one half: alpha is 1 on the leaf and 0 beside it. Only along a twig does it fall softly, over one pixel of the full size. The packed map's alpha says how much light passes.
 pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures {
     paint_tree(k, seed, size, tint, 1.)
 }
@@ -721,5 +721,30 @@ pub(super) fn keep_cover(t: &mut Tex) {
         }
         let k = 128.0 / hi;
         m.chunks_exact_mut(4).for_each(|p| p[3] = (p[3] as f32 * k).min(255.0) as u8);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{skin::TreeKind, tree::{TreeParams, generate_tree, grow::oak_scale}};
+    /// The cards of an oak grow with the tree, but its leaves must not: once a 20 m oak had leaves of 14 cm.
+    #[test]
+    fn leaves_of_tall_oaks_keep_their_size() {
+        for height in [12.0, 16.0, 20.0] {
+            let p = TreeParams { bark_size: Some(256), texture_size: 256, ..TreeParams::fit(TreeKind::Oak, height, 1) };
+            // Six corners make a near card, folded by 0.52 on both sides of its middle.
+            let tree = generate_tree(&p);
+            let mut cards: Vec<f32> = tree.lods[0].leaves.pos.chunks_exact(6).map(|c| c[0].distance(c[2]) / 0.52f32.cos()).collect();
+            cards.sort_by(f32::total_cmp);
+            let metres = cards[cards.len() / 2] / Leafage::Oak.span().x;
+            let blades: Vec<f32> = (0..NEAR)
+                .flat_map(|i| arrange(Leafage::Oak, i, &mut Rng::new((p.seed as u64) << 8 ^ i as u64 ^ 0x1eaf), oak_scale(&p)))
+                .filter(|l| !l.wood)
+                .map(|l| l.len)
+                .collect();
+            let long = blades.iter().sum::<f32>() / blades.len() as f32 * metres;
+            assert!((0.07..0.12).contains(&long), "leaves of an oak of {height} m are {:.1} cm long", long * 100.0);
+        }
     }
 }
