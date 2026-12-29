@@ -645,56 +645,63 @@ impl Stem<'_> {
                     let u = x as f32 / w as f32;
                     let coarse = noise(u, y / 38., 95, 702);
                     let broken = noise(u, y / 13., 222, self.seed);
-                    // Old banks separate into strips along the grain and
-                    // tear across at different heights on each strip. Keep
-                    // pigment, shoulder and lip on the same piece of cork.
+                    // Longitudinal strain opens the old banks along the grain.
+                    // Keep short tears discontinuous across neighbouring ribs.
                     let old = weathered[x];
-                    let columns = (girth / 21.).round().max(4.) as i32;
-                    let long = noise(u, y / 118., (columns / 2).max(1), self.seed ^ 742);
-                    let across = u * columns as f32
-                        + 0.52 * long
-                        + 0.34 * coarse
-                        + 0.22 * broken
-                        + 0.11 * grain[x];
-                    let along =
-                        (y + 15. * long + 14. * coarse + 10. * broken + 6. * grain[x]) / 61.;
-                    // Let neighbouring tears meet obliquely. The difference
-                    // between the two nearest distances vanishes on a lip.
-                    let mut first = f32::MAX;
-                    let mut second = f32::MAX;
-                    let mut id = 0;
-                    let ix = across.floor() as i32;
-                    let iy = along.floor() as i32;
-                    for i in ix - 2..=ix + 2 {
-                        for j in iy - 2..=iy + 2 {
-                            let key = hash3(i.rem_euclid(columns), j, 0, self.seed ^ 155);
-                            let a = across - i as f32 - 0.11 - 0.78 * unit(key);
-                            let b =
-                                along - j as f32 - 0.11 - 0.78 * unit(crate::util::hash_u32(key));
-                            let dist = a * a + b * b;
-                            if dist < first {
-                                second = first;
-                                first = dist;
-                                id = crate::util::hash_u32(key ^ 83);
-                            } else {
-                                second = second.min(dist)
-                            }
-                        }
-                    }
-                    let edge = 10.5 * (second.sqrt() - first.sqrt());
-                    let lip =
-                        (1. - smoothstep(0., 1.28 + 0.48 * dx, edge)) * (0.74 + 0.44 * broken);
-                    let cap = smoothstep(0., 4.2, edge) * (1. - q);
-                    let tone = unit(id);
-                    let plate = hex(0x41403e).lerp(hex(0x94938e), tone * tone)
-                        * (0.68 + 0.52 * cap + 0.17 * coarse + 0.26 * broken + 0.23 * grain[x])
-                        * (1. - 0.69 * lip);
-                    p.colour = p.colour.lerp(plate, old);
+                    let n = (girth / 21.).round().max(4.) as i32;
+                    let drift = noise(u, y / 137., (n / 3).max(2), self.seed ^ 742);
+                    let grain_u =
+                        u + (17. * drift + 5. * coarse + 2. * broken + 1.2 * grain[x]) / girth;
+                    let fibre = noise(grain_u, y / 51., n * 3, 819);
+                    let offset = 106. * noise(u, 0., (n / 4).max(2), self.seed ^ 65);
+                    let split = noise(
+                        grain_u,
+                        (y + offset + 18. * coarse) / 151.,
+                        n,
+                        self.seed ^ 911,
+                    ) + 0.26 * fibre
+                        + 0.11 * broken
+                        + 0.058 * grain[x];
+                    let cross = noise(
+                        u + 0.005 * broken,
+                        (y + 15. * drift + 11. * coarse) / 29.,
+                        (n / 2).max(1),
+                        541,
+                    );
+                    let cut = (1. - smoothstep(0.004, 0.099, split.abs()))
+                        * smoothstep(-0.38, 0.04, fibre + 0.19 * coarse);
+                    let bite = (1. - smoothstep(0.008, 0.082, cross.abs()))
+                        * smoothstep(0.03, 0.33, fibre + 0.23 * broken);
+                    let tear = cut.max(0.68 * bite);
+                    // Remnants of paper cling to high ground. Both sides
+                    // of a split darken as the cork falls into the cleft.
+                    let crest =
+                        smoothstep(0.035, 0.34, split.abs() + 0.12 * coarse + 0.09 * grain[x])
+                            * (1. - smoothstep(0., 0.48, q))
+                            * (1. - tear);
+                    let paper = crest
+                        * smoothstep(
+                            -0.12,
+                            0.32,
+                            fibre + 0.46 * broken + 0.39 * grain[x] + 0.08 * crest,
+                        );
+                    let pigment = hex(0x3b342f)
+                        .lerp(hex(0x67635e), crest)
+                        .lerp(hex(0xaaa9a4), paper)
+                        * (1. + 0.52 * coarse + 0.52 * broken + 0.59 * grain[x])
+                        * (1. - 0.81 * tear);
+                    p.colour = p.colour.lerp(pigment, old);
                     p.z += old
-                        * (0.9 + 2.7 * coarse + 2.1 * broken + grain[x] + cap * (2.2 + tone)
-                            - 3.8 * lip);
+                        * (1.3
+                            + 3.8 * coarse
+                            + 2.3 * broken
+                            + grain[x]
+                            + 5.1 * crest
+                            + 2.2 * fibre
+                            + 1.2 * paper
+                            - 5.2 * tear);
                     p.rough = lerp(p.rough, 0.88, old);
-                    let colour = hex(0x352f2a).lerp(hex(0x181616), old * smoothstep(0., 0.55, q))
+                    let colour = hex(0x352f2a).lerp(hex(0x1a1613), old * smoothstep(0., 0.55, q))
                         * (1. + 0.67 * coarse + 0.48 * grain[x]);
                     p.colour = p.colour.lerp(colour, smoothstep(0., 0.25, q));
                     p.rough = lerp(p.rough, 0.91, q.sqrt());
