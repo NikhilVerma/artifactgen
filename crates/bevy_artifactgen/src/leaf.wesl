@@ -88,3 +88,10 @@ fn rougher(own: f32, spread: f32) -> f32 {
     // Bevy squares its roughness twice before spreads add up.
     return min(sqrt(sqrt(own * own * own * own + spread)), 1.0);
 }
+
+// Bevy looks for shadows a few texels off the surface, along `world_normal`, and uses that normal for nothing else. In a crown those few
+// centimetres lead from a fleck of sun to the shadow of some other leaf: an oak in low sun lost a quarter of its light. So a leaf looks from
+// where it is. Everything solid keeps the push, or it would shade itself in stripes.
+fn unpushed(world_normal: vec3<f32>, leaf: bool) -> vec3<f32> {
+    return select(world_normal, vec3<f32>(0.0), leaf);
+}

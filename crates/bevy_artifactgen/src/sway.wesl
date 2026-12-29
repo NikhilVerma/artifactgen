@@ -13,7 +13,7 @@ import bevy_pbr::render::{
 import bevy_artifactgen::crown::past_shadow_maps;
 import bevy_artifactgen::wind::{bend, wind};
 
-import bevy_artifactgen::leaf::{light_leaf, rougher};
+import bevy_artifactgen::leaf::{light_leaf, rougher, unpushed};
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -85,6 +85,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if (pbr.material.flags & STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT) != 0u { sky = vec2<f32>(packed.r); }
 }
     pbr.material.perceptual_roughness = rougher(pbr.material.perceptual_roughness, wind.before.z);
+    pbr.world_normal = unpushed(pbr.world_normal, leaf);
 @if(VERTEX_UVS_B)
     sky *= in.uv_b;
     let past = past_shadow_maps(pbr, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
