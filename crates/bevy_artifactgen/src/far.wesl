@@ -46,8 +46,29 @@ fn vertex(v: Vertex) -> Out {
     return out;
 }
 
+// The picture knows only the soft direction of the crown and a smooth depth. Lit by those, a whole side of the crown shines through at once, and
+// its shade has hard edges. Real leaves lie every which way and stand now deeper, now nearer. So each place of the size of a leaf gets a
+// direction of its own, spread as leaves are that lie evenly all round, and a depth from -1 to 1. Both stay with the tree. `pixel`: metres.
+fn one_leaf(p: vec3<f32>, soft: vec3<f32>, eye: vec3<f32>, pixel: f32) -> vec4<f32> {
+    // Never under one and a half pixels, or it would shimmer in the distance.
+    let size = 0.12 * exp2(ceil(max(log2(1.5 * pixel / 0.12), 0.0)));
+    // The soft direction jumps from leaf to leaf. It keeps the cells from showing as cubes.
+    let c = vec3<u32>(vec3<i32>(floor(p / size + 0.7 * soft)));
+    var h = (c.x * 1597334677u) ^ (c.y * 3812015801u) ^ (c.z * 2798796415u);
+    h = (h ^ (h >> 15u)) * 2246822519u;
+    h = (h ^ (h >> 13u)) * 3266489917u;
+    h = h ^ (h >> 16u);
+    // One sees more of a leaf that faces the eye.
+    let across = f32(h & 0x3ffu) / 1024.0;
+    let turn = f32((h >> 10u) & 0x3ffu) / 1024.0 * 6.2831853;
+    let right = normalize(vec3<f32>(eye.z, 0.0, -eye.x));
+    let way = sqrt(across) * (cos(turn) * right + sin(turn) * cross(eye, right)) + sqrt(1.0 - across) * eye;
+    return vec4<f32>(way, f32(h >> 20u) / 2047.5 - 1.0);
+}
+
 @fragment
 fn fragment(in: Out) -> FragmentOutput {
+    let pixel = max(length(dpdx(in.card)), length(dpdy(in.card)));
 @if(VISIBILITY_RANGE_DITHER && !ALREADY_CUT)
     visibility_range_dither(in.position, in.visibility_range_dither);
     let spot = find(in.card, in.eye.xyz, in.position.xy);
@@ -82,8 +103,16 @@ fn fragment(in: Out) -> FragmentOutput {
     pbr.specular_occlusion = saturate(pow(max(dot(pbr.N, pbr.V), 0.0001) + near, exp2(-16.0 * rough - 1.0)) - 1.0 + near);
 }
     var out: FragmentOutput;
-    let past = past_shadow_maps(pbr, pbr.N, metallic_roughness_texture, base_color_sampler, shape, m);
-    let color = vec4<f32>(max(light_crown(pbr, vec2<f32>(select(facing.w, surface.x, facing.w < 0.0), surface.x), leaf, pbr.N).rgb + past, vec3<f32>(0.0)), 1.0);
+    var card = pbr.N;
+    var deep = 0.0;
+    if leaf {
+        let right = normalize(vec3<f32>(in.eye.z, 0.0, -in.eye.x));
+        let own = one_leaf(right * in.card.x + cross(in.eye.xyz, right) * in.card.y + in.eye.xyz * surface.z, facing.xyz, in.eye.xyz, pixel);
+        let strength = floor(wind.before.w) / 100.0;
+        if strength > 0.0 { card = normalize(turned * own.xyz); deep = own.w * (strength - 0.01) * shape.y * length(m[1].xyz); }
+    }
+    let past = past_shadow_maps(pbr, card, deep, metallic_roughness_texture, base_color_sampler, shape, m);
+    let color = vec4<f32>(max(light_crown(pbr, vec2<f32>(select(facing.w, surface.x, facing.w < 0.0), surface.x), leaf, card, deep).rgb + past, vec3<f32>(0.0)), 1.0);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }
