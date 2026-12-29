@@ -1,5 +1,6 @@
 // Where a meadow's blades stand and how wide they are. `artifactgen::cover::meadow::Laws` has the same few lines.
 import bevy_pbr::render::{mesh_functions, mesh_view_bindings::view};
+import bevy_render::utils::decompress_vertex_normal;
 import bevy_artifactgen::wind::bend_at;
 import bevy_artifactgen::field::{broad, own, tufts, spot, Own};
 
@@ -30,18 +31,42 @@ struct Laws {
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var bloom_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(106) var bloom_way: sampler;
 
-struct Blade {
+// A corner as the mesh has it: 52 bytes. `blades_mesh` packs it.
+struct Packed {
     @builtin(instance_index) instance_index: u32,
     @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
+    @location(1) normal: vec2<f32>,
     @location(2) uv: vec2<f32>,
-    @location(3) aux: vec2<f32>,
-    @location(4) spread: vec3<f32>,
+    // Sky light, and the blade's rank.
+    @location(3) share: vec2<f32>,
+    // The way it grows wide, and how: `Blade::rank.w`.
+    @location(4) spread: vec4<f32>,
+    // The plant's rank, swings a second, and `Blade::aux.x`. The first is also a seed, the second is multiplied by hours, and the last has a
+    // number in front of its point: so these stay whole.
+    @location(5) marks: vec3<f32>,
+    // Whole too: the height of the ground is read here, and a quarter of a millimetre already shows at the edges of blades.
+    @location(6) root: vec2<f32>,
+}
+struct Blade {
+    instance_index: u32,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    aux: vec2<f32>,
+    spread: vec3<f32>,
     // Rank, the plant's rank, swings a second, and how it grows: 1 to its sides, 0.5 in every direction, less for large leaves.
     // Flowers that stand in drifts have 2 more for the first kind, 4 for the second. Their heads have 0.4.
-    @location(5) rank: vec4<f32>,
+    rank: vec4<f32>,
     // Where its plant is rooted, x and z.
-    @location(6) root: vec2<f32>,
+    root: vec2<f32>,
+}
+fn opened(p: Packed) -> Blade {
+    // Half a number turns 0.4 into 0.3999. It is an exponent, and says what is a head, so it goes back to the round number that it was. Only
+    // within its own rounding: plants that stand alone have numbers of all kinds there, and keep them.
+    let round_one = round(p.spread.w * 20.0) / 20.0;
+    let grows = select(p.spread.w, round_one, abs(p.spread.w - round_one) < p.spread.w * 0.0005);
+    return Blade(p.instance_index, p.position, decompress_vertex_normal(p.normal), p.uv, vec2(p.marks.z, p.share.x), p.spread.xyz,
+        vec4(p.share.y, p.marks.x, p.marks.y, grows), p.root);
 }
 fn density_at(p: vec2<f32>) -> f32 {
     return textureSampleLevel(density_map, density_way, (p - laws.area.xy) / laws.area.zw, 0.0).r;
