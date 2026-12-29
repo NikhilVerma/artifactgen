@@ -948,7 +948,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             let r0 = nodes[l[if k == 0 { 0 } else { 1 }]].r;
             // A very small tree is thinner than the limit for twigs, but its leader always stays.
             let thin = if k == 0 { thin.min(r0 * 0.5) } else { thin };
-            let stub = live_pine && k != 0 && nodes[l[1]].torn;
+            // Stubs of the stem only. The short snags on a dead limb are torn too, and keep the length and the thickness they grew with.
+            let stub = live_pine && k != 0 && nodes[l[1]].torn && nodes[l[1]].dead == 0.0;
             // The shaped stub starts at 3.2 tips or thicker, not the
             // provisional 1.85 tips assigned during growth.
             let radius = if stub { 3.2 * tip } else { r0 };
@@ -1310,6 +1311,56 @@ mod tests {
         }
         assert!(pairs > 10, "too few pairs to say anything");
         assert!(close.is_empty(), "live wood runs beside a dead limb: {}", close.join(", "));
+    }
+    /// The finished wood, piece by piece: every limb is a tube of its own.
+    fn pieces(m: &MeshData) -> Vec<Vec<Vec3>> {
+        let mut up: Vec<usize> = (0..m.pos.len()).collect();
+        fn root(up: &mut [usize], mut i: usize) -> usize { while up[i] != i { up[i] = up[up[i]]; i = up[i] } i }
+        for t in m.idx.chunks_exact(3) {
+            for k in [1, 2] { let (a, b) = (root(&mut up, t[0] as usize), root(&mut up, t[k] as usize)); up[a] = b }
+        }
+        let mut all = std::collections::BTreeMap::<usize, Vec<Vec3>>::new();
+        for i in 0..m.pos.len() { let r = root(&mut up, i); all.entry(r).or_default().push(m.pos[i]) }
+        all.into_values().collect()
+    }
+    #[test]
+    fn dead_wood_is_built_as_it_grew() {
+        let found: Vec<(usize, Vec<String>)> = (1..=12u32).into_par_iter().flat_map(|seed| [0.6, 1.0].into_par_iter().map(move |age| {
+            let p = TreeParams { leaves: 0.0, texture_size: 64, bark_size: Some(256), ..TreeParams::fit(TreeKind::Pine, 16.0, seed).aged(age) };
+            let (nodes, _) = live_pine(&p, age);
+            let stem = (1..nodes.len()).take_while(|&i| nodes[i].up == i - 1).count() + 1;
+            let wood = pieces(&generate_tree_inner(&p, true).lods[0].wood);
+            // What a piece is, by the grown node next to its far end: 0 the stem and its stubs, 1 dead, 2 live.
+            let sort = |w: &Vec<Vec3>| {
+                let far = *w.iter().max_by(|a, b| a.x.hypot(a.z).total_cmp(&b.x.hypot(b.z))).unwrap();
+                let i = (1..nodes.len()).min_by(|a, b| nodes[*a].p.distance_squared(far).total_cmp(&nodes[*b].p.distance_squared(far))).unwrap();
+                if nodes[i].dead > 0.0 { 1 } else if i < stem || nodes[i].torn { 0 } else { 2 }
+            };
+            let kinds: Vec<i32> = wood.iter().map(sort).collect();
+            let (mut snags, mut bad) = (0, vec![]);
+            // A snag is a torn end beside the piece that goes on.
+            for i in (1..nodes.len()).filter(|&i| nodes[i].torn && nodes[i].dead > 0.0 && nodes.iter().skip(i + 1).any(|n| n.up == nodes[i].up)) {
+                let (root, end) = (nodes[nodes[i].up].p, nodes[i].p);
+                let grown = root.distance(end);
+                // The piece that ends nearest to the end of the snag, and starts at its root.
+                let long = wood.iter().filter(|w| w.iter().any(|q| q.distance(root) < 0.12))
+                    .map(|w| w.iter().map(|q| q.distance(root)).fold(0.0, f32::max)).fold(f32::MAX, f32::min);
+                snags += 1;
+                if !(grown * 0.6..grown + 0.10).contains(&long) { bad.push(format!("seed {seed} at age {age}: a snag of {grown:.2} m is built {long:.2} m long")) }
+            }
+            // The outer half of the dead wood stays clear of live wood.
+            let live: Vec<Vec3> = wood.iter().zip(&kinds).filter(|(_, k)| **k == 2).flat_map(|(w, _)| w.iter().copied()).collect();
+            for (w, _) in wood.iter().zip(&kinds).filter(|(_, k)| **k == 1) {
+                let at = |q: &Vec3| { let s = (1..stem).map(|i| nodes[i].p).min_by(|a, b| (a.y - q.y).abs().total_cmp(&(b.y - q.y).abs())).unwrap(); (q.x - s.x).hypot(q.z - s.z) };
+                let reach = w.iter().map(at).fold(0.0, f32::max);
+                let near = w.iter().filter(|q| at(q) > reach * 0.5).flat_map(|q| live.iter().map(move |l| l.distance(*q))).fold(f32::MAX, f32::min);
+                if near < 0.15 { bad.push(format!("seed {seed} at age {age}: live wood {near:.2} m from dead wood")) }
+            }
+            (snags, bad)
+        })).collect();
+        assert!(found.iter().map(|f| f.0).sum::<usize>() > 10, "too few snags to say anything");
+        let bad: Vec<&String> = found.iter().flat_map(|f| &f.1).collect();
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 }
 

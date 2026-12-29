@@ -298,7 +298,16 @@ fn thing(ui: &mut egui::Ui, s: &mut Spec) {
         }
         Thing::Tree(t) => {
             pick(ui, "tree", &mut t.kind, &TreeKind::ALL);
-            ui.checkbox(&mut t.dead, "dead");
+            let mut dead = t.dead;
+            if ui.checkbox(&mut dead, "dead").changed() {
+                let live = artifactgen::tree::TreeParams::fit(t.kind, t.height, t.seed);
+                *t = if dead { t.clone().dead() } else {
+                    // Back to life with leaves. A width and a stem you chose yourself stay.
+                    let fallen = live.clone().dead();
+                    let (spread, girth) = if (t.spread, t.girth) == (fallen.spread, fallen.girth) { (live.spread, live.girth) } else { (t.spread, t.girth) };
+                    artifactgen::tree::TreeParams { dead: false, leaves: live.leaves, gnarl: live.gnarl, spread, girth, ..t.clone() }
+                };
+            }
             knob!(ui, t.height, "height", 2.0..=28.0, "Metres");
             knob!(ui, t.spread, "spread", 0.15..=1.4, "Crown width as a share of the height");
             knob!(ui, t.girth, "girth", 0.01..=0.12, "Trunk width as a share of the height");

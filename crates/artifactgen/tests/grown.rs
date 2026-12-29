@@ -1027,7 +1027,9 @@ fn far_cards_show_whole_twigs() {
             }).sum()
         }).collect();
         println!("{:?}: {green:?} square metres of green", t.params.kind);
-        assert!((0.7..1.15).contains(&(green[1] / green[0])), "{:?} has {green:?} square metres of green", t.params.kind);
+        for (near, far) in [(0, 1), (1, 2)] {
+            assert!((0.7..1.15).contains(&(green[far] / green[near])), "{:?} has {green:?} square metres of green, too great a step from level {near} to {far}", t.params.kind);
+        }
     }
 }
 
