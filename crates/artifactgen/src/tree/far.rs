@@ -27,7 +27,7 @@ const LOWER: f32 = 0.9;
 /// `true_sides` keeps the back of a leaf dark, as a renderer shows it. Otherwise every normal turns to the eye, for cards seen from both sides.
 #[allow(clippy::too_many_arguments)]
 fn picture(parts: &[(&MeshData, &PbrTextures)], (x, y, z): (Vec3, Vec3, Vec3), mid: Vec2, reach: Vec2, n: usize, rim: f32, true_sides: bool) -> Vec<Dot> {
-    let mut out: Vec<Dot> = vec![([0; 4], [128, 128, 255, 255], [255, 200, 0, 0], f32::MIN); n * n];
+    let mut out: Vec<Dot> = vec![([0; 4], [128, 128, 255, if true_sides { to_u8(LOWER) } else { 255 }], [255, 200, 0, 0], f32::MIN); n * n];
     let s = n as f32 * 0.5 - rim;
     for (m, t) in parts {
         let leafy = t.albedo.mips[0].iter().skip(3).step_by(4).take(4096).any(|a| *a < 128);
