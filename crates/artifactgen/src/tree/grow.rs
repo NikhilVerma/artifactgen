@@ -1530,15 +1530,19 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     }).collect();
     let mid = young.iter().map(|i| nodes[*i].p).sum::<Vec3>() / young.len().max(1) as f32;
     let rim = young.iter().map(|i| nodes[*i].p.distance(mid)).fold(0.1, f32::max);
+    // The card count stops growing at 9000 before the species
+    // multiplier. Beyond that point only the area of each card grows.
+    let demand = h * h * h * p.spread * p.spread * if p.kind == TreeKind::Pine { 15.0 } else { 7.5 };
+    let oak_scale = if p.kind == TreeKind::Oak { (demand / 9000.).cbrt().clamp(1., 2.1) } else { 1. };
     let leaves = |level: usize| {
         let mut m = MeshData::default();
         if !full || young.is_empty() { return m }
         let mut span = leafage.span();
         if p.kind == TreeKind::Pine && level == 1 { span.x *= 1.13 }
         // Enough sprigs for the space the crown fills, whatever the tree's size.
-        let want = (h * h * h * p.spread * p.spread * if p.kind == TreeKind::Pine { 15.0 } else { 7.5 }).clamp(700.0, 9000.0);
+        let want = demand.clamp(700.0, 9000.0);
         let share = if p.kind == TreeKind::Pine && level == 1 { 0.375 } else { [1.0, 0.36, 0.11][level] };
-        let natural = (h * h * h * p.spread * p.spread * if p.kind == TreeKind::Pine { 15.0 } else { 7.5 } / want).max(1.0).cbrt() * if p.kind == TreeKind::Pine { 1.25 } else { 1.35 };
+        let natural = (demand / want).max(1.0).cbrt() * if p.kind == TreeKind::Pine { 1.25 } else { 1.35 };
         // A spray never outgrows the crown of a seedling.
         let natural = if alive { natural.min(0.30 * h / span.y) } else { natural };
         // Fewer but larger cards cover the same sky.
@@ -1595,7 +1599,10 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             if p.kind == TreeKind::Oak {
                 // A small group of ageing leaves belongs to one twig, not every spray.
                 let slot = if hash_u32(i as u32 ^ p.seed) % 90 == 0 && r.chance(0.42) { 0 } else { 1 + r.int(if level == 0 { NEAR } else { SLOTS - NEAR } - 1) };
-                let slot = if level == 0 { slot } else { NEAR + slot };
+                let slot = if level == 0 { slot } else if oak_scale > 1. {
+                    // Reserve the last three sprays for the largest cards.
+                    NEAR + (level - 1) * 3 + r.int(3)
+                } else { NEAR + slot };
                 if level == 0 { folded(&mut m, at, along, front, span * s, slot, bend, soft, wind, sky) } else { card(&mut m, at, along, front, span * s, slot, bend, 1, soft, wind, sky) }
             } else if p.kind == TreeKind::Pine && level == 0 {
                 // Cross two planes through each bud for the price of one bent card.
@@ -1640,7 +1647,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let bark_sheet = || if grown {
         bark::bake(&bark_params, &foot, paired, p.tint, &lengths, h, &diameter, paper.then_some((p.kind == TreeKind::Birch,years,scars.as_slice())))
     } else { generate_sheet(&bark_params) };
-    let (bark, tex) = rayon::join(bark_sheet, || full.then(|| paint(leafage, p.seed, p.texture_size.min(4096), p.tint)));
+    let (bark, tex) = rayon::join(bark_sheet, || full.then(|| paint_tree(leafage, p.seed, p.texture_size.min(4096), p.tint, oak_scale)));
     let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l, Some(&bark),&gone), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
     // Show only the buried wood a 20 degree slope can expose.
     let mut above = lods[1].wood.clone();

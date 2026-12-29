@@ -104,13 +104,18 @@ fn line(out: &mut Vec<Leaf>, a: Vec2, b: Vec2, half: f32, color: Vec3) {
 /// How much smaller things are on a far twig, so that they keep their true size on its larger card.
 fn far_scale(k: Leafage) -> f32 { if k == Leafage::Pine { 0.54 } else { 0.49 } }
 /// A whole twig with many small tufts or rosettes, spread evenly with a ragged rim.
-fn far_twig(k: Leafage, i: usize, r: &mut Rng, out: &mut Vec<Leaf>) {
+fn far_twig(k: Leafage, i: usize, r: &mut Rng, out: &mut Vec<Leaf>, growth: f32) {
     let pine = k == Leafage::Pine;
     let span = k.span();
     let (young, old, _) = k.colors();
     let twig = hex(0x54432f);
-    let small = far_scale(k);
-    let shoots = if pine { 9 } else { 15 };
+    // Hold blade length close to ten centimetres. Extra shoots
+    // compensate for the smaller footprint of each rosette.
+    let density = if growth > 1. && i >= NEAR + 3 { growth * 1.24 } else { (growth / 1.45).max(1.) };
+    let small = far_scale(k) / density;
+    // Stalks keep a minimum pixel width. Their share of a dense spray
+    // grows faster than blade area, so use slightly fewer than density squared.
+    let shoots = if pine { 9 } else { (15. * density.powf(1.74)).round() as usize };
     let (low, high) = if pine { (Vec2::new(-0.42, 0.30), Vec2::new(0.42, 0.93)) } else { (Vec2::new(-0.40, 0.11), Vec2::new(0.40, 0.89)) };
     // Each new bud takes the emptiest of a few places.
     let mut tips: Vec<Vec2> = vec![];
@@ -164,15 +169,15 @@ fn far_twig(k: Leafage, i: usize, r: &mut Rng, out: &mut Vec<Leaf>) {
                 }
             }
         } else {
-            let flush = if i == NEAR && j % 5 == 2 { hex(0x968143) } else { young.lerp(old, (age + r.range(-0.3, 0.3)).clamp(0.0, 1.0)) };
+            let flush = if i == NEAR && j % 5 == 2 && growth == 1. { hex(0x968143) } else { young.lerp(old, (age + r.range(-0.3, 0.3)).clamp(0.0, 1.0)) };
             let n = 7 + r.int(3);
             for q in 0..n {
                 let a = 4.6 * ((q as f32 + r.f()) / n as f32 - 0.5);
                 let dir = axis.rotate(Vec2::from_angle(a));
                 // The cards differ in size too. On a tree of 12 m that makes leaves of 5 to 12 cm.
                 let size = small * r.range(0.74, 1.10);
-                let (len, half) = (size * 0.084, size * r.range(0.020, 0.028));
-                let at = tip + dir * r.range(0.004, 0.020);
+                let (len, half) = (size * 0.084, size * r.range(0.020, 0.028) * if growth > 1.45 && i < NEAR + 3 { 1.05 } else { 1. });
+                let at = tip + dir * r.range(0.004, 0.020) / density;
                 if !edge(at, dir, len + half * 0.5) { continue }
                 wood(out, tip, at, 0.0006, twig);
                 blades.push(Leaf { at, dir, len, half, color: flush * r.range(0.82, 1.20),
@@ -182,12 +187,72 @@ fn far_twig(k: Leafage, i: usize, r: &mut Rng, out: &mut Vec<Leaf>) {
     }
     out.extend(blades);
 }
+// Seven shoots instead of three once a near card exceeds about a metre.
+fn oak_fan(r: &mut Rng, i: usize, growth: f32) -> Vec<Leaf> {
+    let mut out = Vec::new();
+    let mut blades = vec![];
+    let (young, old, _) = Leafage::Oak.colors();
+    let twig = hex(0x54432f);
+    let start = Vec2::new(r.range(-0.019, 0.019), r.range(0.057, 0.093));
+    wood(&mut out, Vec2::ZERO, start, 0.002, twig);
+    let age = r.f();
+    for side in [-1f32, 0., 1.] {
+        let joint = start
+            + Vec2::new(
+                0.077 * side + r.range(-0.018, 0.018),
+                if side == 0. { 0.142 } else { 0.071 },
+            );
+        wood(&mut out, start, joint, 0.0013, twig);
+        for q in 0..if side == 0. { 3 } else { 2 } {
+            let tip = if side == 0. {
+                Vec2::new((q as f32 - 1.) * 0.061, if q == 1 { 0.369 } else { 0.304 })
+            } else {
+                Vec2::new(
+                    side * if q == 0 { 0.155 } else { 0.122 },
+                    if q == 0 { 0.177 } else { 0.256 },
+                )
+            } + Vec2::new(r.range(-0.009, 0.009), r.range(-0.016, 0.016));
+            wood(&mut out, joint, tip, 0.00105, twig);
+            let flush = if i == 0 && side > 0. && q == 0 {
+                hex(0x968143)
+            } else {
+                young.lerp(old, (age + r.range(-0.22, 0.22)).clamp(0., 1.))
+            };
+            let scale = 1.92 / growth;
+            let n = (17. / (scale * scale)).round() as usize + r.int(3);
+            for j in 0..n {
+                let a = (tip.x - joint.x).atan2(tip.y - joint.y)
+                    + 4.25 * ((j as f32 + r.f()) / n as f32 - 0.5);
+                let dir = Vec2::new(a.sin(), a.cos());
+                let base = joint.lerp(tip, r.range(0.36, 1.));
+                let at = base + dir * r.range(0.005, 0.013);
+                let len = r.range(0.027, 0.040) * scale;
+                let half = len * r.range(0.24, 0.34);
+                wood(&mut out, base, at, 0.00060, twig);
+                blades.push(Leaf {
+                    at,
+                    dir,
+                    len,
+                    half,
+                    color: flush * r.range(0.85, 1.17),
+                    lean: Vec2::new(r.normal(), r.normal()) * 0.50,
+                    seed: r.u32(),
+                    line: false,
+                    wood: false,
+                });
+            }
+        }
+    }
+    out.extend(blades);
+    out
+}
+
 fn wood(out: &mut Vec<Leaf>, a: Vec2, b: Vec2, half: f32, color: Vec3) {
     line(out, a, b, half, color);
     if let Some(l) = out.last_mut() { l.wood = true }
 }
 /// What one picture holds, in metres: x across, y up from the root. Later things lie on top.
-fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
+fn arrange(k: Leafage, i: usize, r: &mut Rng, growth: f32) -> Vec<Leaf> {
     let span = k.span();
     let (young, old, _) = k.colors();
     let mut out = vec![];
@@ -196,7 +261,8 @@ fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
     let spine = |v: f32| Vec2::new(sway * span.x * (v * 2.6).sin(), v * span.y);
     let grown = |r: &mut Rng| { let t = r.f(); young.lerp(old, t) * r.range(0.82, 1.18) };
     match k {
-        Leafage::Pine | Leafage::Oak if i >= NEAR => far_twig(k, i, r, &mut out),
+        Leafage::Pine | Leafage::Oak if i >= NEAR => far_twig(k, i, r, &mut out, growth),
+        Leafage::Oak if growth > 1.46 => return oak_fan(r, i, growth),
         Leafage::Pine => {
             // A leader and three side shoots. Each is a round brush: its needles stand all round it, and we see them from the side.
             let fork = spine(r.range(0.14, 0.20));
@@ -348,11 +414,14 @@ const FLAT: f32 = 0.875;
 const NONE: u16 = u16::MAX;
 /// All sixteen pictures of one kind. Cut-out: alpha is 1 on the leaf and 0 beside it. The packed map's alpha says how much light passes.
 pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures {
+    paint_tree(k, seed, size, tint, 1.)
+}
+pub(super) fn paint_tree(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f32) -> PbrTextures {
     let n = size.next_power_of_two().clamp(256, 4096) as usize;
     let cell = n / SIDE;
     let span = k.span();
     let through = k.colors().2;
-    let things: Vec<Vec<Leaf>> = (0..SLOTS).map(|i| arrange(k, i, &mut Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf))).collect();
+    let things: Vec<Vec<Leaf>> = (0..SLOTS).map(|i| arrange(k, i, &mut Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf), growth)).collect();
     let texel = (span.x / 0.94 / cell as f32).max(span.y / 0.97 / cell as f32);
     let dots: Vec<([u8; 4], [u8; 4], [u8; 4], u16)> = (0..n * n).into_par_iter().map(|o| {
         let (x, y) = (o % n, o / n);
