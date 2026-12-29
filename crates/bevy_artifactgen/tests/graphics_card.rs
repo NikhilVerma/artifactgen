@@ -767,9 +767,10 @@ struct Still {
     dark: Option<(Vec3, f32)>,
     /// A bright rectangle behind the grass.
     window: bool,
-    /// A thin meadow on this soil and no blades, in place of a full one with blades.
-    soil: Option<StandardMaterial>,
+    /// Changes the material of the blades.
+    leaf: Option<fn(&mut StandardMaterial)>,
 }
+/// The picture, or an empty one if it needs a rectangle and Bevy is built without the tables for it.
 fn still(p: Still) -> Vec<[u8; 3]> {
     use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
     static M: std::sync::OnceLock<std::sync::Arc<Meadow>> = std::sync::OnceLock::new();
@@ -780,18 +781,19 @@ fn still(p: Still) -> Vec<[u8; 3]> {
     }).clone();
     // The tables for rectangles take one texture more, and a sky with SSAO is more than sixteen on the ground of a meadow.
     let mut app = app(20);
+    if p.window && !app.world().resource::<Assets<Image>>().iter().any(|(_, i)| i.texture_descriptor.label == Some("area_light_luts")) { return vec![] }
     app.insert_resource(Wind { strength: 0.0, ..default() }).insert_resource(bevy::light::GlobalAmbientLight::NONE);
     app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut turfs: ResMut<Assets<TurfMaterial>>, mut images: ResMut<Assets<Image>>| {
-        let density = if p.soil.is_some() { Density::new(Vec2::splat(-50.0), Vec2::splat(100.0), (16, 16), |_| 0.8) } else { Density::full() };
-        let h = upload_meadow(&m, &density, &mut meshes, &mut leaves, &mut images);
+        let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut leaves, &mut images);
+        if let Some(change) = p.leaf { for (_, l) in leaves.iter_mut() { change(&mut l.base) } }
         let sheet = Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0).build().with_generated_tangents().unwrap()));
-        cmd.spawn((sheet, MeshMaterial3d(turfs.add(h.turf(p.soil.clone().unwrap_or(StandardMaterial { perceptual_roughness: 1.0, ..default() })))), bevy::light::TransmittedShadowReceiver));
-        if p.soil.is_none() { cmd.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: vec![], density, ground: Box::new(|_| 0.0) }); }
+        cmd.spawn((sheet, MeshMaterial3d(turfs.add(h.turf(StandardMaterial { perceptual_roughness: 1.0, ..default() }))), bevy::light::TransmittedShadowReceiver));
+        cmd.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: vec![], density: Density::full(), ground: Box::new(|_| 0.0) });
         let mut picture = Image::new_target_texture(600, 300, TextureFormat::Rgba8UnormSrgb, None);
         picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         let picture = images.add(picture);
         let mut eye = cmd.spawn((Camera3d::default(), Camera { clear_color: Color::BLACK.into(), ..default() }, Walker, (Hdr, Msaa::Off, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 0.0, -6.0), Vec3::Y)));
-        if p.sky { eye.insert(GeneratedEnvironmentMapLight { environment_map: images.add(sky::Sky { sun_height: 40.0, sun_turn: 0.0, cloud: 0.3, haze: 0.3, horizon: 0.6, seed: 1 }.cubemap(64)), intensity: if p.soil.is_some() { 300.0 } else { 1000.0 }, ..default() }); }
+        if p.sky { eye.insert(GeneratedEnvironmentMapLight { environment_map: images.add(sky::Sky { sun_height: 40.0, sun_turn: 0.0, cloud: 0.3, haze: 0.3, horizon: 0.6, seed: 1 }.cubemap(64)), intensity: 1000.0, ..default() }); }
         if p.ssao { eye.insert(ScreenSpaceAmbientOcclusion::default()); }
         if p.contact { eye.insert(ContactShadows::default()); }
         for from in p.suns { cmd.spawn((DirectionalLight { illuminance: 5000.0, shadow_maps_enabled: p.maps, contact_shadows_enabled: p.contact, ..default() }, Transform::from_translation(*from).looking_at(Vec3::ZERO, Vec3::Y))); }
@@ -830,25 +832,30 @@ fn blades_keep_contact_shadows() {
 #[ignore = "needs a graphics card"]
 fn a_lamp_without_light_changes_nothing() {
     const ROUND: &[Vec3] = &[Vec3::new(0.5, 2.0, -2.0), Vec3::new(2.0, 3.0, 1.0)];
+    // Bevy tints what it finds on the screen by the leaf's colour, so strong colours show best if both ways take the same.
+    fn green(m: &mut StandardMaterial) { (m.base_color_texture, m.base_color) = (None, Color::linear_rgb(0.1, 0.8, 0.1)) }
     for (what, ssao, suns) in [("sky", false, &[][..]), ("sky and SSAO", true, &[]), ("sky, SSAO and two suns", true, ROUND)] {
-        let p = Still { sky: true, ssao, suns, maps: true, ..default() };
+        let p = Still { sky: true, ssao, suns, maps: true, leaf: Some(green), ..default() };
         let none = still(p.clone());
+        if ssao { assert!(differ(&format!("{what}, with and without SSAO"), &none, &still(Still { ssao: false, ..p.clone() })) > 10_000, "SSAO finds nothing to dim") }
         for (at, range) in [(Vec3::new(-2.0, 0.5, -5.0), 1.0), (Vec3::new(0.3, 0.5, -5.0), 1.0), (Vec3::new(1.0, 0.5, -9.0), 2.0), ALL_ROUND.unwrap()] {
             let n = differ(&format!("{what}, lamp at {at}"), &none, &still(Still { dark: Some((at, range)), ..p.clone() }));
             assert!(n < 20, "{what}: a lamp without light at {at} changes {n} pixels");
         }
     }
 }
-/// Soil that is metal or glass shines as before where plants grow on it.
+/// Blades of metal or glass, as a game may want them, mirror in their own colour. No lamp without light changes that.
 #[test]
 #[ignore = "needs a graphics card"]
-fn thin_turf_leaves_metal_and_glass_alone() {
-    let metal = StandardMaterial { base_color: Color::srgb(0.9, 0.75, 0.5), metallic: 1.0, perceptual_roughness: 0.4, ..default() };
-    let glass = StandardMaterial { specular_transmission: 0.6, perceptual_roughness: 0.4, ..default() };
-    for (what, soil) in [("metal", metal), ("glass", glass)] {
-        let p = Still { sky: true, soil: Some(soil), ..default() };
-        assert!(differ(what, &still(p.clone()), &still(Still { dark: ALL_ROUND, ..p })) < 20, "{what} below thin turf changes near a lamp without light");
-    }
+fn blades_of_metal_and_glass_keep_their_shine() {
+    // The texture that says how much light passes a blade says that it is no metal, so it goes.
+    fn metal(m: &mut StandardMaterial) { (m.metallic_roughness_texture, m.metallic, m.perceptual_roughness, m.diffuse_transmission) = (None, 0.5, 0.4, 0.4) }
+    fn glass(m: &mut StandardMaterial) { (m.specular_transmission, m.perceptual_roughness) = (0.5, 0.4) }
+    let n = [("metal", metal as fn(&mut StandardMaterial)), ("glass", glass)].map(|(what, leaf)| {
+        let p = Still { sky: true, leaf: Some(leaf), ..default() };
+        differ(what, &still(p.clone()), &still(Still { dark: ALL_ROUND, ..p }))
+    });
+    assert!(n[0] < 20 && n[1] < 20, "blades change near a lamp without light: metal {} pixels, glass {}", n[0], n[1]);
 }
 /// The light of a rectangle passes a leaf as that of any lamp. Bevy needs its tables for such lamps, and they take a texture that the other tests
 /// have no room for, so run this one alone: `--features bevy/area_light_luts -- --ignored a_rectangle`. Without them it says that it did nothing.
@@ -857,7 +864,7 @@ fn thin_turf_leaves_metal_and_glass_alone() {
 fn a_rectangle_shines_through_leaves() {
     let p = Still { window: true, ..default() };
     let alone = still(p.clone());
-    if alone.iter().flatten().all(|x| *x == 0) { println!("NOT TESTED: Bevy is built without area_light_luts"); return }
+    if alone.is_empty() { println!("NOT TESTED: Bevy is built without area_light_luts"); return }
     assert!(differ("rectangle", &alone, &still(Still { dark: ALL_ROUND, ..p })) < 20, "a rectangle loses light that passes leaves");
 }
 /// A flat square of 2 m that faces one axis, seen from 2 m, with a grain that is one even slope over 4 m along U or V.
