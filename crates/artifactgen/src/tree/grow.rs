@@ -390,11 +390,15 @@ fn oak_wood(nodes: &mut [Node], load: &[f32], stem: usize) {
     }
     // Its top thins out bit by bit too.
     for i in 1..stem { nodes[i].r = nodes[i].r.max(nodes[i - 1].r * 0.78) }
+    // One limb leads the others, and the difference grows with the years. Further out it fades.
+    let most_load = (stem..nodes.len()).filter(|&i| nodes[i].up < stem).map(|i| load[i]).fold(1.0, f32::max);
+    let mut lead = vec![1f32; nodes.len()];
     for i in stem..nodes.len() {
         let share = load[i] / load[0];
         let up = nodes[i].up;
+        lead[i] = if up < stem { lerp(0.74, 1.18, smoothstep(0.35, 1.0, load[i] / most_load)) } else { lerp(lead[up], 1.0, 0.04) };
         let most = nodes[up].r * if up < stem { 0.80 } else { 1.0 };
-        nodes[i].r = (nodes[i].r * (1.0 + 0.70 * smoothstep(0.008, 0.05, share) * smoothstep(0.60, 0.30, share))).min(most);
+        nodes[i].r = (nodes[i].r * (1.0 + 0.70 * smoothstep(0.008, 0.05, share) * smoothstep(0.60, 0.30, share)) * lead[i]).min(most);
     }
 }
 /// How many twigs each piece of wood carries, and how far it is from there outwards to the nearest leaves. Leaves stand on living wood with two twigs at most.
@@ -411,23 +415,28 @@ fn leafless(nodes: &[Node]) -> (Vec<f32>, Vec<f32>) {
 }
 /// A limb with only one cloud at its end stays thin, and would look like a wire. A thick one looks like a beam near the stem. Old oaks grow short leafy shoots on such wood.
 pub(super) fn shoots(nodes: &mut Vec<Node>, inner: &dyn Fn(usize) -> bool, h: f32, rng: &mut Rng) {
-    let (load, bare) = leafless(nodes);
-    // How far it is along the wood since the last shoot.
-    let mut since = vec![0f32; nodes.len()];
-    for i in 1..load.len() {
-        since[i] = since[nodes[i].up] + nodes[i].p.distance(nodes[nodes[i].up].p);
-        let wire = load[i] < 16.0 && bare[i] >= h * 0.05;
-        if nodes[i].dead > 0.0 || since[i] < h * 0.075 || !wire && !inner(i) { continue }
-        since[i] = 0.0;
-        let ahead = (nodes[i].p - nodes[nodes[i].up].p).normalize_or(Vec3::Y);
-        let side = ahead.cross(rng.dir()).normalize_or(Vec3::X);
-        let mut d = (ahead * 0.5 + side + Vec3::Y * 0.4).normalize();
-        let mut at = i;
-        for _ in 0..2 + rng.int(2) {
-            nodes.push(Node { p: nodes[at].p + d * h * 0.020, up: at, r: 0.0, torn: false, dead: 0.0 });
-            at = nodes.len() - 1;
-            d = (d + rng.dir() * 0.35 + Vec3::Y * 0.1).normalize();
+    // A shoot adds a twig, and wood with more than two twigs has no leaves of its own. So each round can leave new bare wood below its shoots, and the next one covers it.
+    for round in 0..6 {
+        let (load, bare) = leafless(nodes);
+        let before = nodes.len();
+        // How far it is along the wood since the last shoot.
+        let mut since = vec![0f32; nodes.len()];
+        for i in 1..before {
+            since[i] = since[nodes[i].up] + nodes[i].p.distance(nodes[nodes[i].up].p);
+            let wire = load[i] < 16.0 && bare[i] >= h * if round == 0 { 0.05 } else { 0.09 };
+            if nodes[i].dead > 0.0 || since[i] < h * 0.06 || !wire && !(round == 0 && inner(i)) { continue }
+            since[i] = 0.0;
+            let ahead = (nodes[i].p - nodes[nodes[i].up].p).normalize_or(Vec3::Y);
+            let side = ahead.cross(rng.dir()).normalize_or(Vec3::X);
+            let mut d = (ahead * 0.5 + side + Vec3::Y * 0.4).normalize();
+            let mut at = i;
+            for _ in 0..2 + rng.int(2) {
+                nodes.push(Node { p: nodes[at].p + d * h * 0.020, up: at, r: 0.0, torn: false, dead: 0.0 });
+                at = nodes.len() - 1;
+                d = (d + rng.dir() * 0.35 + Vec3::Y * 0.1).normalize();
+            }
         }
+        if nodes.len() == before { break }
     }
 }
 /// The stem of an oak goes on into the crown and is its middle. Limbs leave it one above the other, low ones nearly level, high ones steep.
@@ -1450,9 +1459,9 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             };
             // The bigger sprays of a far level start further in, by as much as they are longer. So the tree keeps its outline from level to level.
             let at = if p.kind == TreeKind::Oak && level > 0 {
-                let old = smoothstep(0.45, 0.85, life::age(p));
+                let (grown, old) = (smoothstep(0.2, 0.5, life::age(p)), smoothstep(0.45, 0.85, life::age(p)));
                 let longer = (s - s / (big * [1.10, 0.86, 0.97][level]) * natural * 1.10) * span.y;
-                at - (along + away.normalize_or_zero()) * longer * [0.0, lerp(0.62, 0.77, old), lerp(0.39, 0.48, old)][level]
+                at - (along + away.normalize_or_zero()) * longer * [0.0, lerp(0.55, 0.77, old), lerp(lerp(0.37, 0.44, grown), 0.48, old)][level]
             } else { at };
             let sky = lerp(0.35, 1.0, smoothstep(0.25, 0.95, away.length() + 0.25 * away.y));
             let g = give(at);
@@ -1661,6 +1670,7 @@ mod tests {
     }
     #[test]
     fn no_oak_limb_turns_back_to_its_stem() {
+        let mut place = (Vec3::ZERO, 0.0, 0);
         let mut worst = (0f32, 0, 0.0);
         for h in [5.0, 12.0, 20.0] {
             for seed in 1..=20 {
@@ -1673,12 +1683,14 @@ mod tests {
                 for i in stem..nodes.len() {
                     let here = off_axis(&trunk, nodes[i].p);
                     out[i] = out[nodes[i].up].max(here);
-                    if load[i] < 8.0 { continue }
+                    // Above its end there is no stem to come back to.
+                    if load[i] < 8.0 || nodes[i].p.y > trunk[stem - 1].y { continue }
                     let back = (out[i] - here) / h;
-                    if back > worst.0 { worst = (back, seed, h) }
+                    if back > worst.0 { worst = (back, seed, h); place = (nodes[i].p, load[i], i) }
                 }
             }
         }
+        println!("the worst limb comes back at {place:?}");
         // Without the limit the worst of these limbs came back by 8 percent of the height, with it by 5.3.
         assert!(worst.0 < 0.065, "seed {}, {} m: a limb comes back to its stem by {:.1} percent of the height", worst.1, worst.2, worst.0 * 100.0);
     }
@@ -1817,7 +1829,10 @@ mod tests {
                 let nodes = life::oak(&p, life::age(&p));
                 let (load, bare) = leafless(&nodes);
                 let long = (1..nodes.len()).filter(|&i| nodes[i].dead == 0.0 && load[i] < 12.0).map(|i| bare[i]).fold(0.0, f32::max);
-                if long > h * 0.12 { bad.push(format!("seed {seed}, {h} m: thin wood without a leaf for {long:.2} m")) }
+                if long > h * 0.12 {
+                    let i = (1..nodes.len()).filter(|&i| nodes[i].dead == 0.0 && load[i] < 12.0).max_by(|a, b| bare[*a].total_cmp(&bare[*b])).unwrap();
+                    bad.push(format!("seed {seed}, {h} m: thin wood without a leaf for {long:.2} m, from {:.1} on, a piece of {:.2} m with {} twigs", nodes[i].p, nodes[i].p.distance(nodes[nodes[i].up].p), load[i]))
+                }
                 // Each dead stump by itself, from the living wood it stands on.
                 let mut long = vec![0f32; nodes.len()];
                 for i in 1..nodes.len() { if nodes[i].dead > 0.0 { long[i] = long[nodes[i].up] + nodes[i].p.distance(nodes[nodes[i].up].p) } }

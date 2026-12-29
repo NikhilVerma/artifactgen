@@ -26,7 +26,7 @@ pub(super) fn figure(height: f32, age: Option<f32>) -> (f32, f32) {
     let age = age.unwrap_or(ripe(height));
     // Above 12 m the stem gets thicker more slowly than the tree gets higher.
     let tall = lerp(1.0, (height / 12.0).max(1.0), age);
-    let stem = if age < 0.2 { 0.022 + 0.056 * age } else if age < 0.5 { lerp(0.0332, 0.068, (age - 0.2) / 0.3) } else { lerp(0.068, 0.088, age * 2.0 - 1.0) };
+    let stem = if age < 0.2 { 0.022 + 0.056 * age } else if age < 0.5 { lerp(0.0332, 0.068, (age - 0.2) / 0.3) } else { lerp(0.068, 0.097, age * 2.0 - 1.0) };
     (broad(age) / tall.powf(0.25), stem / tall.sqrt())
 }
 fn age_at(t: f32) -> f32 { ((t - 0.25) / 0.75).clamp(0.0, 1.0) }
@@ -251,11 +251,26 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> Vec<Node> {
     for i in 1..limbs.len() { kids[limbs[i].from.unwrap().0].push(i) }
     let mut sink = vec![0f32; limbs.len()];
     let scale = 1.0 / height(t_end);
+    let mut foot = vec![0usize; limbs.len()];
+    let spread_out = smoothstep(0.2, 0.5, age);
     for i in 0..limbs.len() {
+        if i == 1 && spread_out > 0.0 {
+            // Shoots leave the leader in pairs. As the stem thickens, only one of each pair becomes a big limb there: the big ones stand 3 to 8 percent of the height apart.
+            let stem: Vec<usize> = (1..nodes.len()).filter(|&k| nodes[k].limb == 0).collect();
+            let mut big: Vec<usize> = (1..limbs.len()).filter(|&k| alive[k] && limbs[k].order == 1 && limbs[k].died.is_none() && at[0].len() > limbs[k].from.unwrap().1).collect();
+            big.sort_by(|a, b| limbs[*a].foot.total_cmp(&limbs[*b].foot).then(limbs[*a].id.cmp(&limbs[*b].id)));
+            let mut free = 0.0f32;
+            for k in big {
+                let y = nodes[at[0][limbs[k].from.unwrap().1]].p.y;
+                let want = lerp(y, y.max(free), spread_out);
+                free = want + lerp(0.035, 0.080, own(limbs[k].id, 0, 70)) * if limbs[k].great || limbs[k].heir { 1.0 } else { 0.4 };
+                if let Some(&n) = stem.iter().min_by(|a, b| (nodes[**a].p.y - want).abs().total_cmp(&(nodes[**b].p.y - want).abs())) { foot[k] = n }
+            }
+        }
         let l = &limbs[i];
-        let from = match l.from { None => 0, Some((u, s)) => { if !alive[i] || at[u].len() <= s { continue } at[u][s] } };
+        let from = match l.from { None => 0, Some((u, s)) => { if !alive[i] || at[u].len() <= s { continue } if foot[i] > 0 { foot[i] } else { at[u][s] } } };
         let years = (t_end - l.born as f32 / STEPS as f32).max(0.0);
-        sink[i] = match l.from { None => 0.0, Some((u, _)) => sink[u] + if l.order == 1 && !l.heir { (if l.great { 0.46 } else { 0.22 }) * years * (1.0 - nodes[from].p.y).clamp(0.0, 1.0) * age } else { 0.0 } + if l.order == 1 && i != next { 0.34 * smoothstep(0.2, 0.5, age) * (1.0 - nodes[from].p.y).clamp(0.0, 1.0) } else { 0.0 } };
+        sink[i] = match l.from { None => 0.0, Some((u, _)) => sink[u] + if l.order == 1 && !l.heir { (if l.great { 0.46 } else { 0.22 }) * years * (1.0 - nodes[from].p.y).clamp(0.0, 1.0) * age } else { 0.0 } + if l.order == 1 && i != next { 0.28 * smoothstep(0.2, 0.5, age) * (1.0 - nodes[from].p.y).clamp(0.0, 1.0) } else { 0.0 } };
         let mut here = from;
         let n = l.segs.len();
         // Ends that lost all their leaves are gone; the wood up to the last living side limb stays.
@@ -271,15 +286,24 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> Vec<Node> {
             let f = (if *step == last { part } else { 1.0 }) * (keep - k as f32).min(1.0);
             // The straight shoots of its youth get crooked as the wood thickens and bears.
             let bent = *v + dir(l.id, *step, 60) * v.length() * [0.10, 0.30, 0.40, 0.30][l.order.min(3) as usize] * if l.order == 1 { smoothstep(0.0, 4.0, k as f32) } else { 1.0 } * gnarl * smoothstep(0.2, 0.5, age);
+            // Its first metre has a kink of its own, to one side and back.
+            let aside = v.cross(Vec3::Y).normalize_or_zero() * if l.id & 4 == 0 { 1.0 } else { -1.0 };
+            let first = if l.order == 1 && i != next && k < 3 { (aside * [0.24, -0.42, 0.28][k] + Vec3::Y * [0.10, -0.08, 0.04][k]) * v.length() * smoothstep(0.2, 0.5, age) * lerp(0.6, 1.2, own(l.id, 0, 71)) } else { Vec3::ZERO };
+            let bent = bent + first;
             let v = &(bent.normalize_or_zero() * v.length());
             let flat = Vec3::new(v.x, 0.0, v.z);
             let turn = sink[i] * (1.0 - 0.9 * (k as f32 / n as f32).powi(2));
             let (s, c) = (-turn).sin_cos();
             let v = if flat.length() > 1e-4 { let o = flat.normalize(); let (x, y) = (flat.length(), v.y); o * (x * c - y * s) + Vec3::Y * (x * s + y * c) } else { *v } * f * scale;
             // A kink never leads a big limb back to its stem.
-            let away = ((nodes[here].p - nodes[from].p) * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
-            let v = if l.order == 1 && i != next { v - away * v.dot(away).min(0.0) } else { v };
+            let v = if l.order > 0 && l.order < 3 && i != next {
+                let q = nodes[here].p;
+                let axis = nodes.iter().take_while(|n| n.limb == 0).min_by(|a, b| (a.p.y - q.y).abs().total_cmp(&(b.p.y - q.y).abs())).map_or(Vec3::ZERO, |n| n.p);
+                let away = ((q - axis) * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
+                v - away * v.dot(away).min(0.0)
+            } else { v };
             // Thin wood is short and nearly straight, so it needs fewer pieces.
+            if v.length() < 1e-3 { at[i].push(here); continue }
             let pieces = (v.length() / [0.03, 0.036, 0.07, 0.10][l.order.min(3) as usize]).ceil().max(1.0) as usize;
             let start = nodes[here].p;
             for j in 1..=pieces { nodes.push(Wood { p: start + v * (j as f32 / pieces as f32), up: here, limb: i, dead: if l.died.is_some() && k as f32 >= bound { 0.10 + 0.08 * l.vigour } else { 0.0 } }); here = nodes.len() - 1 }
@@ -326,8 +350,7 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> Vec<Node> {
     }
     // Old limbs grow short leafy shoots on their inner parts, well up in the crown and away from the stem.
     let trunk: Vec<Vec3> = out[..path.len()].iter().map(|n| n.p).collect();
-    // The twigs that carry the clumps count too.
-    let inner: Vec<bool> = (0..out.len()).map(|k| order.get(k).is_none_or(|&i| nodes[i].limb > 0 && limbs[nodes[i].limb].order <= 2) && out[k].p.y > p.height * 0.34 && off_axis(&trunk, out[k].p) > p.height * 0.12).collect();
+    let inner: Vec<bool> = order.iter().enumerate().map(|(k, &i)| nodes[i].limb > 0 && limbs[nodes[i].limb].order <= 2 && out[k].p.y > p.height * 0.34 && off_axis(&trunk, out[k].p) > p.height * 0.12).collect();
     shoots(&mut out, &|i| inner.get(i).copied().unwrap_or(false), p.height, &mut Rng::new((p.seed as u64) << 32 ^ 0x51c0));
     out
 }
@@ -349,7 +372,8 @@ fn clouds(nodes: &mut Vec<Node>, stem: usize, p: &TreeParams, age: f32, full: f3
     let dome = |d: Vec3| {
         let a = d.z.atan2(d.x);
         let crest = 0.84 + 0.22 * (-(Vec2::new(d.x, d.z) - peak).length_squared() / 0.40).exp();
-        let hill = 1.0 + 0.095 * (2.0 * a + lumps[0]).sin() + 0.085 * (3.0 * a + lumps[1] + 2.0 * d.y).sin() + 0.055 * (5.0 * a + lumps[2] - 4.0 * d.y).sin();
+        // In middle age some limbs are ahead of the others.
+        let hill = 1.0 + (0.095 * (2.0 * a + lumps[0]).sin() + 0.085 * (3.0 * a + lumps[1] + 2.0 * d.y).sin() + 0.055 * (5.0 * a + lumps[2] - 4.0 * d.y).sin()) * lerp(1.6, 1.0, down);
         let square = (d.x.hypot(d.z).powf(2.2) + d.y.abs().powf(2.2)).powf(-1.0 / 2.2);
         let up = (h - middle.y) * 0.89;
         let q = d * square * Vec3::new(wide.x, if d.y > 0.0 { up * crest } else { h * hang }, wide.y) * hill;
@@ -362,13 +386,13 @@ fn clouds(nodes: &mut Vec<Node>, stem: usize, p: &TreeParams, age: f32, full: f3
     let open = |d: Vec3| windows.iter().any(|w| w.dot(d) > 0.94);
     let flat = Vec3::new(1.0, 1.0 / 0.74, 1.0);
     let floor = lerp(2.4 / 9.5, 0.13, down) * h;
-    // What stands out of the dome is cut back, from its end to the first wood inside. The stem and dead stumps stay.
-    let edge = lerp(1.6, 0.96, full);
+    // What stands out of the leaves is cut back, from its end to the first wood inside. The stem stays, and dead stumps low in the crown.
+    let edge = lerp(1.6, 0.86, full);
     let mut keep = vec![false; nodes.len()];
     for i in (0..nodes.len()).rev() {
         let q = nodes[i].p - middle;
         let inside = q.length() < dome(q.normalize_or(Vec3::Y)).length() * edge && nodes[i].p.y > floor * full;
-        if i <= stem || nodes[i].dead > 0.0 || inside { keep[i] = true }
+        if i <= stem || if nodes[i].dead > 0.0 { nodes[i].p.y < h * 0.45 } else { inside } { keep[i] = true }
         if keep[i] && i > 0 { keep[nodes[i].up] = true }
     }
     let kept: Vec<usize> = (0..nodes.len()).filter(|&i| keep[i]).collect();
@@ -415,7 +439,8 @@ fn clouds(nodes: &mut Vec<Node>, stem: usize, p: &TreeParams, age: f32, full: f3
         let near = off_axis(&trunk, foot);
         let cost = |i: usize| {
             let (way, far) = (foot - nodes[i].p, nodes[i].p.distance(foot));
-            let back = if i < stem { h * 0.05 } else { (off_axis(&trunk, nodes[i].p) - near - h * 0.03).max(0.0) * 8.0 };
+            // The end of the stem carries leaves too, or it would stand there like a post.
+            let back = if i + 3 >= stem && i < stem { -h * 0.04 } else if i < stem { h * 0.05 } else { (off_axis(&trunk, nodes[i].p) - near - h * 0.03).max(0.0) * 8.0 };
             far * (1.0 + 3.0 * (0.75 - ahead(i).dot(way.normalize_or(Vec3::Y))).max(0.0)) + 1.2 * (nodes[i].p.distance(middle) - deep + r).max(0.0) + h * 0.05 * forks[i] as f32 + back
         };
         let Some(at) = (1..nodes.len()).filter(|&i| nodes[i].p.y > h * 0.15 && nodes[i].dead == 0.0).min_by(|a, b| cost(*a).total_cmp(&cost(*b))) else { continue };
