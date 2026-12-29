@@ -22,7 +22,7 @@ impl Earth {
     /// The right amount for this foot. Needles and flakes of bark pile up higher under a pine.
     pub fn fit(kind: TreeKind, foot: &Foot, seed: u32) -> Earth {
         let size = (foot.base / 0.33).clamp(0.1, 1.5);
-        let (high, far) = if kind == TreeKind::Pine { (1.35 * size.powf(-0.4), 1.15) } else { (1.0, 1.0) };
+        let (high, far) = if kind == TreeKind::Pine { (1.3 * size.powf(-0.4), 1.5) } else { (1.0, 1.0) };
         Earth { height: 0.115 * size * high, reach: 0.6 * size * far, seed }
     }
 }
@@ -99,14 +99,14 @@ impl Foot {
             // Follow the back of the root inwards and up.
             let mut end = (0.0, 0.0);
             for k in 1..=24 {
-                let y = earth.height * 0.66 * k as f32 / 24.0;
+                let y = earth.height * 0.58 * k as f32 / 24.0;
                 let back = wood[i] - self.outline(a, y / self.base) * self.base;
                 if back > long.min(out) { break }
                 end = (back, y);
             }
             let (back, high) = end;
             let wide = (0..ROUND / 7).take_while(|k| wood[(i + k) % ROUND] > wood[i] - back && wood[(i + ROUND - k) % ROUND] > wood[i] - back).count() as f32 / ROUND as f32 * TAU * wood[i];
-            (high > 0.0).then(|| End { at: way(a) * (wood[i] - back), way: way(a), high: high + 0.012 * size, long: back + 0.42 * size, wide: wide * 0.6, side: 0.31 * size })
+            (high > 0.0).then(|| End { at: way(a) * (wood[i] - back), way: way(a), high: high + 0.012 * size, long: back + 0.62 * size, wide: wide * 0.6, side: 0.42 * size })
         }).collect()
     }
 }
@@ -130,7 +130,7 @@ impl Mound {
         let up = slope.dot(at.normalize_or_zero());
         // Uphill it lies wide and flat, not as a dune.
         let high = if up > 0.0 { self.read(at).max(self.read(at * (1.0 - 0.45 * up.min(0.5)))) } else { self.read(at) };
-        high * if up > 0.0 { 1.0 + 0.5 * up.min(0.6) } else { (1.0 + 1.6 * up).max(0.4) }
+        high * if up > 0.0 { 1.0 + 0.15 * up.min(0.6) } else { (1.0 + 1.6 * up).max(0.4) }
     }
     fn read(&self, at: Vec2) -> f32 {
         let p = at / self.cell + Vec2::splat((self.side - 1) as f32 * 0.5);
@@ -301,6 +301,18 @@ impl Mound {
             }
             (a, n) = (b, next);
         }
+        // Outside the wood each point faces the way its own triangles do. Bumps smaller than a triangle would only leave dark spots.
+        let mut faces = vec![Vec3::ZERO; m.pos.len()];
+        for t in m.idx.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| m.pos[t[k] as usize]);
+            for k in t { faces[*k as usize] += (b - a).cross(c - a) }
+        }
+        for i in columns..m.pos.len() - coarse {
+            let n = faces[i].normalize_or(m.nrm[i]);
+            let t = m.tan[i].truncate();
+            m.nrm[i] = n;
+            m.tan[i] = (t - n * t.dot(n)).normalize_or(basis(n).0).extend(m.tan[i].w);
+        }
         m
     }
 }
@@ -444,6 +456,41 @@ mod tests {
             let thick = spots.iter().filter(|(p, _)| mound.rise(Vec2::new(p.x, p.z), Vec2::ZERO) > 0.02).count();
             assert!(thick > 100, "{kind:?} {seed}: only {thick} of 200 lie where the earth is thick");
         }
+    }
+    /// Every point outside the wood faces the way its triangles do, or dark spots show on the earth. And it lies as a flat apron, not as a ball.
+    #[test]
+    fn earth_is_smooth_and_flat() {
+        let slope = 20f32.to_radians().tan();
+        let grounds: [(&str, &dyn Fn(Vec2) -> f32); 2] = [("level", &flat), ("slope", &|p| p.x * slope)];
+        let (mut worst, mut steepest) = ((0.0f32, String::new()), (0.0f32, String::new()));
+        for (kind, seed, f) in feet() {
+            for (name, ground) in &grounds {
+                let m = &f.mound(&Earth::fit(kind, &f, seed)).lay(ground, same)[0];
+                let (coarse, fine, _) = LEVELS[0];
+                let mut faces = vec![Vec3::ZERO; m.pos.len()];
+                let mut steep = vec![];
+                let plain = Vec3::new(ground(-Vec2::X * 0.5) - ground(Vec2::X * 0.5), 1.0, 0.0).normalize();
+                for t in m.idx.chunks_exact(3) {
+                    let [a, b, c] = [0, 1, 2].map(|k| m.pos[t[k] as usize]);
+                    let n = (b - a).cross(c - a);
+                    for k in t { faces[*k as usize] += n }
+                    if t.iter().all(|k| *k as usize >= coarse * fine) { steep.push((n.length(), n.normalize_or(plain).dot(plain).clamp(-1.0, 1.0).acos().to_degrees())) }
+                }
+                for i in 2 * coarse * fine..m.pos.len() - coarse {
+                    let off = faces[i].normalize().dot(m.nrm[i]).clamp(-1.0, 1.0).acos().to_degrees();
+                    if off > worst.0 { worst = (off, format!("{kind:?} {seed} {name}")) }
+                }
+                // The steepest tenth of the area.
+                steep.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let all: f32 = steep.iter().map(|s| s.0).sum();
+                let mut left = all * 0.1;
+                let at = steep.iter().find(|s| { left -= s.0; left <= 0.0 }).unwrap().1;
+                if at > steepest.0 { steepest = (at, format!("{kind:?} {seed} {name}")) }
+            }
+        }
+        println!("off by at most {worst:?} degrees, steepest tenth from {steepest:?} degrees");
+        assert!(worst.0 < 20.0, "{worst:?}");
+        assert!(steepest.0 < 30.0, "{steepest:?}");
     }
     #[test]
     fn earth_gathers_uphill() {
