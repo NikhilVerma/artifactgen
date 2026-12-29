@@ -12,14 +12,17 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, Mater
 use bevy::prelude::*;
 use bevy::transform::helper::TransformHelper;
 use bevy::render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
+use bevy::mesh::VertexBufferLayout;
 use bevy::render::render_resource::DownlevelFlags;
+use bevy::render::slab_allocator::SlabAllocatorSettings;
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
 use bevy::shader::ShaderRef;
 use bevy::platform::collections::HashMap;
 use std::sync::Arc;
 
 const SPREAD: MeshVertexAttribute = MeshVertexAttribute::new("Meadow_Spread", 0x6d65_6164_0001, VertexFormat::Float32x4);
-const MARKS: MeshVertexAttribute = MeshVertexAttribute::new("Meadow_Marks", 0x6d65_6164_0002, VertexFormat::Float32x3);
+// 2 was `Meadow_Rank`. Meshes from before these corners were packed lack this one, so Bevy refuses them and nothing looks wrong in silence.
+const MARKS: MeshVertexAttribute = MeshVertexAttribute::new("Meadow_Marks", 0x6d65_6164_0007, VertexFormat::Float32x3);
 const ROOT: MeshVertexAttribute = MeshVertexAttribute::new("Meadow_Root", 0x6d65_6164_0003, VertexFormat::Float32x2);
 
 #[derive(Clone, Copy, ShaderType, Debug, Default)]
@@ -71,7 +74,7 @@ impl MaterialExtension for Bladed {
         path(embedded_path!("meadow_prepass.wesl"))
     }
     fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, _: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        d.vertex.buffers = vec![layout.0.get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0), Mesh::ATTRIBUTE_NORMAL.at_shader_location(1), Mesh::ATTRIBUTE_UV_0.at_shader_location(2), Mesh::ATTRIBUTE_UV_1.at_shader_location(3), SPREAD.at_shader_location(4), MARKS.at_shader_location(5), ROOT.at_shader_location(6)])?];
+        d.vertex.buffers = vec![blades_layout(layout)?];
         Ok(())
     }
 }
@@ -103,9 +106,21 @@ impl MaterialExtension for Turf {
     }
 }
 
+/// Where `Packed` in `blades.wesl` finds what is in a corner of `blades_mesh`: for the vertex buffer of a material of your own.
+pub fn blades_layout(layout: &MeshVertexBufferLayoutRef) -> Result<VertexBufferLayout, SpecializedMeshPipelineError> {
+    Ok(layout.0.get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0), Mesh::ATTRIBUTE_NORMAL.at_shader_location(1), Mesh::ATTRIBUTE_UV_0.at_shader_location(2), Mesh::ATTRIBUTE_UV_1.at_shader_location(3), SPREAD.at_shader_location(4), MARKS.at_shader_location(5), ROOT.at_shader_location(6)])?)
+}
+/// Bytes of `blades_mesh` on the card.
+pub fn blades_bytes(b: &Blades) -> usize {
+    b.pos.len() * CORNER + if b.pos.len() > u16::MAX as usize { b.idx.len() * 4 } else { b.idx.len().next_multiple_of(6) * NUMBER }
+}
 /// Blades as a mesh for `BladeMaterial`, 52 bytes a corner. `Packed` in `blades.wesl` says what is in them, and `opened` unpacks them.
 pub fn blades_mesh(b: &Blades) -> Mesh {
     use AttributeQuantization::*;
+    // A buffer on the card is a multiple of 4 bytes long, and Bevy sees to that only where meshes share one. So an odd number of triangles, with
+    // 16 bits for each corner, gets one without area.
+    let mut idx = b.idx.clone();
+    if b.pos.len() <= u16::MAX as usize { idx.resize(idx.len().next_multiple_of(6), 0) }
     let each = |f: fn(&Blades, usize) -> [f32; 2]| (0..b.pos.len()).map(|i| f(b, i)).collect::<Vec<_>>();
     let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, b.pos.iter().map(|v| v.to_array()).collect::<Vec<_>>())
@@ -115,9 +130,9 @@ pub fn blades_mesh(b: &Blades) -> Mesh {
         .with_inserted_attribute(SPREAD, b.spread.iter().zip(&b.rank).map(|(s, r)| s.extend(r.w).to_array()).collect::<Vec<_>>())
         .with_inserted_attribute(MARKS, b.rank.iter().zip(&b.aux).map(|(r, a)| [r.y, r.z, a.x]).collect::<Vec<_>>())
         .with_inserted_attribute(ROOT, each(|b, i| b.root[i].to_array()))
-        .with_inserted_indices(Indices::U32(b.idx.clone()));
+        .with_inserted_indices(Indices::U32(idx));
     m.compress_normals().expect("blades have normals");
-    for (what, how) in [(Mesh::ATTRIBUTE_UV_0, Unorm16), (Mesh::ATTRIBUTE_UV_1, Unorm16), (SPREAD, Float16)] {
+    for (what, how) in [(Mesh::ATTRIBUTE_UV_0, Unorm16), (Mesh::ATTRIBUTE_UV_1, Float16), (SPREAD, Float16)] {
         m.quantize_float32_attribute(what, how).expect("just put in");
     }
     m.compress_indices();
@@ -458,12 +473,16 @@ const CORNER: usize = 52;
 const NUMBER: usize = 2;
 /// Bevy lets a shared buffer grow to 512 MB, whatever the card allows. A card with less than twice that gets no room.
 const LARGE_BUFFER: u64 = 1 << 30;
-/// How many corners and numbers of triangles to make room for: `more` corners with `share` numbers each, within the setting.
-fn room_for(more: f32, share: f32, setting: f32, largest_buffer: u64, shared: bool) -> (usize, usize) {
-    if !shared || largest_buffer < LARGE_BUFFER { return (0, 0) }
-    let most = setting.max(0.0) * 1048576.0 / (CORNER as f32 + share * NUMBER as f32);
-    let corners = more.min(most).max(0.0);
-    (corners as usize, (corners * share) as usize / 3 * 3)
+/// How many corners and numbers of triangles to make room for: `more` corners, with triangles as `made` has them: corners and numbers. Never more
+/// bytes than the setting, an eighth of the card's largest buffer, or what Bevy still puts into a shared buffer.
+fn room_for(more: f32, made: (usize, usize), setting: f32, largest_buffer: u64, shared: bool) -> (usize, usize) {
+    if !shared || largest_buffer < LARGE_BUFFER || made.0 == 0 || !(setting > 0.0 && more > 0.0) { return (0, 0) }
+    let own = SlabAllocatorSettings::default().large_threshold - 1;
+    // Turned into a whole number, infinity becomes the largest one.
+    let most = ((setting as f64 * 1048576.0) as u64).min(largest_buffer / 8).min(own) as u128;
+    let made = (made.0 as u128, made.1 as u128);
+    let corners = (more as u128).min(most * made.0 / (CORNER as u128 * made.0 + NUMBER as u128 * made.1));
+    (corners as usize, (corners * made.1 / made.0 / 6 * 6) as usize)
 }
 /// An empty mesh that takes as much room as blades with so many corners and numbers. Only the size of a corner counts, not what is in it.
 fn empty_mesh(corners: usize, numbers: usize) -> Mesh {
@@ -797,12 +816,11 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
         now.asked = true;
         let shared = adapter.get_downlevel_capabilities().flags.contains(DownlevelFlags::BASE_VERTEX);
         let largest = device.limits().max_buffer_size;
-        let share = size.1 as f32 / size.0 as f32;
-        if room_for(1.0e9, share, room.0, largest, shared).0 > 0 {
+        if room_for(1.0e9, size, room.0, largest, shared).0 > 0 {
             let (here, most) = count_flowers(m, &f.density, Vec2::new(e.x, e.z), reach + BED_AHEAD, &fresh);
             // A tenth more, for squares that stand until their parts are made. What stands already has its room.
             let more = if here > 0.0 { size.0 as f32 * (most * 1.1 / here - 1.0) } else { 0.0 };
-            let (corners, numbers) = room_for(more, share, room.0, largest, shared);
+            let (corners, numbers) = room_for(more, size, room.0, largest, shared);
             if corners > 0 { held.0 = Some((new.add(empty_mesh(corners, numbers)), 3)); }
         }
     }
@@ -1079,17 +1097,29 @@ mod tests {
     #[test]
     fn room_for_flowers_is_bounded() {
         const MB: u64 = 1 << 20;
-        let bytes = |(corners, numbers): (usize, usize)| (corners * CORNER + numbers * NUMBER) as f32 / MB as f32;
-        let full = bytes(room_for(1.0e9, 1.6, 80.0, 4096 * MB, true));
-        assert!((79.9..=80.0).contains(&full), "{full} MB");
-        assert_eq!(room_for(1000.0, 1.5, 80.0, 1024 * MB, true), (1000, 1500));
-        for (setting, largest, shared) in [(80.0, 1023 * MB, true), (80.0, 256 * MB, true), (0.0, 4096 * MB, true), (-1.0, 4096 * MB, true), (80.0, 4096 * MB, false)] {
-            assert_eq!(room_for(1.0e9, 1.6, setting, largest, shared), (0, 0));
+        let bytes = |(corners, numbers): (usize, usize)| (corners * CORNER + numbers * NUMBER) as u64;
+        for made in [(375, 498), (10, 16), (4, 6), (3, 9), (1_000_003, 1_600_005)] {
+            for (setting, largest, most) in [(80.0, 4096 * MB, 80 * MB), (80.0, 1024 * MB, 80 * MB), (256.0, 1024 * MB, 128 * MB), (1200.0, 1024 * MB, 128 * MB), (f32::INFINITY, 65536 * MB, 256 * MB)] {
+                let got = room_for(f32::MAX, made, setting, largest, true);
+                assert!(bytes(got) <= most && bytes(got) + 200 > most && got.1 % 6 == 0, "{made:?} at {setting}: {got:?} is {} bytes", bytes(got));
+            }
         }
-        assert_eq!(room_for(-5.0, 1.6, 80.0, 4096 * MB, true), (0, 0));
+        assert_eq!(room_for(1000.0, (10, 15), 80.0, 1024 * MB, true), (1000, 1500));
+        for (setting, largest, shared) in [(80.0, 1023 * MB, true), (80.0, 256 * MB, true), (0.0, 4096 * MB, true), (-1.0, 4096 * MB, true), (f32::NAN, 4096 * MB, true), (80.0, 4096 * MB, false)] {
+            assert_eq!(room_for(1.0e9, (10, 16), setting, largest, shared), (0, 0));
+        }
+        for more in [-5.0, 0.0, f32::NAN] { assert_eq!(room_for(more, (10, 16), 80.0, 4096 * MB, true), (0, 0)); }
         let one = |v| vec![v; 3];
         let b = Blades { pos: one(Vec3::ZERO), nrm: one(Vec3::Y), spread: one(Vec3::ZERO), uv: vec![default(); 3], aux: vec![default(); 3], root: vec![default(); 3], rank: vec![default(); 3], idx: vec![0, 1, 2], ..default() };
         assert_eq!((blades_mesh(&b).get_vertex_size() as usize, empty_mesh(3, 3).get_vertex_size() as usize), (CORNER, CORNER));
+        // Triangles: 16 bits and a multiple of 4 bytes, or 32 bits where 16 cannot name all corners.
+        let many = |corners: usize, tris: usize| Blades { pos: vec![Vec3::ZERO; corners], nrm: vec![Vec3::Y; corners], spread: vec![Vec3::ZERO; corners], uv: vec![default(); corners], aux: vec![default(); corners], root: vec![default(); corners], rank: vec![default(); corners], idx: [0, 1, 2].repeat(tris), ..default() };
+        for (corners, tris, want) in [(3, 683, 684 * 6), (3, 684, 684 * 6), (65_535, 1, 12), (65_536, 1, 12)] {
+            let (b, wide) = (many(corners, tris), corners > 65_535);
+            let m = blades_mesh(&b);
+            assert_eq!((m.get_index_buffer_bytes().unwrap().len(), matches!(m.indices(), Some(Indices::U32(_)))), (want, wide), "{corners} corners, {tris} triangles");
+            assert_eq!(blades_bytes(&b), corners * CORNER + want);
+        }
     }
     /// The mesh that took the room goes after a few frames, also when the eye is gone by then or there are two.
     #[test]

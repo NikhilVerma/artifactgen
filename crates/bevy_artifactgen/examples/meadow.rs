@@ -184,7 +184,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
         } }
         println!("triangles of flowers, all and in front: {sum:?}");
     }
-    println!("meshes {:.1} MB, texture {:.1} MB", m.tiles.iter().flat_map(|t| &t.levels).map(|l| l.1.bytes()).sum::<usize>() as f32 / 1e6, [&m.tex.albedo, &m.tex.orm].iter().map(|t| t.bytes()).sum::<usize>() as f32 / 1e6);
+    println!("meshes {:.1} MB, texture {:.1} MB", m.tiles.iter().flat_map(|t| &t.levels).map(|l| blades_bytes(&l.1)).sum::<usize>() as f32 / 1e6, [&m.tex.albedo, &m.tex.orm].iter().map(|t| t.bytes()).sum::<usize>() as f32 / 1e6);
     let density = Density::new(Vec2::splat(-60.0), Vec2::splat(120.0), (480, 480), thick);
     let truth = asked("truth");
     // The truth: whole tiles of real plants, each tile of the meadow a mesh that all its places share. Only where the camera looks.
@@ -208,7 +208,8 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
         m.laws.grown(0.0, thick(p) * m.drift(m.tiles[tile].plants[n].layer, p), m.tiles[tile].rank(n)) >= 0.5
     };
     let lighter = |far: f32| if far < 4.0 { 1 } else if far < 7.0 { 2 } else { 3 };
-    // Add it all up before the first copy is made. A corner takes 56 bytes, and a triangle 12.
+    // Add it all up before the first copy is made. A corner of a plant takes 56 bytes and its triangle 12, blades say it themselves. Pieces of
+    // joined tiles and squares of flowers are not in here.
     let bytes = |g: &MeshData| (g.pos.len() * 56 + g.idx.len() * 4) as f64;
     let plant = |p: &artifactgen::cover::ecology::Plant, l: usize| { let v = &covers[p.layer].variants; bytes(&v[p.variant % v.len()][l]) };
     let shared: f64 = if places.iter().any(|p| !p.2) { m.tiles.iter().flat_map(|t| &t.plants).map(|p| (1..4).map(|l| plant(p, l)).sum::<f64>()).sum() } else { 0.0 };
@@ -216,7 +217,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
     let alone: usize = places.iter().filter(|p| p.2).map(|(at, ..)| (0..m.tiles[m.at(at.x, at.y).0].plants.len()).filter(|n| stands(*at, *n)).count()).sum();
     let own = alone as f64 * 4096.0;
     let kinds: f64 = covers.iter().map(|c| c.variants.iter().flatten().chain(&c.shadows).map(bytes).sum::<f64>() + [&c.tex.albedo, &c.tex.normal, &c.tex.orm].iter().map(|t| t.bytes() as f64).sum::<f64>()).sum();
-    let blade: f64 = m.tiles.iter().flat_map(|t| &t.levels).map(|l| l.1.bytes() as f64).sum::<f64>() + [&m.tex.albedo, &m.tex.orm].into_iter().chain(m.above.iter().flat_map(|t| [&t.albedo, &t.normal])).map(|t| t.bytes() as f64).sum::<f64>();
+    let blade: f64 = m.tiles.iter().flat_map(|t| &t.levels).map(|l| blades_bytes(&l.1) as f64).sum::<f64>() + [&m.tex.albedo, &m.tex.orm].into_iter().chain(m.above.iter().flat_map(|t| [&t.albedo, &t.normal])).map(|t| t.bytes() as f64).sum::<f64>();
     // As it starts, a mesh lives three times: as it is made, on its way, and on the card.
     let gb = |b: f64| b / 1e9;
     let (card, worst) = (shared + own + kinds + blade, 3.0 * (shared + own + kinds + blade));

@@ -578,7 +578,7 @@ A meadow without end, on an M3 Pro at 1920 x 1080, seen from 1.5 m (`cargo run -
 | flowers in view, on top of that | 190,000 |
 | ground | none of its own |
 
-The example prints the memory of your mix.
+The example prints the memory of your mix. With grass, flowers and trees, Bevy's mesh buffers hold 584 MB on the card after a walk. With 76 bytes a corner in place of today's 52 they held 690.
 
 What blades and their shadows add to a plain ground. Each number is the mean of two runs with two readings each, which differ by up to 0.4 ms:
 

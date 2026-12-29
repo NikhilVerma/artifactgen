@@ -61,9 +61,10 @@ struct Blade {
     root: vec2<f32>,
 }
 fn opened(p: Packed) -> Blade {
-    // Half a number turns 0.4 into 0.3999. It is an exponent, and says what is a head, so it goes back to the round number that it was.
+    // Half a number turns 0.4 into 0.3999. It is an exponent, and says what is a head, so it goes back to the round number that it was. Only
+    // within its own rounding: plants that stand alone have numbers of all kinds there, and keep them.
     let round_one = round(p.spread.w * 20.0) / 20.0;
-    let grows = select(p.spread.w, round_one, abs(p.spread.w - round_one) < 0.003);
+    let grows = select(p.spread.w, round_one, abs(p.spread.w - round_one) < p.spread.w * 0.0005);
     return Blade(p.instance_index, p.position, decompress_vertex_normal(p.normal), p.uv, vec2(p.marks.z, p.share.x), p.spread.xyz,
         vec4(p.share.y, p.marks.x, p.marks.y, grows), p.root);
 }

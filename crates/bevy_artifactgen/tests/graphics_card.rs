@@ -942,3 +942,89 @@ fn a_cliff_does_not_wrap_round() {
     println!("left rim {:.4}, beside it {:.4}, right rim {:.4}, beside it {:.4}", column(0), column(20), column(99), column(80));
     assert!((column(0) - column(20)).abs() < 0.02 && (column(99) / column(80) - 1.0).abs() < 0.03);
 }
+
+/// Reads one corner of a blade back through the shader's own `opened`. Each column of the picture is one number: green where it is right.
+#[derive(Asset, bevy::render::render_resource::AsBindGroup, TypePath, Clone)]
+struct ReadBack { #[uniform(0)] want: [Vec4; 5] }
+const READ_BACK: Handle<Shader> = bevy::asset::uuid_handle!("6d656164-6f77-4c6f-9e61-726561646261");
+impl bevy::pbr::Material for ReadBack {
+    fn vertex_shader() -> bevy::shader::ShaderRef { READ_BACK.into() }
+    fn fragment_shader() -> bevy::shader::ShaderRef { READ_BACK.into() }
+    fn enable_prepass() -> bool { false }
+    fn specialize(_: &bevy::pbr::MaterialPipeline, d: &mut bevy::render::render_resource::RenderPipelineDescriptor, layout: &bevy::mesh::MeshVertexBufferLayoutRef, _: bevy::pbr::MaterialPipelineKey<Self>) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        d.vertex.buffers = vec![blades_layout(layout)?];
+        d.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+/// Which of the 19 numbers of a corner come back right. `own_buffer`: Bevy gives each mesh above 4 KB a buffer of its own.
+fn corner_comes_back(own_buffer: bool) -> Vec<bool> {
+    use bevy::render::{RenderApp, mesh::allocator::MeshAllocatorSettings};
+    use bevy_artifactgen::artifactgen::cover::meadow::Blades;
+    let down = Vec3::new(0.48, -0.6, -0.64);
+    // The head of a flower of the second drift, with no two numbers alike.
+    let (pos, uv, aux, spread, rank, root) = (Vec3::new(1.25, 0.75, -0.875), Vec2::new(0.3, 0.7), Vec2::new(1234.5, 0.55), Vec3::new(-0.0213, 0.0117, 0.0321), Vec4::new(0.00072, 0.618_034, 1.37, 4.4), Vec2::new(15.9995, -15.123));
+    let b = Blades { pos: vec![pos; 3], nrm: vec![down; 3], uv: vec![uv; 3], aux: vec![aux; 3], spread: vec![spread; 3], rank: vec![rank; 3], root: vec![root; 3], idx: [0, 1, 2].repeat(683), ..default() };
+    let want = [pos.extend(down.x), Vec4::new(down.y, down.z, uv.x, uv.y), Vec4::new(aux.x, aux.y, spread.x, spread.y), Vec4::new(spread.z, rank.x, rank.y, rank.z), Vec4::new(rank.w, root.x, root.y, 0.0)];
+    let mut app = app(16);
+    app.add_plugins(MaterialPlugin::<ReadBack>::default());
+    if own_buffer {
+        let mut s = MeshAllocatorSettings::default();
+        s.slab_allocator_settings.large_threshold = 4096;
+        app.sub_app_mut(RenderApp).insert_resource(s);
+    }
+    app.world_mut().resource_mut::<Assets<Shader>>().insert(READ_BACK.id(), Shader::from_wesl(r"
+import bevy_artifactgen::blades::{Packed, opened};
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> want: array<vec4<f32>, 5>;
+struct Out {
+    @builtin(position) at: vec4<f32>,
+    @location(0) @interpolate(flat) a: vec4<f32>,
+    @location(1) @interpolate(flat) b: vec4<f32>,
+    @location(2) @interpolate(flat) c: vec4<f32>,
+    @location(3) @interpolate(flat) d: vec4<f32>,
+    @location(4) @interpolate(flat) e: vec4<f32>,
+}
+@vertex
+fn vertex(packed: Packed, @builtin(vertex_index) i: u32) -> Out {
+    let v = opened(packed);
+    let k = i % 3u;
+    var o: Out;
+    o.at = vec4(select(-1.0, 3.0, k == 1u), select(-1.0, 3.0, k == 2u), 0.5, 1.0);
+    o.a = vec4(v.position, v.normal.x);
+    o.b = vec4(v.normal.yz, v.uv);
+    o.c = vec4(v.aux, v.spread.xy);
+    o.d = vec4(v.spread.z, v.rank.xyz);
+    o.e = vec4(v.rank.w, v.root, 0.0);
+    return o;
+}
+@fragment
+fn fragment(o: Out) -> @location(0) vec4<f32> {
+    let k = u32(o.at.x) / 10u;
+    var got = array<vec4<f32>, 5>(o.a, o.b, o.c, o.d, o.e);
+    let g = got[k / 4u][k % 4u];
+    let w = want[k / 4u][k % 4u];
+    // One part in 1,500, or a little next to nothing.
+    return select(vec4(1.0, 0.0, 0.0, 1.0), vec4(0.0, 1.0, 0.0, 1.0), abs(g - w) <= abs(w) * 0.00067 + 1e-7);
+}
+", "tests/read_back.wesl")).unwrap();
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<ReadBack>>, mut images: ResMut<Assets<Image>>| {
+        let mut picture = Image::new_target_texture(190, 10, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::BLACK.into(), ..default() }, Msaa::Off, bevy::core_pipeline::tonemapping::Tonemapping::None, RenderTarget::Image(picture.clone().into())));
+        cmd.spawn((Mesh3d(meshes.add(blades_mesh(&b))), MeshMaterial3d(mats.add(ReadBack { want })), bevy::camera::visibility::NoFrustumCulling));
+        cmd.insert_resource(Target(picture));
+    });
+    let p = photo(app).expect("the device refused");
+    (0..19).map(|k| p.0[5 * p.1 + k * 10 + 5] == [0, 255, 0]).collect()
+}
+/// What the core packs into a corner is what the shader unpacks, in a shared buffer and in one of its own with an odd number of triangles.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_packed_corner_comes_back_whole() {
+    const NAMES: [&str; 19] = ["x", "y", "z", "normal x", "normal y", "normal z", "u", "v", "wind", "sky", "spread x", "spread y", "spread z", "rank", "plant's rank", "swings", "grows", "root x", "root z"];
+    for own in [false, true] {
+        let wrong: Vec<&str> = corner_comes_back(own).iter().zip(NAMES).filter(|c| !c.0).map(|c| c.1).collect();
+        assert!(wrong.is_empty(), "with a buffer of its own {own}: wrong are {wrong:?}");
+    }
+}
