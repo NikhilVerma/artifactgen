@@ -1632,3 +1632,20 @@ fn the_foot_of_an_oak_never_hops() {
         }
     });
 }
+/// The limbs of its old age decide where the roots of a pine go. They once followed the strongest limb of the day: at some height between 8 and 14 m all roots of every seed turned at once, by up to 2.9 percent of the height.
+#[test]
+fn the_foot_of_a_pine_never_hops() {
+    use rayon::prelude::*;
+    let worst = (1..=12u32).into_par_iter().map(|seed| {
+        let mut was: Option<Vec<f32>> = None;
+        (0..=68).map(|i| 3.0 + i as f32 * 0.25).fold((0f32, seed, 0f32), |worst, height| {
+            let t = generate_tree(&TreeParams { texture_size: 64, bark_size: Some(256), leaves: 0.0, ..TreeParams::fit(TreeKind::Pine, height, seed) });
+            let now: Vec<f32> = (0..96).map(|i| t.foot.outline(i as f32 / 96.0 * std::f32::consts::TAU, 0.0) * t.foot.base / height).collect();
+            let hop = was.iter().flat_map(|w| w.iter().zip(&now)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            was = Some(now);
+            if hop > worst.0 { (hop, seed, height) } else { worst }
+        })
+    }).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    println!("farthest step of a pine's foot: {:.4} of the height, seed {} at {} m", worst.0, worst.1, worst.2);
+    assert!(worst.0 < 0.01, "the foot of seed {} hops by {:.4} of the height at {} m", worst.1, worst.0, worst.2);
+}
