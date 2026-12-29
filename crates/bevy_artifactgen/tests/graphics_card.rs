@@ -67,10 +67,15 @@ fn app(most: u32) -> App {
     app.add_plugins((CoverPlugin, StonePlugin, LaidPlugin));
     app
 }
-#[derive(Resource)]
 struct Photo(Vec<[u8; 3]>, usize);
+#[derive(Resource)]
+struct Shot(Image);
 /// What the target shows after some frames, or nothing if the device refused.
-fn photo(mut app: App) -> Option<Photo> {
+fn photo(app: App) -> Option<Photo> {
+    let rgb = shot(app)?.try_into_dynamic().unwrap().to_rgb8();
+    Some(Photo(rgb.pixels().map(|p| p.0).collect(), rgb.width() as usize))
+}
+fn shot(mut app: App) -> Option<Image> {
     while app.plugins_state() != bevy::app::PluginsState::Ready { std::thread::sleep(std::time::Duration::from_millis(5)) }
     app.finish();
     app.cleanup();
@@ -80,11 +85,10 @@ fn photo(mut app: App) -> Option<Photo> {
         if frame == 60 {
             let t = app.world().resource::<Target>().0.clone();
             app.world_mut().spawn(Screenshot::image(t)).observe(|shot: On<ScreenshotCaptured>, mut cmd: Commands| {
-                let rgb = shot.image.clone().try_into_dynamic().unwrap().to_rgb8();
-                cmd.insert_resource(Photo(rgb.pixels().map(|p| p.0).collect(), rgb.width() as usize));
+                cmd.insert_resource(Shot(shot.image.clone()));
             });
         }
-        if let Some(p) = app.world_mut().remove_resource::<Photo>() { return Some(p) }
+        if let Some(p) = app.world_mut().remove_resource::<Shot>() { return Some(p.0) }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     panic!("no picture came back")
@@ -326,4 +330,102 @@ fn leaves_pass_on_light_but_never_make_any() {
     println!("suns: {:.3} + {:.3} = {:.3}, {off} places off; brightest {most:.3}, leaves without neighbours {alone:.3}, a white wall facing the sun {FULL:.3}", sums(&a) / 9e4, sums(&b) / 9e4, sums(&both) / 9e4);
     assert!(off < 50, "{off} places do not add up");
     assert!(most <= alone + 0.01, "a leaf gives back more than it gets");
+}
+
+/// One upright card, 2 m wide, of a known colour that sees a known share of the sky.
+#[derive(Clone, Copy)]
+struct Card { made: Made, open: f32, rubbed: u8, through: u8, sky_map: bool, wall: bool }
+#[derive(Clone, Copy, PartialEq)]
+enum Made { Leaf, Wood, FarLeaf, FarWood, Bevy }
+const TINT: [u8; 3] = [230, 160, 90];
+/// The middle of the card in linear light, all three colours.
+fn card(c: Card) -> Vec<[f32; 3]> {
+    use bevy_artifactgen::artifactgen::{glam, mesh::*, thing::*};
+    let mut app = app(16);
+    app.insert_resource(bevy::light::GlobalAmbientLight { brightness: if c.sky_map { 0.0 } else { 400.0 }, ..default() });
+    app.insert_resource(Wind { strength: 0.0, ..default() });
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut plain: ResMut<Assets<StandardMaterial>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let mut picture = Image::new_target_texture(200, 200, TextureFormat::Rgba16Float, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        let mut cam = cmd.spawn((Camera3d::default(), Hdr, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, bevy::core_pipeline::tonemapping::DebandDither::Disabled, bevy::camera::Exposure { ev100: 9.7 }, Projection::from(PerspectiveProjection { fov: 0.2, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 1.0, 10.0).looking_at(Vec3::Y, Vec3::Y)));
+        if c.sky_map {
+            let sky = images.add(sky::Sky { sun_height: 40.0, sun_turn: 0.0, cloud: 0.3, haze: 0.3, horizon: 0.6, seed: 1 }.cubemap(64));
+            cam.insert(GeneratedEnvironmentMapLight { environment_map: sky, intensity: 1000.0, ..default() });
+        }
+        if c.wall {
+            cam.insert(ScreenSpaceAmbientOcclusion::default());
+            // A black wall at its side. It is there without the engine's occlusion too, but then it changes nothing on the card.
+            cmd.spawn((Mesh3d(meshes.add(Cuboid::new(0.5, 6.0, 2.0))), MeshMaterial3d(plain.add(StandardMaterial { base_color: Color::BLACK, reflectance: 0.0, ..default() })), Transform::from_xyz(0.85, 1.0, 1.0)));
+        }
+        cmd.insert_resource(Target(picture));
+
+        let leafy = matches!(c.made, Made::Leaf | Made::FarLeaf);
+        let fill = |t: [u8; 4]| t.repeat(64 * 64);
+        let mut color = fill([TINT[0], TINT[1], TINT[2], 255]);
+        // A cut-out picture has a hole somewhere. The card does not show it.
+        if leafy { for t in color[..64 * 4 * 4].chunks_exact_mut(4) { t[3] = 0 } }
+        let tex = PbrTextures { albedo: Tex::new(64, 64, TexKind::Color, color), normal: Tex::new(64, 64, TexKind::Normal, fill([128, 128, 255, 255])), orm: Tex::new(64, 64, TexKind::Linear, fill([c.rubbed, 255, 0, c.through])) };
+        let mut mesh = MeshData::default();
+        for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (1.0, 2.0), (-1.0, 2.0)] {
+            mesh.push(glam::Vec3::new(x, y, 0.0), glam::Vec3::Z, glam::Vec2::new(0.5 + x * 0.2, 0.7 - y * 0.2), glam::Vec4::new(1.0, 0.0, 0.0, 1.0), glam::Vec2::new(0.0, c.open));
+        }
+        mesh.idx = vec![0, 1, 2, 0, 2, 3];
+        if c.made == Made::Bevy {
+            let m = StandardMaterial { reflectance: 0.0, ..to_material(&tex, &mut images, true) };
+            cmd.spawn((Mesh3d(meshes.add(to_mesh(&mesh, false))), MeshMaterial3d(plain.add(m))));
+            return;
+        }
+        let turning = matches!(c.made, Made::FarLeaf | Made::FarWood).then(|| Turning::draw(&[(&mesh, &tex)], 1024, 0.0, 1.0));
+        let part = Part { name: "card".into(), at: glam::Vec3::ZERO, levels: vec![Level { mesh, tex: 0, until: 1e4 }], leafy, swings: 0.001 };
+        let h = upload_thing(&Baked { parts: vec![part], tex: vec![tex], turning, ms: 0.0 }, &mut meshes, &mut leaves, &mut far, &mut images);
+        for (_, m) in leaves.iter_mut() { m.base.reflectance = 0.0 }
+        for (_, m) in far.iter_mut() { m.base.reflectance = 0.0 }
+        spawn_thing(&mut cmd, &h, Transform::default(), 1.0);
+    });
+    let image = shot(app).expect("the device refused");
+    let v: Vec<f32> = image.data.as_ref().unwrap().chunks_exact(2).map(|b| half::f16::from_le_bytes([b[0], b[1]]).to_f32()).collect();
+    assert_eq!(v.len(), 200 * 200 * 4);
+    // The card fills the picture. Its wall, if it has one, stands right of this.
+    (60..140).flat_map(|y| (40..120).map(move |x| (y * 200 + x) * 4)).map(|i| [v[i], v[i + 1], v[i + 2]]).collect()
+}
+/// A place in a crown that sees the share `v` of the sky gets `v / (1 - w (1 - v))` of its light: `w` is the leaf's colour, and what a
+/// leaf does not bounce it lets through. Wood gets `v`. And beside a wall the engine's own occlusion counts, for both.
+#[test]
+#[ignore = "needs a graphics card"]
+fn leaves_bounce_sky_light_and_wood_and_walls_do_not() {
+    let linear = TINT.map(|c| ((c as f32 / 255.0 + 0.055) / 1.055).powf(2.4));
+    let bounced = |v: f32| linear.map(|w| v / (1.0 - w * (1.0 - v)));
+    let mean = |p: &[[f32; 3]]| std::array::from_fn::<f32, 3, _>(|k| p.iter().map(|p| p[k]).sum::<f32>() / p.len() as f32);
+    let mut wrong = vec![];
+    let mut check = |name: String, got: [f32; 3], want: [f32; 3]| {
+        println!("{name}: {got:.3?}, should be {want:.3?}");
+        if (0..3).any(|k| (got[k] - want[k]).abs() > 0.015) { wrong.push(name) }
+    };
+    for sky_map in [false, true] {
+        for made in [Made::Leaf, Made::FarLeaf, Made::Wood, Made::FarWood] {
+            let leaf = matches!(made, Made::Leaf | Made::FarLeaf);
+            let c = Card { made, open: 1.0, rubbed: 255, through: if leaf { 128 } else { 0 }, sky_map, wall: false };
+            let open = mean(&card(c));
+            assert!(open.iter().all(|v| *v > 0.005), "the card is black: {open:?}");
+            for v in [0.4, 0.0] {
+                let seen = mean(&card(Card { open: v, ..c }));
+                check(format!("{} {}, {v} open, {}", if matches!(made, Made::Leaf | Made::Wood) { "near" } else { "far" }, if leaf { "leaf" } else { "wood" }, if sky_map { "sky map" } else { "even light" }), std::array::from_fn(|k| seen[k] / open[k]), if leaf { bounced(v) } else { [v; 3] });
+            }
+        }
+        // Beside a black wall. Bevy's own material says what the engine takes away, pixel by pixel.
+        let bevy = Card { made: Made::Bevy, open: 1.0, rubbed: 255, through: 0, sky_map, wall: true };
+        let (shut, free) = (card(bevy), mean(&card(Card { wall: false, ..bevy })));
+        let took: Vec<[f32; 3]> = shut.iter().map(|p| std::array::from_fn(|k| p[k] / free[k])).collect();
+        let least = took.iter().map(|p| p[2]).fold(1.0, f32::min);
+        println!("the engine leaves {least:.3} beside the wall");
+        assert!(least < 0.8, "the engine's occlusion is off, so this says nothing");
+        for (name, made, open, rubbed, own) in [("leaf", Made::Leaf, 1.0, 255, [1.0; 3]), ("leaf", Made::Leaf, 0.6, 255, bounced(0.6)), ("wood", Made::Wood, 1.0, 255, [1.0; 3]), ("wood", Made::Wood, 0.8, 204, [0.64; 3])] {
+            let seen = card(Card { made, open, rubbed, ..bevy });
+            let off = seen.iter().zip(&took).filter(|(s, t)| (0..3).any(|k| (s[k] / free[k] - t[k].min(own[k])).abs() > 0.02)).count();
+            println!("{name} beside a wall, {open} open: {off} of {} places off", seen.len());
+            if off > 60 { wrong.push(format!("{name} beside a wall, {open} open, sky map {sky_map}: {off} places")) }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

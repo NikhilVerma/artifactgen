@@ -8,7 +8,6 @@ import bevy_pbr::render::{
     pbr_functions::apply_pbr_lighting,
     pbr_types::PbrInput,
 };
-@if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 @if(ENVIRONMENT_MAP) import bevy_pbr::light_probe::environment_map::environment_map_light;
 @if(ENVIRONMENT_MAP) import bevy_pbr::render::{
     clustered_forward as clustering,
@@ -40,19 +39,17 @@ fn sky_through_leaf(pbr: PbrInput) -> vec3<f32> {
     return light * view.exposure;
 }
 
-// `sky`: the share of the sky that reaches this place between the leaves, from its mesh or its picture, times the occlusion in its
-// texture. It knows all of its own plant, near leaves too, so against Bevy's screen-space occlusion the darker one counts. That is how
-// Bevy treats every baked occlusion, and it is the same near and far.
-fn light_leaf(in: PbrInput, sky: f32) -> vec4<f32> {
+// `sky`: the share of the sky that the plant itself leaves open here, from its mesh or its picture. `leaf`: this is a leaf, not wood or
+// stone. `in.diffuse_occlusion` is what the engine knows of everything around, a wall too. The darker of the two counts: both see the
+// leaves close by. That is how Bevy treats every baked occlusion, and it is the same near and far.
+fn light_leaf(in: PbrInput, sky: f32, leaf: bool) -> vec4<f32> {
     var pbr = in;
-    var open = saturate(sky);
-    // Bevy has let this light bounce off the leaf already. We need the plain share, for our own sum below.
-@if(SCREEN_SPACE_AMBIENT_OCCLUSION)
-    open = min(open, textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(pbr.frag_coord.xy - view.viewport.xy), 0i).r);
-    // Where the sky is hidden stand leaves like this one. They bounce a part of their light and let a part through, together the
+    let open = saturate(sky);
+    // Where the plant hides the sky stand leaves like this one. They bounce a part of their light and let a part through, together the
     // leaf's colour, and that comes on to this leaf, again and again: 1 + x + x² and so on. No more than the open sky gives, ever.
-    let x = clamp(pbr.material.base_color.rgb, vec3(0.0), vec3(0.95)) * (1.0 - open);
-    pbr.diffuse_occlusion = open / (1.0 - x);
+    // What hides the sky from wood is not wood, and a wall beside a leaf is no leaf, so neither gets this.
+    let x = select(vec3(0.0), clamp(pbr.material.base_color.rgb, vec3(0.0), vec3(0.95)) * (1.0 - open), leaf);
+    pbr.diffuse_occlusion = min(pbr.diffuse_occlusion, open / (1.0 - x));
     pbr.specular_occlusion = min(pbr.specular_occlusion, sky);
     // Sunlight through a leaf meets the engine's shadow map like all other sunlight.
     pbr.flags |= MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT;

@@ -111,7 +111,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     if plan.says("truth") { ground.insert(NotShadowCaster); }
     let suns = if plan.says("truth") { ONCE + 2 } else { 2 };
     // Far trees must stay clear of the last fifth, where our own shade begins. The reference is Bevy's light alone.
-    let reach = plan.number("reach=", if plan.says("truth") && plan.shots.iter().any(|s| s.0 == "far" || s.0 == "row") { 400.0 } else { 60.0 });
+    let reach = plan.number("reach=", if plan.says("truth") { 400.0 } else { 60.0 });
     for i in 0..suns {
         cmd.spawn((Sun(i), DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() }, CascadeShadowConfigBuilder { maximum_distance: reach, first_cascade_far_bound: 7.0, ..default() }.build(), Transform::default()));
     }

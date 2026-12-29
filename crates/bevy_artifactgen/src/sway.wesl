@@ -74,6 +74,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(ALREADY_CUT)
     pbr.material.base_color.a = 1.0;
     var sky = 1.0;
+    // Whole cards: a twig between leaves counts as one of them. Wood and walls let nothing through.
+    let leaf = pbr.material.diffuse_transmission > 0.0;
 @if(VERTEX_UVS_A) {
     // The packed texture's alpha says how much light each texel lets through. Bevy's own way of reading it costs three more textures.
     // No `if` around it: browsers refuse a texture read that only some pixels do.
@@ -86,7 +88,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     sky *= in.uv_b.y;
     let past = past_shadow_maps(pbr, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
     var out: FragmentOutput;
-    let lit = light_leaf(pbr, sky);
+    let lit = light_leaf(pbr, sky, leaf);
     let color = vec4<f32>(max(lit.rgb + past, vec3<f32>(0.0)), lit.a);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
