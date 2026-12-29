@@ -2,7 +2,7 @@ import bevy_pbr::{
     prepass::bindings as prepass_bindings,
     render::{mesh_functions, view_transformations::position_world_to_clip},
 };
-import bevy_artifactgen::blades::{Blade, stand};
+import bevy_artifactgen::blades::{Packed, opened, stand};
 
 // Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes.
 struct Placed {
@@ -20,7 +20,8 @@ struct Placed {
     @location(7) @interpolate(flat) instance_index: u32,
 }
 @vertex
-fn vertex(v: Blade) -> Placed {
+fn vertex(packed: Packed) -> Placed {
+    let v = opened(packed);
     var out: Placed;
     out.world_position = vec4<f32>(stand(v, mesh_functions::get_world_from_local(v.instance_index), 0.0), 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
