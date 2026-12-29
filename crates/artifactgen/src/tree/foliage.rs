@@ -830,6 +830,38 @@ mod tests {
         }
         assert!(bad.is_empty(), "{bad:#?}");
     }
+    /// Tall oaks got new dice for their leaves so that they can grow leaf by leaf. They must look as they did before: here are the cover and the mean colour their pictures had then, close by, on the middle level and on the farthest.
+    /// The mean of twelve trees counts. Single pictures always differed, by about 4 percent in cover and 8 in colour, for each has dice of its own.
+    /// The colour may differ by 2 percent close by and by 4 further away, where only three pictures count.
+    #[test]
+    fn tall_oaks_kept_their_look_with_new_dice() {
+        let was = [
+        (14.5, [[0.1651, 82.67, 101.95, 47.95], [0.2526, 81.06, 99.34, 47.28], [0.2482, 81.90, 96.64, 47.37]]),
+        (16., [[0.1604, 82.34, 101.49, 47.81], [0.2617, 80.32, 98.42, 47.00], [0.2455, 80.44, 94.50, 46.72]]),
+        (20., [[0.1486, 82.46, 101.25, 47.85], [0.2497, 81.76, 98.85, 47.48], [0.2494, 82.54, 94.82, 47.43]]),
+        (25., [[0.1426, 82.44, 101.00, 47.81], [0.2564, 78.56, 95.17, 46.18], [0.2517, 81.18, 92.53, 46.84]]),
+        ];
+        for (h, was) in was {
+            let trees: Vec<[[f64; 4]; 3]> = (1..=12u32).into_par_iter().map(|seed| {
+                let a = paint_tree(Leafage::Oak, seed, 1024, Vec3::ONE, oak_scale(&TreeParams::fit(TreeKind::Oak, h, seed))).albedo;
+                [1..NEAR, NEAR..NEAR + 3, NEAR + 3..SLOTS].map(|which| {
+                    let (mut green, mut colour, count) = (0f64, [0f64; 3], which.len() * 256 * 256);
+                    for i in which { for o in 0..256 * 256 {
+                        let q = &a.mips[0][((i / SIDE * 256 + o / 256) * 1024 + i % SIDE * 256 + o % 256) * 4..][..4];
+                        if q[3] >= 128 { green += 1.0; for k in 0..3 { colour[k] += q[k] as f64 } }
+                    } }
+                    [green / count as f64, colour[0] / green, colour[1] / green, colour[2] / green]
+                })
+            }).collect();
+            for level in 0..3 {
+                let off = [0, 1, 2, 3].map(|k| trees.iter().map(|t| t[level][k]).sum::<f64>() / 12.0 / was[level][k] - 1.0);
+                println!("oak of {h} m, level {level}: cover and colour against the former pictures {off:+.4?}");
+                // From 14 to 15 m an oak stands in the middle of the move to larger twigs, and part of its pictures still show the smaller ones. They cover 6 percent less. Before, all changed at one size.
+                let cover = if h == 14.5 && level == 0 { 0.07 } else { 0.02 };
+                assert!(off[0].abs() < cover && off[1..].iter().all(|c| c.abs() < if level == 0 { 0.02 } else { 0.04 }), "an oak of {h} m, level {level}: {off:+.4?}");
+            }
+        }
+    }
     /// The far pictures of an oak of 13.5 m are the pattern for the others.
     #[test]
     fn a_picture_is_drawn_anew_only_while_no_spray_shows_it() {
