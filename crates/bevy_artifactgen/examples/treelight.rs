@@ -1,7 +1,7 @@
 //! Our trees and ferns in Bevy's light: near, middle and far, under several skies.
 //! cargo run --release -p bevy_artifactgen --example treelight -- OUT TAG LIGHTS VIEWS [words]
 //! Lights: noon, low, cloud, colour (orange from one side, blue from the other, no sun), suns (two of them), or a SKY.hdr.
-//! Views: fern, near, canopy, middle, far, floor and leaves (shadows on the ground), row, walk0 to walk9 (68 to 50 m from a tree).
+//! Views: fern, near, canopy, middle, thirty (one oak 30 m away, sun from the side), far, floor and leaves (shadows on the ground), row, walk0 to walk9 (68 to 50 m from a tree).
 //! Words: `noao` without the engine's occlusion. `seed=5` grows other trees, `pine` puts a pine where the near oak stands.
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
@@ -101,6 +101,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     if bare { for (_, m) in meshes.iter_mut() { m.remove_attribute(Mesh::ATTRIBUTE_UV_1); } }
     let turned = |x: f32, z: f32| Transform::from_xyz(x, 0.0, z).with_rotation(Quat::from_rotation_y(x * 1.7 + z));
     for (kind, x, z) in [(plan.says("pine") as usize, 6.5, -13.0), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)] { spawn_thing(&mut cmd, &trees[kind], turned(x, z), plan.number("quality=", 1.0)); }
+    if plan.shots.iter().any(|s| s.0 == "thirty") { spawn_thing(&mut cmd, &trees[0], turned(60.0, -36.0), plan.number("quality=", 1.0)); }
     for i in 0..14 { spawn_thing(&mut cmd, &trees[i % 2], turned(i as f32 * 8.0 - 52.0 + (i * 5 % 3) as f32, -112.0 - (i * 7 % 5) as f32 * 4.0), plan.number("quality=", 1.0)); }
     for i in 0..26 {
         let (a, r) = (i as f32 * 2.4, 0.26 * (i as f32).sqrt());
@@ -135,6 +136,8 @@ fn view(name: &str) -> (Transform, f32) {
         }
         "edge" => (Vec3::new(0.0, 1.7, 0.0), Vec3::new(5.6, 6.0, -35.0), 0.16),
         "canopy" => (Vec3::new(4.9, 1.5, -10.6), Vec3::new(6.9, 7.0, -13.4), 1.0),
+        // An oak on its own, 30 m away, with the sun from the side.
+        "thirty" => (Vec3::new(78.0, 1.7, -12.0), Vec3::new(60.0, 5.2, -36.0), 0.45),
         "middle" => (Vec3::new(0.0, 1.7, 0.0), Vec3::new(-2.6, 5.4, -35.0), 0.40),
         "far" => (Vec3::new(0.0, 1.7, 0.0), Vec3::new(-51.0, 6.0, -114.0), 0.17),
         _ => (Vec3::new(0.0, 1.7, 1.0), Vec3::new(5.4, 5.4, -13.0), 0.85),

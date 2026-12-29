@@ -2,6 +2,7 @@
 //! cut out of their own texture. They bounce a part of the light and let a part through, evenly to all sides, again and again. No gloss.
 //! cargo run --release -p bevy_artifactgen --example crown_truth -- OUT.f32 noon|cloud|low [paths a pixel] [green=0.177 red=.. blue=.. through=0.66]
 //! [seed=2] [pine] [size=400x250] [rows=0..250]. `pine` puts a pine where the near oak stands.
+//! `thirty` takes that view of `treelight`, one oak 30 m away, and counts its leaves in place of the near tree's.
 //! Each pixel has 22 numbers: all light; straight from the sun; straight from the sky; sun by way of leaves; sky by way of
 //! leaves; anything that touched the ground (three colours each); how much of the pixel is the near tree's leaves, how much of that the sun reaches,
 //! and the mean share of the upper sky those leaves see, and of the whole sphere.
@@ -135,6 +136,8 @@ fn main() {
     }
     let mut stand = vec![(a.iter().any(|w| w == "pine") as usize, 6.5f32, -13.0f32), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)];
     stand.extend((0..14usize).map(|i| (i % 2, i as f32 * 8.0 - 52.0 + (i * 5 % 3) as f32, -112.0 - (i * 7 % 5) as f32 * 4.0)));
+    let thirty = a.iter().any(|w| w == "thirty");
+    if thirty { stand.insert(0, (0, 60.0, -36.0)) }
     for (n, (kind, x, z)) in stand.into_iter().enumerate() {
         let turn = bevy::math::Quat::from_rotation_y(x * 1.7 + z);
         for p in baked[kind].parts.iter().filter(|p| p.name != "far") {
@@ -150,11 +153,11 @@ fn main() {
     build(&mut s.tris, 0, &mut nodes);
     s.nodes = nodes;
     println!("{} triangles, {paths} paths a pixel", s.tris.len());
-    let eye = Vec3::new(0.0, 1.7, 1.0);
-    let front = (Vec3::new(5.4, 5.4, -13.0) - eye).normalize();
+    let (eye, to, fov) = if thirty { (Vec3::new(78.0, 1.7, -12.0), Vec3::new(60.0, 5.2, -36.0), 0.45f32) } else { (Vec3::new(0.0, 1.7, 1.0), Vec3::new(5.4, 5.4, -13.0), 0.85) };
+    let front = (to - eye).normalize();
     let right = front.cross(Vec3::Y).normalize();
     let up = right.cross(front);
-    let tall = (0.85f32 * 0.5).tan();
+    let tall = (fov * 0.5).tan();
     let start = std::time::Instant::now();
     let out: Vec<f32> = (rows.start * size.0..rows.end * size.0).into_par_iter().flat_map_iter(|i| {
         let mut r = Rng(0x9e37_79b9_7f4a_7c15 ^ (i as u64 + 1).wrapping_mul(0xbf58_476d_1ce4_e5b9));
