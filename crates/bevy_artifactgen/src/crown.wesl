@@ -5,13 +5,12 @@ import bevy_pbr::render::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings::{lights, view},
     mesh_view_types::{DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT},
-    pbr_functions::{calculate_diffuse_color, calculate_F0_dielectric},
-    pbr_lighting::{LightingInput, LAYER_BASE, F_AB, perceptualRoughnessToRoughness, directional_light},
+    pbr_lighting::directional_light,
     pbr_types::PbrInput,
     view_transformations::position_world_to_view,
 };
 
-import bevy_artifactgen::leaf::{far_side, near_side, sun_seen};
+import bevy_artifactgen::leaf::{far_side, glossy_side, near_side, sun_seen};
 
 const VIEWS = 8.0;
 const RIM = 6.0 / 256.0;
@@ -86,23 +85,11 @@ fn past_shadow_maps(pbr: PbrInput, card: vec3<f32>, depths: texture_2d<f32>, way
         let diffuse = (flags & DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT) != 0u;
 @else
         let diffuse = true;
-        // The two sides of a leaf, set up as Bevy does it.
-        var front: LightingInput;
-        front.P = pbr.world_position.xyz;
-        front.V = pbr.V;
-        front.layers[LAYER_BASE].N = pbr.N;
-        front.layers[LAYER_BASE].R = reflect(-pbr.V, pbr.N);
-        front.layers[LAYER_BASE].NdotV = max(dot(pbr.N, pbr.V), 0.0001);
-        front.layers[LAYER_BASE].perceptual_roughness = pbr.material.perceptual_roughness;
-        front.layers[LAYER_BASE].roughness = perceptualRoughnessToRoughness(pbr.material.perceptual_roughness);
-        front.diffuse_color = calculate_diffuse_color(pbr.material.base_color.rgb, 0.0, 0.0, pbr.material.diffuse_transmission);
-        front.F0_dielectric = calculate_F0_dielectric(pbr.material.reflectance);
-        front.F_ab = F_AB(pbr.material.perceptual_roughness, front.layers[LAYER_BASE].NdotV);
-        // Its dull part goes by the card, see `sun_by_card`.
-        var soft = near_side(pbr, pbr.N);
+        // The two sides of a leaf. Its gloss goes by the soft direction, all else by the card, see `sun_by_card`.
+        var front = glossy_side(pbr);
         var own = near_side(pbr, card);
         var back = far_side(pbr, pbr.world_position.xyz, card);
-        sum -= ((directional_light(i, &front, diffuse) - directional_light(i, &soft, diffuse) + directional_light(i, &own, diffuse)) * there.x + directional_light(i, &back, diffuse) * there.y) * hidden;
+        sum -= ((directional_light(i, &front, false) + directional_light(i, &own, diffuse)) * there.x + directional_light(i, &back, diffuse) * there.y) * hidden;
     }
     return sum * view.exposure;
 }

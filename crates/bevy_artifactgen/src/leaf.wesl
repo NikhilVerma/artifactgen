@@ -7,8 +7,8 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, lights},
     mesh_view_types::{DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT},
     pbr_ambient::ambient_light,
-    pbr_functions::apply_pbr_lighting,
-    pbr_lighting::{LightingInput, LAYER_BASE, directional_light, perceptualRoughnessToRoughness},
+    pbr_functions::{apply_pbr_lighting, calculate_F0_dielectric},
+    pbr_lighting::{LightingInput, LAYER_BASE, F_AB, directional_light, perceptualRoughnessToRoughness},
     pbr_types::PbrInput,
     shadows::fetch_directional_shadow,
     view_transformations::position_world_to_view,
@@ -173,6 +173,13 @@ fn near_side(leaf: PbrInput, n: vec3<f32>) -> LightingInput {
     l.F_ab = vec2(0.1);
     return l;
 }
+// The same along the soft direction and with its gloss: all that Bevy itself lights on the near side.
+fn glossy_side(leaf: PbrInput) -> LightingInput {
+    var l = near_side(leaf, leaf.N);
+    l.F0_dielectric = calculate_F0_dielectric(leaf.material.reflectance);
+    l.F_ab = F_AB(leaf.material.perceptual_roughness, l.layers[LAYER_BASE].NdotV);
+    return l;
+}
 // How much of a sun reaches the near side and the far side, as Bevy finds it.
 fn sun_seen(pbr: PbrInput, i: u32, z: f32) -> vec2<f32> {
     if (pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u { return vec2(1.0); }
@@ -196,19 +203,29 @@ fn sun_seen(pbr: PbrInput, i: u32, z: f32) -> vec2<f32> {
 // low sun lost a fifth of its glow, and a crown gave back up to a third more sun than it got. Takes out of `flags` the looks into shadow
 // maps that Bevy need not do any more.
 fn sun_by_card(leaf: PbrInput, card: vec3<f32>, z: f32, flags: ptr<function, u32>) -> vec3<f32> {
-    // Lamps need Bevy's look from behind. Without a lamp ours is enough.
-    let lamp = lamp_near(leaf, z);
-    var soft = near_side(leaf, leaf.N);
     var own = near_side(leaf, card);
     var soft_far = far_side(leaf, leaf.world_position.xyz, leaf.N);
     var own_far = far_side(leaf, leaf.world_position.xyz, card);
+    var glossy = glossy_side(leaf);
     var sun = vec3(0.0);
+    if lamp_near(leaf, z) {
+        // Bevy's lamps need its flags. So its suns keep their looks too, and only the difference is added.
+        var soft = near_side(leaf, leaf.N);
+        for (var i = 0u; i < lights.n_directional_lights; i++) {
+            let seen = sun_seen(leaf, i, z);
+            sun += (directional_light(i, &own, true) - directional_light(i, &soft, true)) * seen.x;
+            sun += (directional_light(i, &own_far, true) - directional_light(i, &soft_far, true)) * seen.y;
+        }
+        return sun;
+    }
+    // Without lamps one look is enough. Bevy takes every leaf for lit, and all of that goes out again.
+    *flags &= ~(MESH_FLAGS_SHADOW_RECEIVER_BIT | MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT);
     for (var i = 0u; i < lights.n_directional_lights; i++) {
         let seen = sun_seen(leaf, i, z);
-        sun += (directional_light(i, &own, true) - directional_light(i, &soft, true)) * seen.x;
-        sun += directional_light(i, &own_far, true) * seen.y - directional_light(i, &soft_far, true) * select(1.0, seen.y, lamp);
+        sun -= directional_light(i, &glossy, true) + directional_light(i, &soft_far, true);
+        if seen.x > 0.0 { sun += (directional_light(i, &glossy, false) + directional_light(i, &own, true)) * seen.x; }
+        if seen.y > 0.0 { sun += directional_light(i, &own_far, true) * seen.y; }
     }
-    if !lamp { *flags &= ~MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT; }
     return sun;
 }
 
