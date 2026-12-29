@@ -1315,7 +1315,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let mut home = vec![0; nodes.len()];
     for (k, l) in limbs.iter().enumerate() { for i in &l[(k > 0) as usize..] { home[*i] = k } }
     let bends = if silver { birch::bends(&limbs,&nodes,&load,h) } else { vec![] };
-    let wood = |level: usize, bark: Option<&Sheet>, gone:&[bool]| {
+    let wood = |level: usize, bark: Option<&Sheet>, gone:&[bool], winter: Option<&birch::winter::Plan>| {
         let face = Surface::new(&foot);
         let mut m = MeshData::default();
         // From the middle distance on, clouds hide the twigs of a live oak.
@@ -1334,8 +1334,11 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             // The shaped stub starts at 3.2 tips or thicker, not the
             // provisional 1.85 tips assigned during growth.
             let radius = if stub { 3.2 * tip } else { r0 };
-            if silver && k > 0 && (level == 2 || (level == 1 && load[l[1]] < 12.)) {continue}
-            if radius < thin && !(grown && k == 0) { continue }
+            let far = winter.filter(|_| k > 0 && level > 0).map(|w| w.wood[level - 1][k].as_ref());
+            if far.is_some_and(|w| w.is_none()) { continue }
+            let far = far.flatten();
+            if silver && winter.is_none() && k > 0 && (level == 2 || (level == 1 && load[l[1]] < 10.)) {continue}
+            if radius < thin && !(grown && k == 0) && far.is_none() { continue }
             let mut pts: Vec<(Vec3, f32)> = l.iter().enumerate().map(|(j, i)| (nodes[*i].p, if j == 0 && k > 0 { (r0 * 1.25).min(nodes[*i].r * 0.9) } else { nodes[*i].r })).collect();
             if silver && level == 0 && k > 0 && pts.len() == 3 && load[l[1]] == 1. {
                 // Save the middle ring only where it lies inside the
@@ -1380,13 +1383,15 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 pts = rounded(&pts);
                 fewer(&mut pts, (n - 1).div_ceil([1, 2, 4][level]) + 1, if limbs[0].contains(&l[0]) && level == 0 { from + 0.45 } else { 0.0 });
                 if level == 0 && home[l[0]] > 0 && pts[0].1 > 0.045 { collared(&mut pts, &drawn[home[l[0]]].0) }
+            } else if let Some(w) = far {
+                pts = w.clone();
             } else if level > 0 && !(grown && k == 0) {
                 // Fewer rings where a limb runs straight.
                 let every = [1, 2, 4][level];
                 let n = pts.len();
                 pts = pts.into_iter().enumerate().filter(|(i, _)| i % every == 0 || i + 1 == n).map(|p| p.1).collect();
             }
-            if !(silver && k == 0) && radius >= thin && pts.last().unwrap().1 < thin { let keep = pts.iter().position(|p| p.1 < thin).unwrap().max(1) + 1; pts.truncate(keep) }
+            if !(silver && k == 0) && far.is_none() && radius >= thin && pts.last().unwrap().1 < thin { let keep = pts.iter().position(|p| p.1 < thin).unwrap().max(1) + 1; pts.truncate(keep) }
             let mut distances=vec![];
             let mut joins = Vec::new();
             if grown && k == 0 {
@@ -1474,7 +1479,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     };
     let mut brows=vec![];
     let scars=if paper {
-        let skin=wood(0,None,&gone);
+        let skin=wood(0,None,&gone,None);
         if silver {
             // Once the last twigs have withdrawn into the lower trunk,
             // drop the entire little spur, including its winter cards.
@@ -1534,7 +1539,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let rim = young.iter().map(|i| nodes[*i].p.distance(mid) * (much(*i) * 5.0).min(1.0)).fold(0.1, f32::max);
     let demand = demand(p);
     let oak_scale = oak_scale(p);
-    let (mut curtain, fans) = if silver { birch::curtain(p,&nodes,&young,&load,mid,demand,&give,stem,&bends) } else { Default::default() };
+    let winter = (silver && !full).then(|| birch::winter::plan(&nodes, stem, &limbs, &load, &gone, [1, 2].map(|l| wood(l, None, &gone, None).tris()), h));
+    let (mut curtain, fans) = if silver { birch::curtain(p,&nodes,&young,&load,mid,demand,&give,stem,&bends,winter.as_ref().map(|w| (w, limbs.as_slice(), gone.as_slice()))) } else { Default::default() };
     let mut leaves = |level: usize| {
         if silver { return std::mem::take(&mut curtain[level]) }
         let mut m = MeshData::default();
@@ -1653,14 +1659,15 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     } else { generate_sheet(&bark_params) };
     let (mut bark, tex) = rayon::join(bark_sheet, || (full || silver).then(|| paint_sprays(leafage, p.seed, p.texture_size.min(if full {4096} else {512}), p.tint, oak_scale, silver.then_some((!full,&fans)))));
     for brow in brows { brow.paint(&mut bark.tex.albedo,p.tint); }
-    let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l, Some(&bark),&gone), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
+    let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l, Some(&bark),&gone,winter.as_ref()), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
     // Show only the buried wood a 20 degree slope can expose.
     let mut above = lods[1].wood.clone();
     above.pos.iter_mut().for_each(|p| p.y = p.y.max(-0.04 - 0.38 * p.x.hypot(p.z)));
-    let whole = [(&above, &bark.tex), (&lods[0].leaves, tex.as_ref().unwrap_or(&bark.tex))];
+    // On a bare birch the twigs that level 1 does not draw as wood hang in its cards, so both go together.
+    let whole = [(&above, &bark.tex), (&lods[winter.is_some() as usize].leaves, tex.as_ref().unwrap_or(&bark.tex))];
     let far = FarTree::draw(&whole, p.texture_size.clamp(512,4096), &give);
-    // The turning picture takes over from level 1 in a cross-fade. Made of the near tufts, a pine would look different and show the fade as speckle. The small leaves of an oak's far twigs keep their grain, where near sprays melt into patches.
-    let whole = if matches!(p.kind, TreeKind::Pine | TreeKind::Oak) { [whole[0], (&lods[1].leaves, whole[1].1)] } else { whole };
+    // The turning picture takes over from level 1 in a cross-fade. Made of the near tufts, a pine would look different and show the fade as speckle. The small leaves of an oak's or a birch's far twigs keep their grain, where near sprays melt into patches.
+    let whole = if matches!(p.kind, TreeKind::Pine | TreeKind::Oak) || silver { [whole[0], (&lods[1].leaves, whole[1].1)] } else { whole };
     let turning = Turning::draw(&whole, p.texture_size.min(2048) * 2, give(Vec3::Y * h), h * 4.0);
     TreeAsset { params: p.clone(), bark, leaves: tex, lods, far, turning, trunk: base, foot, ms: clock.ms() }
 }

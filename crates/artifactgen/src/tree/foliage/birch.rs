@@ -2,22 +2,28 @@
 //! carry more branchlets, with the same blades on every branchlet.
 use super::*;
 
+/// The bark of a thin twig, real wood and pictures alike: a dark, dull brown with a trace of purple that reflects 7 percent.
+/// Judged from two photos in references/photos/birch_crown, old_bare_wide.jpg (cloud) and middle_bare_meadow.jpg, against the pale bark there.
+pub(in crate::tree) const TWIG: u32 = 0x534748;
+
 pub(in crate::tree) fn size(slot: usize) -> f32 {
     match slot {
         0..4 => 1.,
-        4..6 => 1.74,
+        4..6 => 2.15,
         _ => 3.16,
     }
 }
 
-pub(super) fn spray(slot: usize, r: &mut Rng) -> Vec<Leaf> {
+/// `tone` is how dark the leaves of this spray are, 0 to 1. Without one the dice choose.
+pub(super) fn spray(slot: usize, r: &mut Rng, tone: Option<f32>) -> Vec<Leaf> {
     let mut out = Vec::new();
     let mut blades = Vec::new();
     let twig = hex(0x49362a);
     let scale = size(slot);
     let span = Leafage::Birch.span();
     let factor = 1.26 * scale;
-    let young = hex(0x829646).lerp(hex(0x506c2f), r.f());
+    let dice = r.f();
+    let young = hex(0x829646).lerp(hex(0x506c2f), tone.unwrap_or(dice));
     let sway = r.range(-0.055, 0.055);
     let stem = |v: f32| Vec2::new(sway * (v * 4.).sin(), v) * span;
     let steps = (7. * scale) as usize;
@@ -81,7 +87,7 @@ pub(super) fn spray(slot: usize, r: &mut Rng) -> Vec<Leaf> {
 fn birch_sprays_keep_blade_length() {
     for seed in 0..32 {
         for k in 0..8 {
-            let spray = spray(k, &mut Rng::new(seed));
+            let spray = spray(k, &mut Rng::new(seed), None);
             let blades = spray.iter().filter(|l| !l.line).collect::<Vec<_>>();
             assert!(blades.len() >= 18);
             for blade in blades {
@@ -97,83 +103,107 @@ fn birch_sprays_keep_blade_length() {
     }
 }
 
+/// A line of a winter picture, in shares of its width, y down: both ends, half its width, and its colour.
+type Line = (Vec2, Vec2, f32, Vec3);
+
+/// The near sprig of a bare birch. Behind each line stands the smallest picture that still shows it.
+pub(in crate::tree) fn sprig(seed: u32, id: usize) -> Vec<(Line, usize)> {
+    let sway = birch_sway(seed, id);
+    let mut r = Rng::new((seed as u64) << 32 ^ id as u64 ^ 0xe0);
+    let color = hex(TWIG) * r.range(0.88, 1.06);
+    let stem = |j: usize| {
+        let v = j as f32 * 0.91 / 10.;
+        Vec2::new(0.5 + 0.94 * sway * (4. * v).sin(), 0.985 - v * 0.97)
+    };
+    let mut out: Vec<(Line, usize)> = (0..10).map(|j| ((stem(j), stem(j + 1), 0.007 - j as f32 * 0.00045, color), 0)).collect();
+    for (rank, j) in [4, 6, 2, 8, 5, 3, 7, 1, 9].into_iter().enumerate() {
+        let side = if rank % 2 == 0 { 1. } else { -1. };
+        let base = stem(j);
+        let tip = Vec2::new(0.5 + side * r.range(0.20, 0.39), (base.y - r.range(0.15, 0.33)).max(0.055));
+        let mid = base.lerp(tip, 0.49) + Vec2::new(side * 0.062, r.range(-0.01, 0.058));
+        let end = mid + Vec2::new(-side * 0.036, -0.117);
+        let from = 10 * (rank + 1);
+        out.extend([((base, mid, 0.005, color), from), ((mid, tip, 0.004, color), from), ((mid, end, 0.003, color), from.max(64))]);
+    }
+    out
+}
+
 // A coverage threshold on averaged lines keeps intersections and loses
 // the twig between them. Thin by whole forks before drawing each mip.
-pub(super) fn winter_mips(tex: &mut Tex, seed: u32, tint: Vec3) {
-    let mut cell = tex.size as usize / SIDE;
-    for pixels in &mut tex.mips {
+pub(super) fn winter_mips(tex: &mut PbrTextures, seed: u32, tint: Vec3, fans: &Fans) {
+    let span = Leafage::Birch.span();
+    let on = |p: Vec2| Vec2::new(0.5 + p.x / span.x * 0.94, 0.985 - p.y / span.y * 0.97);
+    let fans: Vec<Vec<Line>> = fans.iter().map(|f| f.iter().map(|&(a, b, r, c)| (on(a), on(b), r / span.x * 0.94, c)).collect()).collect();
+    let mut cell = tex.albedo.size as usize / SIDE;
+    for (pixels, normal) in tex.albedo.mips.iter_mut().zip(&mut tex.normal.mips) {
         if cell < 4 {
             break;
         }
         for id in 0..4 {
-            let sway = birch_sway(seed, id);
-            let mut r = Rng::new((seed as u64) << 32 ^ id as u64 ^ 0xe0);
-            let color = (hex(0x76575d) * tint * r.range(0.88, 1.06))
-                .to_array()
-                .map(to_srgb8);
-            let n = cell as f32;
-            let mut alpha = vec![0u8; cell * cell];
-            let mut draw = |a: Vec2, b: Vec2, radius: f32| {
-                let ab = b - a;
-                let width = (n * radius).max(0.73);
-                let lo = (a.min(b) - Vec2::splat(width + 1.)).as_uvec2();
-                let hi = (a.max(b) + Vec2::splat(width + 1.))
-                    .min(Vec2::splat(n - 1.))
-                    .as_uvec2();
-                for y in lo.y..=hi.y {
-                    for x in lo.x..=hi.x {
-                        let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - a;
-                        let along = (p.dot(ab) / ab.length_squared().max(1e-9)).clamp(0., 1.);
-                        let coverage = to_u8(width + 0.5 - (p - ab * along).length());
-                        let j = y as usize * cell + x as usize;
-                        alpha[j] = alpha[j].max(coverage);
-                    }
-                }
-            };
-            let stem = |j: usize| {
-                let v = j as f32 * 0.91 / 10.;
-                Vec2::new(0.5 + 0.94 * sway * (4. * v).sin(), 0.985 - v * 0.97) * n
-            };
-            for j in 0..10 {
-                draw(stem(j), stem(j + 1), 0.007 - j as f32 * 0.00045);
-            }
-            for (rank, j) in [4, 6, 2, 8, 5, 3, 7, 1, 9].into_iter().enumerate() {
-                let side = if rank % 2 == 0 { 1. } else { -1. };
-                let base = stem(j);
-                let tip = Vec2::new(
-                    n * (0.5 + side * r.range(0.20, 0.39)),
-                    (base.y - n * r.range(0.15, 0.33)).max(n * 0.055),
-                );
-                let mid =
-                    base.lerp(tip, 0.49) + Vec2::new(n * side * 0.062, n * r.range(-0.01, 0.058));
-                let end = mid + Vec2::new(-side * 0.036, -0.117) * n;
-                if rank >= cell / 10 {
-                    continue;
-                }
-                draw(base, mid, 0.005);
-                draw(mid, tip, 0.004);
-                if cell >= 64 {
-                    draw(mid, end, 0.003)
-                }
-            }
-            for (y, row) in alpha.chunks_exact(cell).enumerate() {
-                for (x, &a) in row.iter().enumerate() {
-                    let i = 4 * ((y * SIDE + id) * cell + x);
-                    pixels[i..i + 3].copy_from_slice(&color);
-                    pixels[i + 3] = a;
+            let lines: Vec<Line> = sprig(seed, id).into_iter().filter(|l| cell >= l.1).map(|l| l.0).collect();
+            draw(pixels, normal, cell, id, &lines, tint)
+        }
+        for (k, lines) in fans.iter().enumerate() {
+            // The thickest come first, so a small picture stops early and nothing hangs loose.
+            // It has to: no line gets thinner than a pixel and a half, so all of them together would look too dense.
+            let count = (lines.len() as f32 * (cell as f32 / 128.).min(1.).powf(0.65)).ceil() as usize;
+            draw(pixels, normal, cell, 4 + k, &lines[..count.max(lines.len().min(3))], tint)
+        }
+        cell /= 2;
+    }
+}
+/// Draws round twigs into one picture, `cell` pixels wide. No line gets thinner than a pixel and a half.
+/// The normal turns across each twig from one side to the other, so a flat card takes the light like round wood.
+fn draw(pixels: &mut [u8], normal: &mut [u8], cell: usize, slot: usize, lines: &[Line], tint: Vec3) {
+    let n = cell as f32;
+    let place = |x: usize, y: usize| 4 * ((slot / SIDE * cell + y) * cell * SIDE + slot % SIDE * cell + x);
+    let empty = (hex(TWIG) * tint).to_array().map(to_srgb8);
+    for y in 0..cell {
+        for x in 0..cell {
+            let i = place(x, y);
+            pixels[i..i + 4].copy_from_slice(&[empty[0], empty[1], empty[2], 0]);
+            normal[i..i + 4].copy_from_slice(&[128, 128, 255, 255]);
+        }
+    }
+    for &(a, b, r, c) in lines {
+        let (a, b) = (a * n, b * n);
+        let ab = b - a;
+        let half = (r * n).max(0.73);
+        let lo = (a.min(b) - half - 1.).max(Vec2::ZERO).as_uvec2();
+        let hi = (a.max(b) + half + 1.).min(Vec2::splat(n - 1.)).max(Vec2::ZERO).as_uvec2();
+        let c = (c * tint).to_array().map(to_srgb8);
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - a;
+                let t = (p.dot(ab) / ab.length_squared().max(1e-9)).clamp(0., 1.);
+                let off = p - ab * t;
+                let cover = to_u8(half + 0.5 - off.length());
+                let i = place(x as usize, y as usize);
+                if cover > pixels[i + 3] {
+                    // The very rim is thinner than a pixel, so its normal does not lie quite flat.
+                    let side = (off / half).clamp_length_max(1.) * 0.9;
+                    let round = Vec3::new(side.x, -side.y, (1. - side.length_squared()).sqrt()) * 0.5 + 0.5;
+                    pixels[i..i + 3].copy_from_slice(&c);
+                    pixels[i + 3] = cover;
+                    normal[i..i + 3].copy_from_slice(&round.to_array().map(to_u8));
                 }
             }
         }
-        cell /= 2;
     }
 }
 
 #[test]
 fn winter_forks_stay_connected_to_the_base() {
     for seed in [1, 2, 3, 23] {
-        let mut map = Tex::new(512, 512, TexKind::Color, vec![0; 512 * 512 * 4]);
-        winter_mips(&mut map, seed, Vec3::ONE);
-        for (level, mip) in map.mips.iter().enumerate() {
+        let blank = |kind| Tex::new(512, 512, kind, vec![0; 512 * 512 * 4]);
+        let mut map = PbrTextures { albedo: blank(TexKind::Color), normal: blank(TexKind::Normal), orm: blank(TexKind::Linear) };
+        winter_mips(&mut map, seed, Vec3::ONE, &vec![]);
+        // No picture is lighter than the twig itself, on any size, not even at its edges.
+        let most = hex(TWIG) * 1.08;
+        for mip in &map.albedo.mips[..5] {
+            for p in mip.chunks_exact(4) { assert!((0..3).all(|c| hex(p[c] as u32).z <= most[c]), "a texel of {p:?}") }
+        }
+        for (level, mip) in map.albedo.mips.iter().enumerate() {
             let cell: usize = 128 >> level;
             if cell < 4 {
                 break;

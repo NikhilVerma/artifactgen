@@ -6,6 +6,11 @@ The same settings and seed give the same asset on the same version. A new versio
 
 - **Every live silver birch changes shape for the same seed.** Young trees have a narrow crown. Older stems fork high up and carry arching limbs with hanging twigs. Leaf blades keep their size across all three levels. The `age` setting now controls the shape of the crown as well as the bark. Dead birches keep their old shape.
   - For winter twigs, bake with `leaves = 0` and keep drawing the leaf mesh. A bare birch now has `TreeAsset::leaves` (up to 512 pixels wide), so its presence no longer means the tree is in leaf. Regenerate wood, pictures and cards together.
+  - From afar a bare birch keeps its white arms and its twigs. The heavy limbs stay real wood on every level, and each arm carries its own share of twigs in pictures. The triangles stay about as many as before
+  - The normal map makes each bare twig round. In Bevy its round side now turns to the camera, so no twig is black or too bright just because of the way its card faces. In your own engine, do the same as `twig.wesl`
+  - In a `Baked` thing the cards of a bare birch come as the part `twigs`, not `leaves`
+  - A birch in leaf keeps its green from level to level. Its far sprays are larger, with more leaves of the same size, and have the mean tone of the near ones. The turning picture is drawn from level 1, so its leaves no longer melt into patches
+  - Thin twigs are a dark, dull brown, the same on real wood and in the pictures
 
 - **Every seed of live beech and birch gets new bark and wood, including trees without leaves.** Age and girth shape the bark. Beech skin has mottled grey patches and fine pores, with folds near roots and old branch scars. In middle age birch shows dark horizontal dashes, peeling paper and the first short cracks near the ground. Older birches grow dark, broken ridges at the foot, with pale scraps of paper on the crests. A few weak low branches can drop, changing the crown. Regenerate the mesh and maps together. Bark width follows the leaf setting unless set separately and rounds up to a power of two from 256 to 1024. The largest sheet uses 4.88 MiB compressed with mips. Dead trees keep their old bark. Dense algae on pine and oak now look olive.
 

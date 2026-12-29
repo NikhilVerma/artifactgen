@@ -1108,7 +1108,7 @@ fn crossed_pictures_hold_a_lopsided_crown() {
 #[test]
 fn far_cards_show_whole_twigs() {
     use rayon::prelude::*;
-    for (kind, h) in [(TreeKind::Pine, 16.), (TreeKind::Oak, 9.5), (TreeKind::Oak, 12.), (TreeKind::Oak, 16.), (TreeKind::Beech, 12.), (TreeKind::Birch, 12.)] {
+    for (kind, h) in [(TreeKind::Pine, 16.), (TreeKind::Oak, 9.5), (TreeKind::Oak, 12.), (TreeKind::Oak, 16.), (TreeKind::Beech, 12.), (TreeKind::Birch, 6.), (TreeKind::Birch, 12.), (TreeKind::Birch, 20.)] {
         let steps: Vec<[f32; 2]> = (1..=12u32).into_par_iter().map(|seed| {
             let t = generate_tree(&TreeParams { texture_size: 512, bark_size: Some(256), ..TreeParams::fit(kind, h, seed) });
             let a = &t.leaves.as_ref().unwrap().albedo;

@@ -67,6 +67,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(VISIBILITY_RANGE_DITHER && !ALREADY_CUT)
     visibility_range_dither(in.position, in.visibility_range_dither);
     var pbr = pbr_input_from_standard_material(in, is_front);
+@if(VERTEX_TANGENTS)
+    pbr.N = bevy_artifactgen::twig::twig_normal(pbr, in.world_normal, in.world_tangent.xyz, is_front);
     // Leaf cards are cut out of their texture.
 @if(MAY_DISCARD)
     pbr.material.base_color = alpha_discard(pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);

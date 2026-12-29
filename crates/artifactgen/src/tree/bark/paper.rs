@@ -509,7 +509,7 @@ impl Stem<'_> {
                         weathered[x] = old * torn_edge(height - front);
                     }
                     let white = smoothstep(5., 16., local_age + 3. * broad);
-                    p.colour = hex(0x765039).lerp(hex(0xd6d2c5), white) * (1. - middle * 0.065);
+                    p.colour = hex(crate::tree::foliage::TWIG).lerp(hex(0xd6d2c5), white) * (1. - middle * 0.065);
                     p.rough = 0.64 + 0.13 * mottled;
                     p.z = 0.18 * crease + 0.13 * fine;
                 } else {

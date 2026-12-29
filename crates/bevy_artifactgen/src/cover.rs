@@ -138,6 +138,7 @@ impl Plugin for CoverPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "wind.wesl");
         bevy::shader::load_shader_library!(app, "leaf.wesl");
+        bevy::shader::load_shader_library!(app, "twig.wesl");
         bevy::shader::load_shader_library!(app, "crown.wesl");
         bevy::shader::load_shader_library!(app, "turn.wesl");
         embedded_asset!(app, "far.wesl");

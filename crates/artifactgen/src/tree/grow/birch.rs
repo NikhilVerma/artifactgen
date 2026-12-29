@@ -1,6 +1,7 @@
 //! One leader sets lateral buds as it extends. Young shoots reach up.
 //! The heavy wood holds its arch while the new slender tips bend down.
 use super::*;
+pub(super) mod winter;
 
 fn add(nodes: &mut Vec<Node>, up: usize, p: Vec3) -> usize {
     let at = nodes.len();
@@ -367,6 +368,7 @@ pub(super) fn curtain(
     give: &dyn Fn(Vec3) -> f32,
     stem: usize,
     bends: &[Option<Bend>],
+    winter: Option<(&winter::Plan, &[Vec<usize>], &[bool])>,
 ) -> ([MeshData; 3], Fans) {
     let mut levels = std::array::from_fn(|_| MeshData::default());
     if young.is_empty() {
@@ -482,7 +484,8 @@ pub(super) fn curtain(
         } else if bare {
             0
         } else {
-            (want * [1., 0.34, 0.10][level]) as usize
+            // The far sprays are larger, with more leaves of the same size, so the crown keeps its green.
+            (want * [1., 0.345, 0.114][level]) as usize
         };
         if target == 0 {
             continue;
@@ -529,23 +532,34 @@ pub(super) fn curtain(
             }
             let mut slot = b.id;
             let mut at = b.at;
-            if level > 0 && !edge[j] && j < attached {
-                for group in (1..=level).rev() {
+            // At level 2 few sprays are left, and most of them stand on the outline. Those grow too, but inwards: their tips stay where they are.
+            if level == 2 || level > 0 && !edge[j] && j < attached {
+                'size: for group in (1..=level).rev() {
                     let k = 2 + 2 * group + b.id % 2;
                     let growth = birch_size(k) - 1.;
-                    let shift = b.chord() * (0.52 * growth);
-                    if limits.iter().all(|&(d, limit)| {
-                        b.support(d) + growth * (b.support(d) - b.at.dot(d)) - shift.dot(d) <= limit
-                    }) {
-                        slot = k;
-                        at -= shift;
-                        break;
+                    for inwards in [0.52, 1.] {
+                        let shift = b.chord() * (inwards * growth);
+                        let over = if level == 2 { 0.012 * p.height } else { 0. };
+                        if limits.iter().all(|&(d, limit)| {
+                            b.support(d) + growth * (b.support(d) - b.at.dot(d)) - shift.dot(d) <= limit + over
+                        }) {
+                            slot = k;
+                            at -= shift;
+                            break 'size;
+                        }
+                        if level == 1 { break }
                     }
                 }
             }
             let away = (b.at - mid).normalize_or(Vec3::Y);
             let wind = give(b.at);
             let size = Leafage::Birch.span() * b.size * birch_size(slot);
+            let sky = 0.78 + 0.20 * away.y;
+            let sway = [wind, wind + 0.04 * size.y];
+            if bare {
+                winter::twig_card(m, at, b.along, b.front, size, slot, sway, sky);
+                continue;
+            }
             card(
                 m,
                 at,
@@ -556,12 +570,15 @@ pub(super) fn curtain(
                 0.,
                 1,
                 away * 0.87 + Vec3::Y * 0.27,
-                [wind, wind + 0.04 * size.y],
-                0.78 + 0.20 * away.y,
+                sway,
+                sky,
             );
         }
     }
-    let fans = fans(nodes, stem, &buds, &mut levels, give, bare);
+    let fans = match winter {
+        Some((plan, limbs, gone)) => winter::hang(plan, nodes, stem, limbs, load, gone, &buds, mid, give, &mut levels),
+        None => fans(nodes, stem, &mut levels, give),
+    };
     (levels, fans)
 }
 
@@ -570,10 +587,8 @@ pub(super) fn curtain(
 fn fans(
     nodes: &[Node],
     stem: usize,
-    buds: &[Bud],
     levels: &mut [MeshData; 3],
     give: &dyn Fn(Vec3) -> f32,
-    bare: bool,
 ) -> Fans {
     let mut socket = vec![0; nodes.len()];
     for (i, site) in socket.iter_mut().enumerate().take(stem) {
@@ -587,47 +602,27 @@ fn fans(
             socket[parent]
         };
     }
-    let mut tips: Vec<_> = (stem..nodes.len()).map(|i| (i, nodes[i].p)).collect();
-    if bare {
-        tips.extend(buds.iter().map(|b| (b.node, b.at + b.chord() * 0.91)));
-    }
+    let tips: Vec<_> = (stem..nodes.len()).map(|i| (i, nodes[i].p)).collect();
     let horizontal = |p: Vec3| Vec3::new(p.x, 0., p.z);
     let mut ends = Vec::new();
-    // Once the horizontal outline is secure, spend the remaining
-    // winter pictures on the shoulders of the crown and the low tips.
-    let directions = (0..72).map(|k| heading(k as f32 * std::f32::consts::TAU / 72.));
-    for d in directions.clone().chain(
-        directions
-            .step_by(3)
-            .flat_map(|v| [v + Vec3::Y * 0.65, v - Vec3::Y * 0.42]),
-    ) {
+    for d in (0..72).map(|k| heading(k as f32 * std::f32::consts::TAU / 72.)) {
         let &(i, q) = tips
             .iter()
             .max_by(|a, b| a.1.dot(d).total_cmp(&b.1.dot(d)))
             .unwrap();
         ends.push((d, i, q));
     }
-    let first = if bare { 4 } else { 8 };
-    // Always keep a path to the highest point before filling out the sides.
-    let highest = tips
-        .iter()
-        .max_by(|a, b| a.1.y.total_cmp(&b.1.y))
-        .copied()
-        .unwrap();
+    let first = 8;
     let mut rays = Vec::<Vec3>::new();
     let mut result = Vec::new();
     for _ in first..SLOTS {
         let gap = |(d, _, p): &(Vec3, usize, Vec3)| {
             p.dot(*d) - rays.iter().map(|v| v.dot(*d)).fold(0., f32::max)
         };
-        let side_gap = ends[..72].iter().map(gap).fold(0., f32::max);
-        let shoulders = bare && side_gap < nodes[stem - 1].p.y * 0.006;
-        let &(_, j, end) = ends[..if shoulders { ends.len() } else { 72 }]
+        let &(_, i, tip) = ends
             .iter()
             .max_by(|a, b| gap(a).total_cmp(&gap(b)))
             .unwrap();
-        let top = rays.is_empty() && bare;
-        let (i, tip) = if top { highest } else { (j, end) };
         if rays.contains(&tip) {
             break;
         }
@@ -646,12 +641,12 @@ fn fans(
         let mut points = vec![];
         let mut trace = |mut j: usize, end: Vec3| {
             if end != nodes[j].p {
-                strokes.push((project(nodes[j].p), project(end), 0.002))
+                strokes.push((project(nodes[j].p), project(end), 0.002, hex(0xa3998c)))
             }
             while j > root && !visited[j] {
                 visited[j] = true;
                 let n = &nodes[j];
-                strokes.push((project(nodes[n.up].p), project(n.p), n.r));
+                strokes.push((project(nodes[n.up].p), project(n.p), n.r, hex(0xa3998c)));
                 j = n.up;
             }
         };
@@ -664,7 +659,7 @@ fn fans(
                 socket[j] == socket[i] && horizontal(q - base).normalize_or(axis).dot(axis) > 0.60
             })
             .collect();
-        for _ in 0..if bare { 16 } else { 5 } {
+        for _ in 0..5 {
             let room = |q: Vec3| {
                 points
                     .iter()
@@ -685,22 +680,15 @@ fn fans(
         }
         let lo = strokes
             .iter()
-            .map(|(a, b, _)| a.y.min(b.y))
+            .map(|(a, b, ..)| a.y.min(b.y))
             .fold(f32::INFINITY, f32::min);
         let hi = strokes
             .iter()
-            .map(|(a, b, _)| a.y.max(b.y))
+            .map(|(a, b, ..)| a.y.max(b.y))
             .fold(f32::NEG_INFINITY, f32::max);
-        // Keep the cutout clear of both edges. At winter distances
-        // include the fine laterals lost when flattening to the midrib.
-        let reach = if bare {
-            1.019 + 0.11 / nodes[stem - 1].p.y.max(6.)
-        } else {
-            1.
-        };
         let size = Vec2::new(width, (hi - lo).max(0.001));
         let ratio = Leafage::Birch.span() / size;
-        for (a, b, r) in &mut strokes {
+        for (a, b, r, _) in &mut strokes {
             let map = |p: Vec2| {
                 let q = (p - Vec2::new(size.x * 0.5, lo)) * ratio;
                 Vec2::new(q.x.max(-0.108), q.y)
@@ -709,22 +697,20 @@ fn fans(
             *b = map(*b);
             *r *= ratio.x.min(ratio.y);
         }
-        for m in &mut levels[if bare { 1 } else { 2 }..] {
-            let origin = base + ray * (reach * 0.5) + Vec3::Y * lo;
-            card(
-                m,
-                origin,
-                Vec3::Y,
-                axis.cross(Vec3::Y),
-                Vec2::new(size.x * reach, size.y),
-                first + result.len(),
-                0.,
-                1,
-                axis * 0.5,
-                [give(origin), give(origin + Vec3::Y * size.y)],
-                0.8,
-            );
-        }
+        let origin = base + ray * 0.5 + Vec3::Y * lo;
+        card(
+            &mut levels[2],
+            origin,
+            Vec3::Y,
+            axis.cross(Vec3::Y),
+            size,
+            first + result.len(),
+            0.,
+            1,
+            axis * 0.5,
+            [give(origin), give(origin + Vec3::Y * size.y)],
+            0.8,
+        );
         result.push(strokes);
     }
     result
@@ -978,4 +964,52 @@ fn a_hanging_birch_shoot_keeps_its_buds_and_side_fork_on_the_arc() {
             assert!(seat(&line, p).unwrap().0.distance(p) < 1e-6);
         }
     }
+}
+
+/// A birch in leaf is as green from afar as near by, and of the same colour. It is looked at from where one level hands over to the next.
+/// Dice choose the sprays that stay, so the mean of twelve trees counts.
+#[test]
+fn a_birch_in_leaf_keeps_its_green() {
+    use rayon::prelude::*;
+    let mut bad = vec![];
+    for h in [6., 12., 20.] {
+        let all: Vec<[[f32; 4]; 4]> = (1..=12u32).into_par_iter().map(|seed| {
+            let t = generate_tree(&TreeParams { bark_size: Some(256), texture_size: 1024, ..TreeParams::fit(TreeKind::Birch, h, seed) });
+            // Without the bare trunk below.
+            let crown = |m: &MeshData| {
+                let mut m = m.clone();
+                m.idx = m.idx.chunks_exact(3).filter(|q| m.pos[q[0] as usize].y > h * 0.35).flatten().copied().collect();
+                m
+            };
+            // Share of the frame where one sees leaves, and the mean colour of the whole crown in linear light. The far pictures show the arms too, so the wood counts.
+            let look = |level: usize, away: f32| {
+                let n = (h * 1.2 * 540. / (away * 22.5f32.to_radians().tan())) as usize;
+                let mut sum = [0f32; 5];
+                for k in 0..4 {
+                    let (sin, cos) = (k as f32 * std::f32::consts::TAU / 8.).sin_cos();
+                    let view = (Vec3::new(cos, 0., -sin), Vec3::Y, Vec3::new(sin, 0., cos));
+                    for d in far::look(&[(&crown(&t.lods[level].wood), &t.bark.tex), (&t.lods[level].leaves, t.leaves.as_ref().unwrap())], view, Vec2::new(0., h * 0.5), Vec2::splat(h * 0.6), n) {
+                        if d.0[3] > 0 {
+                            sum[3] += 1.;
+                            // Only leaves let light through.
+                            sum[4] += (d.2[3] > 40) as u32 as f32;
+                            (0..3).for_each(|c| sum[c] += hex(d.0[c] as u32).z)
+                        }
+                    }
+                }
+                [sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3], sum[4] / (n * n * 4) as f32]
+            };
+            [look(0, h * 1.6), look(1, h * 1.6), look(1, h * 4.), look(2, h * 4.)]
+        }).collect();
+        let tris: Vec<usize> = generate_tree(&TreeParams { bark_size: Some(256), texture_size: 256, ..TreeParams::fit(TreeKind::Birch, h, 1) }).lods.iter().map(|l| l.wood.tris() + l.leaves.tris()).collect();
+        let mean: Vec<[f32; 4]> = (0..4).map(|k| std::array::from_fn(|c| all.iter().map(|t| t[k][c]).sum::<f32>() / 12.)).collect();
+        for (a, b, step) in [(0, 1, "level 0 to 1"), (2, 3, "level 1 to 2")] {
+            let green = mean[b][3] / mean[a][3];
+            // As a screen shows it, 0 to 255. Percent would mislead: a crown has hardly any blue, and a few white limbs double it.
+            let [near, far] = [a, b].map(|k| std::array::from_fn::<i32, 3, _>(|c| to_srgb8(mean[k][c]) as i32));
+            println!("leafy {h} m, {step}, {tris:?} triangles: {green:.2} times the green one sees, colour {near:?} then {far:?}");
+            if !(0.85..1.15).contains(&green) || (0..3).any(|c| (near[c] - far[c]).abs() > 8) { bad.push(format!("{h} m {step}")) }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
 }

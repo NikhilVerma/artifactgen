@@ -261,7 +261,9 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
                 let base = StandardMaterial { opaque_render_method: OpaqueRendererMethod::Forward, depth_map: own.1.clone(), max_parallax_layer_count: 0.0, ..base };
                 let base = if p.leafy {
                     filter_less(&base, images);
-                    StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, double_sided: true, cull_mode: None, occlusion_texture: None, ..base }
+                    // `twig.wesl` knows bare twigs by this: they let no light through.
+                    let through = if p.name == "twigs" { 0.0 } else { 1.0 };
+                    StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: through, double_sided: true, cull_mode: None, occlusion_texture: None, ..base }
                 } else { base };
                 let m = mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, p.swings, 0.0, 0.0), ..default() }, shape: own.0, ..default() } });
                 made.push((key, m.clone()));
