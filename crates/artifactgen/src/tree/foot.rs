@@ -84,6 +84,8 @@ impl Foot {
         let forks = oak && vary > 0.0 && rng.chance(0.8);
         let bends = 1 + rng.int(2);
         let places: Vec<f32> = at.iter().map(|a| a.0).collect();
+        // Above a setting of 1 an oak's roots grow only in step with it, or two that melt together run out without end.
+        let much = if oak { roots.min(1.0) } else { roots };
         for (i, (angle, _)) in at.into_iter().enumerate() {
             let weak = i == n - 1;
             let big = if i == 0 { rng.range(1.3, 1.5) } else if weak { rng.range(0.35, 0.5) } else if i == 1 && two { rng.range(1.0, 1.25) } else { rng.range(0.65, 0.95) };
@@ -101,7 +103,7 @@ impl Foot {
             // On a pine it turns to the side with more room. Two roots that turn to each other melt into one flap.
             let room = |way: f32| places.iter().map(|b| ((b - angle) * way).rem_euclid(TAU)).filter(|d| *d > 1e-4).fold(TAU, f32::min);
             let bend = if oak { bend } else if room(1.0) > room(-1.0) { bend.abs() } else { -bend.abs() };
-            let long = own(0.875, size) * roots * (1.75 + 1.6 * roots) * (1.0 + if fork == 0.0 { foot.tongue.0 } else { 0.0 });
+            let long = own(0.875, size) * roots * (1.75 + 1.6 * much) * (1.0 + if fork == 0.0 { foot.tongue.0 } else { 0.0 });
             foot.roots.push(Root { angle, width, height: FADE * own(1.25, (if oak { 0.95 + 0.65 * k } else { 1.15 + 0.5 * k }) * rng.range(0.9, 1.12)), reach: foot.core + long, dive: 1.0 / (SINK * (foot.core + long - 1.0)).max(0.01), fork, bend });
         }
         foot

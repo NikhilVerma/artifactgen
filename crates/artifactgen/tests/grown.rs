@@ -1243,14 +1243,16 @@ fn tree_feet_have_no_waist() {
         }
     }
     // Tiny and huge settings end, and stay close to a plain stem or stay finite.
-    for (kind, roots) in TreeKind::ALL.into_iter().flat_map(|k| [0., 1e-20, 1e-6, 0.01, 1.5, 50.].map(|r| (k, r))) {
-        let foot = generate_tree(&TreeParams { roots, texture_size: 64, leaves: 0., ..TreeParams::fit(kind, 3., 1) }).foot;
+    // The strong settings try 60 trees: a few seeds run out much further than the first.
+    let cases = [0., 1e-20, 1e-6, 0.01, 1.5, 50.].into_iter().flat_map(|r| (1..=if r > 1. { 60 } else { 1 }).map(move |seed| (r, seed)));
+    for (kind, (roots, seed)) in TreeKind::ALL.into_iter().flat_map(|k| cases.clone().map(move |c| (k, c))) {
+        let foot = generate_tree(&TreeParams { roots, texture_size: 64, leaves: 0., ..TreeParams::fit(kind, 3., seed) }).foot;
         let wide = (0..360).map(|i| foot.outline(i as f32 / 57.3, 0.)).fold(0., f32::max);
         // Under the soil too, a tiny setting is as good as none.
         let under = (0..360).map(|i| foot.outline(i as f32 / 57.3, -foot.depth)).fold(0., f32::max);
-        assert!(roots > 1e-6 || under < 1.02, "{kind:?}, roots {roots}: {under} wide under the soil");
-        assert!(foot.depth >= 0.364 * under, "{kind:?}, roots {roots}: {under} wide at only {} deep", foot.depth);
-        assert!(foot.depth.is_finite() && wide < 1.05 + 5. * roots.min(3.) / 0.6, "{kind:?}, roots {roots}: {wide} wide, {} deep", foot.depth);
+        assert!(roots > 1e-6 || under < 1.02, "{kind:?} {seed}, roots {roots}: {under} wide under the soil");
+        assert!(foot.depth >= 0.364 * under, "{kind:?} {seed}, roots {roots}: {under} wide at only {} deep", foot.depth);
+        assert!(foot.depth.is_finite() && wide < 1.05 + 5. * roots.min(3.) / 0.6, "{kind:?} {seed}, roots {roots}: {wide} wide, {} deep", foot.depth);
     }
 }
 #[test]
