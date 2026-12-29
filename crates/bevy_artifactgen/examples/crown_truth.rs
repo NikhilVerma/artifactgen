@@ -3,6 +3,7 @@
 //! cargo run --release -p bevy_artifactgen --example crown_truth -- OUT.f32 noon|cloud|low [paths a pixel] [green=0.177 red=.. blue=.. through=0.66]
 //! [seed=2] [pine] [size=400x250] [rows=0..250]. `pine` puts a pine where the near oak and the one 30 m away stand.
 //! `thirty` takes that view of `treelight`, one oak 30 m away, and counts its leaves in place of the near tree's.
+//! `walk=21.5` takes that walk of `treelight` to the first oak of the row, `lens=0.55` its lens, and counts that oak's leaves.
 //! `level=1` takes that tree on its second mesh level: the engine shows an 11 m oak so from 17.6 m on.
 //! `canopy` looks up from under the near tree, as `treelight` does.
 //! `gloss` adds the sheen of leaves and wood, with the engine's own numbers: 4 % seen from the front (GGX and Schlick), roughness and normals
@@ -167,6 +168,8 @@ fn main() {
     stand.extend((0..14usize).map(|i| (i % 2, i as f32 * 8.0 - 52.0 + (i * 5 % 3) as f32, -112.0 - (i * 7 % 5) as f32 * 4.0)));
     let thirty = a.iter().any(|w| w == "thirty");
     let level = number("level=").unwrap_or(0.0) as usize;
+    let walk = number("walk=").map(|n| 68.0 - 2.0 * n);
+    if walk.is_some() { let oak = stand.remove(4); stand.insert(0, oak) }
     if thirty { stand.insert(0, (stand[0].0, 60.0, -36.0)) }
     for (n, (kind, x, z)) in stand.into_iter().enumerate() {
         let turn = bevy::math::Quat::from_rotation_y(x * 1.7 + z);
@@ -184,7 +187,7 @@ fn main() {
     build(&mut s.tris, 0, &mut nodes);
     s.nodes = nodes;
     println!("{} triangles, {paths} paths a pixel", s.tris.len());
-    let (eye, to, fov) = if thirty { (Vec3::new(78.0, 1.7, -12.0), Vec3::new(60.0, 5.2, -36.0), 0.45f32) } else if a.iter().any(|w| w == "canopy") { (Vec3::new(4.9, 1.5, -10.6), Vec3::new(6.9, 7.0, -13.4), 1.0) } else { (Vec3::new(0.0, 1.7, 1.0), Vec3::new(5.4, 5.4, -13.0), 0.85) };
+    let (eye, to, fov) = if let Some(far) = walk { (Vec3::new(-52.0, 1.7, far - 112.0), Vec3::new(-52.0, 5.5, -112.0), number("lens=").unwrap_or(0.26)) } else if thirty { (Vec3::new(78.0, 1.7, -12.0), Vec3::new(60.0, 5.2, -36.0), 0.45f32) } else if a.iter().any(|w| w == "canopy") { (Vec3::new(4.9, 1.5, -10.6), Vec3::new(6.9, 7.0, -13.4), 1.0) } else { (Vec3::new(0.0, 1.7, 1.0), Vec3::new(5.4, 5.4, -13.0), 0.85) };
     let front = (to - eye).normalize();
     let right = front.cross(Vec3::Y).normalize();
     let up = right.cross(front);
