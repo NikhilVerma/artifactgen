@@ -1,6 +1,7 @@
 //! Trees, hedges, reeds and climbers. Limbs grow towards the light and take their thickness from what they carry.
 mod bark;
 mod climb;
+mod earth;
 mod far;
 mod foliage;
 mod foot;
@@ -10,6 +11,7 @@ mod low;
 
 pub use climb::{Climber, Ivy, hanging_moss};
 pub(crate) use climb::hanging_threads;
+pub use earth::{Earth, LITTER, Mound};
 pub use far::{FarTree, TURNS, Turning};
 pub use foliage::Leafage;
 pub use foot::{Foot, Root};
