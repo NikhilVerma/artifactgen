@@ -1,3 +1,4 @@
+mod birch;
 use super::{far::*, foliage::*, foot::*, *};
 use crate::skin::{Bark, Growth, Material, Sheet, SheetParams, TreeKind, generate_sheet};
 use rayon::prelude::*;
@@ -1237,8 +1238,9 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let mut rng = Rng::new(p.seed as u64 ^ 0x7ee5);
     let age = p.ripe();
     let alive = p.kind == TreeKind::Pine && !p.dead;
+    let silver = p.kind == TreeKind::Birch && !p.dead;
     // Only live pines name their nodes.
-    let (mut nodes, names) = if alive { live_pine(p, age) } else if p.kind == TreeKind::Pine { (dead_pine(p, &mut rng), vec![]) } else if p.kind == TreeKind::Oak && !p.dead { (live_oak(p, &mut rng), vec![]) } else { (broad(p, &mut rng), vec![]) };
+    let (mut nodes, names) = if alive { live_pine(p, age) } else if p.kind == TreeKind::Pine { (dead_pine(p, &mut rng), vec![]) } else if p.kind == TreeKind::Oak && !p.dead { (live_oak(p, &mut rng), vec![]) } else if silver { (birch::grow(p), vec![]) } else { (broad(p, &mut rng), vec![]) };
     let mut kids: Vec<Vec<usize>> = vec![vec![]; nodes.len()];
     (1..nodes.len()).for_each(|i| kids[nodes[i].up].push(i));
     // Each limb carries its twigs. Parents always come before their children.
@@ -1258,7 +1260,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         // The few limbs of an old pine have grown for a century longer than their twigs.
         if age > 0.0 { nodes[i].r *= 1.0 + 0.45 * age * smoothstep(6.0, 40.0, load[i]) * smoothstep(0.55, 0.25, load[i] / load[0]) }
     }
-    let stem = if oak { stem_of(&nodes) } else { 0 };
+    let stem = if oak || silver { stem_of(&nodes) } else { 0 };
+    if silver { birch::taper(&mut nodes, stem, p, &load, &kids) }
     if oak { oak_wood(&mut nodes, &load, stem) }
     if !p.dead {
         for node in &mut nodes {
@@ -1282,7 +1285,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let next = |at: usize| if at + 1 < stem { Some(at + 1) } else { kids[at].iter().copied().max_by(|a, b| load[*a].total_cmp(&load[*b])) };
     // Steps make corners; growing wood does not.
     // An oak is the exception: its limbs keep their kinks.
-    let soft = if oak { 0.12 } else { 0.5 };
+    let soft = if oak { 0.12 } else if silver { 0.35 } else { 0.5 };
     for _ in 0..if oak { 1 } else { 2 } {
         let old: Vec<Vec3> = nodes.iter().map(|n| n.p).collect();
         for i in 1..nodes.len() {
@@ -1291,6 +1294,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             }
         }
     }
+    if silver { birch::elbows(&mut nodes, stem) }
     // Follow the thickest child for as long as there is one; every other child starts a limb.
     let mut limbs: Vec<Vec<usize>> = vec![];
     let mut start: Vec<(usize, Option<usize>)> = vec![(0, None)];
@@ -1380,6 +1384,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             // The shaped stub starts at 3.2 tips or thicker, not the
             // provisional 1.85 tips assigned during growth.
             let radius = if stub { 3.2 * tip } else { r0 };
+            if silver && k > 0 && (level == 2 || (level == 1 && load[l[1]] < 12.)) {continue}
             if radius < thin && !(grown && k == 0) { continue }
             let mut pts: Vec<(Vec3, f32)> = l.iter().enumerate().map(|(j, i)| (nodes[*i].p, if j == 0 && k > 0 { (r0 * 1.25).min(nodes[*i].r * 0.9) } else { nodes[*i].r })).collect();
             if stub {
@@ -1441,9 +1446,12 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             }
             let ys: Vec<f32> = pts.iter().map(|q| q.0.y).collect();
             let sides = [(if oak && !p.dead && k > 0 { 3.0 } else { 4.0 } + 11.0 * (r0 / base).sqrt() + if k == 0 { 13.0 } else { 0.0 }) as u32, (3.0 + 7.0 * (r0 / base).sqrt() + if k == 0 { 4.0 } else { 0.0 }) as u32, if k == 0 { 6 } else { 3 }][level].min(32);
+            let sides = if silver && k > 0 {
+                if level > 0 || load[l[1]] < 9. {3} else {5}
+            } else if silver && level == 2 {if pts.len() > 20 {3} else {4}} else {sides};
             // Trade facets for the vertical wraps on long distant trunks.
             let sides = if stub && level == 1 { 3 }
-                else if level == 2 && joins.len() > 16 { 4 }
+                else if !silver && level == 2 && joins.len() > 16 { 4 }
                 else { sides };
             if oak && !p.dead { drawn[k] = (pts.clone(), sides) }
             let end = !stub && nodes[*l.last().unwrap()].torn && pts.last().unwrap().1 > tip * 1.5;
