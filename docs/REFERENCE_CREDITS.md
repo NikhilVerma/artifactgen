@@ -329,6 +329,19 @@ We learn how real things look from photos. These 279 are by 181 people. We look 
 | [Natural Cup.jpg](https://commons.wikimedia.org/wiki/File:Natural_Cup.jpg) | Gallpix | CC BY-SA 4.0 |
 | [Treading on needles (Unsplash) (cropped).jpg](https://commons.wikimedia.org/wiki/File:Treading_on_needles_%28Unsplash%29_%28cropped%29.jpg) | Lana Campher lana_c | CC0 |
 
+## Oak crown
+
+| Photo | By | Licence |
+|---|---|---|
+| [2018 Oak from Cajvana RO.jpg](https://commons.wikimedia.org/wiki/File:2018_Oak_from_Cajvana_RO.jpg) | Nicolae Robu | CC BY-SA 4.0 |
+| [A guiding oak - geograph.org.uk - 5452517.jpg](https://commons.wikimedia.org/wiki/File:A_guiding_oak_-_geograph.org.uk_-_5452517.jpg) | Neil Owen | CC BY-SA 2.0 |
+| [Brockwell Oak (1).jpg](https://commons.wikimedia.org/wiki/File:Brockwell_Oak_%281%29.jpg) | Hopefully Acceptable Username | CC BY-SA 4.0 |
+| [Carvalho de Calvos 2.jpg](https://commons.wikimedia.org/wiki/File:Carvalho_de_Calvos_2.jpg) | Joseolgon | CC BY-SA 3.0 |
+| [Dąb w Baniach.jpg](https://commons.wikimedia.org/wiki/File:D%C4%85b_w_Baniach.jpg) | Maxx0207 | CC BY-SA 4.0 |
+| [Eiche am Ortseingang zu Martinfeld im Eichsfeld.jpg](https://commons.wikimedia.org/wiki/File:Eiche_am_Ortseingang_zu_Martinfeld_im_Eichsfeld.jpg) | Barbara Arand | CC BY-SA 4.0 |
+| [Eiche in Suffolk.jpg](https://commons.wikimedia.org/wiki/File:Eiche_in_Suffolk.jpg) | Arquus | CC BY-SA 4.0 |
+| [Ek i Gysinge naturreservat.jpg](https://commons.wikimedia.org/wiki/File:Ek_i_Gysinge_naturreservat.jpg) | Flygekorren | CC BY 4.0 |
+
 ## Parasol
 
 | Photo | By | Licence |

@@ -618,6 +618,7 @@ Please do not spend time finding these again.
 - **Big cliffs can show their tile at middle distance.** The wide layer hides the repeat from 10 m and from 300 m. At about 50 m a careful eye still finds it.
 - **Thatch edges have a few small dents** where two rows overlap.
 - **The leaf maps of pine and oak end at 32 x 32 pixels on purpose.** Sixteen pictures share them, and in smaller copies the neighbours run into each other. Upload `Tex::mips` as it is and let your engine make no smaller ones.
+- **Leaves of a tall oak are larger than real ones.** Up to 12 m a leaf is about 9 cm long close by, as in nature. A crown has at most 9,000 cards, so on a 20 m oak they grow to about 14 cm. The furthest level draws fewer and larger leaves on every tree.
 - **Open: we have not checked the cut-out of pine and oak leaves after BC7.** Their smaller copies are drawn with an exact edge at one half, and compression may shift a few pixels across it.
 - **Far trees in exported files are three crossed cards.** From closer than their switch distance you see the cards. Bevy uses `Turning` instead.
 

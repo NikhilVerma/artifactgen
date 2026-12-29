@@ -102,7 +102,7 @@ fn line(out: &mut Vec<Leaf>, a: Vec2, b: Vec2, half: f32, color: Vec3) {
     out.push(Leaf { at: a, dir: (b - a).normalize_or(Vec2::Y), len: a.distance(b), half, color, lean: Vec2::ZERO, seed: 0, line: true, wood: false });
 }
 /// How much smaller things are on a far twig, so that they keep their true size on its larger card.
-fn far_scale(k: Leafage) -> f32 { if k == Leafage::Pine { 0.54 } else { 0.62 } }
+fn far_scale(k: Leafage) -> f32 { if k == Leafage::Pine { 0.54 } else { 0.49 } }
 /// A whole twig with many small tufts or rosettes, spread evenly with a ragged rim.
 fn far_twig(k: Leafage, i: usize, r: &mut Rng, out: &mut Vec<Leaf>) {
     let pine = k == Leafage::Pine;
@@ -165,11 +165,12 @@ fn far_twig(k: Leafage, i: usize, r: &mut Rng, out: &mut Vec<Leaf>) {
             }
         } else {
             let flush = if i == NEAR && j % 5 == 2 { hex(0x968143) } else { young.lerp(old, (age + r.range(-0.3, 0.3)).clamp(0.0, 1.0)) };
-            let n = 4 + r.int(3);
+            let n = 7 + r.int(3);
             for q in 0..n {
                 let a = 4.6 * ((q as f32 + r.f()) / n as f32 - 0.5);
                 let dir = axis.rotate(Vec2::from_angle(a));
-                let size = small * r.range(0.62, 1.18);
+                // The cards differ in size too. On a tree of 12 m that makes leaves of 5 to 12 cm.
+                let size = small * r.range(0.74, 1.10);
                 let (len, half) = (size * 0.084, size * r.range(0.020, 0.028));
                 let at = tip + dir * r.range(0.004, 0.020);
                 if !edge(at, dir, len + half * 0.5) { continue }

@@ -242,7 +242,19 @@ fn bough(nodes: &mut Vec<Node>, from: usize, first: Vec3, goal: Vec3, step: f32,
     }
     path
 }
-/// A crooked limb: short straight pieces with a kink of up to 50 degrees between them, mostly about 35, where a side shoot took over. Every piece goes on towards the goal, so it never turns back.
+/// Leave out rings until `keep` are left, always the one that bends the limb least. So a far limb keeps its kinks.
+fn fewer(pts: &mut Vec<(Vec3, f32)>, keep: usize) {
+    while pts.len() > keep.max(2) {
+        let bend = |i: usize| {
+            let (a, b) = (pts[i - 1].0, pts[i + 1].0 - pts[i - 1].0);
+            let t = ((pts[i].0 - a).dot(b) / b.length_squared().max(1e-12)).clamp(0.0, 1.0);
+            pts[i].0.distance(a + b * t)
+        };
+        let least = (1..pts.len() - 1).min_by(|a, b| bend(*a).total_cmp(&bend(*b))).unwrap();
+        pts.remove(least);
+    }
+}
+/// A crooked limb: short, slightly bowed pieces with a kink of up to 50 degrees between them, mostly about 35, where a side shoot took over. Every piece goes on towards the goal, so it never turns back.
 fn crooked(nodes: &mut Vec<Node>, from: usize, goal: Vec3, step: f32, rng: &mut Rng) -> Vec<usize> {
     let (mut at, mut path) = (from, vec![]);
     let far = nodes[from].p.distance(goal);
@@ -259,25 +271,48 @@ fn crooked(nodes: &mut Vec<Node>, from: usize, goal: Vec3, step: f32, rng: &mut 
         round += std::f32::consts::PI + rng.range(-0.9, 0.9);
         let (x, y) = basis(aim);
         let side = x * round.cos() + y * round.sin();
-        let mut d = aim * lean.cos() + side * lean.sin();
-        // Where the kink would be too sharp, the piece leans less.
-        for _ in 0..12 {
-            if was.is_none_or(|w| w.dot(d) > 0.67) { break }
-            lean *= 0.8;
-            d = aim * lean.cos() + side * lean.sin();
-        }
-        let d = d.normalize();
-        was = Some(d);
         let long = if last { left } else { (far * rng.range(0.18, 0.34)).clamp(step * 2.0, left * 0.6) };
         let n = (long / step).round().max(1.0);
-        for _ in 0..n as usize {
-            nodes.push(Node { p: nodes[at].p + d * (long / n), up: at, r: 0.0, torn: false, dead: 0.0 });
+        // Between two kinks the wood bows and wavers a little. A dead straight piece looks like a pipe.
+        let (mut bow, mut wave) = (0.048 * (round * 7.0).sin(), 0.022 * (round * 11.0).sin());
+        let place = |lean: f32, bow: f32, wave: f32, t: f32| {
+            let d = aim * lean.cos() + side * lean.sin();
+            let across = aim.cross(side);
+            (d * t + (side - d * side.dot(d)) * bow * (std::f32::consts::PI * t).sin() + across * wave * (std::f32::consts::TAU * t).sin()) * long
+        };
+        // Where the kink would be too sharp, the piece leans and bows less.
+        for _ in 0..12 {
+            if was.is_none_or(|w| w.dot(place(lean, bow, wave, 1.0 / n).normalize()) > 0.67) { break }
+            (lean, bow, wave) = (lean * 0.8, bow * 0.8, wave * 0.8);
+        }
+        let start = nodes[at].p;
+        for i in 1..=n as usize {
+            let p = start + place(lean, bow, wave, i as f32 / n);
+            was = Some((p - nodes[at].p).normalize());
+            nodes.push(Node { p, up: at, r: 0.0, torn: false, dead: 0.0 });
             at = nodes.len() - 1;
             path.push(at);
         }
         if last { break }
     }
     path
+}
+/// How many nodes the stem of a live oak has. They come first, each on the one before.
+fn stem_of(nodes: &[Node]) -> usize { (1..nodes.len()).find(|&i| nodes[i].up + 1 != i).unwrap_or(nodes.len()) }
+/// The wood of a live oak gets its shape from what it carries, but not step by step: the stem tapers smoothly past its limbs, heavy limbs are thicker than their twigs ask for, and no wood is thicker than the wood it grows from.
+fn oak_wood(nodes: &mut [Node], load: &[f32], stem: usize) {
+    for _ in 0..30 {
+        let old: Vec<f32> = nodes[..stem].iter().map(|n| n.r).collect();
+        for i in 1..stem - 1 { nodes[i].r = old[i] * 0.5 + (old[i - 1] + old[i + 1]) * 0.25 }
+    }
+    // Its top thins out bit by bit too.
+    for i in 1..stem { nodes[i].r = nodes[i].r.max(nodes[i - 1].r * 0.78) }
+    for i in stem..nodes.len() {
+        let share = load[i] / load[0];
+        let up = nodes[i].up;
+        let most = nodes[up].r * if up < stem { 0.80 } else { 1.0 };
+        nodes[i].r = (nodes[i].r * (1.0 + 0.45 * smoothstep(0.008, 0.05, share) * smoothstep(0.60, 0.30, share))).min(most);
+    }
 }
 /// How many twigs each piece of wood carries, and how far it is from there outwards to the nearest leaves. Leaves stand on living wood with two twigs at most.
 fn leafless(nodes: &[Node]) -> (Vec<f32>, Vec<f32>) {
@@ -302,12 +337,14 @@ fn live_oak(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
     let mut nodes = vec![Node { p: Vec3::ZERO, up: usize::MAX, r: 0.0, torn: false, dead: 0.0 }];
     let mut d = Vec3::new(tilt.x, 1.0, tilt.y).normalize();
     let mut turn = rng.f() * std::f32::consts::TAU;
+    // A young stem grows up with gentle bends. The kinks come with age.
+    let most = lerp(0.14, 0.42, smoothstep(5.0, 12.0, h));
     while nodes.last().unwrap().p.y < h * 0.78 && nodes.len() < 200 {
         let l = nodes.last().unwrap().p;
         // In the crown the stem has kinks too: each limb that leaves pushes it to the other side.
         if nodes.len() % 4 == 0 {
             turn += 2.399;
-            let crook = lerp(0.06, 0.42, smoothstep(0.14, 0.32, l.y / h)) * (0.4 + 0.6 * p.gnarl);
+            let crook = lerp(0.06, most, smoothstep(0.14, 0.32, l.y / h)) * (0.4 + 0.6 * p.gnarl);
             d = (Vec3::new(tilt.x, 1.0, tilt.y) + Vec3::new(turn.cos(), 0.0, turn.sin()) * crook).normalize();
         }
         nodes.push(Node { p: l + d * step, up: nodes.len() - 1, r: 0.0, torn: false, dead: 0.0 });
@@ -331,6 +368,8 @@ fn live_oak(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
     let start = rng.f() * std::f32::consts::TAU;
     let broken = if rng.chance(0.67) { 2 + rng.int(count - 4) } else { count };
     let mut hole = None;
+    // The inner half of the low limbs, which one sees from below and from the side.
+    let mut beam: Vec<usize> = vec![];
     for k in 0..count {
         let t = k as f32 / (count - 1) as f32;
         let y = h * (lerp(0.17, 0.64, t) + rng.range(-0.015, 0.015));
@@ -343,6 +382,7 @@ fn live_oak(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
         let gone = k == broken;
         let goal = if gone { nodes[from].p + way * h * 0.13 } else { middle + dome(way) * reach };
         let path = crooked(&mut nodes, from, goal, step, rng);
+        if !gone && t < 0.55 { beam.extend(&path[1.min(path.len())..path.len() / 2]) }
         if gone {
             // A storm took this limb. A short dead stump, as thick as the limb was, and a dent in the dome stay.
             let thick = h * p.girth * 0.5 / (h * 0.00055).max(0.0035);
@@ -411,12 +451,13 @@ fn live_oak(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
         // The twigs inside a cloud carry leaves, no further limbs.
         forks.resize(nodes.len(), 3);
     }
-    // A limb with only one cloud at its end stays thin, and would look like a wire. Old oaks grow short leafy shoots on such wood.
+    // A limb with only one cloud at its end stays thin, and would look like a wire. A thick one looks like a beam near the stem. Old oaks grow short leafy shoots on such wood.
     let (load, bare) = leafless(&nodes);
     let mut since = vec![0u32; nodes.len()];
     for i in 1..load.len() {
         since[i] = since[nodes[i].up] + 1;
-        if nodes[i].dead > 0.0 || load[i] >= 16.0 || bare[i] < h * 0.05 || since[i] < 3 { continue }
+        let wire = load[i] < 16.0 && bare[i] >= h * 0.05;
+        if nodes[i].dead > 0.0 || since[i] < 3 || !wire && !beam.contains(&i) { continue }
         since[i] = 0;
         let ahead = (nodes[i].p - nodes[nodes[i].up].p).normalize_or(Vec3::Y);
         let side = ahead.cross(rng.dir()).normalize_or(Vec3::X);
@@ -1008,9 +1049,10 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     for i in 0..nodes.len() {
         nodes[i].r = tip * load[i].powf(1.0 / power);
         // The few limbs of an old pine have grown for a century longer than their twigs.
-        if oak { nodes[i].r *= 1.0 + 0.45 * smoothstep(0.008, 0.05, load[i] / load[0]) * smoothstep(0.60, 0.30, load[i] / load[0]) }
         if age > 0.0 { nodes[i].r *= 1.0 + 0.45 * age * smoothstep(6.0, 40.0, load[i]) * smoothstep(0.55, 0.25, load[i] / load[0]) }
     }
+    let stem = if oak { stem_of(&nodes) } else { 0 };
+    if oak { oak_wood(&mut nodes, &load, stem) }
     if !p.dead {
         for node in &mut nodes {
             if node.torn { node.r = tip * 1.85 }
@@ -1029,14 +1071,16 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         }
         kids.iter_mut().for_each(|k| k.retain(|i| !gone[*i]));
     }
+    // The way on is the heaviest child. On an oak a big limb can carry more than the rest of the stem, but the stem stays the stem.
+    let next = |at: usize| if at + 1 < stem { Some(at + 1) } else { kids[at].iter().copied().max_by(|a, b| load[*a].total_cmp(&load[*b])) };
     // Steps make corners; growing wood does not.
     // An oak is the exception: its limbs keep their kinks.
     let soft = if oak { 0.12 } else { 0.5 };
     for _ in 0..if oak { 1 } else { 2 } {
         let old: Vec<Vec3> = nodes.iter().map(|n| n.p).collect();
         for i in 1..nodes.len() {
-            if let Some(k) = kids[i].iter().max_by(|a, b| load[**a].total_cmp(&load[**b])) {
-                nodes[i].p = old[i] * (1.0 - soft) + (old[nodes[i].up] + old[*k]) * (soft * 0.5);
+            if let Some(k) = next(i) {
+                nodes[i].p = old[i] * (1.0 - soft) + (old[nodes[i].up] + old[k]) * (soft * 0.5);
             }
         }
     }
@@ -1048,7 +1092,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         let mut at = i;
         loop {
             l.push(at);
-            let Some(best) = kids[at].iter().copied().max_by(|a, b| load[*a].total_cmp(&load[*b])) else { break };
+            let Some(best) = next(at) else { break };
             start.extend(kids[at].iter().filter(|k| **k != best).map(|k| (*k, Some(at))));
             at = best;
         }
@@ -1136,7 +1180,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 // Fewer rings where a limb runs straight.
                 let every = [1, 2, 4][level];
                 let n = pts.len();
-                pts = pts.into_iter().enumerate().filter(|(i, _)| i % every == 0 || i + 1 == n).map(|p| p.1).collect();
+                if oak && !p.dead { fewer(&mut pts, (n - 1).div_ceil(every) + 1) }
+                else { pts = pts.into_iter().enumerate().filter(|(i, _)| i % every == 0 || i + 1 == n).map(|p| p.1).collect() }
             }
             if radius >= thin && pts.last().unwrap().1 < thin { let keep = pts.iter().position(|p| p.1 < thin).unwrap().max(1) + 1; pts.truncate(keep) }
             let mut distances=vec![];
@@ -1449,6 +1494,46 @@ mod tests {
             assert!(kinks.iter().all(|k| *k < 51.0), "limb {seed} has a hook: {kinks:?}");
             assert!(goal.length() < 1.5 || kinks.iter().any(|k| *k > 10.0), "limb {seed} is straight");
         }
+    }
+    #[test]
+    fn an_oak_stem_tapers_smoothly_and_goes_up() {
+        for h in [3.0, 5.0, 9.0, 12.0, 20.0] {
+            for seed in 1..=20 {
+                let p = TreeParams::fit(TreeKind::Oak, h, seed);
+                let mut nodes = live_oak(&p, &mut Rng::new(seed as u64 ^ 0x7ee5));
+                let (load, stem) = (leafless(&nodes).0, stem_of(&nodes));
+                assert!(nodes[stem - 1].p.y > h * 0.75, "seed {seed}, {h} m: the stem ends at {:.2} m", nodes[stem - 1].p.y);
+                for (n, l) in nodes.iter_mut().zip(&load) { n.r = l.powf(0.55) }
+                oak_wood(&mut nodes, &load, stem);
+                for i in 1..stem {
+                    let (a, b) = (nodes[i - 1].r, nodes[i].r);
+                    assert!(b <= a * 1.0001 && b > a * 0.72, "seed {seed}, {h} m: the stem goes from {a:.2} to {b:.2} in one step, at {:.2} m", nodes[i].p.y);
+                }
+                assert!((stem..nodes.len()).all(|i| nodes[i].r <= nodes[nodes[i].up].r), "seed {seed}, {h} m: wood thicker than what it grows from");
+                // A young stem stands straight or leans gently, 17 degrees at most.
+                let lean = nodes[stem - 1].p.x.hypot(nodes[stem - 1].p.z) / nodes[stem - 1].p.y;
+                assert!(h > 5.0 || lean < 0.30, "seed {seed}, {h} m: the stem leans {lean:.2}");
+            }
+        }
+    }
+    #[test]
+    fn no_piece_of_an_oak_limb_is_a_pipe() {
+        let mut straight = 0;
+        for seed in 1..=400 {
+            let mut nodes = vec![Node { p: Vec3::ZERO, up: usize::MAX, r: 0.0, torn: false, dead: 0.0 }];
+            crooked(&mut nodes, 0, Vec3::new(5.0, 0.4, 0.5), 0.34, &mut Rng::new(seed));
+            // Five steps in a line are 1.7 m of pipe on a grown oak.
+            straight += nodes.windows(6).filter(|n| {
+                let d = (n[5].p - n[0].p).normalize();
+                n.iter().all(|q| (q.p - n[0].p).cross(d).length() < 0.02)
+            }).count();
+            let mut pts: Vec<(Vec3, f32)> = nodes.iter().map(|n| (n.p, 0.1)).collect();
+            let half = (pts.len() - 1).div_ceil(2) + 1;
+            fewer(&mut pts, half);
+            assert_eq!(pts.len(), half);
+            assert_eq!((pts[0].0, pts[half - 1].0), (nodes[0].p, nodes.last().unwrap().p));
+        }
+        assert!(straight < 40, "{straight} straight pieces on 400 limbs");
     }
     #[test]
     fn dead_pine_limbs_are_straight_and_far_apart() {
