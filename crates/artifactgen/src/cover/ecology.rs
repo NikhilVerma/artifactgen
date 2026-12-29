@@ -272,7 +272,10 @@ fn loose_pieces(m: &crate::MeshData) -> Vec<crate::MeshData> {
     }
     for o in &mut out {
         let (low, high) = o.bounds();
-        let middle = Vec3::new((low.x + high.x) * 0.5, low.y, (low.z + high.z) * 0.5);
+        // A curled piece would stand on one corner and seem to float. So its lowest third goes down to the ground.
+        let mut heights: Vec<f32> = o.pos.iter().map(|p| p.y).collect();
+        heights.sort_unstable_by(f32::total_cmp);
+        let middle = Vec3::new((low.x + high.x) * 0.5, heights[heights.len() / 3], (low.z + high.z) * 0.5);
         o.pos.iter_mut().for_each(|p| *p -= middle);
     }
     out
@@ -347,7 +350,7 @@ mod tests {
         let spots: Vec<(Vec3, Vec3)> = (0..900).map(|i| (Vec3::new((i % 30) as f32, 0.0, (i / 30) as f32), Vec3::Y)).collect();
         let m = strew(&cover, 3, &spots, 2300, 1);
         assert!((2280..=2300).contains(&m.tris()), "{} triangles", m.tris());
-        assert!(m.pos.iter().all(|p| (0.0..0.03).contains(&p.y) && (p.x - p.x.round()).hypot(p.z - p.z.round()) < 0.08));
+        assert!(m.pos.iter().all(|p| (-0.01..0.03).contains(&p.y) && (p.x - p.x.round()).hypot(p.z - p.z.round()) < 0.08));
         assert_eq!(m.pos, strew(&cover, 3, &spots, 2300, 1).pos);
         assert_eq!(strew(&cover, 3, &[], 2300, 1).tris(), 0);
     }
@@ -358,7 +361,24 @@ mod tests {
         let cover = super::super::generate_cover(&CoverParams { species: Species::Needles, variants: 1, texture_size: 256, ..Default::default() });
         let spots: Vec<(Vec3, Vec3)> = (0..50).map(|i| { let z = i as f32 * 0.1; (Vec3::new(0.0, 0.0, z), n) }).collect();
         let m = strew(&cover, 3, &spots, 2300, 1);
-        assert!(m.tris() > 50 && m.pos.iter().all(|p| (0.0..0.03).contains(&p.dot(n))));
+        assert!(m.tris() > 50 && m.pos.iter().all(|p| (-0.01..0.03).contains(&p.dot(n))));
+    }
+    /// A curled leaf rests on its lowest third, not on one corner, and does not vanish in the ground.
+    #[test]
+    fn loose_pieces_rest_on_the_ground() {
+        for (species, tree, level) in [(Species::LeafLitter, Some(super::super::Tree::Oak), 2), (Species::LeafLitter, Some(super::super::Tree::Beech), 2), (Species::Needles, None, 3)] {
+            let cover = super::super::generate_cover(&CoverParams { species, tree, variants: 2, texture_size: 256, ..Default::default() });
+            let pieces: Vec<crate::MeshData> = cover.variants.iter().flat_map(|v| loose_pieces(&v[level])).collect();
+            assert!(pieces.len() > 10);
+            let (mut sunk, mut top) = (0.0f32, 0.0f32);
+            for m in &pieces {
+                let n = m.pos.iter().filter(|p| p.y <= 0.0).count() * 3;
+                assert!(n >= m.pos.len() && m.pos.iter().any(|p| p.y >= 0.0), "{species:?}: {n} of {}", m.pos.len() * 3);
+                sunk = sunk.min(m.bounds().0.y);
+                top = top.max(m.bounds().1.y);
+            }
+            println!("{species:?} {tree:?}: {} pieces, deepest {:.1} mm, highest {:.1} mm", pieces.len(), sunk * 1e3, top * 1e3);
+        }
     }
     /// Who dresses a rock with litter, moss and plants today finds each piece where it was before the earth came. The numbers are from main fdc8533.
     #[test]
