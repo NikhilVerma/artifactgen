@@ -85,7 +85,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     let near = if ["pine", "beech", "birch", "all"].iter().any(|k| plan.says(k)) { other } else { TreeKind::Oak };
     let trees = [if plan.says("all") { other } else { TreeKind::Oak }, other].map(|k| {
         let mut t = Thing::Tree(TreeParams::fit(k, 11.0, plan.number("seed=", 2.0) as u32)).bake();
-        if k == near { let _ = LEAF.set(sunny_leaf(&t)); }
+        if k == near && let Some(leaf) = sunny_leaf(&t) { let _ = LEAF.set(leaf); }
         // The far picture holds the same shade as the mesh.
         if bare && let Some(far) = &mut t.turning {
             far.tex.orm.unpack();
@@ -147,20 +147,20 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     if !plan.linear() && big == 1 { cam.insert(Fxaa::default()); }
     if !plan.says("noao") && !plan.says("truth") { cam.insert(ScreenSpaceAmbientOcclusion::default()); }
 }
-/// The near tree's outermost leaf card towards the low sun, between 2 and 4 m up.
+/// The near tree's outermost leaf card towards the low sun, between 2 and 4 m up. A tall pine has none there.
 static LEAF: std::sync::OnceLock<Vec3> = std::sync::OnceLock::new();
 const LOW_SUN: Vec3 = Vec3::new(1.0, 0.0, -0.45);
-fn sunny_leaf(oak: &bevy_artifactgen::artifactgen::thing::Baked) -> Vec3 {
+fn sunny_leaf(oak: &bevy_artifactgen::artifactgen::thing::Baked) -> Option<Vec3> {
     let turn = Quat::from_rotation_y(6.5 * 1.7 - 13.0);
     oak.parts.iter().filter(|p| p.leafy && p.name != "far").flat_map(|p| {
         let m = &p.levels[0].mesh;
         m.idx.chunks_exact(3).map(move |t| { let v = (m.pos[t[0] as usize] + m.pos[t[1] as usize] + m.pos[t[2] as usize]) / 3.0 + p.at; turn * Vec3::new(v.x, v.y, v.z) + Vec3::new(6.5, 0.0, -13.0) })
-    }).filter(|v| (2.0..4.0).contains(&v.y)).max_by(|a, b| a.dot(LOW_SUN).total_cmp(&b.dot(LOW_SUN))).expect("an oak has low leaves")
+    }).filter(|v| (2.0..4.0).contains(&v.y)).max_by(|a, b| a.dot(LOW_SUN).total_cmp(&b.dot(LOW_SUN)))
 }
 fn view(name: &str) -> (Transform, f32) {
     // One leaf from a metre away, the sun behind it or behind the camera, so many centimetres to the side.
     if let Some((side, cm)) = name.strip_prefix("leafin").map(|c| (-1.0, c)).or(name.strip_prefix("leafout").map(|c| (1.0, c))) {
-        let (leaf, sun) = (*LEAF.get().unwrap(), LOW_SUN.normalize());
+        let (leaf, sun) = (*LEAF.get().expect("this tree has no leaf between 2 and 4 m up"), LOW_SUN.normalize());
         let step = sun.cross(Vec3::Y) * cm.parse::<f32>().unwrap_or(0.0) * 0.01;
         return (Transform::from_translation(leaf + sun * side + step).looking_at(leaf + step, Vec3::Y), 0.6);
     }
