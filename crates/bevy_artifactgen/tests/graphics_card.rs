@@ -1083,16 +1083,16 @@ fn card(c: Card) -> Vec<[f32; 3]> {
             let sky = images.add(sky::Sky { sun_height: 40.0, sun_turn: 0.0, cloud: 0.3, haze: 0.3, horizon: 0.6, seed: 1 }.cubemap(64));
             cam.insert(GeneratedEnvironmentMapLight { environment_map: sky, intensity: 1000.0, ..default() });
         }
+        if c.wall {
+            cam.insert(ScreenSpaceAmbientOcclusion::default());
+            // A black wall at its side. It is there without the engine's occlusion too, but then it changes nothing on the card.
+            cmd.spawn((Mesh3d(meshes.add(Cuboid::new(0.5, 6.0, 2.0))), MeshMaterial3d(plain.add(StandardMaterial { base_color: Color::BLACK, reflectance: 0.0, ..default() })), Transform::from_xyz(0.5, 1.0, 1.0)));
+        }
         if let Some((_, [r, g, b])) = c.air {
             // One cell with the same light on all six sides.
             let texel: Vec<u8> = [r, g, b, 1.0].iter().flat_map(|v| half::f16::from_f32(*v).to_le_bytes()).collect();
             let voxels = Image::new_fill(bevy::render::render_resource::Extent3d { width: 1, height: 2, depth_or_array_layers: 3 }, bevy::render::render_resource::TextureDimension::D3, &texel, TextureFormat::Rgba16Float, bevy::asset::RenderAssetUsages::RENDER_WORLD);
             cmd.spawn((bevy::light::IrradianceVolume { voxels: images.add(voxels), intensity: 400.0, ..default() }, Transform::from_scale(Vec3::splat(40.0))));
-        }
-        if c.wall {
-            cam.insert(ScreenSpaceAmbientOcclusion::default());
-            // A black wall at its side. It is there without the engine's occlusion too, but then it changes nothing on the card.
-            cmd.spawn((Mesh3d(meshes.add(Cuboid::new(0.5, 6.0, 2.0))), MeshMaterial3d(plain.add(StandardMaterial { base_color: Color::BLACK, reflectance: 0.0, ..default() })), Transform::from_xyz(0.5, 1.0, 1.0)));
         }
         cmd.insert_resource(Target(picture));
 
