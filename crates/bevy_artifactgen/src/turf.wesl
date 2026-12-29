@@ -7,13 +7,13 @@ import bevy_pbr::{
         mesh_view_bindings::{view, lights},
         mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
         pbr_fragment::pbr_input_from_standard_material,
-        pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+        pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
         shadows::fetch_directional_shadow,
         view_transformations::position_world_to_view,
     },
 };
 import bevy_artifactgen::field::{hash, broad, broad_tint};
-import bevy_artifactgen::leaf::hidden_sky_through_leaf;
+import bevy_artifactgen::leaf::light_leaf;
 struct Turf {
     // How uneven the meadow is, nothing, metres that the picture spans, light that passes a leaf.
     b: vec4<f32>,
@@ -95,8 +95,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Occlusion dims the sky's light alone.
     pbr.diffuse_occlusion = mix(pbr.diffuse_occlusion, vec3<f32>(matter.x), dense);
     pbr.specular_occlusion = mix(pbr.specular_occlusion, matter.x, dense);
-    var color = apply_pbr_lighting(pbr);
-    color = vec4(max(color.rgb - hidden_sky_through_leaf(pbr), vec3(0.0)), color.a);
+    let color = light_leaf(pbr);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
