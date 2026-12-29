@@ -8,7 +8,7 @@ import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::mesh_bindings::mesh;
 @if(CUT_AND_FADE)
-import bevy_pbr::{prepass::io::VertexOutput, render::pbr_prepass_functions::prepass_alpha_discard};
+import bevy_pbr::{prepass::io::VertexOutput, render::pbr_prepass_functions::prepass_sample_color_and_alpha_discard};
 
 // Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes.
 struct Placed {
@@ -87,5 +87,5 @@ fn fade(in: Placed) {
 @fragment
 fn cut_and_fade(in: VertexOutput) {
     visibility_range_dither(in.position, in.visibility_range_dither);
-    prepass_alpha_discard(in);
+    prepass_sample_color_and_alpha_discard(in);
 }
