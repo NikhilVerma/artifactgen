@@ -30,7 +30,7 @@ fn shoot(nodes: &mut Vec<Node>, from: usize, angle: f32, length: f32, old: f32, 
     for s in 0..steps {
         let t = (s as f32 + 0.5) / steps as f32;
         a += rng.range(-0.16, 0.16);
-        let pitch = lerp(a, -1.50, (bend * smoothstep(-0.09, 0.78, t)).min(1.));
+        let pitch = lerp(a, -1.50, (bend * smoothstep(-0.13, 0.91, t)).min(1.));
         let d = dir * pitch.cos()
             + Vec3::Y * pitch.sin()
             + sideways * (curve * t + rng.range(-0.09, 0.09));
@@ -155,7 +155,7 @@ pub(super) fn taper(
         } else {
             let collar = if j == split { 0.65 * share } else { 0. };
             let scale = if kids[i].is_empty() {
-                0.60
+                0.29
             } else if load[i] == 1. {
                 1.38
             } else {
@@ -366,6 +366,7 @@ pub(super) fn curtain(
     demand: f32,
     give: &dyn Fn(Vec3) -> f32,
     stem: usize,
+    bends: &[Option<Bend>],
 ) -> ([MeshData; 3], Fans) {
     let mut levels = std::array::from_fn(|_| MeshData::default());
     if young.is_empty() {
@@ -405,12 +406,16 @@ pub(super) fn curtain(
         // swallowed by the trunk. Keep the new leader buds in light.
         let reach = nodes[i].p.distance(nodes[at].p) / p.height;
         if nodes[at].p.y < 0.5 * p.height {
-            light[i] = smoothstep(0.014, 0.058, reach).max(0.0001);
+            let shade = smoothstep(0.24, 0.19, nodes[at].p.y / p.height);
+            light[i] = smoothstep(0.014 + 0.065 * shade, 0.058 + 0.054 * shade, reach);
         }
         names[i] = ((socket[at] - 1) << 24) | ((at as u32) << 16) | (i - axis) as u32;
     }
     let mut order = Vec::new();
     for &i in young {
+        if light[i] == 0. {
+            continue;
+        }
         let len = nodes[i].p.distance(nodes[nodes[i].up].p) / p.height;
         let weight =
             (0.18 + 0.82 * smoothstep(0.001, 0.018, len)) * if load[i] > 1. { 0.55 } else { 1. };
@@ -420,7 +425,12 @@ pub(super) fn curtain(
             order.push((rank, i, key))
         }
     }
-    order.select_nth_unstable_by(count, |a, b| a.0.total_cmp(&b.0));
+    if order.is_empty() {
+        return (levels, vec![]);
+    }
+    if order.len() > count {
+        order.select_nth_unstable_by(count, |a, b| a.0.total_cmp(&b.0));
+    }
     order.truncate(count);
     order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     for (_, i, key) in order {
@@ -428,7 +438,7 @@ pub(super) fn curtain(
         let a = nodes[nodes[i].up].p;
         let b = nodes[i].p;
         let d = (b - a).normalize_or(Vec3::Y);
-        let at = a.lerp(b, 1. - r.f().powf(1.38));
+        let at = attached_point(nodes, bends, i, 1. - r.f().powf(1.38));
         let along = (d * 0.65 + r.dir() * 0.91 - Vec3::Y * lerp(0.19, 0.89, age)).normalize_or(d);
         let front = r.dir();
         let size = if bare {
@@ -448,7 +458,7 @@ pub(super) fn curtain(
     }
     let attached = buds.len();
     if !bare {
-        drape(&mut buds, p, nodes, stem, load, age, &names);
+        drape(&mut buds, p, nodes, stem, load, age, &names, bends);
     }
     let count = buds.len();
     let mut edge = vec![false; count];
@@ -730,6 +740,7 @@ fn drape(
     load: &[f32],
     age: f32,
     names: &[u32],
+    bends: &[Option<Bend>],
 ) {
     let h = p.height;
     let count = (3000. * (h / 20.).min(1.).powi(2) * p.leaves.clamp(0., 1.)) as usize;
@@ -745,7 +756,11 @@ fn drape(
         // A bud close to the leader gets little light. As the crown
         // widens the well-lit outer part of a branch carries more.
         let q = nodes[i].p - nodes[parent[i]].p;
-        let light = smoothstep(0.016, 0.105, q.x.hypot(q.z) / h);
+        let light = smoothstep(
+            0.016 + 0.06 * smoothstep(0.24, 0.19, nodes[parent[i]].p.y / h),
+            0.105,
+            q.x.hypot(q.z) / h,
+        );
         // Give priority to the shoulders above a gap, where lateral
         // shoots can hang in open sky.
         let middle =
@@ -797,8 +812,7 @@ fn drape(
             .get(strand / bundle)
             .map_or((site, key), |&i| (i, hash_u32(strand as u32)));
         let mut r = Rng::new(((p.seed as u64) << 32) ^ key as u64 ^ 0x4649);
-        let n = &nodes[i];
-        let mut at = nodes[n.up].p.lerp(n.p, r.range(0.42, 1.));
+        let mut at = attached_point(nodes, bends, i, r.range(0.42, 1.));
         let q = at - nodes[parent[i]].p;
         let outward = heading(q.z.atan2(q.x) + r.range(-1.14, 1.14));
         let drop = if strand < low.len() * bundle {
@@ -844,6 +858,124 @@ fn drape(
                     parent: previous,
                 });
             }
+        }
+    }
+}
+
+// Spend the near mesh on the most visible changes of direction. Keep
+// the ends fixed and reseat the children on the curved parent.
+pub(super) fn bends(
+    limbs: &[Vec<usize>],
+    nodes: &[Node],
+    load: &[f32],
+    h: f32,
+) -> Vec<Option<Bend>> {
+    let mut order = vec![];
+    for l in &limbs[1..] {
+        let cost = if load[l[1]] >= 9. { 10 } else { 6 };
+        for w in l.windows(3) {
+            let [a, b, c] = [w[0], w[1], w[2]].map(|i| nodes[i].p);
+            let (left, right) = (b - a, c - b);
+            let turn = 1. - left.normalize_or_zero().dot(right.normalize_or_zero());
+            let reach = left.length().min(right.length());
+            if turn > 0.047 && reach > nodes[w[1]].r * 2. {
+                order.push((turn * reach * nodes[w[1]].r, w[1], w[2], cost));
+            }
+        }
+    }
+    order.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut chosen = vec![None; nodes.len()];
+    let mut budget = (1500. * (h / 20.).min(1.).powi(2)) as usize;
+    for (_, i, next, cost) in order {
+        if budget < 2 * cost {
+            continue;
+        }
+        budget -= 2 * cost;
+        let n = &nodes[i];
+        let left = &nodes[n.up];
+        let right = &nodes[next];
+        let span = 0.46 * left.p.distance(n.p).min(right.p.distance(n.p));
+        let shoulder = |p: &Node| {
+            let t = span / p.p.distance(n.p).max(1e-6);
+            (n.p.lerp(p.p, t), lerp(n.r, p.r, t))
+        };
+        let (a, b) = (shoulder(left), shoulder(right));
+        let mid = ((a.0 + 2. * n.p + b.0) * 0.25, (a.1 + 2. * n.r + b.1) * 0.25);
+        chosen[i] = Some(Bend {
+            rings: [a, mid, b],
+            next,
+        });
+    }
+    chosen
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Bend {
+    rings: [(Vec3, f32); 3],
+    next: usize,
+}
+
+// Both a secondary branch and a spray start on the new arc. Only
+// the continuation uses its outgoing shoulder.
+fn attached_point(nodes: &[Node], bends: &[Option<Bend>], i: usize, t: f32) -> Vec3 {
+    let j = nodes[i].up;
+    let a = bends[j].map_or(nodes[j].p, |b| b.rings[1].0);
+    let b = bends[i].map_or(nodes[i].p, |b| b.rings[1].0);
+    let from = bends[j].filter(|k| k.next == i).map_or(a, |k| k.rings[2].0);
+    let to = bends[i].map_or(b, |k| k.rings[0].0);
+    let start = from.distance(a);
+    let end = start + from.distance(to);
+    let d = t * (end + to.distance(b));
+    if d < start {
+        a.lerp(from, d / start)
+    } else if d > end {
+        to.lerp(b, (d - end) / to.distance(b).max(1e-8))
+    } else {
+        from.lerp(to, (d - start) / (end - start).max(1e-8))
+    }
+}
+
+pub(super) fn round(pts: &[(Vec3, f32)], l: &[usize], bends: &[Option<Bend>]) -> Vec<(Vec3, f32)> {
+    let mut out = vec![pts[0]];
+    for j in 1..pts.len() - 1 {
+        if let Some(bend) = bends[l[j]] {
+            out.extend(bend.rings)
+        } else {
+            out.push(pts[j])
+        }
+    }
+    out.push(*pts.last().unwrap());
+    if let Some(bend) = bends[l[0]] {
+        out[0].0 = bend.rings[1].0
+    }
+    out
+}
+
+#[test]
+fn a_hanging_birch_shoot_keeps_its_buds_and_side_fork_on_the_arc() {
+    let mut nodes = vec![];
+    add(&mut nodes, usize::MAX, Vec3::ZERO);
+    add(&mut nodes, 0, Vec3::Y);
+    add(&mut nodes, 1, Vec3::Y + Vec3::X);
+    add(&mut nodes, 2, Vec3::X);
+    add(&mut nodes, 2, Vec3::X + Vec3::Z);
+    for node in &mut nodes {
+        node.r = 0.01
+    }
+    let limbs = [vec![0, 1], vec![1, 2, 3], vec![2, 4]];
+    let selected = bends(&limbs, &nodes, &[3., 3., 2., 1., 1.], 20.);
+    let path = |l: &[usize]| {
+        let pts: Vec<_> = l.iter().map(|&i| (nodes[i].p, nodes[i].r)).collect();
+        round(&pts, l, &selected)
+    };
+    let arm = path(&limbs[1]);
+    assert_eq!(arm.len(), 5);
+    assert_eq!(path(&limbs[2])[0].0, arm[2].0);
+    for i in 2..=4 {
+        let line = if i == 4 { path(&limbs[2]) } else { arm.clone() };
+        for k in 0..=20 {
+            let p = attached_point(&nodes, &selected, i, k as f32 / 20.);
+            assert!(seat(&line, p).unwrap().0.distance(p) < 1e-6);
         }
     }
 }

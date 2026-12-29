@@ -1947,13 +1947,13 @@ pub(super) fn limb(
             let tex = if silver {
                 let young = smoothstep(0.030, 0.008, radius);
                 // Bark tears above a socket and closes sooner underneath.
-                let lip = site.as_ref().map_or(0., |site| {
-                    let length = (3. * pts[0].1).clamp(0.10, 0.30);
+                let grain = 0.706 + 0.045 * u + 0.17 * young;
+                let lip = edge.or(site.as_ref()).filter(|_|split_skin(seed)).map_or(0., |site| {
                     let top = m.nrm[i].y.max(0.);
-                    1. - smoothstep(0., length * (1. + top), s - site.distance)
+                    let reach=pts[0].1*(0.14+1.08*top);
+                    (0.45+(reach+site.distance-s)/pts[0].1.max(1e-5)).clamp(0.,1.)*(0.27+1.65*top).min(1.)
                 });
-                let grain = 0.68 + 0.06 * u + 0.19 * young;
-                uv(true, band.max(1), lerp(grain, 0.995, lip), v)
+                uv(true, band.max(1), lerp(grain, 0.989, lip), v)
             } else { uv(oak, band, u, v) };
             if ring == b && b < last {
                 m.push(m.pos[i], n, tex, tan, m.aux[i]);
@@ -2977,7 +2977,7 @@ fn strips_of_different_tone_do_not_mix_from_afar() {
 
 // The leader and large arms sample the white part. The outer edge
 // carries the brown of thin twigs and the split skin of the collar.
-pub(super) const BOLE: f32 = 0.70;
+const BOLE: f32 = 0.69;
 
 fn birch_branches(map: &mut Tex, tint: Vec3, seed: u32) {
     let width = map.size as usize;
@@ -3004,9 +3004,10 @@ fn birch_branches(map: &mut Tex, tint: Vec3, seed: u32) {
                 let texture = p[1] as f32 / 255.;
                 let ink = smoothstep(0.757, 0.886, u);
                 if ink > 0. {
-                    let torn = smoothstep(0.91, 0.975, u + 0.055 * (0.62 - texture));
+                    let chip = grain(t * 296., v * 52., 512, seed);
+                    let torn = smoothstep(0.934, 0.958, u + 0.065 * chip + 0.04 * (0.62 - texture));
                     let c =
-                        hex(0x583d41).lerp(hex(0x271d1a), torn) * tint * (0.61 + 0.56 * texture);
+                        hex(0x503c39).lerp(hex(0x2b2724) * (1. + chip), torn) * tint * (0.61 + 0.56 * texture);
                     for j in 0..3 {
                         p[j] = lerp(p[j] as f32, to_srgb8(c[j]) as f32, ink) as u8
                     }
@@ -3023,6 +3024,116 @@ fn birch_branches(map: &mut Tex, tint: Vec3, seed: u32) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+// Divide the two upper strips by turn so a living socket has its own
+// patch of bark. Beyond four pairs the thin top reuses the last lane.
+pub(super) fn birch_u(pairs: usize, pair: usize, u: f32) -> f32 {
+    BOLE * (pair.min(3) as f32 + 0.018 + 0.964 * u) / pairs.clamp(1, 4) as f32
+}
+
+// One intact junction in each group of three main arms. Use the
+// leader extension rather than the changing index of a lateral shoot.
+pub(super) fn socket_key(seed: u32, root: usize) -> u32 {
+    let site = root as u32;
+    let id = hash_u32(hash_u32(seed) ^ site);
+    let intact = if (5..=26).contains(&site) && (site - 5) % 3 == 0 {
+        let arm = (site - 5) / 3;
+        arm % 3 == hash_u32(seed ^ (arm / 3) ^ 0x7127aa3) % 3
+    } else {
+        id % 3 == 0
+    };
+    (id & !1) | intact as u32
+}
+pub(super) fn split_skin(key: u32) -> bool {
+    key & 1 == 0
+}
+
+pub(super) struct Brow {
+    center: Vec2,
+    scale: Vec2,
+    key: u32,
+    strip: usize,
+    pairs: usize,
+}
+
+pub(super) fn brow(
+    skin: &MeshData,
+    a: Vec3,
+    b: Vec3,
+    stem: f32,
+    r: f32,
+    key: u32,
+    pairs: usize,
+) -> Option<Brow> {
+    let hit = collar(skin, skin.idx.len(), &[(a, 0.), (b, 0.)], true, None)?;
+    if hit.band == 0 {
+        return None;
+    }
+    let lane = BOLE / pairs.clamp(1, 4) as f32;
+    let i = (hit.u / lane).floor() as usize;
+    if pairs > 4 && i >= 3 {
+        return None;
+    }
+    let size = r * (0.96 + 0.32 * unit(hash_u32(key ^ 342)));
+    Some(Brow {
+        center: Vec2::new(((hit.u / lane - i as f32) - 0.018) / 0.964, hit.t),
+        scale: Vec2::splat(size) / Vec2::new(std::f32::consts::TAU * stem, 1.15),
+        strip: 2 * i + hit.band - 1,
+        pairs,
+        key,
+    })
+}
+
+impl Brow {
+    // A tear wraps round the trunk and continues into the next strip
+    // if the joint was close to its edge. Leave the repeating tip clean.
+    pub(super) fn paint(self, map: &mut Tex, tint: Vec3) {
+        let end = if self.pairs > 4 { 6 } else { 2 * self.pairs };
+        for strip in self.strip.saturating_sub(1)..end.min(self.strip + 2) {
+            let at = |t| uv(true, 1 + strip % 2, birch_u(self.pairs, strip / 2, t), t);
+            let span = at(1.) - at(0.);
+            let center =
+                at(0.) + span * (self.center + Vec2::Y * (self.strip as f32 - strip as f32));
+            let mut size = Vec2::new(map.size as f32, map.height as f32);
+            for pixels in &mut map.mips {
+                let r = self.scale * span * size;
+                if r.x.min(-r.y) < 0.48 {
+                    break;
+                }
+                let c = center * size;
+                let period = span.x * size.x;
+                let y0 = (at(1.).y * size.y - 0.5).max(c.y + 3.8 * r.y) as usize;
+                let y1 = (at(0.).y * size.y + 0.5).min(c.y - 1.6 * r.y).ceil() as usize;
+                for y in y0..y1 {
+                    for x in (at(0.).x * size.x) as usize..(at(1.).x * size.x).ceil() as usize {
+                        let mut dx = x as f32 + 0.5 - c.x;
+                        dx -= period * (dx / period).round();
+                        let v = Vec2::new(dx, y as f32 + 0.5 - c.y) / r;
+                        if v.x.abs() > 3.65 {
+                            continue;
+                        }
+                        let rag = grain(v.x * 4., v.y * 3., 64, self.key);
+                        let tear = grain(v.x * 12., v.y * 7., 128, self.key ^ 13);
+                        let d = (v.y - 1.82 + 0.51 * v.x.abs() + 0.72 * rag + 0.42 * tear).abs();
+                        let edge = d + 0.16 * v.x.abs() + 0.40 * tear;
+                        let weight = (1. - smoothstep(0.53, 0.82, edge))
+                            * (1. - smoothstep(2.25, 3.65, v.x.abs()));
+                        if weight > 0. {
+                            let ink = hex(0x2b2724) * tint * (1. + 1.25 * tear + 0.55 * rag);
+                            let idx = 4 * (y as usize * size.x as usize + x as usize);
+                            for j in 0..3 {
+                                pixels[idx + j] =
+                                    lerp(pixels[idx + j] as f32, to_srgb8(ink[j]) as f32, weight)
+                                        as u8;
+                            }
+                        }
+                    }
+                }
+                size = (size * 0.5).floor();
             }
         }
     }
