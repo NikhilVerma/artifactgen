@@ -7,17 +7,22 @@ use bevy::asset::{AssetEventSystems, RenderAssetUsages, embedded_asset, embedded
 use bevy::camera::{primitives::Aabb, visibility::{NoAutoAabb, RenderLayers, VisibilityRange, VisibilitySystems}};
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{NotShadowCaster, TransmittedShadowReceiver};
-use bevy::mesh::{Indices, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexFormat};
+use bevy::mesh::{AttributeQuantization, Indices, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexFormat};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::transform::helper::TransformHelper;
 use bevy::render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
+use bevy::mesh::VertexBufferLayout;
+use bevy::render::render_resource::DownlevelFlags;
+use bevy::render::slab_allocator::SlabAllocatorSettings;
+use bevy::render::renderer::{RenderAdapter, RenderDevice};
 use bevy::shader::ShaderRef;
 use bevy::platform::collections::HashMap;
 use std::sync::Arc;
 
-const SPREAD: MeshVertexAttribute = MeshVertexAttribute::new("Meadow_Spread", 0x6d65_6164_0001, VertexFormat::Float32x3);
-const RANK: MeshVertexAttribute = MeshVertexAttribute::new("Meadow_Rank", 0x6d65_6164_0002, VertexFormat::Float32x4);
+const SPREAD: MeshVertexAttribute = MeshVertexAttribute::new("Meadow_Spread", 0x6d65_6164_0001, VertexFormat::Float32x4);
+// 2 was `Meadow_Rank`. Meshes from before these corners were packed lack this one, so Bevy refuses them and nothing looks wrong in silence.
+const MARKS: MeshVertexAttribute = MeshVertexAttribute::new("Meadow_Marks", 0x6d65_6164_0007, VertexFormat::Float32x3);
 const ROOT: MeshVertexAttribute = MeshVertexAttribute::new("Meadow_Root", 0x6d65_6164_0003, VertexFormat::Float32x2);
 
 #[derive(Clone, Copy, ShaderType, Debug, Default)]
@@ -69,7 +74,7 @@ impl MaterialExtension for Bladed {
         path(embedded_path!("meadow_prepass.wesl"))
     }
     fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, _: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        d.vertex.buffers = vec![layout.0.get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0), Mesh::ATTRIBUTE_NORMAL.at_shader_location(1), Mesh::ATTRIBUTE_UV_0.at_shader_location(2), Mesh::ATTRIBUTE_UV_1.at_shader_location(3), SPREAD.at_shader_location(4), RANK.at_shader_location(5), ROOT.at_shader_location(6)])?];
+        d.vertex.buffers = vec![blades_layout(layout)?];
         Ok(())
     }
 }
@@ -101,19 +106,37 @@ impl MaterialExtension for Turf {
     }
 }
 
+/// Where `Packed` in `blades.wesl` finds what is in a corner of `blades_mesh`: for the vertex buffer of a material of your own.
+pub fn blades_layout(layout: &MeshVertexBufferLayoutRef) -> Result<VertexBufferLayout, SpecializedMeshPipelineError> {
+    Ok(layout.0.get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0), Mesh::ATTRIBUTE_NORMAL.at_shader_location(1), Mesh::ATTRIBUTE_UV_0.at_shader_location(2), Mesh::ATTRIBUTE_UV_1.at_shader_location(3), SPREAD.at_shader_location(4), MARKS.at_shader_location(5), ROOT.at_shader_location(6)])?)
+}
+/// Bytes of `blades_mesh` on the card.
+pub fn blades_bytes(b: &Blades) -> usize {
+    b.pos.len() * CORNER + if b.pos.len() > u16::MAX as usize { b.idx.len() * 4 } else { b.idx.len().next_multiple_of(6) * NUMBER }
+}
+/// Blades as a mesh for `BladeMaterial`, 52 bytes a corner. `Packed` in `blades.wesl` says what is in them, and `opened` unpacks them.
 pub fn blades_mesh(b: &Blades) -> Mesh {
-    fn list<const N: usize, T: Copy + Into<[f32; N]>>(v: &[T]) -> Vec<[f32; N]> {
-        v.iter().map(|v| (*v).into()).collect()
+    use AttributeQuantization::*;
+    // A buffer on the card is a multiple of 4 bytes long, and Bevy sees to that only where meshes share one. So an odd number of triangles, with
+    // 16 bits for each corner, gets one without area.
+    let mut idx = b.idx.clone();
+    if b.pos.len() <= u16::MAX as usize { idx.resize(idx.len().next_multiple_of(6), 0) }
+    let each = |f: fn(&Blades, usize) -> [f32; 2]| (0..b.pos.len()).map(|i| f(b, i)).collect::<Vec<_>>();
+    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, b.pos.iter().map(|v| v.to_array()).collect::<Vec<_>>())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, b.nrm.iter().map(|v| v.to_array()).collect::<Vec<_>>())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, each(|b, i| b.uv[i].to_array()))
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, each(|b, i| [b.aux[i].y, b.rank[i].x]))
+        .with_inserted_attribute(SPREAD, b.spread.iter().zip(&b.rank).map(|(s, r)| s.extend(r.w).to_array()).collect::<Vec<_>>())
+        .with_inserted_attribute(MARKS, b.rank.iter().zip(&b.aux).map(|(r, a)| [r.y, r.z, a.x]).collect::<Vec<_>>())
+        .with_inserted_attribute(ROOT, each(|b, i| b.root[i].to_array()))
+        .with_inserted_indices(Indices::U32(idx));
+    m.compress_normals().expect("blades have normals");
+    for (what, how) in [(Mesh::ATTRIBUTE_UV_0, Unorm16), (Mesh::ATTRIBUTE_UV_1, Float16), (SPREAD, Float16)] {
+        m.quantize_float32_attribute(what, how).expect("just put in");
     }
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, list::<3, _>(&b.pos))
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, list::<3, _>(&b.nrm))
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, list::<2, _>(&b.uv))
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, list::<2, _>(&b.aux))
-        .with_inserted_attribute(SPREAD, list::<3, _>(&b.spread))
-        .with_inserted_attribute(RANK, list::<4, _>(&b.rank))
-        .with_inserted_attribute(ROOT, list::<2, _>(&b.root))
-        .with_inserted_indices(Indices::U32(b.idx.clone()))
+    m.compress_indices();
+    m
 }
 /// Pieces of this many tiles, and from how many metres on they stand in for single tiles. Every mesh costs its share in the picture and in
 /// each shadow map, so far off a few large ones do.
@@ -427,6 +450,102 @@ impl Default for BedTime {
     }
 }
 const BEDS_A_FRAME: usize = 2;
+/// How much room on the graphics card `MeadowPlugin` takes for flowers once, at most, in megabytes of corners and triangles. 0 takes none.
+///
+/// Bevy keeps meshes with corners of one size in one buffer. When a new one no longer fits, the buffer grows and all of it is copied, and that
+/// frame can be long. An eye that walks fast needs more and larger squares of flowers than one that stands. So when the first flowers of a
+/// field stand, the plugin works out about how much a fast walk through the thickest drifts within 160 m needs, puts an empty mesh of that
+/// size on the card, and lets it go four frames later. The buffer mostly keeps the room, so a long frame on the first walk is rarer. It is an
+/// estimate, and other meshes may take the room.
+///
+/// The buffer may grow by more than this. If your game is short of memory, insert `FlowerRoom(0.0)` before the field. A change counts from the
+/// next field on. Nothing is taken without flowers in drifts, on WebGL 2, where each mesh has a buffer of its own, or on a card whose largest
+/// buffer is below 1 GB: there a buffer that grows could pass that limit.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct FlowerRoom(pub f32);
+impl Default for FlowerRoom {
+    fn default() -> Self {
+        FlowerRoom(80.0)
+    }
+}
+/// Bytes of one corner of a blade on the card, and of one number of its triangles.
+const CORNER: usize = 52;
+const NUMBER: usize = 2;
+/// Bevy lets a shared buffer grow to 512 MB, whatever the card allows. A card with less than twice that gets no room.
+const LARGE_BUFFER: u64 = 1 << 30;
+/// How many corners and numbers of triangles to make room for: `more` corners, with triangles as `made` has them: corners and numbers. Never more
+/// bytes than the setting, an eighth of the card's largest buffer, or what Bevy still puts into a shared buffer.
+fn room_for(more: f32, made: (usize, usize), setting: f32, largest_buffer: u64, shared: bool) -> (usize, usize) {
+    if !shared || largest_buffer < LARGE_BUFFER || made.0 == 0 || !(setting > 0.0 && more > 0.0) { return (0, 0) }
+    let own = SlabAllocatorSettings::default().large_threshold - 1;
+    // Turned into a whole number, infinity becomes the largest one.
+    let most = ((setting as f64 * 1048576.0) as u64).min(largest_buffer / 8).min(own) as u128;
+    let made = (made.0 as u128, made.1 as u128);
+    let corners = (more as u128).min(most * made.0 / (CORNER as u128 * made.0 + NUMBER as u128 * made.1));
+    (corners as usize, (corners * made.1 / made.0 / 6 * 6) as usize)
+}
+/// An empty mesh that takes as much room as blades with so many corners and numbers. Only the size of a corner counts, not what is in it.
+fn empty_mesh(corners: usize, numbers: usize) -> Mesh {
+    const REST: [MeshVertexAttribute; 3] = [
+        MeshVertexAttribute::new("Meadow_Room_A", 0x6d65_6164_0004, VertexFormat::Float32x4),
+        MeshVertexAttribute::new("Meadow_Room_B", 0x6d65_6164_0005, VertexFormat::Float32x4),
+        MeshVertexAttribute::new("Meadow_Room_C", 0x6d65_6164_0006, VertexFormat::Float32x2),
+    ];
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; corners])
+        .with_inserted_attribute(REST[0], vec![[0.0f32; 4]; corners])
+        .with_inserted_attribute(REST[1], vec![[0.0f32; 4]; corners])
+        .with_inserted_attribute(REST[2], vec![[0.0f32; 2]; corners])
+        .with_inserted_indices(Indices::U16(vec![0; numbers]))
+}
+/// Which squares of flowers an eye at `eye` wants: metres from it, size, place and step. `from_eye` says how far a square is. A `fast` eye wants no
+/// smallest squares, and each square made for all steps of its size.
+fn wanted(eye: Vec2, reach: f32, fast: bool, from_eye: impl Fn(i32, IVec2) -> f32) -> Vec<(f32, i32, IVec2, usize)> {
+    let wide = BEDS[0].0 as f32 * TILE;
+    let (lo, hi) = (((eye - reach) / wide).floor().as_ivec2(), ((eye + reach) / wide).floor().as_ivec2());
+    let mut want = vec![];
+    let mut open: Vec<(usize, IVec2)> = (lo.x..=hi.x).flat_map(|x| (lo.y..=hi.y).map(move |z| (0, IVec2::new(x, z)))).collect();
+    while let Some((k, c)) = open.pop() {
+        let (n, from) = BEDS[k];
+        let d = from_eye(n, c);
+        if d >= reach { continue }
+        let d = (d - BED_LEAD).max(0.0);
+        if d >= from || fast && k + 2 == BEDS.len() {
+            let least = if !fast { d } else if d >= from { from } else { 0.0 };
+            want.push((d, n, c, BED_STEPS.iter().rposition(|s| *s <= least).unwrap()));
+            continue;
+        }
+        let parts = n / BEDS[k + 1].0;
+        open.extend((0..parts).flat_map(|x| (0..parts).map(move |z| (k + 1, c * parts + IVec2::new(x, z)))));
+    }
+    want
+}
+/// A rough count of flower corners: how many the squares `made` have, and how many an eye may want that walks fast through the thickest drifts
+/// within 160 m of `eye`.
+fn count_flowers(m: &Meadow, density: &Density, eye: Vec2, reach: f32, made: &[(i32, IVec2, usize)]) -> (f32, f32) {
+    // Drifts are worked out once for each square of the middle size.
+    const SIZE: i32 = BEDS[1].0;
+    let mut blooms: HashMap<IVec2, f32> = HashMap::default();
+    let corners = BED_STEPS.map(|d| m.tiles.iter().filter_map(|t| t.flowers.iter().rfind(|l| l.0 <= d).or(t.flowers.first())).map(|l| l.1.pos.len() as f32).sum::<f32>());
+    let mut square = |n: i32, c: IVec2, step: usize| {
+        let parts = (n / SIZE).max(1);
+        let first = (c * n).div_euclid(IVec2::splat(SIZE));
+        let all = (0..parts * parts).map(|i| {
+            let c = first + IVec2::new(i % parts, i / parts);
+            *blooms.entry(c).or_insert_with(|| { let p = (c.as_vec2() + 0.5) * SIZE as f32 * TILE; m.blooms(p).iter().sum::<f32>() * density.at(p) })
+        }).sum::<f32>();
+        all / (parts * parts) as f32 * (n * n) as f32 * corners[step]
+    };
+    let here = made.iter().map(|(n, c, step)| square(*n, *c, *step)).sum();
+    let most = (-5..=5).flat_map(|z| (-5..=5).map(move |x| eye + Vec2::new(x as f32, z as f32) * 32.0)).map(|eye| {
+        let from_eye = |n: i32, c: IVec2| {
+            let half = n as f32 * TILE * 0.5;
+            ((eye - (c.as_vec2() * 2.0 + 1.0) * half).abs() - half).max(Vec2::ZERO).length()
+        };
+        wanted(eye, reach, true, from_eye).into_iter().map(|(_, n, c, step)| square(n, c, step)).sum::<f32>()
+    }).fold(0.0, f32::max);
+    (here, most)
+}
 /// When more than this many squares wait, flowers don't wait for the grass.
 const BEDS_WAIT: usize = 16;
 /// An eye that goes further than this in one frame runs or drives: 3.6 m a second at 60 frames. Sixteen small squares for each larger one would come too
@@ -576,16 +695,24 @@ struct Beds {
     middle: Option<IVec2>,
     map: Vec<u8>,
     cells: Vec<IVec2>,
+    /// Room is worked out once for each field, when its first flowers stand.
+    asked: bool,
 }
+/// The mesh that takes room, see `FlowerRoom`, and for how many frames it stays: until it was on the card.
+#[derive(Resource, Default)]
+struct Room(Option<(Handle<Mesh>, u8)>);
 /// Where the walker is in this frame. Bevy works out `GlobalTransform` later, so after a cut it would still name the old place.
 fn place(helper: &TransformHelper, (e, last): (Entity, &GlobalTransform)) -> Vec3 {
     helper.compute_global_transform(e).as_ref().unwrap_or(last).translation()
 }
-fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Entity, &GlobalTransform), With<Walker>>, helper: TransformHelper, mut new: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut mats: ResMut<Assets<BladeMaterial>>, high: Res<Heights>, time: Res<BedTime>, mut now: Local<Beds>, old: Query<Entity, With<Bed>>) {
+fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Entity, &GlobalTransform), With<Walker>>, helper: TransformHelper, mut new: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut mats: ResMut<Assets<BladeMaterial>>, high: Res<Heights>, time: Res<BedTime>, card: (Option<Res<FlowerRoom>>, Option<Res<RenderDevice>>, Option<Res<RenderAdapter>>), mut held: ResMut<Room>, mut now: Local<Beds>, old: Query<Entity, With<Bed>>) {
+    // Before all that may end this early: without an eye the room must go too.
+    if held.0.is_some() { held.0 = held.0.take().and_then(|(h, n)| (n > 0).then(|| (h, n - 1))); }
     let f = field.filter(|f| f.meadow.has_drifts());
     if now.eye.is_some() && f.as_ref().is_none_or(|f| f.is_changed()) {
         old.iter().for_each(|e| cmd.entity(e).despawn());
         *now = default();
+        held.0 = None;
     }
     let (Some(f), Ok(eye)) = (f, eye.single()) else { return };
     let (m, e, now) = (&f.meadow, place(&helper, eye), &mut *now);
@@ -625,32 +752,16 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
             let mid = (c.as_vec2() * 2.0 + 1.0) * half;
             ((Vec2::new(e.x, e.z) - mid).abs() - half).max(Vec2::ZERO).extend((e.y - (f.ground)(mid)).max(0.0) * 0.7).length()
         };
-        let wide = BEDS[0].0 as f32 * TILE;
-        let reach = reach + BED_AHEAD;
-        let (lo, hi) = (((Vec2::new(e.x, e.z) - reach) / wide).floor().as_ivec2(), ((Vec2::new(e.x, e.z) + reach) / wide).floor().as_ivec2());
-        let mut want: Vec<(f32, i32, IVec2)> = vec![];
-        let mut open: Vec<(usize, IVec2)> = (lo.x..=hi.x).flat_map(|x| (lo.y..=hi.y).map(move |z| (0, IVec2::new(x, z)))).collect();
-        while let Some((k, c)) = open.pop() {
-            let (n, from) = BEDS[k];
-            let d = from_eye(n, c);
-            if d >= reach { continue }
-            let d = (d - BED_LEAD).max(0.0);
-            if d >= from || fast && k + 2 == BEDS.len() { want.push((d, n, c)); continue }
-            let parts = n / BEDS[k + 1].0;
-            open.extend((0..parts).flat_map(|x| (0..parts).map(move |z| (k + 1, c * parts + IVec2::new(x, z)))));
-        }
+        let want = wanted(Vec2::new(e.x, e.z), reach + BED_AHEAD, fast, from_eye);
         let mut had = std::mem::take(&mut now.stand);
         had.extend(now.leaving.drain());
         let mut late: Vec<(f32, i32, IVec2, usize)> = vec![];
-        for (d, n, c) in &want {
-            let step = BED_STEPS.iter().rposition(|s| s <= d).unwrap();
-            let whole = BEDS.iter().find(|b| b.0 == *n).unwrap().1;
-            let step = if fast { BED_STEPS.iter().rposition(|s| *s <= if *d >= whole { whole } else { 0.0 }).unwrap() } else { step };
+        for (d, n, c, step) in &want {
             let have = had.remove(&(*n, *c));
             if let Some(h) = have { now.stand.insert((*n, *c), h); }
             // Blades past their step have no width, so a finer mesh than needed looks the same.
-            let right = have.is_some_and(|h| h.step == step || h.step < step && *d < BED_STEPS[h.step + 1] * BED_SLACK);
-            if !right { late.push((*d, *n, *c, step)) }
+            let right = have.is_some_and(|h| h.step == *step || h.step < *step && *d < BED_STEPS[h.step + 1] * BED_SLACK);
+            if !right { late.push((*d, *n, *c, *step)) }
         }
         for (k, h) in had {
             // Nobody has seen a hidden one.
@@ -670,6 +781,8 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
     }
     let start = bevy::platform::time::Instant::now();
     let mut made = 0;
+    let mut size = (0, 0);
+    let mut fresh = vec![];
     now.waited = high.busy && !cut && !now.waited && now.todo.len() <= BEDS_WAIT;
     while !now.waited && let Some((n, c, step)) = now.todo.pop() {
         let before = now.stand.remove(&(n, c));
@@ -677,6 +790,8 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
         let hidden = now.leaving.keys().any(|l| share_ground(*l, (n, c)));
         let sight = if hidden { Visibility::Hidden } else { Visibility::Inherited };
         let b = m.flowers(c.x * n, c.y * n, n, BED_STEPS[step], |p| f.density.at(p));
+        size = (size.0 + b.pos.len(), size.1 + b.idx.len());
+        if !now.asked { fresh.push((n, c, step)) }
         let up = (!b.idx.is_empty()).then(|| {
             let mesh = Mesh3d(new.add(blades_mesh(&b)));
             if n == 1 {
@@ -696,6 +811,18 @@ fn stand_flowers(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<
         made += up.is_some() as usize;
         now.stand.insert((n, c), Made { step, up, hidden });
         if !cut && (made >= BEDS_A_FRAME || start.elapsed().as_secs_f32() > time.0) { break }
+    }
+    if size.0 > 0 && !now.asked && let (Some(room), Some(device), Some(adapter)) = card {
+        now.asked = true;
+        let shared = adapter.get_downlevel_capabilities().flags.contains(DownlevelFlags::BASE_VERTEX);
+        let largest = device.limits().max_buffer_size;
+        if room_for(1.0e9, size, room.0, largest, shared).0 > 0 {
+            let (here, most) = count_flowers(m, &f.density, Vec2::new(e.x, e.z), reach + BED_AHEAD, &fresh);
+            // A tenth more, for squares that stand until their parts are made. What stands already has its room.
+            let more = if here > 0.0 { size.0 as f32 * (most * 1.1 / here - 1.0) } else { 0.0 };
+            let (corners, numbers) = room_for(more, size, room.0, largest, shared);
+            if corners > 0 { held.0 = Some((new.add(empty_mesh(corners, numbers)), 3)); }
+        }
     }
     // Old squares go in the frame in which the last of what takes their ground is there, and that shows itself.
     if !now.leaving.is_empty() {
@@ -879,7 +1006,7 @@ impl Plugin for MeadowPlugin {
         embedded_asset!(app, "meadow.wesl");
         embedded_asset!(app, "meadow_prepass.wesl");
         embedded_asset!(app, "turf.wesl");
-        app.add_plugins((MaterialPlugin::<BladeMaterial>::default(), MaterialPlugin::<TurfMaterial>::default())).init_resource::<Heights>().init_resource::<BedTime>().add_systems(PostUpdate, ((stand_up, stand_flowers).chain().before(bevy::transform::TransformSystems::Propagate).before(AssetEventSystems), (follow_size, pick_levels).chain().after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::CalculateBounds).before(VisibilitySystems::VisibilityPropagate))).add_systems(PostUpdate, blow);
+        app.add_plugins((MaterialPlugin::<BladeMaterial>::default(), MaterialPlugin::<TurfMaterial>::default())).init_resource::<Heights>().init_resource::<BedTime>().init_resource::<FlowerRoom>().init_resource::<Room>().add_systems(PostUpdate, ((stand_up, stand_flowers).chain().before(bevy::transform::TransformSystems::Propagate).before(AssetEventSystems), (follow_size, pick_levels).chain().after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::CalculateBounds).before(VisibilitySystems::VisibilityPropagate))).add_systems(PostUpdate, blow);
     }
 }
 fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<BladeMaterial>>) {
@@ -966,6 +1093,80 @@ mod tests {
             assert!(!h.span(eye + 100.0, eye + 200.0).2);
         }
     }
+    /// The room for flowers keeps to the setting with its triangles counted in, and is none on small cards and where meshes share no buffer.
+    #[test]
+    fn room_for_flowers_is_bounded() {
+        const MB: u64 = 1 << 20;
+        let bytes = |(corners, numbers): (usize, usize)| (corners * CORNER + numbers * NUMBER) as u64;
+        for made in [(375, 498), (10, 16), (4, 6), (3, 9), (1_000_003, 1_600_005)] {
+            for (setting, largest, most) in [(80.0, 4096 * MB, 80 * MB), (80.0, 1024 * MB, 80 * MB), (256.0, 1024 * MB, 128 * MB), (1200.0, 1024 * MB, 128 * MB), (f32::INFINITY, 65536 * MB, 256 * MB)] {
+                let got = room_for(f32::MAX, made, setting, largest, true);
+                assert!(bytes(got) <= most && bytes(got) + 200 > most && got.1 % 6 == 0, "{made:?} at {setting}: {got:?} is {} bytes", bytes(got));
+            }
+        }
+        assert_eq!(room_for(1000.0, (10, 15), 80.0, 1024 * MB, true), (1000, 1500));
+        for (setting, largest, shared) in [(80.0, 1023 * MB, true), (80.0, 256 * MB, true), (0.0, 4096 * MB, true), (-1.0, 4096 * MB, true), (f32::NAN, 4096 * MB, true), (80.0, 4096 * MB, false)] {
+            assert_eq!(room_for(1.0e9, (10, 16), setting, largest, shared), (0, 0));
+        }
+        for more in [-5.0, 0.0, f32::NAN] { assert_eq!(room_for(more, (10, 16), 80.0, 4096 * MB, true), (0, 0)); }
+        let one = |v| vec![v; 3];
+        let b = Blades { pos: one(Vec3::ZERO), nrm: one(Vec3::Y), spread: one(Vec3::ZERO), uv: vec![default(); 3], aux: vec![default(); 3], root: vec![default(); 3], rank: vec![default(); 3], idx: vec![0, 1, 2], ..default() };
+        assert_eq!((blades_mesh(&b).get_vertex_size() as usize, empty_mesh(3, 3).get_vertex_size() as usize), (CORNER, CORNER));
+        // Triangles: 16 bits and a multiple of 4 bytes, or 32 bits where 16 cannot name all corners.
+        let many = |corners: usize, tris: usize| Blades { pos: vec![Vec3::ZERO; corners], nrm: vec![Vec3::Y; corners], spread: vec![Vec3::ZERO; corners], uv: vec![default(); corners], aux: vec![default(); corners], root: vec![default(); corners], rank: vec![default(); corners], idx: [0, 1, 2].repeat(tris), ..default() };
+        for (corners, tris, want) in [(3, 683, 684 * 6), (3, 684, 684 * 6), (65_535, 1, 12), (65_536, 1, 12)] {
+            let (b, wide) = (many(corners, tris), corners > 65_535);
+            let m = blades_mesh(&b);
+            assert_eq!((m.get_index_buffer_bytes().unwrap().len(), matches!(m.indices(), Some(Indices::U32(_)))), (want, wide), "{corners} corners, {tris} triangles");
+            assert_eq!(blades_bytes(&b), corners * CORNER + want);
+        }
+    }
+    /// The mesh that took the room goes after a few frames, also when the eye is gone by then or there are two.
+    #[test]
+    fn room_goes_without_an_eye() {
+        for eyes in [0, 1, 2] {
+            let mut app = App::new();
+            let mut meshes = Assets::<Mesh>::default();
+            let held = meshes.add(empty_mesh(3, 3));
+            let id = held.id();
+            app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(meshes).init_resource::<Heights>().init_resource::<BedTime>();
+            for _ in 0..eyes { app.world_mut().spawn((Walker, Transform::default(), GlobalTransform::default())); }
+            // The system keeps the mesh in its own memory, so the test hands it over there.
+            let mut held = Some(held);
+            app.add_systems(Update, (move |mut b: ResMut<Room>| if let Some(h) = held.take() { b.0 = Some((h, 3)) }).before(stand_flowers)).init_resource::<Room>().add_systems(Update, stand_flowers);
+            app.update();
+            assert!(app.world().resource::<Room>().0.as_ref().is_some_and(|r| r.0.id() == id));
+            for _ in 0..4 { app.update(); }
+            assert!(app.world().resource::<Room>().0.is_none(), "{eyes} eyes: the room stays");
+        }
+    }
+    /// What a corner holds packed is what the core worked out: nothing is cut off.
+    #[test]
+    fn packed_corners_keep_their_place() {
+        use artifactgen::cover::Species;
+        let layer = |species| Layer { amount: 1.0, plant: CoverParams { species, flowers: 1.0, texture_size: 256, variants: 1, ..Default::default() } };
+        let layers = [layer(Species::Meadow), layer(Species::Dandelion), layer(Species::Daisy)];
+        let covers: Vec<_> = layers.iter().map(|l| Arc::new(generate_cover(&l.plant))).collect();
+        let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..Default::default() });
+        let m = meadow(&MeadowParams { variants: 2, ..Default::default() }, &layers, &covers, &soil);
+        // With how many metres an edge may move, as half a number is not exact: none by a tenth of a millimetre close by. There a short blade is
+        // up to 1.8 times as wide, and a head of a flower 1.2 times. Far off they grow more, where a pixel is centimetres.
+        const GRASS: f32 = 1e-5;
+        const FLOWER: f32 = 8e-5;
+        let mut all = vec![(GRASS, m.piece(0, 0, REPEAT, 90.0)), (GRASS, m.piece(4, 4, 4, 12.0)), (FLOWER, m.flowers(0, 0, 8, 26.1, |_| 1.0)), (FLOWER, m.flowers(0, 0, 4, 0.0, |_| 1.0))];
+        all.extend(m.tiles.iter().map(|t| (GRASS, t.levels[0].1.clone())));
+        for (limit, b) in &all {
+            assert!(!b.pos.is_empty());
+            let mut most = 0.0f32;
+            for i in 0..b.pos.len() {
+                let whole = [b.uv[i].x, b.uv[i].y, b.aux[i].y, b.rank[i].x];
+                assert!(whole.iter().all(|x| (0.0..=1.0).contains(x)), "{whole:?} would be cut off");
+                assert!((b.nrm[i].length() - 1.0).abs() < 1e-3, "normal {}", b.nrm[i]);
+                most = most.max(Vec3::from(b.spread[i].to_array().map(|x| half::f16::from_f32(x).to_f32() - x)).length());
+            }
+            assert!(most < *limit, "an edge moves by {most} m");
+        }
+    }
     /// Flowers come a few in a frame, go when the eye leaves, and are the same when it comes back.
     #[test]
     fn flowers_come_a_few_at_a_time_and_go_again() {
@@ -975,8 +1176,12 @@ mod tests {
         let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..Default::default() });
         let m = Arc::new(meadow(&MeadowParams { variants: 1, fade: (60.0, 100.0), ..Default::default() }, &layers, &covers, &soil));
         assert!(m.bloom[1] > 0.0);
+        let here: Vec<_> = wanted(Vec2::ZERO, 94.0, false, |n, c| ((c.as_vec2() * 2.0 + 1.0) * n as f32 * TILE * 0.5).length()).into_iter().map(|w| (w.1, w.2, w.3)).collect();
+        let (now, most) = count_flowers(&m, &Density::full(), Vec2::ZERO, 94.0, &here);
+        assert!((1.2..20.0).contains(&(most / now)), "a fast walk needs {} times the room", most / now);
+        assert_eq!(count_flowers(&m, &Density { data: vec![0], ..Density::full() }, Vec2::ZERO, 94.0, &here), (0.0, 0.0), "room where nothing grows");
         let mut app = App::new();
-        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().insert_resource(BedTime(f32::INFINITY)).add_systems(Update, (stand_up, stand_flowers).chain());
+        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().init_resource::<Room>().insert_resource(BedTime(f32::INFINITY)).add_systems(Update, (stand_up, stand_flowers).chain());
         let density = Density::full();
         let (mut meshes, mut images) = (Assets::<Mesh>::default(), Assets::<Image>::default());
         let h = upload_meadow(&m, &density, &mut meshes, &mut app.world_mut().resource_mut::<Assets<BladeMaterial>>(), &mut images);
@@ -1068,7 +1273,7 @@ mod tests {
         let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..Default::default() });
         let m = Arc::new(meadow(&MeadowParams { variants: 1, fade: (2.0, 4.59), ..Default::default() }, &layers, &covers, &soil));
         let mut app = App::new();
-        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().insert_resource(BedTime(f32::INFINITY)).add_systems(Update, (stand_up, stand_flowers).chain());
+        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().init_resource::<Room>().insert_resource(BedTime(f32::INFINITY)).add_systems(Update, (stand_up, stand_flowers).chain());
         let (mut meshes, mut images) = (Assets::<Mesh>::default(), Assets::<Image>::default());
         let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut app.world_mut().resource_mut::<Assets<BladeMaterial>>(), &mut images);
         let eye = app.world_mut().spawn((Walker, Transform::from_xyz(0.0, 1.5, 0.0))).id();
@@ -1103,7 +1308,7 @@ mod tests {
         let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..Default::default() });
         let m = Arc::new(meadow(&MeadowParams { variants: 1, fade: (60.0, 100.0), ..Default::default() }, &layers, &covers, &soil));
         let mut app = App::new();
-        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().insert_resource(BedTime(-1.0)).add_systems(Update, (stand_up, stand_flowers).chain());
+        app.insert_resource(Assets::<BladeMaterial>::default()).insert_resource(Assets::<Image>::default()).insert_resource(Assets::<Mesh>::default()).init_resource::<Heights>().init_resource::<Room>().insert_resource(BedTime(-1.0)).add_systems(Update, (stand_up, stand_flowers).chain());
         let (mut meshes, mut images) = (Assets::<Mesh>::default(), Assets::<Image>::default());
         let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut app.world_mut().resource_mut::<Assets<BladeMaterial>>(), &mut images);
         let eye = app.world_mut().spawn((Walker, Transform::from_xyz(0.0, 1.5, 0.0))).id();

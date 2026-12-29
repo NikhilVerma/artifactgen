@@ -63,7 +63,7 @@ fn main() {
     let covers: Vec<Arc<CoverAsset>> = all.iter().map(|p| Arc::new(generate_cover(&p.1))).collect();
     let triangles = word("triangles").and_then(|t| t.parse().ok()).unwrap_or(SingleParams::default().triangles);
     let s = singles(&SingleParams { triangles, ..default() }, &covers);
-    let bytes: usize = s.kinds.iter().flatten().flat_map(|v| &v.levels).map(|l| l.1.bytes()).sum();
+    let bytes: usize = s.kinds.iter().flatten().flat_map(|v| &v.levels).map(|l| blades_bytes(&l.1)).sum();
     let real: usize = covers.iter().map(|c| c.variants.iter().flatten().map(|m| m.pos.len() * 56 + m.idx.len() * 4).sum::<usize>() + [&c.tex.albedo, &c.tex.normal, &c.tex.orm].iter().map(|t| t.bytes()).sum::<usize>()).sum();
     println!("{:.0} ms for {} plants; blades {:.2} MB, their picture {:.1} MB; the real plants {:.0} MB", s.ms, s.kinds.iter().flatten().count(), bytes as f32 / 1e6, (s.tex.albedo.bytes() + s.tex.orm.bytes()) as f32 / 1e6, real as f32 / 1e6);
     for (k, p) in s.kinds.iter().zip(&all) {
