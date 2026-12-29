@@ -181,8 +181,9 @@ pub fn carpet_ranges() -> [VisibilityRange; 3] {
 }
 /// Shadow stand-ins live on this layer. Keep your cameras off it.
 pub const SHADOW_ONLY: usize = 31;
-/// Of the distance at which a tree's far card shows, the share up to which leaves cast its shadow: 30 of 44 m for an oak of 11 m.
-const LEAVES_CAST: f32 = 0.68;
+/// Of the distance at which a tree's far card shows, the share up to which leaves cast its shadow: 26 of 44 m for an oak of 11 m.
+/// The reach costs frame time: with 300 oaks on an Apple M3 Pro, the trees' whole light takes 1.19 ms a frame more than the old light, and 1.41 ms with leaves cast to 30 m.
+const LEAVES_CAST: f32 = 0.59;
 /// Which level of a part casts its shadow, from where to where. `levels`: is there a mesh, and up to where it shows, the first from 0 on. From
 /// `card` on the far card casts. The first level casts for itself, and behind it the next lighter mesh does. There are no gaps and never two,
 /// whatever levels a game brings.
@@ -439,8 +440,8 @@ mod tests {
     #[test]
     fn one_caster_at_every_distance_whatever_levels_there_are() {
         let sets: [(&str, &[(bool, f32)], f32); 9] = [
-            ("an oak", &[(true, 17.6), (true, 44.0), (true, 99.0)], 29.92),
-            ("ends of its own", &[(true, 10.0), (true, 20.0), (true, 44.0)], 29.92),
+            ("an oak", &[(true, 17.6), (true, 44.0), (true, 99.0)], 25.96),
+            ("ends of its own", &[(true, 10.0), (true, 20.0), (true, 44.0)], 25.96),
             ("a long first", &[(true, 35.0), (true, 44.0)], 35.0),
             ("one level", &[(true, 44.0)], 44.0),
             ("one short level", &[(true, 9.0)], 44.0),
@@ -460,7 +461,7 @@ mod tests {
         }
         assert!(casters(&[(false, 10.0), (false, 44.0)], 30.0).is_empty());
         // An oak takes one more entity for each part.
-        assert_eq!(casters(&[(true, 17.6), (true, 44.0), (true, 99.0)], 29.92), [(0, 0.0, 17.6), (2, 17.6, 29.92)]);
+        assert_eq!(casters(&[(true, 17.6), (true, 44.0), (true, 99.0)], 25.96), [(0, 0.0, 17.6), (2, 17.6, 25.96)]);
     }
     /// Bevy's fade: is a mesh drawn at the pixel with this threshold, 0 to 15? The processor leaves it out before that.
     fn drawn(r: &VisibilityRange, d: f32, threshold: i32) -> bool {
@@ -475,15 +476,15 @@ mod tests {
         // A mesh of its own for each part and level, so an entity says what it is. A level: is there a mesh, and up to where.
         type Parts<'a> = &'a [(bool, &'a [(bool, f32)])];
         let sets: [(&str, Parts, f32); 9] = [
-            ("an oak", &[(false, &[(true, 17.6), (true, 44.0), (true, 99.0)]), (true, &[(true, 17.6), (true, 44.0), (true, 99.0)])], 29.92),
-            ("a change just before the card", &[(true, &[(true, 10.0), (true, 29.0), (true, 50.0), (true, 70.0)])], 29.92),
-            ("two changes close together", &[(true, &[(true, 10.0), (true, 10.2), (true, 43.9), (true, 70.0)])], 29.92),
-            ("parts that change apart", &[(false, &[(true, 9.0), (true, 28.0), (true, 50.0)]), (true, &[(true, 17.6), (true, 43.0), (true, 99.0)])], 29.92),
-            ("a fence of one level", &[(false, &[(true, 44.0)]), (true, &[(true, 17.6), (true, 44.0), (true, 99.0)])], 29.92),
-            ("a solid that shows for long", &[(false, &[(true, 35.0), (true, 50.0)]), (true, &[(true, 17.6), (true, 44.0), (true, 99.0)])], 29.92),
+            ("an oak", &[(false, &[(true, 17.6), (true, 44.0), (true, 99.0)]), (true, &[(true, 17.6), (true, 44.0), (true, 99.0)])], 25.96),
+            ("a change just before the card", &[(true, &[(true, 10.0), (true, 25.0), (true, 50.0), (true, 70.0)])], 25.96),
+            ("two changes close together", &[(true, &[(true, 10.0), (true, 10.2), (true, 43.9), (true, 70.0)])], 25.96),
+            ("parts that change apart", &[(false, &[(true, 9.0), (true, 24.0), (true, 50.0)]), (true, &[(true, 17.6), (true, 43.0), (true, 99.0)])], 25.96),
+            ("a fence of one level", &[(false, &[(true, 44.0)]), (true, &[(true, 17.6), (true, 44.0), (true, 99.0)])], 25.96),
+            ("a solid that shows for long", &[(false, &[(true, 35.0), (true, 50.0)]), (true, &[(true, 17.6), (true, 44.0), (true, 99.0)])], 25.96),
             ("only the finest leaves cast", &[(false, &[(true, 44.0)]), (true, &[(true, 17.6), (true, 44.0), (true, 99.0)])], 0.0),
             ("leaves cast as far as they show", &[(true, &[(true, 17.6), (true, 44.0), (true, 99.0)])], f32::INFINITY),
-            ("no leaves", &[(false, &[(true, 17.6), (true, 44.0), (true, 99.0)])], 29.92),
+            ("no leaves", &[(false, &[(true, 17.6), (true, 44.0), (true, 99.0)])], 25.96),
         ];
         for (what, parts, to) in sets {
             let (mut meshes, mut world) = (Assets::<Mesh>::default(), World::new());
