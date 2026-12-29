@@ -142,13 +142,14 @@ fn sun_through_leaf(leaf: PbrInput, z: f32, seen: f32, flags: ptr<function, u32>
 }
 
 // How much of its light a side facing `n` keeps, if the plant leaves the share `open.y` of the upper half free and `open.x` of the lower.
-// Each half counts by how bright the engine says it is: `down` and `up` are what a surface facing straight down or up would get.
+// Each half counts by how bright the engine says it is: `down` and `up` are what a surface facing straight down or up would get. Where that
+// says nothing, under a black sky or in a colour that the sky lacks, both halves count alike: a light volume may shine there.
 fn kept(open: vec2<f32>, n: vec3<f32>, down: vec3<f32>, up: vec3<f32>, own: vec3<f32>) -> vec3<f32> {
-    let above = up * (0.5 + 0.5 * n.y);
-    let below = down * (0.5 - 0.5 * n.y);
+    let above = (up + 1e-20) * (0.5 + 0.5 * n.y);
+    let below = (down + 1e-20) * (0.5 - 0.5 * n.y);
     // The leaf sum of `light_crown`, for each half.
     let hidden = vec2<f32>(1.0) - open;
-    return (above * open.y / (1.0 - own * hidden.y) + below * open.x / (1.0 - own * hidden.x)) / max(above + below, vec3<f32>(1e-9));
+    return (above * open.y / (1.0 - own * hidden.y) + below * open.x / (1.0 - own * hidden.x)) / (above + below);
 }
 
 // The true direction of the triangle at this pixel, on the side that we see. Call it where every pixel comes by: browsers insist.

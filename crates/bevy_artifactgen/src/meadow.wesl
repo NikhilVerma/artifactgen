@@ -13,7 +13,7 @@ import bevy_pbr::render::{
 import bevy_artifactgen::blades::{Blade, SOUTH, head_strength, stood, laws, merged, slope_at, share_at, bloom_at, pack, unpack};
 import bevy_artifactgen::field::{broad_tint, aged};
 
-import bevy_artifactgen::leaf::light_leaf;
+import bevy_artifactgen::leaf::{light_leaf, unpushed};
 
 // Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes, and how much of a far drift's white and
 // yellow lies here.
@@ -116,6 +116,7 @@ fn fragment(got: Placed, @builtin(front_facing) is_front: bool) -> FragmentOutpu
         pbr.specular_occlusion = mix(pbr.specular_occlusion, laws.far.w, far);
     }
     if laws.c.z > 0.5 { pbr.directional_shadow_factor = pow(sky, laws.c.x * pow(max(sun_height(), 0.08), -laws.c.y)); }
+    pbr.world_normal = unpushed(pbr.world_normal, true);
     var out: FragmentOutput;
     let color = light_leaf(pbr);
     out.color = main_pass_post_lighting_processing(pbr, color);

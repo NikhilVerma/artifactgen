@@ -13,7 +13,7 @@ import bevy_pbr::render::{
 import bevy_artifactgen::crown::past_shadow_maps;
 import bevy_artifactgen::wind::{bend, wind};
 
-import bevy_artifactgen::leaf::{card_normal, light_crown, rougher, unpushed};
+import bevy_artifactgen::leaf::{card_normal, light_crown, light_leaf, rougher, unpushed};
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -84,17 +84,29 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.diffuse_transmission *= packed.a;
     if (pbr.material.flags & STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT) != 0u { sky = vec2<f32>(packed.r); }
 }
-    pbr.material.perceptual_roughness = rougher(pbr.material.perceptual_roughness, wind.before.z);
-    pbr.world_normal = unpushed(pbr.world_normal, leaf);
+    var card = card_normal(in.world_position.xyz, pbr.V);
+@if(LIGHTMAP)
+    // There Bevy's own sun through the leaf stays, and it goes by the soft direction.
+    card = pbr.N;
+    if !leaf { card = pbr.N; }
+    var color: vec4<f32>;
+    if shape.y > 0.0 {
+        pbr.material.perceptual_roughness = rougher(pbr.material.perceptual_roughness, wind.before.z);
+        pbr.world_normal = unpushed(pbr.world_normal, leaf);
 @if(VERTEX_UVS_B)
-    sky *= in.uv_b;
-    // Trees only: smaller plants have not been held against a trace.
-    let flat_side = card_normal(in.world_position.xyz, pbr.V);
-    let card = select(pbr.N, flat_side, leaf && shape.y > 0.0);
-    let past = past_shadow_maps(pbr, card, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
+        sky *= in.uv_b;
+        let past = past_shadow_maps(pbr, card, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
+        let lit = light_crown(pbr, sky, leaf, card);
+        color = vec4<f32>(max(lit.rgb + past, vec3<f32>(0.0)), lit.a);
+    } else {
+        // No tree: the same light as the blades of a meadow, which take over from these plants further off.
+@if(VERTEX_UVS_B) {
+        pbr.diffuse_occlusion *= in.uv_b.y;
+        pbr.specular_occlusion *= in.uv_b.y;
+}
+        color = light_leaf(pbr);
+    }
     var out: FragmentOutput;
-    let lit = light_crown(pbr, sky, leaf, card);
-    let color = vec4<f32>(max(lit.rgb + past, vec3<f32>(0.0)), lit.a);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }

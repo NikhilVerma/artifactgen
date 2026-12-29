@@ -81,7 +81,7 @@ fn fragment(in: Out) -> Drawn {
     let turned = mat3x3<f32>(m[0].xyz, m[1].xyz, m[2].xyz);
     var out: Drawn;
 @if(NORMAL_PREPASS)
-    out.normal = vec4<f32>(normalize(turned * normal_at(spot)) * 0.5 + 0.5, 1.0);
+    out.normal = vec4<f32>(normalize(turned * normal_at(spot).xyz) * 0.5 + 0.5, 1.0);
 @if(MOTION_VECTOR_PREPASS)
     out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
 @if(SUN_SHADOW)

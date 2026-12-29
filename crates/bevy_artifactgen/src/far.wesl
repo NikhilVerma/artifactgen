@@ -60,7 +60,8 @@ fn fragment(in: Out) -> FragmentOutput {
     v.position = in.position;
     // Where the leaf really is, so shadows fall on the crown and not on a flat card.
     v.world_position = in.world_position + vec4<f32>(turned * (in.eye.xyz * surface.z), 0.0);
-    v.world_normal = normalize(turned * normal_at(spot));
+    let facing = normal_at(spot);
+    v.world_normal = normalize(turned * facing.xyz);
     v.instance_index = in.instance_index;
     var pbr = pbr_input_from_vertex_output(v, true, false);
     pbr.N = v.world_normal;
@@ -82,7 +83,7 @@ fn fragment(in: Out) -> FragmentOutput {
 }
     var out: FragmentOutput;
     let past = past_shadow_maps(pbr, pbr.N, metallic_roughness_texture, base_color_sampler, shape, m);
-    let color = vec4<f32>(max(light_crown(pbr, vec2<f32>(surface.x), leaf, pbr.N).rgb + past, vec3<f32>(0.0)), 1.0);
+    let color = vec4<f32>(max(light_crown(pbr, vec2<f32>(select(facing.w, surface.x, facing.w < 0.0), surface.x), leaf, pbr.N).rgb + past, vec3<f32>(0.0)), 1.0);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }

@@ -54,18 +54,24 @@ impl MeshData {
     }
     pub fn append(&mut self, o: &MeshData, f: impl Fn(Vec3) -> Vec3, d: impl Fn(Vec3) -> Vec3) {
         let base = self.pos.len() as u32;
+        let (have, more) = (self.pos.len(), o.pos.len());
         self.pos.extend(o.pos.iter().map(|p| f(*p)));
         self.nrm.extend(o.nrm.iter().map(|p| d(*p).normalize_or(Vec3::Y)));
         self.tan.extend(o.tan.iter().map(|t| d(t.truncate()).normalize_or(Vec3::X).extend(t.w)));
         self.uv.extend_from_slice(&o.uv);
-        // A part without a share for the ground gets the one for the sky.
-        if !(self.below.is_empty() && o.below.is_empty()) {
-            let have = self.below.len();
-            self.below.extend(self.aux[have..].iter().map(|a| a.y));
-            self.below.extend_from_slice(&o.below);
-            self.below.extend(o.aux[o.below.len()..].iter().map(|a| a.y));
+        // A part without a share for the ground gets the one for the sky, and one without any stands still in the open.
+        let below = !(self.below.is_empty() && o.below.is_empty());
+        if below || !(self.aux.is_empty() && o.aux.is_empty()) {
+            self.aux.resize(have, Vec2::Y);
+            self.aux.extend(o.aux.iter().copied().chain(std::iter::repeat(Vec2::Y)).take(more));
         }
-        self.aux.extend_from_slice(&o.aux);
+        if below {
+            self.below.truncate(have);
+            for (from, part, n) in [(0, None, have), (have, Some(&o.below), more)] {
+                if let Some(p) = part { self.below.extend(p.iter().take(n)) }
+                self.below.extend(self.aux[self.below.len().max(from)..from + n].iter().map(|a| a.y));
+            }
+        }
         self.idx.extend(o.idx.iter().map(|i| i + base));
     }
 }
@@ -157,4 +163,24 @@ pub struct PbrTextures {
     pub albedo: Tex,
     pub normal: Tex,
     pub orm: Tex,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joined_meshes_have_shares_for_every_place() {
+        let three = |aux: usize, below: usize| MeshData { pos: vec![Vec3::ZERO; 3], nrm: vec![Vec3::Y; 3], aux: vec![Vec2::new(0.1, 0.2); aux], below: vec![0.6; below], idx: vec![0, 1, 2], ..Default::default() };
+        for a in [(0, 0), (3, 0), (3, 3), (0, 3), (1, 2)] {
+            for b in [(0, 0), (3, 0), (3, 3), (0, 3), (2, 1), (5, 7)] {
+                let mut m = three(a.0, a.1);
+                m.append(&three(b.0, b.1), |p| p, |d| d);
+                let (aux, below) = (a.0 + a.1 + b.0 + b.1 > 0, a.1 + b.1 > 0);
+                assert_eq!((m.pos.len(), m.aux.len(), m.below.len()), (6, if aux { 6 } else { 0 }, if below { 6 } else { 0 }), "{a:?} and {b:?}");
+                if b.1 == 3 { assert_eq!(m.below[3..], [0.6; 3]) }
+                if b == (3, 0) && below { assert_eq!(m.below[3..], [0.2; 3]) }
+            }
+        }
+    }
 }

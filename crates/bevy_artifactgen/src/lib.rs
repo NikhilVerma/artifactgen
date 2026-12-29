@@ -29,8 +29,10 @@ pub fn to_mesh(m: &MeshData, sway: bool) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, m.uv.iter().map(|v| v.to_array()).collect::<Vec<_>>())
         .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, m.tan.iter().map(|v| v.to_array()).collect::<Vec<_>>())
         .with_inserted_indices(Indices::U32(m.idx.clone()));
-    if sway && m.aux.len() == m.pos.len() {
-        out.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.aux.iter().enumerate().map(|(i, v)| [v.x, m.below.get(i).map_or(v.y, |b| both_shares(v.y, *b))]).collect::<Vec<_>>());
+    // A tree without wind still shades itself. What a mesh does not say stands still in the open.
+    if sway && !m.aux.is_empty() || !m.below.is_empty() {
+        let of = |i: usize| m.aux.get(i).copied().unwrap_or(artifactgen::glam::Vec2::Y);
+        out.insert_attribute(Mesh::ATTRIBUTE_UV_1, (0..m.pos.len()).map(|i| { let v = of(i); [if sway { v.x } else { 0.0 }, m.below.get(i).map_or(v.y, |b| both_shares(v.y, *b))] }).collect::<Vec<_>>());
     }
     out
 }
@@ -172,8 +174,29 @@ pub fn carpet_ranges() -> [VisibilityRange; 3] {
 }
 /// Shadow stand-ins live on this layer. Keep your cameras off it.
 pub const SHADOW_ONLY: usize = 31;
-/// A tree's far card casts its shadow from this share of the distance on at which it shows: 30 of 44 m for an oak of 11 m.
-const CARD_CASTS: f32 = 0.68;
+/// Of the distance at which a tree's far card shows, the share up to which leaves cast its shadow: 30 of 44 m for an oak of 11 m.
+const LEAVES_CAST: f32 = 0.68;
+/// Which level of a part casts its shadow, from where to where. `levels`: is there a mesh, and up to where it shows, the first from 0 on. From
+/// `card` on the far card casts. The first level casts for itself, and behind it the next lighter mesh does. There are no gaps and never two,
+/// whatever levels a game brings.
+fn casters(levels: &[(bool, f32)], card: f32) -> Vec<(usize, f32, f32)> {
+    let mut out: Vec<(usize, f32, f32)> = vec![];
+    let mut from = 0.0;
+    for (i, (mesh, until)) in levels.iter().enumerate() {
+        // The last one goes on to the card.
+        let to = if i + 1 == levels.len() { card } else { until.min(card) };
+        if to <= from { continue }
+        let lighter = || (i + 1..levels.len()).chain((0..=i).rev()).find(|k| levels[*k].0);
+        let Some(who) = (if i == 0 && *mesh { Some(0) } else { lighter() }) else { return out };
+        match out.last_mut() {
+            // The first level stays its own entity, since it shows as well.
+            Some(l) if l.0 == who && who > 0 => l.2 = to,
+            _ => out.push((who, from, to)),
+        }
+        from = to;
+    }
+    out
+}
 /// Every entity that makes up one plant. The two near levels cast no shadow; a light stand-in that only lights see does it
 /// for them. Feather moss has a second one for level 2, and none at level 3. `spawn` also hears whether the part casts a shadow; if not, add `NotShadowCaster`. That more than halves the cost of a leafy scene. `CoverPlugin` lets every light see the stand-ins.
 pub fn cover_parts<M: Material>(c: &CoverHandles<M>, variant: usize, q: f32, mut spawn: impl FnMut((Mesh3d, MeshMaterial3d<M>, VisibilityRange, RenderLayers), bool)) {
@@ -219,6 +242,10 @@ pub struct ThingHandles {
     parts: Vec<(Vec3, bool, Vec<(Option<Handle<Mesh>>, Handle<CoverMaterial>, f32)>)>,
     /// A tree's far shape, and from where on it stands in for the whole tree.
     far: Option<(Handle<Mesh>, Handle<FarMaterial>, f32)>,
+    /// Up to this many metres a tree's leaves cast its shadow, and from there on its far card does, which costs less and draws coarser
+    /// patches. It counts at scale 1 and quality 1, like all distances here. 0 turns it off: then only the finest leaves cast for themselves,
+    /// up to where they end. `f32::INFINITY` lets leaves cast as far as they show.
+    pub leaves_cast_to: f32,
 }
 fn upload_far(t: &Turning, swings: f32, spread: f32, meshes: &mut Assets<Mesh>, mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> (Handle<Mesh>, Handle<FarMaterial>) {
     let mut tex = t.tex.clone();
@@ -296,42 +323,45 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
         }).collect();
         (p.at, p.leafy, levels)
     }).collect();
-    ThingHandles { parts, far }
+    let leaves_cast_to = far.as_ref().map_or(0.0, |f| f.2 * LEAVES_CAST);
+    ThingHandles { parts, far, leaves_cast_to }
 }
 /// Spawns a thing with all its levels of detail. `quality` stretches the switch distances.
 pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality: f32) -> Entity {
     let q = at.scale.max_element() * quality;
     let edge = |d: f32| if d == 0.0 { 0.0..0.0 } else { d * 0.93..d };
+    let card = h.far.as_ref().map(|f| f.2 * q);
+    // The finest leaves cast as long as they show.
+    let first = h.parts.iter().filter_map(|p| p.2.first().filter(|l| l.0.is_some()).map(|l| if p.2.len() == 1 { f32::MAX } else { l.2 * q })).fold(0.0, f32::max);
+    let from_card = card.map(|c| (h.leaves_cast_to * q).max(first).min(c));
+    let still = |a: f32, b: f32| VisibilityRange { start_margin: a..a, end_margin: b..b, use_aabb: false };
     cmd.spawn((at, Visibility::default()))
         .with_children(|c| {
             for (place, _, levels) in &h.parts {
                 let mut from = 0.0;
                 for (i, (mesh, mat, until)) in levels.iter().enumerate() {
-                    let to = h.far.as_ref().map_or(*until, |f| until.min(f.2)) * q;
+                    let last = i + 1 == levels.len();
+                    let to = card.map_or(*until * q, |c| if last { c } else { c.min(until * q) });
                     if let Some(m) = mesh && to > from {
                         let mut e = c.spawn((Mesh3d(m.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place)));
-                        if levels.len() > 1 { e.insert(VisibilityRange { start_margin: edge(from), end_margin: if i + 1 == levels.len() && h.far.is_none() { to..to + 1.0 } else { edge(to) }, use_aabb: false }); }
-                        // Behind the first level a lighter one casts the shadow, seen by lights only. Bevy lets both levels cast in full while they
-                        // fade, and each would shade the other's leaves. So this one begins where the level before is gone and ends where the
-                        // far card takes over the shadow.
-                        if i > 0 && let Some(far) = &h.far {
-                            e.insert(NotShadowCaster);
-                            let (light, mat) = levels.get(i + 1).and_then(|l| l.0.as_ref().map(|m| (m, &l.1))).unwrap_or((m, mat));
-                            let end = edge(to).start.min(far.2 * q * CARD_CASTS);
-                            if end <= from { from = to; continue }
-                            c.spawn((Mesh3d(light.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place), VisibilityRange { start_margin: from..from, end_margin: end..end, use_aabb: false }, RenderLayers::layer(SHADOW_ONLY)));
-                        }
+                        if levels.len() > 1 || card.is_some() { e.insert(VisibilityRange { start_margin: edge(from), end_margin: if last && card.is_none() { to..to + 1.0 } else { edge(to) }, use_aabb: false }); }
+                        if i > 0 && card.is_some() { e.insert(NotShadowCaster); }
                     }
                     from = to;
                 }
+                // Bevy lets both levels cast in full while they fade, and each would shade the other's leaves. So behind the first level stand
+                // casters that only lights see, each from where the one before is gone.
+                let Some(end) = from_card else { continue };
+                for (who, a, b) in casters(&levels.iter().map(|l| (l.0.is_some(), l.2 * q)).collect::<Vec<_>>(), end) {
+                    let (Some(m), mat, _) = &levels[who] else { continue };
+                    if a > 0.0 || who > 0 { c.spawn((Mesh3d(m.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place), still(a, b), RenderLayers::layer(SHADOW_ONLY))); }
+                }
             }
-            if let Some((mesh, mat, from)) = &h.far {
-                // This card casts a shadow only where it is the tree. Over the real leaves of a nearer level its shadow lit the top of the crown in
-                // one patch and left the middle dark.
-                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: edge(from * q), end_margin: 1e5..1e5 + 1.0, use_aabb: false }));
-                // And a little before that, where leaves are too small on the screen to pay for their own shadows.
-                let (near, here) = (from * q * CARD_CASTS, edge(from * q).start);
-                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: near..near, end_margin: here..here, use_aabb: false }, RenderLayers::layer(SHADOW_ONLY)));
+            if let (Some((mesh, mat, _)), Some(card), Some(cast)) = (&h.far, card, from_card) {
+                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: edge(card), end_margin: 1e5..1e5 + 1.0, use_aabb: false }, NotShadowCaster));
+                // Over the real leaves of a near level its shadow lights the top of the crown in one patch and leaves the middle dark. So it casts
+                // only from where leaves are too small on the screen to pay for their own.
+                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), still(cast, 1e5), RenderLayers::layer(SHADOW_ONLY)));
             }
         })
         .id()
@@ -342,6 +372,45 @@ mod tests {
     use super::*;
     use crate::artifactgen::glam::Vec3;
 
+    #[test]
+    fn one_caster_at_every_distance_whatever_levels_there_are() {
+        let sets: [(&str, &[(bool, f32)], f32); 9] = [
+            ("an oak", &[(true, 17.6), (true, 44.0), (true, 99.0)], 29.92),
+            ("ends of its own", &[(true, 10.0), (true, 20.0), (true, 44.0)], 29.92),
+            ("a long first", &[(true, 35.0), (true, 44.0)], 35.0),
+            ("one level", &[(true, 44.0)], 44.0),
+            ("one short level", &[(true, 9.0)], 44.0),
+            ("an empty middle", &[(true, 10.0), (false, 20.0), (true, 44.0)], 30.0),
+            ("an empty last", &[(true, 10.0), (true, 20.0), (false, 44.0)], 30.0),
+            ("an empty first", &[(false, 10.0), (true, 44.0)], 30.0),
+            ("only the first casts", &[(true, 17.6), (true, 44.0)], 17.6),
+        ];
+        for (what, levels, card) in sets {
+            let all = casters(levels, card);
+            assert!(all.iter().all(|c| levels[c.0].0), "{what}: an empty level casts");
+            let steps = levels.iter().map(|l| l.1).chain([card, 0.0]).flat_map(|d| [d - 0.001, d, d + 0.001]).chain((0..500).map(|i| i as f32 * 0.1));
+            for d in steps.filter(|d| *d >= 0.0) {
+                let n = all.iter().filter(|c| c.1 <= d && d < c.2).count() + (d >= card) as usize;
+                assert_eq!(n, 1, "{what}: {n} casters at {d} m: {all:?}");
+            }
+        }
+        assert!(casters(&[(false, 10.0), (false, 44.0)], 30.0).is_empty());
+        // An oak takes one more entity for each part.
+        assert_eq!(casters(&[(true, 17.6), (true, 44.0), (true, 99.0)], 29.92), [(0, 0.0, 17.6), (2, 17.6, 29.92)]);
+    }
+    #[test]
+    fn a_tree_without_wind_keeps_its_shares() {
+        use bevy::mesh::VertexAttributeValues::Float32x2;
+        let sent = |m: &MeshData, sway| match to_mesh(m, sway).attribute(Mesh::ATTRIBUTE_UV_1) { Some(Float32x2(v)) => Some(v.clone()), _ => None };
+        let three = |aux: &[[f32; 2]], below: &[f32]| MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y], nrm: vec![Vec3::Z; 3], aux: aux.iter().map(|a| (*a).into()).collect(), below: below.into(), idx: vec![0, 1, 2], ..Default::default() };
+        let v = sent(&three(&[[0.3, 0.2]; 3], &[0.6; 3]), false).expect("a still tree lost its shares");
+        assert!(v.iter().all(|v| v[0] == 0.0 && ((v[1].floor() - 2.0) / 254.0 - 0.6).abs() < 0.002 && (v[1].fract() / 0.999 - 0.2).abs() < 1e-4), "{v:?}");
+        // Short data is filled up with a place in the open, and what never had shares gets none.
+        let v = sent(&three(&[[0.3, 0.2]], &[0.6]), true).unwrap();
+        assert_eq!((v.len(), v[1], v[2]), (3, [0.0, 1.0], [0.0, 1.0]));
+        assert_eq!(sent(&three(&[], &[0.6; 3]), true).unwrap().len(), 3);
+        assert!(sent(&three(&[[0.3, 0.2]; 3], &[]), false).is_none() && sent(&three(&[], &[]), true).is_none());
+    }
     #[test]
     fn leaves_that_share_a_direction_get_rougher() {
         let card = |lean: f32| MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y], nrm: vec![Vec3::new(lean.sin(), 0.0, lean.cos()); 3], idx: vec![0, 1, 2], ..Default::default() };

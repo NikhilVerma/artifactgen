@@ -1050,7 +1050,20 @@ fn leaves_pass_on_light_but_never_make_any() {
 
 /// One upright card, 2 m wide, of a known colour that sees a known share of the sky.
 #[derive(Clone, Copy)]
-struct Card { made: Made, open: f32, rubbed: u8, through: u8, sky_map: bool, wall: bool }
+struct Card {
+    made: Made,
+    open: f32,
+    /// The lower half, if it is another share.
+    below: Option<f32>,
+    /// How far the card's soft direction leans up.
+    up: f32,
+    rubbed: u8,
+    through: u8,
+    sky_map: bool,
+    wall: bool,
+    /// Even light of this colour in place of white, and a light volume of that one.
+    air: Option<([f32; 3], [f32; 3])>,
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Made { Leaf, Wood, FarLeaf, FarWood, Bevy }
 const TINT: [u8; 3] = [230, 160, 90];
@@ -1058,7 +1071,8 @@ const TINT: [u8; 3] = [230, 160, 90];
 fn card(c: Card) -> Vec<[f32; 3]> {
     use bevy_artifactgen::artifactgen::{glam, mesh::*, thing::*};
     let mut app = app(16);
-    app.insert_resource(bevy::light::GlobalAmbientLight { brightness: if c.sky_map { 0.0 } else { 400.0 }, ..default() });
+    let [r, g, b] = c.air.map_or([1.0; 3], |a| a.0);
+    app.insert_resource(bevy::light::GlobalAmbientLight { color: Color::linear_rgb(r, g, b), brightness: if c.sky_map { 0.0 } else { 400.0 }, ..default() });
     app.insert_resource(Wind { strength: 0.0, ..default() });
     app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut plain: ResMut<Assets<StandardMaterial>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>| {
         let mut picture = Image::new_target_texture(200, 200, TextureFormat::Rgba16Float, None);
@@ -1068,6 +1082,12 @@ fn card(c: Card) -> Vec<[f32; 3]> {
         if c.sky_map {
             let sky = images.add(sky::Sky { sun_height: 40.0, sun_turn: 0.0, cloud: 0.3, haze: 0.3, horizon: 0.6, seed: 1 }.cubemap(64));
             cam.insert(GeneratedEnvironmentMapLight { environment_map: sky, intensity: 1000.0, ..default() });
+        }
+        if let Some((_, [r, g, b])) = c.air {
+            // One cell with the same light on all six sides.
+            let texel: Vec<u8> = [r, g, b, 1.0].iter().flat_map(|v| half::f16::from_f32(*v).to_le_bytes()).collect();
+            let voxels = Image::new_fill(bevy::render::render_resource::Extent3d { width: 1, height: 2, depth_or_array_layers: 3 }, bevy::render::render_resource::TextureDimension::D3, &texel, TextureFormat::Rgba16Float, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+            cmd.spawn((bevy::light::IrradianceVolume { voxels: images.add(voxels), intensity: 400.0, ..default() }, Transform::from_scale(Vec3::splat(40.0))));
         }
         if c.wall {
             cam.insert(ScreenSpaceAmbientOcclusion::default());
@@ -1084,15 +1104,17 @@ fn card(c: Card) -> Vec<[f32; 3]> {
         let tex = PbrTextures { albedo: Tex::new(64, 64, TexKind::Color, color), normal: Tex::new(64, 64, TexKind::Normal, fill([128, 128, 255, 255])), orm: Tex::new(64, 64, TexKind::Linear, fill([c.rubbed, 255, 0, c.through])) };
         let mut mesh = MeshData::default();
         for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (1.0, 2.0), (-1.0, 2.0)] {
-            mesh.push(glam::Vec3::new(x, y, 0.0), glam::Vec3::Z, glam::Vec2::new(0.5 + x * 0.2, 0.7 - y * 0.2), glam::Vec4::new(1.0, 0.0, 0.0, 1.0), glam::Vec2::new(0.0, c.open));
+            mesh.push(glam::Vec3::new(x, y, 0.0), glam::Vec3::new(0.0, c.up, 1.0).normalize(), glam::Vec2::new(0.5 + x * 0.2, 0.7 - y * 0.2), glam::Vec4::new(1.0, 0.0, 0.0, 1.0), glam::Vec2::new(0.0, c.open));
         }
+        mesh.below = c.below.map_or(vec![], |b| vec![b; 4]);
         mesh.idx = vec![0, 1, 2, 0, 2, 3];
         if c.made == Made::Bevy {
             let m = StandardMaterial { reflectance: 0.0, ..to_material(&tex, &mut images, true) };
             cmd.spawn((Mesh3d(meshes.add(to_mesh(&mesh, false))), MeshMaterial3d(plain.add(m))));
             return;
         }
-        let turning = matches!(c.made, Made::FarLeaf | Made::FarWood).then(|| Turning::draw(&[(&mesh, &tex)], 1024, 0.0, 1.0));
+        // A far picture makes it a tree. The near card is seen long before that.
+        let turning = Some(Turning::draw(&[(&mesh, &tex)], 1024, 0.0, if matches!(c.made, Made::FarLeaf | Made::FarWood) { 1.0 } else { 1e4 }));
         let part = Part { name: "card".into(), at: glam::Vec3::ZERO, levels: vec![Level { mesh, tex: 0, until: 1e4 }], leafy, swings: 0.001 };
         let h = upload_thing(&Baked { parts: vec![part], tex: vec![tex], turning, ms: 0.0 }, &mut meshes, &mut leaves, &mut far, &mut images);
         for (_, m) in leaves.iter_mut() { m.base.reflectance = 0.0 }
@@ -1121,7 +1143,7 @@ fn leaves_bounce_sky_light_and_wood_and_walls_do_not() {
     for sky_map in [false, true] {
         for made in [Made::Leaf, Made::FarLeaf, Made::Wood, Made::FarWood] {
             let leaf = matches!(made, Made::Leaf | Made::FarLeaf);
-            let c = Card { made, open: 1.0, rubbed: 255, through: if leaf { 128 } else { 0 }, sky_map, wall: false };
+            let c = Card { made, open: 1.0, rubbed: 255, through: if leaf { 128 } else { 0 }, sky_map, wall: false, below: None, up: 0.0, air: None };
             let open = mean(&card(c));
             assert!(open.iter().all(|v| *v > 0.005), "the card is black: {open:?}");
             for v in [0.4, 0.0] {
@@ -1130,7 +1152,7 @@ fn leaves_bounce_sky_light_and_wood_and_walls_do_not() {
             }
         }
         // Beside a black wall. Bevy's own material says what the engine takes away, pixel by pixel.
-        let bevy = Card { made: Made::Bevy, open: 1.0, rubbed: 255, through: 0, sky_map, wall: true };
+        let bevy = Card { made: Made::Bevy, open: 1.0, rubbed: 255, through: 0, sky_map, wall: true, below: None, up: 0.0, air: None };
         let (shut, free) = (card(bevy), mean(&card(Card { wall: false, ..bevy })));
         let took: Vec<[f32; 3]> = shut.iter().map(|p| std::array::from_fn(|k| p[k] / free[k])).collect();
         let least = took.iter().map(|p| p[2]).fold(1.0, f32::min);
@@ -1144,4 +1166,43 @@ fn leaves_bounce_sky_light_and_wood_and_walls_do_not() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Light volumes light a tree too, alone or in a colour that the sky does not have.
+#[test]
+#[ignore = "needs a graphics card"]
+fn light_volumes_reach_the_leaves() {
+    let linear = TINT.map(|c| ((c as f32 / 255.0 + 0.055) / 1.055).powf(2.4));
+    let mean = |c: Card| { let p = card(c); std::array::from_fn::<f32, 3, _>(|k| p.iter().map(|p| p[k]).sum::<f32>() / p.len() as f32) };
+    let mut wrong = 0;
+    for (what, air) in [("a volume alone", ([0.0; 3], [1.0; 3])), ("a green volume under a red sky", ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))] {
+        let c = Card { made: Made::Bevy, open: 1.0, rubbed: 255, through: 0, sky_map: false, wall: false, below: None, up: 0.0, air: Some(air) };
+        let bevy = mean(c);
+        assert!(bevy[1] > 0.005, "{what} does not light Bevy's own card: {bevy:?}");
+        for (made, open) in [(Made::Wood, 1.0), (Made::FarWood, 1.0), (Made::Wood, 0.4), (Made::FarWood, 0.4), (Made::Leaf, 0.4)] {
+            let got = mean(Card { made, open, ..c });
+            let want: [f32; 3] = std::array::from_fn(|k| bevy[k] * if made == Made::Leaf { open / (1.0 - linear[k] * (1.0 - open)) } else { open });
+            println!("{what}, {open} open: {got:.4?}, should be {want:.4?}");
+            if (0..3).any(|k| (got[k] - want[k]).abs() > 0.03 * bevy[k].max(bevy[1])) { wrong += 1 }
+        }
+    }
+    assert_eq!(wrong, 0);
+}
+/// Both halves of the sky count, near and far, each by how far the card faces it.
+#[test]
+#[ignore = "needs a graphics card"]
+fn the_lower_half_counts_near_and_far() {
+    let mean = |c: Card| { let p = card(c); std::array::from_fn::<f32, 3, _>(|k| p.iter().map(|p| p[k]).sum::<f32>() / p.len() as f32) };
+    let mut wrong = 0;
+    for made in [Made::Wood, Made::FarWood] {
+        for up in [0.0, 1.3, -1.3] {
+            let c = Card { made, open: 1.0, below: Some(1.0), up, rubbed: 255, through: 0, sky_map: false, wall: false, air: None };
+            let (all, some) = (mean(c), mean(Card { open: 0.2, below: Some(0.6), ..c }));
+            let y = up / (1.0 + up * up as f32).sqrt();
+            let want = 0.2 * (0.5 + 0.5 * y) + 0.6 * (0.5 - 0.5 * y);
+            println!("{}, leaning {up}: {:.3}, should be {want:.3}", if made == Made::Wood { "near" } else { "far" }, some[1] / all[1]);
+            if (some[1] / all[1] - want).abs() > 0.03 { wrong += 1 }
+        }
+    }
+    assert_eq!(wrong, 0);
 }

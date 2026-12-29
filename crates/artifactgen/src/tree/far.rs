@@ -21,6 +21,8 @@ fn rectangular_mip_uses_both_dimensions() {
     assert_eq!(picture_mip(&t, Vec2::ZERO, Vec2::X, 64.), 2);
 }
 
+/// What an open lower half is in the alpha of a turning picture's normals.
+const LOWER: f32 = 0.9;
 /// Draws the parts into `n` x `n` texels, without perspective. The view is right, up and towards the eye; `mid` and `reach` frame it in metres.
 /// `true_sides` keeps the back of a leaf dark, as a renderer shows it. Otherwise every normal turns to the eye, for cards seen from both sides.
 #[allow(clippy::too_many_arguments)]
@@ -63,8 +65,12 @@ fn picture(parts: &[(&MeshData, &PbrTextures)], (x, y, z): (Vec3, Vec3, Vec3), m
                     let e = Vec3::new(d.dot(x), d.dot(y), d.dot(z)) * 0.5 + 0.5;
                     let r = read(&t.orm, uv);
                     // Deep in the crown it is dark.
-                    let sky = m.aux.get(v[0]).map_or(1.0, |a| a.y);
-                    *o = ([col[0], col[1], col[2], 255], [to_u8(e.x), to_u8(e.y), to_u8(e.z), 255], [to_u8(r[0] as f32 / 255.0 * sky), r[1], 0, if leafy { r[3] } else { 0 }], depth);
+                    let mean = |f: &dyn Fn(usize) -> f32| f(v[0]) * w0 + f(v[1]) * w1 + f(v[2]) * w2;
+                    let above = |i: usize| m.aux.get(i).map_or(1.0, |a| a.y);
+                    let sky = mean(&above);
+                    // The lower half goes where a normal has no use for it, and keeps below the 1 that older pictures have there.
+                    let low = if true_sides { to_u8(r[0] as f32 / 255.0 * mean(&|i| m.below.get(i).copied().unwrap_or(above(i))).clamp(0.0, 1.0) * LOWER) } else { 255 };
+                    *o = ([col[0], col[1], col[2], 255], [to_u8(e.x), to_u8(e.y), to_u8(e.z), low], [to_u8(r[0] as f32 / 255.0 * sky), r[1], 0, if leafy { r[3] } else { 0 }], depth);
                 }
             }
         }
@@ -139,7 +145,8 @@ pub const TURNS: u32 = 8;
 #[cfg_attr(feature = "job", derive(Serialize, Deserialize))]
 #[derive(Clone)]
 pub struct Turning {
-    /// Colour with a cut at one half. Normals seen from each view, with a real z: the back of a leaf points away. Red of the packed map is sky light, green roughness, alpha light let through,
+    /// Colour with a cut at one half. Normals seen from each view, with a real z: the back of a leaf points away. Their alpha is 0.9 times the open share of the lower half, or 1 in older pictures, which
+    /// know only one share. Red of the packed map is sky light from the upper half, green roughness, alpha light let through,
     /// and blue is depth: 0 to 1 from `-(wide * cos + tall * sin)` to plus that, towards the eye, counted from `centre`.
     /// The packed map has half the size of the others. All three come as BC7; `Tex::unpack` gives plain colours for a device that cannot read that.
     pub tex: PbrTextures,
@@ -199,5 +206,38 @@ impl Turning {
         // The normals need all three numbers, so this is not `PbrTextures::compress`.
         for t in [&mut tex.albedo, &mut tex.normal, &mut tex.orm] { t.compress(TexFormat::Bc7) }
         Turning { tex, centre, wide, tall, give, from }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec4;
+
+    #[test]
+    fn a_far_picture_keeps_both_shares() {
+        let fill = |t: [u8; 4]| t.repeat(64 * 64);
+        let tex = PbrTextures { albedo: Tex::new(64, 64, TexKind::Color, fill([90, 120, 60, 255])), normal: Tex::new(64, 64, TexKind::Normal, fill([128, 128, 255, 255])), orm: Tex::new(64, 64, TexKind::Linear, fill([255, 200, 0, 0])) };
+        let mut m = MeshData::default();
+        for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (1.0, 2.0), (-1.0, 2.0)] { m.push(Vec3::new(x, y, 0.0), Vec3::Z, Vec2::new(0.5, 0.5), Vec4::new(1.0, 0.0, 0.0, 1.0), Vec2::new(0.0, 0.2 + 0.3 * (x + 1.0))); }
+        m.idx = vec![0, 1, 2, 0, 2, 3];
+        m.below = m.aux.iter().map(|a| 1.0 - a.y).collect();
+        let look = |m: &MeshData| {
+            let mut t = Turning::draw(&[(m, &tex)], 1024, 0.0, 1.0).tex;
+            t.normal.unpack();
+            t.orm.unpack();
+            t
+        };
+        // The view from the front lies at the lower left of the grid. Its middle holds the mean of the corners, not the first one.
+        let t = look(&m);
+        let at = |t: &Tex, level: usize, k: usize| { let n = t.size as usize >> level; let v = n / TURNS as usize; let (i, j) = (0..TURNS * TURNS).map(|k| (k % TURNS, k / TURNS)).max_by(|a, b| Turning::view(a.0, a.1).2.z.total_cmp(&Turning::view(b.0, b.1).2.z)).unwrap(); t.mips[level][((j as usize * v + v / 2) * n + i as usize * v + v / 2) * 4 + k] as f32 / 255.0 };
+        for level in 0..4 {
+            let (above, below) = (at(&t.orm, level, 0), at(&t.normal, level + 1, 3) / LOWER);
+            assert!((above - 0.5).abs() < 0.05 && (below - 0.5).abs() < 0.05, "level {level}: {above:.2} above, {below:.2} below");
+        }
+        // Wide open below must not read as an older picture, on no level.
+        m.below = vec![1.0; 4];
+        let t = look(&m);
+        for (l, mip) in t.normal.mips.iter().enumerate() { assert!(mip.iter().skip(3).step_by(4).all(|a| (*a as f32 / 255.0) < 0.95), "level {l} reads as old") }
     }
 }

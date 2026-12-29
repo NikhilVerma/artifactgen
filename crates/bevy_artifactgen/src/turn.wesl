@@ -115,11 +115,12 @@ fn is_leaf(s: Spot) -> bool {
 fn color_at(s: Spot) -> vec3<f32> {
     return textureSampleLevel(base_color_texture, base_color_sampler, s.uv, s.level).rgb;
 }
-// In the tree's own space.
-fn normal_at(s: Spot) -> vec3<f32> {
-    let n = textureSampleLevel(normal_map_texture, base_color_sampler, s.uv, s.level).xyz * 2.0 - 1.0;
+// In the tree's own space. The fourth number is the share of the lower half that is open, below 0 in pictures from before it was in there.
+fn normal_at(s: Spot) -> vec4<f32> {
+    let t = textureSampleLevel(normal_map_texture, base_color_sampler, s.uv, s.level);
+    let n = t.xyz * 2.0 - 1.0;
     // The back of a leaf looks the other way in all three directions, and `e` is turned round already.
-    return normalize((s.r * n.x + s.u * n.y) * s.face + s.e * n.z);
+    return vec4<f32>(normalize((s.r * n.x + s.u * n.y) * s.face + s.e * n.z), select(t.a / 0.9, -1.0, t.a > 0.95));
 }
 // Sky light, roughness, how far the leaf stands in front of the card towards the eye, and light let through.
 fn surface_at(s: Spot) -> vec4<f32> {
