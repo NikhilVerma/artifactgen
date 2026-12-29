@@ -8,7 +8,7 @@
 //!
 //! The camera draws depth first and takes one sample a pixel. `no_prepass` and `four_samples` undo that. `cut_once` calls
 //! `ThingHandles::cut_once`. `reach=300` lets the sun's shadow maps end at 300 m, not at Bevy's 150.
-//! `low` puts the sun 14 degrees high.
+//! `low` puts the sun 14 degrees high. `one` plants a single tree, 30 m away.
 use bevy::{app::ScheduleRunnerPlugin, camera::{RenderTarget, ShadowLodOrigin}, core_pipeline::prepass::DepthPrepass, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat}, renderer::RenderDevice}};
 use bevy_artifactgen::artifactgen::{skin::TreeKind, thing::Thing, tree::*};
 use bevy_artifactgen::*;
@@ -65,7 +65,11 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<A
         h
     }).collect();
     println!("{kind:?}, quality {quality}");
-    for i in 0..300u32 {
+    if asked("one") {
+        let e = spawn_thing(&mut cmd, &kinds[1], Transform::from_xyz(0.0, 0.0, -22.0), quality);
+        cmd.entity(all).add_child(e);
+    }
+    for i in 0..if asked("one") { 0 } else { 300u32 } {
         let (x, z) = ((i % 15) as f32, (i / 15) as f32);
         let jitter = |k: u32| ((i * 7919 + k * 104729) % 1000) as f32 / 1000.0 - 0.5;
         let place = Transform::from_xyz((x - 7.0) * 9.0 + jitter(1) * 6.0, 0.0, -6.0 - z * 9.0 + jitter(2) * 6.0).with_rotation(Quat::from_rotation_y(jitter(3) * 6.28));

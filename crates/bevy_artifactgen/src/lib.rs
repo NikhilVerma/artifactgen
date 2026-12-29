@@ -215,8 +215,8 @@ use artifactgen::{thing::Baked, tree::Turning};
 pub struct ThingHandles {
     /// Place, then levels: mesh (none shows nothing), material, and how far it shows. The flag says if it is made of leaves.
     parts: Vec<(Vec3, bool, Vec<(Option<Handle<Mesh>>, Handle<CoverMaterial>, f32)>)>,
-    /// A tree's far shape, and from where on it stands in for the shadow and for the whole tree.
-    far: Option<(Handle<Mesh>, Handle<FarMaterial>, f32, f32)>,
+    /// A tree's far shape, and from where on it stands in for the whole tree.
+    far: Option<(Handle<Mesh>, Handle<FarMaterial>, f32)>,
 }
 fn upload_far(t: &Turning, swings: f32, spread: f32, meshes: &mut Assets<Mesh>, mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> (Handle<Mesh>, Handle<FarMaterial>) {
     let mut tex = t.tex.clone();
@@ -270,9 +270,9 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
     let far = b.turning.as_ref().map(|t| {
         let spread = b.parts.iter().filter(|p| p.leafy).find_map(|p| p.levels.first()).map_or(0.0, |l| hidden_spread(&l.mesh));
         let (mesh, mat) = upload_far(t, b.parts.iter().map(|p| p.swings).fold(0.0, f32::max), spread, meshes, far_mats, images);
-        (mesh, mat, b.parts[0].levels[0].until, t.from)
+        (mesh, mat, t.from)
     });
-    let own = far.as_ref().and_then(|f: &(_, Handle<FarMaterial>, _, _)| far_mats.get(&f.1)).map(|m| (m.extension.shape, m.base.metallic_roughness_texture.clone())).unwrap_or_default();
+    let own = far.as_ref().and_then(|f: &(_, Handle<FarMaterial>, _)| far_mats.get(&f.1)).map(|m| (m.extension.shape, m.base.metallic_roughness_texture.clone())).unwrap_or_default();
     // The turning picture replaces the crossed ones, which are there for engines without it.
     let parts = b.parts.iter().filter(|p| b.turning.is_none() || p.name != "far").map(|p| {
         let levels = p.levels.iter().map(|l| {
@@ -305,20 +305,18 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
             for (place, _, levels) in &h.parts {
                 let mut from = 0.0;
                 for (i, (mesh, mat, until)) in levels.iter().enumerate() {
-                    let to = h.far.as_ref().map_or(*until, |f| until.min(f.3)) * q;
+                    let to = h.far.as_ref().map_or(*until, |f| until.min(f.2)) * q;
                     if let Some(m) = mesh && to > from {
                         let mut e = c.spawn((Mesh3d(m.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place)));
                         if levels.len() > 1 { e.insert(VisibilityRange { start_margin: edge(from), end_margin: if i + 1 == levels.len() && h.far.is_none() { to..to + 1.0 } else { edge(to) }, use_aabb: false }); }
-                        if i > 0 && h.far.is_some() { e.insert(NotShadowCaster); }
                     }
                     from = to;
                 }
             }
-            if let Some((mesh, mat, shadow, from)) = &h.far {
-                let part = |from: f32, layer| (Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: edge(from * q), end_margin: 1e5..1e5 + 1.0, use_aabb: false }, layer);
-                c.spawn((part(*from, RenderLayers::default()), NotShadowCaster));
-                // Behind the first level this one card casts the shadow. Many cut-out leaves, each drawn into every shadow map, cost more than all the rest.
-                c.spawn(part(*shadow, RenderLayers::layer(SHADOW_ONLY)));
+            if let Some((mesh, mat, from)) = &h.far {
+                // Each level casts its own shadow, and this one card casts it only where it is the tree. A card holds the leaves of the finest
+                // level: over the leaves of another one its shadow lit the top of the crown in one patch and left the middle dark.
+                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: edge(from * q), end_margin: 1e5..1e5 + 1.0, use_aabb: false }));
             }
         })
         .id()
