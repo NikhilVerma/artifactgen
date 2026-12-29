@@ -1102,7 +1102,7 @@ fn grown_foot_mesh_tracks_the_bark() {
         }).sum();
         assert!(bytes < 10 * 1024 * 1024);
         // Matching the average on both sides must not smooth the entire
-        // face of the last row into a horizontal line at 2.5 m.
+        // face of the last row into a horizontal line at the join.
         let variation = |row: usize| {
             let w = n as usize;
             let pixels = &t.bark.tex.normal.mips[0][row * 4 * w..(row + 1) * 4 * w];
@@ -1126,7 +1126,7 @@ fn grown_foot_mesh_tracks_the_bark() {
                 assert!((v - target).abs() < 0.01);
             } else {
                 // The flared oak spends extra rows over its steep roots.
-                assert!(v >= target - 0.01);
+                assert!(v >= 8. + rows * y / (t.foot.top * t.trunk) - 0.01);
             }
         }
     }
@@ -1148,7 +1148,9 @@ fn feet() -> impl Iterator<Item = (TreeKind, TreeAsset)> {
 fn tree_feet_end_deep_and_stay_whole() {
     for (kind, t) in feet() {
         for (level, l) in t.lods.iter().enumerate() {
-            let (pos, tris) = welded(&l.wood);
+            // The stem with its roots. A limb starts open inside the stem, and low limbs of an oak do so beside the foot.
+            let end = leader_end(&l.wood);
+            let (pos, tris) = welded(&MeshData { idx: l.wood.idx[..end].to_vec(), ..l.wood.clone() });
             let mut edges = std::collections::BTreeMap::new();
             for t in &tris {
                 for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -1195,7 +1197,9 @@ fn tree_feet_keep_their_bark_even() {
         let m = &t.lods[0].wood;
         // Metres of wood for one repeat of bark, round the stem and along it, on everything above the soil.
         let (mut round, mut along) = (vec![], vec![]);
-        for tri in m.idx.chunks_exact(3) {
+        // Low limbs on an old oak can emerge below the top of the
+        // flare. Only the leader carries the root surface and its UVs.
+        for tri in m.idx[..leader_end(m)].chunks_exact(3) {
             let [a, b, c] = [0, 1, 2].map(|k| tri[k] as usize);
             let (p, q, r) = (m.pos[a], m.pos[b], m.pos[c]);
             let y = (p.y + q.y + r.y) / 3.;

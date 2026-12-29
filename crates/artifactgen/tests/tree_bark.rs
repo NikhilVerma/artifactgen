@@ -20,25 +20,39 @@ fn thick_limb_sides_have_area() {
     let mut seen = false;
     let mut sides = 0;
     let mut seams = 0;
-    for tri in m.idx.chunks_exact(3) {
+    for (face, tri) in m.idx.chunks_exact(3).enumerate() {
         if !seen || tri.iter().any(|&i| i <= end) {
             end = end.max(*tri.iter().max().unwrap());
             seen |= tri.contains(&0);
             continue;
         }
         let [a, b, c] = [0, 1, 2].map(|k| m.uv[tri[k] as usize]);
-        // A side triangle has a horizontal edge, and all its corners
-        // live in the first upper strip. Its end cap is outside this check.
-        if a.y == b.y && b.y != c.y && b.x == c.x && tri[2] > tri[1] + 1 {
-            if a.x == 1. / 256. {
-                let row = tri[2] - tri[1];
-                let last = (tri[0] + row - 1) as usize;
-                assert_eq!(m.uv[last], Vec2::new(127. / 256., a.y));
-                let bark = &tree.bark.tex;
-                for t in [&bark.albedo, &bark.normal, &bark.orm] {
-                    assert_eq!(sample(t, 0, a), sample(t, 0, m.uv[last]));
+        // Check the sides between successive rings. A strip now covers
+        // only the limb's share of the girth. Find the column where the
+        // ring closes by position, independently of the chosen window.
+        if a.y == b.y && b.y != c.y && tri[1] == tri[0] + 1 {
+            let first = tri[0] as usize;
+            // Walk the actual quads. A nearby vertex can also be the
+            // other V coordinate of a wrap, on a different atlas strip.
+            let mut prev = first;
+            for quad in m.idx[face * 3..].chunks_exact(6).take(32) {
+                let start = quad[0] as usize;
+                let last = quad[1] as usize;
+                if quad[0] != quad[3] || quad[2] != quad[4]
+                    || m.pos[start].distance(m.pos[prev]) > 1e-5
+                {
+                    break;
                 }
-                seams += 1;
+                if m.pos[first].distance(m.pos[last]) < 1e-5 {
+                    assert!(a.distance(m.uv[last]) < 1e-6, "{first} and {last}: {a:?} {:?}", m.uv[last]);
+                    let bark = &tree.bark.tex;
+                    for t in [&bark.albedo, &bark.normal, &bark.orm] {
+                        assert_eq!(sample(t, 0, a), sample(t, 0, m.uv[last]));
+                    }
+                    seams += 1;
+                    break;
+                }
+                prev = last;
             }
             assert!((b - a).perp_dot(c - a).abs() > 0., "{a:?} {b:?} {c:?}");
             sides += 1;
@@ -344,10 +358,10 @@ fn fine_detail_fades_before_the_first_bark_join() {
 
 #[test]
 fn surface_density_at_chest_height() {
-    for kind in [TreeKind::Pine, TreeKind::Oak] {
+    for (kind, h) in [(TreeKind::Pine, 4.), (TreeKind::Pine, 8.), (TreeKind::Pine, 12.), (TreeKind::Oak, 12.)] {
         let t = generate_tree(&TreeParams {
             bark_size: Some(2048),
-            ..params(kind, 12.)
+            ..params(kind, h)
         });
         let m = &t.lods[0].wood;
         let width = t.bark.tex.normal.size as f32;
@@ -372,7 +386,7 @@ fn surface_density_at_chest_height() {
             assert!(values.len() > 20);
             values.sort_by(f32::total_cmp);
             println!(
-                "{kind:?}: mm per pixel median {:.3}, p95 {:.3}",
+                "{kind:?} {h} m: mm per pixel median {:.3}, p95 {:.3}",
                 values[values.len() / 2],
                 values[values.len() * 95 / 100]
             );
@@ -405,5 +419,88 @@ fn tree_cost() {
             "{kind:?} {w} bark {} ms, whole {} ms, wood and total {counts:?}",
             t.bark.ms, t.ms
         );
+    }
+}
+
+#[test]
+fn crown_age_changes_pine_cracks_even_at_fixed_diameter() {
+    // Hold diameter, seed and roots fixed. A different crown must not be
+    // able to change the bark indirectly through the pull from a root.
+    let at = |age| {
+        let tree = generate_tree(&TreeParams {
+            age: Some(age),
+            roots: 0.,
+            bark_size: Some(512),
+            ..params(TreeKind::Pine, 10.)
+        });
+        let z = tree.bark.height;
+        let mut floor = Vec::new();
+        let mut splits = 0;
+        for y in z.height - 180..z.height - 20 {
+            let mut open = z.metres(z.width - 1, y) < -0.002;
+            for x in 0..z.width {
+                let h = z.metres(x, y);
+                floor.push(h);
+                if !open && h < -0.002 {
+                    splits += 1;
+                }
+                open = h < -0.002;
+            }
+        }
+        floor.sort_by(f32::total_cmp);
+        (floor[floor.len() / 100], splits)
+    };
+    let young = at(0.);
+    let old = at(1.);
+    println!("1% depth and split crossings, young {young:?}, old {old:?}");
+    assert!(young.0 > -0.002 && old.0 < -0.004);
+    assert!(old.1 > young.1 * 3 + 160);
+}
+
+#[test]
+fn damp_side_greens_in_patches_across_the_plates() {
+    use artifactgen::util::{hash_u32, unit};
+    for kind in [TreeKind::Pine, TreeKind::Oak] {
+        let p = TreeParams {
+            bark_size: Some(512),
+            ..params(kind, 12.)
+        };
+        let angle = unit(hash_u32(p.seed ^ 0xd914)) * std::f32::consts::TAU;
+        let make = |moss| generate_tree(&TreeParams { moss, ..p.clone() }).bark;
+        let dry = make(0.);
+        assert!(dry.mask.mips[0].chunks_exact(4).all(|q| q[3] == 0));
+        let wet = make(1.);
+        let film = make(p.moss);
+        let w = film.mask.size as usize;
+        let h = film.mask.height as usize;
+        let mut halves = [0u64; 2];
+        let (mut across, mut full) = (0, 0u64);
+        let light = |c: &[u8]| 21 * c[0] as i32 + 72 * c[1] as i32 + 7 * c[2] as i32;
+        for y in h - 79..h - 4 {
+            for x in 0..w {
+                let i = 4 * (y * w + x);
+                let shade = (x as f32 / w as f32 * std::f32::consts::TAU - angle).cos() > 0.;
+                let m = film.mask.mips[0][i + 3];
+                let max = wet.mask.mips[0][i + 3];
+                assert!(m <= max && m < 160);
+                halves[shade as usize] += m as u64;
+                full += max as u64;
+                if film.mask.mips[0][i] < 10 && m > 40 {
+                    across += 1;
+                }
+                for bark in [&film, &wet] {
+                    // Allow one level for rounding at the sRGB conversion.
+                    assert!(
+                        light(&bark.tex.albedo.mips[0][i..])
+                            <= light(&dry.tex.albedo.mips[0][i..]) + 100
+                    );
+                }
+            }
+        }
+        println!(
+            "{kind:?} default algae sums {halves:?}, maximum {full}, green ridge texels {across}"
+        );
+        assert!(halves[1] > 3 * halves[0] && across > 500);
+        assert!(full > 2 * (halves[0] + halves[1]));
     }
 }

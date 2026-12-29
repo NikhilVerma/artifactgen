@@ -26,7 +26,7 @@ pub struct TreeParams {
     pub seed: u32,
     pub texture_size: u32,
     /// 0 is young and pointed, 1 is old: a long bare trunk, few heavy limbs and a flat, open crown.
-    /// `None` takes it from the height, from 8 m (young) to 14 m (old). Only live pines use it.
+    /// `None` takes it from the height, from 8 m (young) to 14 m (old). Live oaks use it for bark only and infer it from diameter when omitted.
     /// `aged` sets it together with the width and the stem that go with it. Setting it alone, or changing the height later, leaves those two as they are.
     pub age: Option<f32>,
     /// Living oak and pine round bark width up to a power of two in 256..=4096.
@@ -48,7 +48,11 @@ impl TreeParams {
             TreeKind::Birch => (0.42, 0.022, 0.45),
         };
         let tree = TreeParams { kind, height, spread, girth, dead: false, leaves: 1.0, gnarl, roots: 0.6, moss: 0.25, tint: Vec3::ONE, seed, texture_size: 1024, bark_size: None, age: None };
-        if kind == TreeKind::Pine { TreeParams { age: None, ..tree.aged(ripe(height)) } } else { tree }
+        match kind {
+            TreeKind::Pine => TreeParams { age: None, ..tree.aged(ripe(height)) },
+            TreeKind::Oak => { let (spread, girth) = oak_figure(height); TreeParams { spread, girth, ..tree } }
+            _ => tree,
+        }
     }
     /// The same pine at another age, from 0 (young) to 1 (old), with the crown and the stem that go with it. Dead pines and other trees stay as they are.
     pub fn aged(self, age: f32) -> TreeParams {
@@ -94,6 +98,9 @@ impl TreeParams {
         if self.kind == TreeKind::Pine && !self.dead && (self.spread, self.girth) == own {
             return TreeParams { spread: 0.46, girth: 0.030, age: None, ..self }.wither()
         }
+        if self.kind == TreeKind::Oak && !self.dead && (self.spread, self.girth) == oak_figure(self.height) {
+            return TreeParams { spread: 0.95, girth: 0.055, ..self }.wither()
+        }
         self.wither()
     }
     fn wither(self) -> TreeParams {
@@ -102,6 +109,14 @@ impl TreeParams {
 }
 /// How old a pine of this height looks.
 fn ripe(height: f32) -> f32 { smoothstep(8.0, 14.0, height) }
+/// Width of the crown and of the stem of a live oak of this height, as shares of it. A tall one stands in a field and is old: broader than high, with a stem of a metre.
+/// By J. White's table (Forestry Commission Information Note 12, 1998) an oak on an average site is 1.0 m thick after about 150 years and 1.2 m after about 200.
+fn oak_figure(height: f32) -> (f32, f32) {
+    let old = smoothstep(5.0, 12.0, height);
+    // Above 12 m the stem gets thicker more slowly than the tree gets higher.
+    let tall = (height / 12.0).max(1.0);
+    (lerp(0.95, 1.17, old) / tall.powf(0.25), lerp(0.055, 0.088, old) / tall.sqrt())
+}
 /// Width of the crown and of the stem of a live pine at this age.
 fn figure(age: f32) -> (f32, f32) { (lerp(0.42, 0.60, age), lerp(0.021, 0.030, age)) }
 pub struct TreeLod {
@@ -154,48 +169,14 @@ fn crown(k: TreeKind, t: f32) -> f32 {
         TreeKind::Birch => (t.max(0.0).powf(0.5) * (1.0 - t).max(0.0).powf(0.7) * 2.0).min(1.0),
     }
 }
-/// Eight overlapping limbs and a shorter spread of shoots above the fork.
-/// Each limb has a different skirt height and reaches into its neighbours.
-fn oak_air(h: f32, wide: f32, rng: &mut Rng) -> Vec<Vec3> {
-    let mut air = Vec::new();
-    let start = rng.f() * std::f32::consts::TAU;
-    for i in 0..9 {
-        let angle = start + i as f32 * std::f32::consts::FRAC_PI_4 + rng.range(-0.14, 0.14);
-        let out = Vec3::new(angle.cos(), 0.0, angle.sin());
-        let side = out.cross(Vec3::Y);
-        let (reach, height, radius, depth) = if i == 8 {
-            (0.07, 0.79, 0.53, 0.20)
-        } else if i % 2 == 0 {
-            (rng.range(0.70, 0.80), rng.range(0.38, 0.48), rng.range(0.39, 0.52), 0.21)
-        } else {
-            (rng.range(0.54, 0.68), rng.range(0.55, 0.69), rng.range(0.46, 0.57), 0.25)
-        };
-        let centre = out * (reach * wide) + Vec3::Y * (height * h);
-        let skirt = rng.range(0.18, 0.25) * h;
-        // Some shoots start partway along the limb and rise into the gaps.
-        for j in 0..17 {
-            let inner = j < 4 && i < 8;
-            let d = rng.dir() * rng.range(0.42, 0.86);
-            let offset = out * (if inner { -0.38 } else { d.x * radius })
-                + side * d.z * radius;
-            let cluster = centre + offset * wide + Vec3::Y * (d.y * depth * h);
-            for _ in 0..10 {
-                let q = cluster + rng.dir() * Vec3::new(wide, 0.48 * h, wide) * rng.range(0.08, 0.24);
-                if q.y > skirt && q.y < h && q.x.hypot(q.z) < wide * 1.22 { air.push(q) }
-            }
-        }
-    }
-    air
-}
 /// Buds reach for free air. Each spot of air calls the nearest twig, and falls silent once a twig arrives.
 fn broad(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
     let h = p.height;
     let foot = h * match p.kind { TreeKind::Oak => 0.20, TreeKind::Birch => 0.26, _ => 0.24 };
     let wide = h * p.spread * 0.5;
-    let oak = p.kind == TreeKind::Oak && !p.dead;
-    let mut air = if oak { oak_air(h, wide, rng) } else { vec![] };
+    let mut air = vec![];
     let lobes = rng.u32();
-    while !oak && air.len() < 1700 {
+    while air.len() < 1700 {
         let t = rng.f();
         let q = rng.disc();
         let w = crown(p.kind, t);
@@ -260,6 +241,235 @@ fn bough(nodes: &mut Vec<Node>, from: usize, first: Vec3, goal: Vec3, step: f32,
         path.push(at);
     }
     path
+}
+/// Leave out rings until `keep` are left, always the one that bends the limb least. So a far limb keeps its kinks.
+fn fewer(pts: &mut Vec<(Vec3, f32)>, keep: usize) {
+    while pts.len() > keep.max(2) {
+        let bend = |i: usize| {
+            let (a, b) = (pts[i - 1].0, pts[i + 1].0 - pts[i - 1].0);
+            let t = ((pts[i].0 - a).dot(b) / b.length_squared().max(1e-12)).clamp(0.0, 1.0);
+            pts[i].0.distance(a + b * t)
+        };
+        let least = (1..pts.len() - 1).min_by(|a, b| bend(*a).total_cmp(&bend(*b))).unwrap();
+        pts.remove(least);
+    }
+}
+/// A crooked limb: short, slightly bowed pieces with a kink of up to 50 degrees between them, mostly about 35, where a side shoot took over. Every piece goes on towards the goal, so it never turns back.
+fn crooked(nodes: &mut Vec<Node>, from: usize, goal: Vec3, step: f32, rng: &mut Rng) -> Vec<usize> {
+    let (mut at, mut path) = (from, vec![]);
+    let far = nodes[from].p.distance(goal);
+    let mut round = rng.f() * std::f32::consts::TAU;
+    let mut was: Option<Vec3> = None;
+    while path.len() < 80 {
+        let to = goal - nodes[at].p;
+        let left = to.length();
+        if left < step * 0.6 { break }
+        let aim = to / left;
+        // The last piece goes straight home. Before it, pieces lean to one side of the way and then to another.
+        let last = left < step * 3.5;
+        let mut lean = if last { 0.0 } else { rng.range(0.16, 0.36) };
+        round += std::f32::consts::PI + rng.range(-0.9, 0.9);
+        let (x, y) = basis(aim);
+        let side = x * round.cos() + y * round.sin();
+        let long = if last { left } else { (far * rng.range(0.18, 0.34)).clamp(step * 2.0, left * 0.6) };
+        let n = (long / step).round().max(1.0);
+        // Between two kinks the wood bows and wavers a little. A dead straight piece looks like a pipe.
+        let (mut bow, mut wave) = (0.048 * (round * 7.0).sin(), 0.022 * (round * 11.0).sin());
+        let place = |lean: f32, bow: f32, wave: f32, t: f32| {
+            let d = aim * lean.cos() + side * lean.sin();
+            let across = aim.cross(side);
+            (d * t + (side - d * side.dot(d)) * bow * (std::f32::consts::PI * t).sin() + across * wave * (std::f32::consts::TAU * t).sin()) * long
+        };
+        // Where the kink would be too sharp, the piece leans and bows less.
+        for _ in 0..12 {
+            if was.is_none_or(|w| w.dot(place(lean, bow, wave, 1.0 / n).normalize()) > 0.67) { break }
+            (lean, bow, wave) = (lean * 0.8, bow * 0.8, wave * 0.8);
+        }
+        let start = nodes[at].p;
+        for i in 1..=n as usize {
+            let p = start + place(lean, bow, wave, i as f32 / n);
+            was = Some((p - nodes[at].p).normalize());
+            nodes.push(Node { p, up: at, r: 0.0, torn: false, dead: 0.0 });
+            at = nodes.len() - 1;
+            path.push(at);
+        }
+        if last { break }
+    }
+    path
+}
+/// How many nodes the stem of a live oak has. They come first, each on the one before.
+fn stem_of(nodes: &[Node]) -> usize { (1..nodes.len()).find(|&i| nodes[i].up + 1 != i).unwrap_or(nodes.len()) }
+/// The wood of a live oak gets its shape from what it carries, but not step by step: the stem tapers smoothly past its limbs, heavy limbs are thicker than their twigs ask for, and no wood is thicker than the wood it grows from.
+fn oak_wood(nodes: &mut [Node], load: &[f32], stem: usize) {
+    for _ in 0..30 {
+        let old: Vec<f32> = nodes[..stem].iter().map(|n| n.r).collect();
+        for i in 1..stem - 1 { nodes[i].r = old[i] * 0.5 + (old[i - 1] + old[i + 1]) * 0.25 }
+    }
+    // Its top thins out bit by bit too.
+    for i in 1..stem { nodes[i].r = nodes[i].r.max(nodes[i - 1].r * 0.78) }
+    for i in stem..nodes.len() {
+        let share = load[i] / load[0];
+        let up = nodes[i].up;
+        let most = nodes[up].r * if up < stem { 0.80 } else { 1.0 };
+        nodes[i].r = (nodes[i].r * (1.0 + 0.45 * smoothstep(0.008, 0.05, share) * smoothstep(0.60, 0.30, share))).min(most);
+    }
+}
+/// How many twigs each piece of wood carries, and how far it is from there outwards to the nearest leaves. Leaves stand on living wood with two twigs at most.
+fn leafless(nodes: &[Node]) -> (Vec<f32>, Vec<f32>) {
+    let (mut load, mut bare) = (vec![0f32; nodes.len()], vec![f32::MAX; nodes.len()]);
+    for i in (1..nodes.len()).rev() {
+        load[i] = load[i].max(1.0);
+        if load[i] <= 2.0 && nodes[i].dead == 0.0 { bare[i] = 0.0 }
+        let up = nodes[i].up;
+        load[up] += load[i];
+        bare[up] = bare[up].min(bare[i] + nodes[i].p.distance(nodes[up].p));
+    }
+    (load, bare)
+}
+/// The stem of an oak goes on into the crown and is its middle. Limbs leave it one above the other, low ones nearly level, high ones steep.
+/// They carry many small clouds of leaves in layers, all inside one broad round dome, with small gaps everywhere.
+fn live_oak(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
+    let h = p.height;
+    let step = h * 0.028;
+    // No two domes are alike: wider one way than the other, leaning, and two in three lost a limb.
+    let wide = Vec2::new(rng.range(0.88, 1.08), rng.range(0.88, 1.08)) * h * p.spread * 0.5;
+    let tilt = rng.disc() * 0.20;
+    let mut nodes = vec![Node { p: Vec3::ZERO, up: usize::MAX, r: 0.0, torn: false, dead: 0.0 }];
+    let mut d = Vec3::new(tilt.x, 1.0, tilt.y).normalize();
+    let mut turn = rng.f() * std::f32::consts::TAU;
+    // A young stem grows up with gentle bends. The kinks come with age.
+    let most = lerp(0.14, 0.42, smoothstep(5.0, 12.0, h));
+    while nodes.last().unwrap().p.y < h * 0.78 && nodes.len() < 200 {
+        let l = nodes.last().unwrap().p;
+        // In the crown the stem has kinks too: each limb that leaves pushes it to the other side.
+        if nodes.len() % 4 == 0 {
+            turn += 2.399;
+            let crook = lerp(0.06, most, smoothstep(0.14, 0.32, l.y / h)) * (0.4 + 0.6 * p.gnarl);
+            d = (Vec3::new(tilt.x, 1.0, tilt.y) + Vec3::new(turn.cos(), 0.0, turn.sin()) * crook).normalize();
+        }
+        nodes.push(Node { p: l + d * step, up: nodes.len() - 1, r: 0.0, torn: false, dead: 0.0 });
+    }
+    let stem = nodes.len();
+    // The dome, seen from its middle: broad, with full shoulders, a round peak a little off the middle, and hills and dips. Some crowns hang nearly to the ground.
+    let middle = Vec3::new(tilt.x * 0.44, 0.44, tilt.y * 0.44) * h;
+    let lumps = [rng.f() * 6.28, rng.f() * 6.28, rng.f() * 6.28];
+    let peak = { let a = rng.f() * 6.28; Vec2::new(a.cos(), a.sin()) * rng.range(0.12, 0.38) };
+    let hang = if rng.chance(0.4) { 0.335 } else { 0.275 };
+    let dome = |d: Vec3| {
+        let a = d.z.atan2(d.x);
+        let crest = 0.84 + 0.22 * (-(Vec2::new(d.x, d.z) - peak).length_squared() / 0.40).exp();
+        let hill = 1.0 + 0.085 * (2.0 * a + lumps[0]).sin() + 0.070 * (3.0 * a + lumps[1] + 2.0 * d.y).sin() + 0.045 * (5.0 * a + lumps[2] - 4.0 * d.y).sin();
+        let square = (d.x.hypot(d.z).powf(2.2) + d.y.abs().powf(2.2)).powf(-1.0 / 2.2);
+        let q = d * square * Vec3::new(wide.x, h * if d.y > 0.0 { 0.49 * crest } else { hang }, wide.y) * hill;
+        // The tree is as high as asked, whatever the hills.
+        q.with_y(q.y.min(h * 0.50))
+    };
+    let count = 9 + rng.int(3);
+    let start = rng.f() * std::f32::consts::TAU;
+    let broken = if rng.chance(0.67) { 2 + rng.int(count - 4) } else { count };
+    let mut hole = None;
+    // The inner half of the low limbs, which one sees from below and from the side.
+    let mut beam: Vec<usize> = vec![];
+    for k in 0..count {
+        let t = k as f32 / (count - 1) as f32;
+        let y = h * (lerp(0.17, 0.64, t) + rng.range(-0.015, 0.015));
+        let from = (1..stem).min_by(|a, b| (nodes[*a].p.y - y).abs().total_cmp(&(nodes[*b].p.y - y).abs())).unwrap();
+        let a = start + k as f32 * 2.399 + rng.normal() * 0.25;
+        // The lowest three or four reach far out and sink towards the ground.
+        let rise = lerp(-0.34, 1.15, t.powf(0.95)) + rng.range(-0.10, 0.10);
+        let way = (Vec3::new(a.cos(), 0.0, a.sin()) * rise.cos() + Vec3::Y * rise.sin()).normalize();
+        let reach = lerp(0.88, 0.74, t) * rng.range(0.94, 1.04);
+        let gone = k == broken;
+        let goal = if gone { nodes[from].p + way * h * 0.13 } else { middle + dome(way) * reach };
+        let path = crooked(&mut nodes, from, goal, step, rng);
+        if !gone && t < 0.55 { beam.extend(&path[1.min(path.len())..path.len() / 2]) }
+        if gone {
+            // A storm took this limb. A short dead stump, as thick as the limb was, and a dent in the dome stay.
+            let thick = h * p.girth * 0.5 / (h * 0.00055).max(0.0035);
+            for (j, i) in path.iter().enumerate() { nodes[*i].dead = thick * lerp(0.27, 0.20, j as f32 / path.len() as f32) }
+            if let Some(i) = path.last() { nodes[*i].torn = true }
+            hole = Some(way);
+        }
+    }
+    // Leaves stand in masses, each on the end of a limb or a strong fork. Between them lie dark hollows.
+    let flat = Vec3::new(1.0, 1.0 / 0.74, 1.0);
+    let mut masses: Vec<(Vec3, Vec3, f32)> = vec![];
+    for _ in 0..4000 {
+        let (d, big) = (rng.dir(), h * rng.range(0.100, 0.165));
+        let rim = dome(d);
+        // Under the crown it is dark. Only the outer limbs keep leaves there.
+        if d.y < -0.12 && d.x.hypot(d.z) < 0.75 || hole.is_some_and(|w: Vec3| w.dot(d) > 0.93) { continue }
+        let c = middle + rim * (1.0 - 0.85 * big / rim.length()).max(0.2);
+        if masses.iter().all(|(o, _, s)| ((*o - c) * flat).length() > (big + s) * 0.98) { masses.push((c, d, big)) }
+    }
+    // A mass is a heap of small clouds, a metre or so wide on a grown tree, over its outer and upper side.
+    let mut clouds: Vec<(Vec3, f32)> = vec![];
+    for _ in 0..9000 {
+        if clouds.len() >= 178 { break }
+        let (c, out, big) = masses[rng.int(masses.len())];
+        let (q, r) = (rng.dir(), h * rng.range(0.030, 0.056));
+        if q.dot(out + Vec3::Y * 0.5) < -0.25 { continue }
+        // The edge of a mass is uneven: some clumps stand out, some lie back.
+        let c = c + q / flat * (big * rng.range(0.80, 1.14) - r * 0.6);
+        if c.y < h * 0.09 { continue }
+        if clouds.iter().all(|(o, s)| ((*o - c) * flat).length() > (r + s) * 0.70) { clouds.push((c, r)) }
+    }
+    // Deep in the hollows some leaves close the crown, so no sky shows through its top.
+    let mut deep = 0;
+    for _ in 0..3000 {
+        if deep >= 46 { break }
+        let (d, r) = (rng.dir(), h * rng.range(0.050, 0.075));
+        if d.y < -0.25 { continue }
+        let c = middle + dome(d) * rng.range(0.50, 0.74);
+        if clouds.iter().all(|(o, s)| ((*o - c) * flat).length() > (r + s) * 0.85) { clouds.push((c, r)); deep += 1 }
+    }
+    // Inner ones first, so the way to the outer ones is short. Each hangs on the nearest wood that lies further in.
+    clouds.sort_by(|a, b| (a.0 - middle).length().total_cmp(&(b.0 - middle).length()));
+    let mut forks = vec![0u32; nodes.len()];
+    for (c, r) in clouds {
+        let foot = c - Vec3::Y * r * 0.35;
+        let deep = foot.distance(middle);
+        // A shoot goes on the way its limb was going. Forks lie apart along a limb, so it gets thinner bit by bit and never ends in a thick stump.
+        let ahead = |i: usize| (nodes[i].p - nodes[nodes[i].up].p).normalize_or(Vec3::Y);
+        let cost = |i: usize| {
+            let (way, far) = (foot - nodes[i].p, nodes[i].p.distance(foot));
+            far * (1.0 + 3.0 * (0.75 - ahead(i).dot(way.normalize_or(Vec3::Y))).max(0.0)) + 1.2 * (nodes[i].p.distance(middle) - deep + r).max(0.0) + h * 0.05 * forks[i] as f32
+        };
+        let Some(at) = (1..nodes.len()).filter(|&i| nodes[i].p.y > h * 0.15 && nodes[i].dead == 0.0).min_by(|a, b| cost(*a).total_cmp(&cost(*b))) else { continue };
+        forks[at] += 1;
+        let path = crooked(&mut nodes, at, foot, step, rng);
+        forks.resize(nodes.len(), 0);
+        let mut live: Vec<usize> = path.into_iter().rev().take(3).collect();
+        if live.is_empty() { live.push(at) }
+        let mut air = vec![];
+        for _ in 0..(70.0 * (r / (h * 0.1)).powi(2)).max(7.0) as u32 {
+            // Leaves stand on the outside of a cloud, in the light. Its inside and its shaded floor are nearly empty.
+            let q = rng.dir() * rng.range(0.70, 1.0);
+            if q.y > -0.20 { air.push(c + q * r / flat) }
+        }
+        fill(&mut nodes, live, air, h * 0.022, h * 0.07, 0.10, p.gnarl, rng);
+        // The twigs inside a cloud carry leaves, no further limbs.
+        forks.resize(nodes.len(), 3);
+    }
+    // A limb with only one cloud at its end stays thin, and would look like a wire. A thick one looks like a beam near the stem. Old oaks grow short leafy shoots on such wood.
+    let (load, bare) = leafless(&nodes);
+    let mut since = vec![0u32; nodes.len()];
+    for i in 1..load.len() {
+        since[i] = since[nodes[i].up] + 1;
+        let wire = load[i] < 16.0 && bare[i] >= h * 0.05;
+        if nodes[i].dead > 0.0 || since[i] < 3 || !wire && !beam.contains(&i) { continue }
+        since[i] = 0;
+        let ahead = (nodes[i].p - nodes[nodes[i].up].p).normalize_or(Vec3::Y);
+        let side = ahead.cross(rng.dir()).normalize_or(Vec3::X);
+        let mut d = (ahead * 0.5 + side + Vec3::Y * 0.4).normalize();
+        let mut at = i;
+        for _ in 0..2 + rng.int(2) {
+            nodes.push(Node { p: nodes[at].p + d * h * 0.020, up: at, r: 0.0, torn: false, dead: 0.0 });
+            at = nodes.len() - 1;
+            d = (d + rng.dir() * 0.35 + Vec3::Y * 0.1).normalize();
+        }
+    }
+    nodes
 }
 /// The parts of a pine. Each one has random numbers of its own, so a part that comes or goes with age leaves all others as they are.
 #[derive(Clone, Copy)]
@@ -547,8 +757,8 @@ fn live_pine(p: &TreeParams, age: f32) -> (Vec<Node>, Vec<u32>) {
     debug_assert_eq!(nodes.len(), names.len());
     (nodes, names)
 }
-/// One leader with whorls of limbs. The lower ones died in the shade and left stubs.
-fn pine(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
+/// A dead pine: one leader with whorls of limbs. The lower ones died first, in the shade, and left stubs.
+fn dead_pine(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
     let h = p.height;
     let step = h * 0.020;
     let mut nodes = vec![Node { p: Vec3::ZERO, up: usize::MAX, r: 0.0, torn: false, dead: 0.0 }];
@@ -560,40 +770,31 @@ fn pine(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
         nodes.push(Node { p: nodes[l].p + d * step, up: l, r: 0.0, torn: false, dead: 0.0 });
         trunk.push(nodes.len() - 1);
     }
-    let foot = if p.dead { 0.42 } else { 0.34 };
+    let foot = 0.42;
     let mut turn = rng.f() * 6.28;
     let mut i = (trunk.len() as f32 * 0.16) as usize;
     while i < trunk.len() - 1 {
         let y = nodes[trunk[i]].p.y / h;
         let t = (y - foot) / (1.0 - foot);
-        let n = if t < 0.0 { 1 + rng.int(2) } else if p.dead { 4 + rng.int(3) } else { 4 + rng.int(2) };
+        let n = if t < 0.0 { 1 + rng.int(2) } else { 4 + rng.int(3) };
         for _ in 0..n {
             turn += 2.399 + rng.normal() * 0.35;
             let stub = t < 0.0;
             let len = if stub { h * rng.range(0.015, 0.09) } else { (h * p.spread * 0.5 * crown(TreeKind::Pine, t.max(0.03)) * rng.range(0.65, 1.12)).max(h * 0.03) };
             let rise = if stub { rng.range(-0.3, 0.2) } else { lerp(-0.12, 0.95, t.powf(1.4)) };
-            let live = !stub && !p.dead;
-            let (len, rise) = if live {
-                // Old whorls reach wide, sag under their own weight, then lift at the tips.
-                let width = (1.0 - t.powf(1.55)).max(0.0).powf(0.7);
-                let len = h * p.spread * 0.5 * width * rng.range(0.65, 1.02);
-                (len.max(h * 0.03), lerp(-0.30, 0.91, t.powf(1.45)) + rng.range(-0.13, 0.13))
-            } else { (len, rise) };
             let mut d = Vec3::new(turn.cos(), rise, turn.sin()).normalize();
-            let mut at = trunk[if live { i + rng.int(3) - 1 } else { i }];
+            let mut at = trunk[i];
             let steps = ((len / step).ceil() as usize).min(64);
             for s in 0..steps.max(1) {
-                let lift = if live { 0.012 + 0.11 * (s as f32 / steps as f32).powi(2) } else { 0.035 };
-                d = (d + rng.dir() * 0.16 * (0.5 + p.gnarl) + Vec3::Y * lift).normalize();
+                d = (d + rng.dir() * 0.16 * (0.5 + p.gnarl) + Vec3::Y * 0.035).normalize();
                 nodes.push(Node { p: nodes[at].p + d * step.min(len), up: at, r: 0.0, torn: false, dead: 0.0 });
                 at = nodes.len() - 1;
-                if stub && !p.dead { nodes[at].torn = true }
                 // Side shoots spread on both sides of the whorl.
                 if !stub && s >= 1 && s + 1 < steps.max(3) {
                     for sg in [-1.0, 1.0] {
-                        if rng.chance(if live { 0.34 } else { 0.25 }) { continue }
+                        if rng.chance(0.25) { continue }
                         let left = (steps - s) as f32 / steps as f32;
-                        let mut e = (d * 0.8 + d.cross(Vec3::Y).normalize_or(Vec3::X) * sg + Vec3::Y * rng.range(if live { -0.18 } else { 0.0 }, 0.4)).normalize();
+                        let mut e = (d * 0.8 + d.cross(Vec3::Y).normalize_or(Vec3::X) * sg + Vec3::Y * rng.range(0.0, 0.4)).normalize();
                         let mut b = at;
                         for _ in 0..((left * steps as f32 * 0.55) as usize).clamp(1, 6) {
                             e = (e + rng.dir() * 0.2 + Vec3::Y * 0.07).normalize();
@@ -630,7 +831,7 @@ struct Join {
 }
 
 impl Leader {
-    fn new(stem: &[Vec3], h: f32, whorl: f32, seed: u32, lengths: &[f32; 65]) -> Self {
+    fn new(stem: &[Vec3], h: f32, whorl: f32, seed: u32, lengths: &[f32; 65], border: f32) -> Self {
         let mut axis = vec![0.];
         for ab in stem.windows(2) {
             let (a, b) = (ab[0], ab[1]);
@@ -642,13 +843,13 @@ impl Leader {
             axis.push(axis.last().unwrap() + ds);
         }
         let top = *axis.last().unwrap();
-        let mut bands = vec![(2.5, 0)];
+        let mut bands = vec![(border, 0)];
         let mut rng = Rng::new(seed as u64 ^ 0x812);
         let span = (h * 0.30).min(4.20);
-        let change = (whorl - span * 0.6).max(2.5);
+        let change = (whorl - span * 0.6).max(border);
         let before = if whorl > 0. { change.min(top) } else { top };
         // At most 32 pairs per region, even for kilometre-scale input.
-        for (start, finish, band) in [(2.5, before, 1), (change + span, top, 4)] {
+        for (start, finish, band) in [(border, before, 1), (change + span, top, 4)] {
             if band == 4 {
                 if whorl == 0. || change >= top {
                     break;
@@ -687,9 +888,9 @@ impl Leader {
             let i = lengths
                 .partition_point(|&length| length < target)
                 .clamp(1, 64);
-            (i as f32 - 1. + (target - lengths[i - 1]) / (lengths[i] - lengths[i - 1])) * 2.5 / 64.
+            (i as f32 - 1. + (target - lengths[i - 1]) / (lengths[i] - lengths[i - 1])) * border / 64.
         } else {
-            bark::CHEST
+            bark::CHEST * border / 2.5
         };
         Self { axis, bands, chest }
     }
@@ -794,7 +995,7 @@ fn leader_uv(m: &mut MeshData, ys: &[f32], sides: usize, joins: &[Join], oak: bo
                 let k = ring * row + j;
                 // Vary the grain without sliding the seam outside its column.
                 let u = j as f32 / sides as f32;
-                let wave = (ys[ring] - 2.5).max(0.);
+                let wave = (ys[ring] - joins[2].length).max(0.);
                 let u = u + 0.042 * wave.sin() * (std::f32::consts::TAU * u).sin();
                 let uv = bark::uv(oak, band, u, t);
                 if split {
@@ -830,7 +1031,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let age = p.ripe();
     let alive = p.kind == TreeKind::Pine && !p.dead;
     // Only live pines name their nodes.
-    let (mut nodes, names) = if alive { live_pine(p, age) } else if p.kind == TreeKind::Pine { (pine(p, &mut rng), vec![]) } else { (broad(p, &mut rng), vec![]) };
+    let (mut nodes, names) = if alive { live_pine(p, age) } else if p.kind == TreeKind::Pine { (dead_pine(p, &mut rng), vec![]) } else if p.kind == TreeKind::Oak && !p.dead { (live_oak(p, &mut rng), vec![]) } else { (broad(p, &mut rng), vec![]) };
     let mut kids: Vec<Vec<usize>> = vec![vec![]; nodes.len()];
     (1..nodes.len()).for_each(|i| kids[nodes[i].up].push(i));
     // Each limb carries its twigs. Parents always come before their children.
@@ -843,13 +1044,16 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let base = p.height * p.girth * 0.5;
     // Keep taper positive on saplings thinner than the nominal twig.
     let tip = (p.height * 0.00055).max(0.0035).min(base * 0.9);
+    let oak = p.kind == TreeKind::Oak && !p.dead;
     let power = load[0].max(2.0).ln() / (base / tip).ln();
     for i in 0..nodes.len() {
         nodes[i].r = tip * load[i].powf(1.0 / power);
         // The few limbs of an old pine have grown for a century longer than their twigs.
         if age > 0.0 { nodes[i].r *= 1.0 + 0.45 * age * smoothstep(6.0, 40.0, load[i]) * smoothstep(0.55, 0.25, load[i] / load[0]) }
     }
-    if p.kind == TreeKind::Pine && !p.dead {
+    let stem = if oak { stem_of(&nodes) } else { 0 };
+    if oak { oak_wood(&mut nodes, &load, stem) }
+    if !p.dead {
         for node in &mut nodes {
             if node.torn { node.r = tip * 1.85 }
             if node.dead > 0.0 { node.r = tip * node.dead }
@@ -867,21 +1071,17 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         }
         kids.iter_mut().for_each(|k| k.retain(|i| !gone[*i]));
     }
+    // The way on is the heaviest child. On an oak a big limb can carry more than the rest of the stem, but the stem stays the stem.
+    let next = |at: usize| if at + 1 < stem { Some(at + 1) } else { kids[at].iter().copied().max_by(|a, b| load[*a].total_cmp(&load[*b])) };
     // Steps make corners; growing wood does not.
-    for _ in 0..2 {
+    // An oak is the exception: its limbs keep their kinks.
+    let soft = if oak { 0.12 } else { 0.5 };
+    for _ in 0..if oak { 1 } else { 2 } {
         let old: Vec<Vec3> = nodes.iter().map(|n| n.p).collect();
         for i in 1..nodes.len() {
-            if let Some(k) = kids[i].iter().max_by(|a, b| load[**a].total_cmp(&load[**b])) {
-                nodes[i].p = old[i] * 0.5 + (old[nodes[i].up] + old[*k]) * 0.25;
+            if let Some(k) = next(i) {
+                nodes[i].p = old[i] * (1.0 - soft) + (old[nodes[i].up] + old[k]) * (soft * 0.5);
             }
-        }
-    }
-    if p.kind == TreeKind::Oak && !p.dead {
-        // Flatten the tallest tips into a low dome while retaining local bumps.
-        for node in &mut nodes {
-            let radius = node.p.x.hypot(node.p.z) / (p.height * p.spread).max(0.01);
-            let shoulder = p.height * (0.89 - 0.58 * radius * radius);
-            node.p.y -= (node.p.y - shoulder).max(0.0) * 0.56;
         }
     }
     // Follow the thickest child for as long as there is one; every other child starts a limb.
@@ -892,7 +1092,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         let mut at = i;
         loop {
             l.push(at);
-            let Some(best) = kids[at].iter().copied().max_by(|a, b| load[*a].total_cmp(&load[*b])) else { break };
+            let Some(best) = next(at) else { break };
             start.extend(kids[at].iter().filter(|k| **k != best).map(|k| (*k, Some(at))));
             at = best;
         }
@@ -907,7 +1107,12 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let grown=live_pine || (oak && !p.dead);
     let bark_width = p.bark_size.unwrap_or(if grown { p.texture_size.saturating_mul(2).min(2048) } else { p.texture_size });
     let bark_width = if grown { bark_width.clamp(256,4096).next_power_of_two() } else { bark_width };
-    let bark_params = SheetParams { relief: if p.kind == TreeKind::Pine && !p.dead { 0.62 } else { 1.0 }, material: Material::Bark(Bark { tree: p.kind, age: smoothstep(0.08, 0.9, base * 2.0).max(0.25), dead: p.dead as u32 as f32, tint: p.tint }), metres: Vec2::new(1.0, 1.0), seed: p.seed, texture_size: bark_width, growth: Growth { moss: p.moss, soil: 0.0, drips: 0.0, ..Default::default() }, ..Default::default() };
+    // A field oak can reach the mature bark stage at 66 cm and keep
+    // adding girth afterwards. The crown age control still belongs to pine.
+    let bark_age = if oak {
+        p.age.filter(|a| a.is_finite()).unwrap_or((2. * base - 0.05) / 0.61).clamp(0., 1.)
+    } else { age };
+    let bark_params = SheetParams { relief: if p.kind == TreeKind::Pine && !p.dead { 0.62 } else { 1.0 }, material: Material::Bark(Bark { tree: p.kind, age: if grown {bark_age} else {smoothstep(0.08, 0.9, base * 2.0).max(0.25)}, dead: p.dead as u32 as f32, tint: p.tint }), metres: Vec2::new(1.0, 1.0), seed: p.seed, texture_size: bark_width, growth: Growth { moss: p.moss, soil: 0.0, drips: 0.0, ..Default::default() }, ..Default::default() };
     let tile = bark_params.metres;
     // The stem's own frame: every level starts its bark at the same side.
     let side = basis(Vec3::Y).0;
@@ -938,12 +1143,14 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let lengths = if grown && oak { foot.bark_lengths() } else { [0.;65] };
     let leader = grown.then(|| {
         let stem: Vec<_> = limbs[0].iter().map(|&i| nodes[i].p).collect();
-        Leader::new(&stem,h,whorl,p.seed,&lengths)
+        Leader::new(&stem,h,whorl,p.seed,&lengths,foot.bark_end(oak))
     });
     let wood = |level: usize, bark: &Sheet| {
         let face = Surface::new(&foot);
         let mut m = MeshData::default();
-        let thin = [0.0, tip * 1.9, tip * 5.0][level];
+        // From the middle distance on, clouds hide the twigs of a live oak.
+        let thin = [0.0, tip * if p.kind == TreeKind::Oak && !p.dead { 2.6 } else { 1.9 }, tip * 5.0][level];
+        let mut stem_indices = 0;
         for (k, l) in limbs.iter().enumerate() {
             let r0 = nodes[l[if k == 0 { 0 } else { 1 }]].r;
             // A very small tree is thinner than the limit for twigs, but its leader always stays.
@@ -979,7 +1186,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 // Fewer rings where a limb runs straight.
                 let every = [1, 2, 4][level];
                 let n = pts.len();
-                pts = pts.into_iter().enumerate().filter(|(i, _)| i % every == 0 || i + 1 == n).map(|p| p.1).collect();
+                if oak && !p.dead { fewer(&mut pts, (n - 1).div_ceil(every) + 1) }
+                else { pts = pts.into_iter().enumerate().filter(|(i, _)| i % every == 0 || i + 1 == n).map(|p| p.1).collect() }
             }
             if radius >= thin && pts.last().unwrap().1 < thin { let keep = pts.iter().position(|p| p.1 < thin).unwrap().max(1) + 1; pts.truncate(keep) }
             let mut distances=vec![];
@@ -1001,13 +1209,14 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 pts = v;
             }
             let ys: Vec<f32> = pts.iter().map(|q| q.0.y).collect();
-            let sides = [(4.0 + 11.0 * (r0 / base).sqrt() + if k == 0 { 13.0 } else { 0.0 }) as u32, (3.0 + 7.0 * (r0 / base).sqrt() + if k == 0 { 4.0 } else { 0.0 }) as u32, if k == 0 { 6 } else { 3 }][level].min(32);
+            let sides = [(if oak && !p.dead && k > 0 { 3.0 } else { 4.0 } + 11.0 * (r0 / base).sqrt() + if k == 0 { 13.0 } else { 0.0 }) as u32, (3.0 + 7.0 * (r0 / base).sqrt() + if k == 0 { 4.0 } else { 0.0 }) as u32, if k == 0 { 6 } else { 3 }][level].min(32);
             // Trade facets for the vertical wraps on long distant trunks.
             let sides = if stub && level == 1 { 3 }
                 else if level == 2 && joins.len() > 16 { 4 }
                 else { sides };
             let end = !stub && nodes[*l.last().unwrap()].torn && pts.last().unwrap().1 > tip * 1.5;
             let start = m.pos.len();
+            let indices = m.idx.len();
             let round = (std::f32::consts::TAU * r0 / tile.x).round().max(1.0);
             tube(&mut m, &Tube { pts: &pts, sides, tile, round, swell: &|_, _| 1.0, give: &give, torn: end.then_some(p.seed ^ k as u32 * 31) });
             if stub {
@@ -1030,12 +1239,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 if k == 0 {
                     leader_uv(&mut m, &distances, sides as usize, &joins, oak, &lengths);
                 } else {
-                    // One complete periodic turn, even for a limb whose tube
-                    // originally wrapped several times. Include torn tips.
-                    let last = m.uv[start..].iter().map(|uv| uv.y).fold(-1., f32::min);
-                    for uv in &mut m.uv[start..] {
-                        *uv = bark::uv(oak, 1, uv.x / round, uv.y / last);
-                    }
+                    let stem = if limbs[0].contains(&l[0]) { stem_indices } else { 0 };
+                    bark::limb(&mut m, stem, start, indices, sides as usize, &pts, oak, base, foot.bark_end(oak), whorl, p.seed ^ l[1] as u32);
                 }
             }
             if k == 0 && low > 0 && level < 2 {
@@ -1058,7 +1263,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 }
             }
             if k == 0 && grown {
-                bark::carve(&mut m, bark, oak, base, &pts, &distances, carve_detail && level == 0);
+                bark::carve(&mut m, bark, oak, base, foot.bark_end(oak), &pts, &distances, carve_detail && level == 0);
+                stem_indices = m.idx.len();
             }
         }
         m
@@ -1070,7 +1276,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         !gone[i] && !nodes[i].torn && if p.kind == TreeKind::Pine {
             load[i] <= 2.5 && nodes[i].dead == 0.0
         } else {
-            load[i] <= 5.0 && nodes[i].p.y > h * 0.12
+            // An oak drops the leaves inside its crown, where no light comes. Only the last twigs keep them.
+            load[i] <= if p.kind == TreeKind::Oak { 2.0 } else { 5.0 } && nodes[i].dead == 0.0 && nodes[i].p.y > h * if p.kind == TreeKind::Oak { 0.07 } else { 0.12 }
         }
     }).collect();
     let mid = young.iter().map(|i| nodes[*i].p).sum::<Vec3>() / young.len().max(1) as f32;
@@ -1089,7 +1296,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         // Fewer but larger cards cover the same sky.
         let big = natural * (1.0 / share as f32).powf(0.44);
         // Old pines let the light through.
-        let want = (want * p.leaves * lerp(1.0, 0.80, age)).min(36000.0);
+        let want = (want * p.leaves * if p.kind == TreeKind::Oak { 0.86 } else { lerp(1.0, 0.80, age) }).min(36000.0);
         // The sprays of a live pine belong to their twig, so they stay in place when another twig comes or goes. Other trees draw a twig for each.
         let sprays: Vec<(usize, Rng)> = if alive {
             let each = want / young.len() as f32;
@@ -1127,7 +1334,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                     let patch = noise(at * 0.83, p.seed ^ 0x75ab);
                     let rim = smoothstep(0.55, 0.90, away.length());
                     let reach = lerp(0.63, 1.16, smoothstep(-0.30, 0.29, patch));
-                    s * [1.04, 0.98, 0.94][level] * lerp(1.0, reach, rim)
+                    s * [1.10, 0.86, 0.97][level] * lerp(1.0, reach, rim)
                 },
                 _ => s,
             };
@@ -1141,7 +1348,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 // A small group of ageing leaves belongs to one twig, not every spray.
                 let slot = if hash_u32(i as u32 ^ p.seed) % 90 == 0 && r.chance(0.42) { 0 } else { 1 + r.int(if level == 0 { NEAR } else { SLOTS - NEAR } - 1) };
                 let slot = if level == 0 { slot } else { NEAR + slot };
-                card(&mut m, at, along, front, span * s, slot, bend, if level == 0 { 2 } else { 1 }, soft, wind, sky);
+                if level == 0 { folded(&mut m, at, along, front, span * s, slot, bend, soft, wind, sky) } else { card(&mut m, at, along, front, span * s, slot, bend, 1, soft, wind, sky) }
             } else if p.kind == TreeKind::Pine && level == 0 {
                 // Cross two planes through each bud for the price of one bent card.
                 let across = along.cross(front).normalize_or(basis(along).0);
@@ -1164,7 +1371,27 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         }
         m
     };
-    let bark_sheet = || if grown { bark::bake(&bark_params,&foot,oak,p.tint,&lengths) } else { generate_sheet(&bark_params) };
+    // A repeating band has one history. Average its occurrences over
+    // the complete leader so thinning a level never changes the samples.
+    let diameter = |band: usize, t: f32| {
+        let plan = leader.as_ref().unwrap();
+        let (mut start, mut sum, mut count) = (0., 0., 0);
+        for &(end, id) in &plan.bands {
+            if id == band {
+                let y = lerp(start, end, t);
+                let i = plan.axis.partition_point(|&a| a < y).clamp(1, plan.axis.len() - 1);
+                let f = ((y - plan.axis[i-1]) / (plan.axis[i] - plan.axis[i-1]).max(1e-6)).clamp(0., 1.);
+                let r = |j: usize| nodes[limbs[0][j]].r;
+                sum += 2000. * lerp(r(i-1), r(i), f);
+                count += 1;
+            }
+            start = end;
+        }
+        if count == 0 { 2000. * base * 0.25 } else { sum / count as f32 }
+    };
+    let bark_sheet = || if grown {
+        bark::bake(&bark_params, &foot, oak, p.tint, &lengths, h, &diameter)
+    } else { generate_sheet(&bark_params) };
     let (bark, tex) = rayon::join(bark_sheet, || full.then(|| paint(leafage, p.seed, p.texture_size.min(4096), p.tint)));
     let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l, &bark), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
     // Show only the buried wood a 20 degree slope can expose.
@@ -1172,8 +1399,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     above.pos.iter_mut().for_each(|p| p.y = p.y.max(-0.04 - 0.38 * p.x.hypot(p.z)));
     let whole = [(&above, &bark.tex), (&lods[0].leaves, tex.as_ref().unwrap_or(&bark.tex))];
     let far = FarTree::draw(&whole, p.texture_size.clamp(512,4096), &give);
-    // The turning picture takes over from level 1 in a cross-fade. A pine made of the near tufts would look different and show the fade as speckle.
-    let whole = if p.kind == TreeKind::Pine { [whole[0], (&lods[1].leaves, whole[1].1)] } else { whole };
+    // The turning picture takes over from level 1 in a cross-fade. Made of the near tufts, a pine would look different and show the fade as speckle. The small leaves of an oak's far twigs keep their grain, where near sprays melt into patches.
+    let whole = if matches!(p.kind, TreeKind::Pine | TreeKind::Oak) { [whole[0], (&lods[1].leaves, whole[1].1)] } else { whole };
     let turning = Turning::draw(&whole, p.texture_size.min(2048) * 2, give(Vec3::Y * h), h * 4.0);
     TreeAsset { params: p.clone(), bark, leaves: tex, lods, far, turning, trunk: base, foot, ms: clock.ms() }
 }
@@ -1187,7 +1414,7 @@ mod tests {
         for whorl in [0., 5.5e8] {
             let stem = [Vec3::ZERO, Vec3::Y * 1e9];
             let pts = stem.map(|p| (p, 1.));
-            let plan = Leader::new(&stem, 1e9, whorl, 42, &[0.; 65]);
+            let plan = Leader::new(&stem, 1e9, whorl, 42, &[0.; 65], 2.5);
             assert!(plan.bands.len() <= 130);
             let foot = Foot::grow(TreeKind::Pine, 0., 1., &[], 42);
             let (p, _, axis) = plan.rings(&pts, 1e9, &foot, 0);
@@ -1205,7 +1432,7 @@ mod tests {
             let lengths = if oak { foot.bark_lengths() } else { [0.; 65] };
             for h in [2.05, 2.5001, 13., 27.] {
                 let stem = [0., h * 0.52, h * 0.81, h].map(|y| Vec3::Y * y);
-                let plan = Leader::new(&stem, h, if oak { 0. } else { h * 0.56 }, 11, &lengths);
+                let plan = Leader::new(&stem, h, if oak { 0. } else { h * 0.56 }, 11, &lengths, foot.bark_end(oak));
                 let wood = stem.map(|p| (p, 0.31));
                 for level in 0..3 {
                     let truncated = &wood[..4 - level];
@@ -1234,7 +1461,8 @@ mod tests {
                     leader_uv(&mut m, &axis, 8, &joins, oak, &lengths);
                     if end >= plan.chest {
                         let j = axis.iter().position(|&x| x == plan.chest).unwrap();
-                        assert!((m.uv[j * 9].y - (1. - 108. / 156.)).abs() < 1e-5);
+                        let expected = bark::uv(oak,0,0.,bark::CHEST/2.5);
+                        assert!((m.uv[j * 9].y - expected.y).abs() < 1e-5);
                     }
                     for ((i, &(stop, band)), join) in expected.into_iter().zip(&joins[2..]) {
                         let start = if i == 0 { 0. } else { plan.bands[i - 1].0 };
@@ -1276,6 +1504,61 @@ mod tests {
                 assert!(each.len() + 3 > nodes.len(), "seed {seed}: twigs share a name");
             }
         }
+    }
+    #[test]
+    fn oak_limbs_have_kinks_and_never_turn_back() {
+        for seed in 1..=400 {
+            let mut rng = Rng::new(seed);
+            let goal = Vec3::new(3.0, 1.5, 0.5) * rng.range(0.3, 1.5);
+            let mut nodes = vec![Node { p: Vec3::ZERO, up: usize::MAX, r: 0.0, torn: false, dead: 0.0 }];
+            crooked(&mut nodes, 0, goal, 0.3, &mut rng);
+            assert!(nodes.last().unwrap().p.distance(goal) < 0.2, "limb {seed} misses its goal");
+            assert!(nodes.windows(2).all(|n| n[1].p.distance(goal) < n[0].p.distance(goal)), "limb {seed} turns back");
+            let ways: Vec<Vec3> = nodes.windows(2).map(|n| (n[1].p - n[0].p).normalize()).collect();
+            let kinks: Vec<f32> = ways.windows(2).map(|w| w[0].dot(w[1]).clamp(-1.0, 1.0).acos().to_degrees()).collect();
+            assert!(kinks.iter().all(|k| *k < 51.0), "limb {seed} has a hook: {kinks:?}");
+            assert!(goal.length() < 1.5 || kinks.iter().any(|k| *k > 10.0), "limb {seed} is straight");
+        }
+    }
+    #[test]
+    fn an_oak_stem_tapers_smoothly_and_goes_up() {
+        for h in [3.0, 5.0, 9.0, 12.0, 20.0] {
+            for seed in 1..=20 {
+                let p = TreeParams::fit(TreeKind::Oak, h, seed);
+                let mut nodes = live_oak(&p, &mut Rng::new(seed as u64 ^ 0x7ee5));
+                let (load, stem) = (leafless(&nodes).0, stem_of(&nodes));
+                assert!(nodes[stem - 1].p.y > h * 0.75, "seed {seed}, {h} m: the stem ends at {:.2} m", nodes[stem - 1].p.y);
+                for (n, l) in nodes.iter_mut().zip(&load) { n.r = l.powf(0.55) }
+                oak_wood(&mut nodes, &load, stem);
+                for i in 1..stem {
+                    let (a, b) = (nodes[i - 1].r, nodes[i].r);
+                    assert!(b <= a * 1.0001 && b > a * 0.72, "seed {seed}, {h} m: the stem goes from {a:.2} to {b:.2} in one step, at {:.2} m", nodes[i].p.y);
+                }
+                assert!((stem..nodes.len()).all(|i| nodes[i].r <= nodes[nodes[i].up].r), "seed {seed}, {h} m: wood thicker than what it grows from");
+                // A young stem stands straight or leans gently, 17 degrees at most.
+                let lean = nodes[stem - 1].p.x.hypot(nodes[stem - 1].p.z) / nodes[stem - 1].p.y;
+                assert!(h > 5.0 || lean < 0.30, "seed {seed}, {h} m: the stem leans {lean:.2}");
+            }
+        }
+    }
+    #[test]
+    fn no_piece_of_an_oak_limb_is_a_pipe() {
+        let mut straight = 0;
+        for seed in 1..=400 {
+            let mut nodes = vec![Node { p: Vec3::ZERO, up: usize::MAX, r: 0.0, torn: false, dead: 0.0 }];
+            crooked(&mut nodes, 0, Vec3::new(5.0, 0.4, 0.5), 0.34, &mut Rng::new(seed));
+            // Five steps in a line are 1.7 m of pipe on a grown oak.
+            straight += nodes.windows(6).filter(|n| {
+                let d = (n[5].p - n[0].p).normalize();
+                n.iter().all(|q| (q.p - n[0].p).cross(d).length() < 0.02)
+            }).count();
+            let mut pts: Vec<(Vec3, f32)> = nodes.iter().map(|n| (n.p, 0.1)).collect();
+            let half = (pts.len() - 1).div_ceil(2) + 1;
+            fewer(&mut pts, half);
+            assert_eq!(pts.len(), half);
+            assert_eq!((pts[0].0, pts[half - 1].0), (nodes[0].p, nodes.last().unwrap().p));
+        }
+        assert!(straight < 40, "{straight} straight pieces on 400 limbs");
     }
     #[test]
     fn dead_pine_limbs_are_straight_and_far_apart() {
@@ -1360,6 +1643,23 @@ mod tests {
         })).collect();
         assert!(found.iter().map(|f| f.0).sum::<usize>() > 10, "too few snags to say anything");
         let bad: Vec<&String> = found.iter().flat_map(|f| &f.1).collect();
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+    #[test]
+    fn no_oak_twig_is_a_bare_wire() {
+        let mut bad = vec![];
+        for seed in 1..=30 {
+            for h in [6.0, 12.0, 20.0] {
+                let p = TreeParams::fit(TreeKind::Oak, h, seed);
+                let nodes = live_oak(&p, &mut Rng::new(seed as u64 ^ 0x7ee5));
+                let (load, bare) = leafless(&nodes);
+                let long = (1..nodes.len()).filter(|&i| nodes[i].dead == 0.0 && load[i] < 12.0).map(|i| bare[i]).fold(0.0, f32::max);
+                if long > h * 0.12 { bad.push(format!("seed {seed}, {h} m: thin wood without a leaf for {long:.2} m")) }
+                let from = nodes.iter().position(|n| n.dead > 0.0).map(|i| nodes[nodes[i].up].p);
+                let stump = from.map_or(0.0, |q| nodes.iter().filter(|n| n.dead > 0.0).map(|n| n.p.distance(q)).fold(0.0, f32::max));
+                if stump > h * 0.20 { bad.push(format!("seed {seed}, {h} m: a dead stump of {stump:.2} m")) }
+            }
+        }
         assert!(bad.is_empty(), "{bad:#?}");
     }
 }

@@ -243,10 +243,16 @@ impl Foot {
     }
     /// Arc length over the backs of the roots. Share the same table
     /// between levels, including levels with fewer foot rings.
+    /// Keep the whole flare in the unique piece. Unusually tall roots
+    /// still fit by spreading the same rows over a longer surface.
+    pub(super) fn bark_end(&self, oak: bool) -> f32 {
+        let end = self.base * self.top;
+        if oak { end } else { end.max(2.5) }
+    }
     pub(super) fn bark_lengths(&self) -> [f32; 65] {
         let mut lengths = [0.; 65];
         let mut last = [Vec2::ZERO; 112];
-        let step = 2.5 / 64.;
+        let step = self.bark_end(true) / 64.;
         for j in 0..=64 {
             let y = j as f32 * step / self.base;
             let ring = (y < self.top && !self.roots.is_empty()).then(|| self.ring(y));
@@ -262,7 +268,13 @@ impl Foot {
                 // Follow the steep flanks without letting one narrow
                 // notch shorten the grain everywhere around the stem.
                 through.sort_unstable_by(f32::total_cmp);
-                lengths[j] = lengths[j-1] + through[106];
+                // Large flares would spend too many rows on the toes.
+                // Favour the middle of the flare with no change of pitch
+                // at either end. The bake and all levels share this curve.
+                let t = (j as f32 - 0.5) / 64.;
+                let middle = smoothstep(0.10, 0.25, t) * (1. - smoothstep(0.55, 0.70, t));
+                let weight = 1. + 0.32 * middle * smoothstep(0.36, 0.52, self.base);
+                lengths[j] = lengths[j-1] + through[106] * weight;
             }
         }
         lengths
