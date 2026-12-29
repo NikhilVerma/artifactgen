@@ -1170,6 +1170,55 @@ fn tree_feet_end_deep_and_stay_whole() {
         }
     }
 }
+/// The open start of a limb must hide inside the wood it grows from. Seen from inside closed wood, its faces fill the whole sphere.
+#[test]
+fn oak_limbs_start_inside_other_wood() {
+    let mut bad = vec![];
+    for seed in 1..5 {
+        let t = generate_tree(&TreeParams { texture_size: 64, leaves: 0., ..TreeParams::fit(TreeKind::Oak, 12., seed) });
+        for (level, l) in t.lods.iter().enumerate().take(2) {
+            let (pos, mut tris) = welded(&l.wood);
+            // Two corners at one place can round to two numbers. Join them, or a closed skin seems to have a slit.
+            let mut order: Vec<usize> = (0..pos.len()).collect();
+            order.sort_by(|a, b| pos[*a].x.total_cmp(&pos[*b].x));
+            let mut same: Vec<usize> = (0..pos.len()).collect();
+            for (n, &a) in order.iter().enumerate() {
+                for &b in order[n + 1..].iter().take_while(|b| pos[**b].x - pos[a].x < 2e-5) { if pos[a].distance(pos[b]) < 2e-5 { same[b] = same[a] } }
+            }
+            for t in &mut tris { *t = t.map(|i| same[i]) }
+            let mut part: Vec<usize> = (0..pos.len()).collect();
+            fn top(part: &mut [usize], mut i: usize) -> usize { while part[i] != i { part[i] = part[part[i]]; i = part[i] } i }
+            for t in &tris { for k in 1..3 { let (a, b) = (top(&mut part, t[0]), top(&mut part, t[k])); part[a] = b } }
+            let part: Vec<usize> = (0..pos.len()).map(|i| top(&mut part, i)).collect();
+            let mut edges = std::collections::BTreeMap::new();
+            for t in &tris { for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] { if a != b { *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1 } } }
+            // The open rings. Edges that touch belong to one ring.
+            let open: Vec<(usize, usize)> = edges.into_iter().filter(|((a, _), n)| *n == 1 && pos[*a].y > 0.5).map(|(e, _)| e).collect();
+            let mut link: Vec<usize> = (0..pos.len()).collect();
+            for (a, b) in &open { let (a, b) = (top(&mut link, *a), top(&mut link, *b)); link[a] = b }
+            let mut rings = std::collections::BTreeMap::<usize, std::collections::BTreeSet<usize>>::new();
+            for (a, b) in &open { rings.entry(top(&mut link, *a)).or_default().extend([*a, *b]) }
+            for ring in rings.into_values() {
+                let own = part[*ring.first().unwrap()];
+                let mid = ring.iter().map(|i| pos[*i]).sum::<Vec3>() / ring.len() as f32;
+                let wide = ring.iter().map(|i| pos[*i].distance(mid)).fold(0., f32::max);
+                // Thin twigs may start at the skin. Nobody sees that.
+                if wide < 0.03 { continue }
+                let out = ring.iter().filter(|i| {
+                    let p = pos[**i].lerp(mid, 0.04);
+                    let full: f32 = tris.iter().filter(|t| part[t[0]] != own).map(|t| {
+                        let [a, b, c] = t.map(|k| pos[k] - p);
+                        let (x, y, z) = (a.length(), b.length(), c.length());
+                        2. * a.dot(b.cross(c)).atan2(x * y * z + a.dot(b) * z + b.dot(c) * x + c.dot(a) * y)
+                    }).sum();
+                    full.abs() < 2. * std::f32::consts::PI
+                }).count();
+                if out > 0 { bad.push(format!("seed {seed}, level {level}: {out} of {} corners of a limb {:.0} cm thick stick out at {mid:.2}", ring.len(), wide * 200.)) }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} open ends: {bad:#?}", bad.len());
+}
 #[test]
 fn tree_feet_are_uneven_and_alike_on_all_levels() {
     for (kind, t) in feet() {

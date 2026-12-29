@@ -242,30 +242,45 @@ fn bough(nodes: &mut Vec<Node>, from: usize, first: Vec3, goal: Vec3, step: f32,
     }
     path
 }
+/// The place on a drawn limb that is nearest to `q`, and how thick the limb is there.
+fn seat(pts: &[(Vec3, f32)], q: Vec3) -> Option<(Vec3, f32)> {
+    pts.windows(2).map(|w| {
+        let d = w[1].0 - w[0].0;
+        let t = ((q - w[0].0).dot(d) / d.length_squared().max(1e-12)).clamp(0.0, 1.0);
+        (w[0].0 + d * t, lerp(w[0].1, w[1].1, t))
+    }).min_by(|a, b| a.0.distance(q).total_cmp(&b.0.distance(q)))
+}
+/// The arc that takes the place of the corner at `b`, from 0 to 1. None where the wood runs nearly straight: under 12 degrees nobody sees a corner.
+fn arc((a, ra): (Vec3, f32), (b, r): (Vec3, f32), (c, rc): (Vec3, f32)) -> Option<impl Fn(f32) -> (Vec3, f32)> {
+    let (to, on) = (b - a, c - b);
+    if to.normalize_or(Vec3::Y).dot(on.normalize_or(Vec3::Y)) > 0.978 { return None }
+    let cut = |long: f32| (1.6 * r / long.max(1e-6)).min(0.48);
+    let (s, t) = (cut(to.length()), cut(on.length()));
+    let (from, end) = ((b - to * s, lerp(r, ra, s)), (b + on * t, lerp(r, rc, t)));
+    Some(move |q: f32| (from.0.lerp(b, q).lerp(b.lerp(end.0, q), q), lerp(from.1, end.1, q)))
+}
 /// Wood grows round a kink, it does not fold there: put a short arc in place of each sharp corner.
 fn rounded(pts: &[(Vec3, f32)]) -> Vec<(Vec3, f32)> {
     let mut out = vec![pts[0]];
     for w in pts.windows(3) {
-        let [(a, ra), (b, r), (c, rc)] = [w[0], w[1], w[2]];
-        let (to, on) = (b - a, c - b);
-        // Under 12 degrees nobody sees a corner.
-        if to.normalize_or(Vec3::Y).dot(on.normalize_or(Vec3::Y)) > 0.978 { out.push(w[1]); continue }
-        let cut = |long: f32| (1.6 * r / long.max(1e-6)).min(0.48);
-        let (s, t) = (cut(to.length()), cut(on.length()));
-        let (from, end) = ((b - to * s, lerp(r, ra, s)), (b + on * t, lerp(r, rc, t)));
-        out.extend([0.0, 0.33, 0.67, 1.0].map(|q| (from.0.lerp(b, q).lerp(b.lerp(end.0, q), q), lerp(from.1, end.1, q))));
+        match arc(w[0], w[1], w[2]) {
+            Some(at) => out.extend([0.0, 0.33, 0.67, 1.0].map(at)),
+            None => out.push(w[1]),
+        }
     }
     out.push(*pts.last().unwrap());
     out
 }
 /// Leave out rings until `keep` are left, always the one that is missed least: it bends the limb little, and the limb is thin there. So a far limb keeps its kinks, and straight pieces pay for the round ones.
-fn fewer(pts: &mut Vec<(Vec3, f32)>, keep: usize) {
+/// The first `hold` metres keep their rings as long as others are left: there the bark of the stem turns into the bark of the limb.
+fn fewer(pts: &mut Vec<(Vec3, f32)>, keep: usize, hold: f32) {
+    let root = pts[0].0;
     while pts.len() > keep.max(2) {
         let bend = |i: usize| {
             let (a, b, c) = (pts[i - 1].0, pts[i].0, pts[i + 1].0);
             let t = ((b - a).dot(c - a) / (c - a).length_squared().max(1e-12)).clamp(0.0, 1.0);
             let turn = (b - a).normalize_or(Vec3::Y).dot((c - b).normalize_or(Vec3::Y)).clamp(-1.0, 1.0).acos();
-            b.distance(a.lerp(c, t)) + 0.35 * turn * pts[i].1
+            b.distance(a.lerp(c, t)) + 0.35 * turn * pts[i].1 + if b.distance(root) < hold { 1e3 } else { 0.0 }
         };
         let least = (1..pts.len() - 1).min_by(|a, b| bend(*a).total_cmp(&bend(*b))).unwrap();
         pts.remove(least);
@@ -1171,12 +1186,17 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         let stem: Vec<_> = limbs[0].iter().map(|&i| nodes[i].p).collect();
         Leader::new(&stem,h,whorl,p.seed,&lengths,foot.bark_end(oak))
     });
+    // Which limb each node belongs to, not counting where it only starts.
+    let mut home = vec![0; nodes.len()];
+    for (k, l) in limbs.iter().enumerate() { for i in &l[(k > 0) as usize..] { home[*i] = k } }
     let wood = |level: usize, bark: &Sheet| {
         let face = Surface::new(&foot);
         let mut m = MeshData::default();
         // From the middle distance on, clouds hide the twigs of a live oak.
         let thin = [0.0, tip * if p.kind == TreeKind::Oak && !p.dead { 2.6 } else { 1.9 }, tip * 5.0][level];
         let mut stem_indices = 0;
+        // The limbs as this level draws them, with their number of sides.
+        let mut drawn: Vec<(Vec<(Vec3, f32)>, u32)> = vec![(vec![], 0); limbs.len()];
         for (k, l) in limbs.iter().enumerate() {
             let r0 = nodes[l[if k == 0 { 0 } else { 1 }]].r;
             // A very small tree is thinner than the limit for twigs, but its leader always stays.
@@ -1211,8 +1231,14 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             // The limbs of a live oak bend in arcs, with as many rings as before.
             if oak && !p.dead && k > 0 && pts.len() > 2 {
                 let n = pts.len();
+                let from = nodes[l[0]].r;
+                // Its open end hides inside its parent: on the line this level draws it along, and thinner than the parent's flat sides.
+                let (parent, sides) = &drawn[home[l[0]]];
+                if let Some((at, r)) = seat(parent, pts[0].0) {
+                    pts[0] = (at, pts[0].1.min(r * 0.85 * (std::f32::consts::PI / *sides as f32).cos()));
+                }
                 pts = rounded(&pts);
-                fewer(&mut pts, (n - 1).div_ceil([1, 2, 4][level]) + 1);
+                fewer(&mut pts, (n - 1).div_ceil([1, 2, 4][level]) + 1, if limbs[0].contains(&l[0]) && level == 0 { from + 0.45 } else { 0.0 });
             } else if level > 0 && !(grown && k == 0) {
                 // Fewer rings where a limb runs straight.
                 let every = [1, 2, 4][level];
@@ -1244,6 +1270,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             let sides = if stub && level == 1 { 3 }
                 else if level == 2 && joins.len() > 16 { 4 }
                 else { sides };
+            if oak && !p.dead { drawn[k] = (pts.clone(), sides) }
             let end = !stub && nodes[*l.last().unwrap()].torn && pts.last().unwrap().1 > tip * 1.5;
             let start = m.pos.len();
             let indices = m.idx.len();
@@ -1603,7 +1630,7 @@ mod tests {
             let n = nodes.len();
             let old: Vec<(Vec3, f32)> = nodes.iter().enumerate().map(|(i, q)| (q.p, lerp(0.20, 0.08, i as f32 / n as f32))).collect();
             let mut pts = rounded(&old);
-            fewer(&mut pts, n);
+            fewer(&mut pts, n, 0.0);
             assert_eq!((pts.len(), pts[0].0, pts[n - 1].0), (n, old[0].0, old[n - 1].0));
             let corners = |v: &[(Vec3, f32)]| v.windows(3).filter(|w| (w[1].0 - w[0].0).angle_between(w[2].0 - w[1].0).to_degrees() > 30.0).count();
             sharp += corners(&pts);
@@ -1629,7 +1656,7 @@ mod tests {
             }).count();
             let mut pts: Vec<(Vec3, f32)> = nodes.iter().map(|n| (n.p, 0.1)).collect();
             let half = (pts.len() - 1).div_ceil(2) + 1;
-            fewer(&mut pts, half);
+            fewer(&mut pts, half, 0.0);
             assert_eq!(pts.len(), half);
             assert_eq!((pts[0].0, pts[half - 1].0), (nodes[0].p, nodes.last().unwrap().p));
         }
