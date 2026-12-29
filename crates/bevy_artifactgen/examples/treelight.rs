@@ -1,7 +1,8 @@
 //! Our trees and ferns in Bevy's light: near, middle and far, under several skies.
 //! cargo run --release -p bevy_artifactgen --example treelight -- OUT TAG LIGHTS VIEWS [words]
 //! Lights: noon, low, cloud, colour (orange from one side, blue from the other, no sun), suns (two of them), or a SKY.hdr.
-//! Views: fern, near, canopy, middle, thirty (one oak 30 m away, sun from the side), far, floor and leaves (shadows on the ground), row, walk0 to walk9 (68 to 50 m from a tree).
+//! Views: fern, near, canopy, middle, thirty (one oak 30 m away, sun from the side), far, floor and leaves (shadows on the ground), row, walk0 to walk9 (68 to 50 m from a tree),
+//! leafin0 and leafout0 (a leaf from a metre away, the low sun behind it or behind you, the number is centimetres to the side).
 //! Words: `noao` without the engine's occlusion. `seed=5` grows other trees, `pine` puts a pine where the near oak and the one 30 m away stand.
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
@@ -79,6 +80,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     let bare = plan.says("bare") || plan.says("truth");
     let trees = [TreeKind::Oak, TreeKind::Pine].map(|k| {
         let mut t = Thing::Tree(TreeParams::fit(k, 11.0, plan.number("seed=", 2.0) as u32)).bake();
+        if k == TreeKind::Oak { let _ = LEAF.set(sunny_leaf(&t)); }
         // The far picture holds the same shade as the mesh.
         if bare && let Some(far) = &mut t.turning {
             far.tex.orm.unpack();
@@ -128,7 +130,23 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     if !plan.linear() && big == 1 { cam.insert(Fxaa::default()); }
     if !plan.says("noao") && !plan.says("truth") { cam.insert(ScreenSpaceAmbientOcclusion::default()); }
 }
+/// The near oak's outermost leaf card towards the low sun, between 2 and 4 m up.
+static LEAF: std::sync::OnceLock<Vec3> = std::sync::OnceLock::new();
+const LOW_SUN: Vec3 = Vec3::new(1.0, 0.0, -0.45);
+fn sunny_leaf(oak: &bevy_artifactgen::artifactgen::thing::Baked) -> Vec3 {
+    let turn = Quat::from_rotation_y(6.5 * 1.7 - 13.0);
+    oak.parts.iter().filter(|p| p.leafy && p.name != "far").flat_map(|p| {
+        let m = &p.levels[0].mesh;
+        m.idx.chunks_exact(3).map(move |t| { let v = (m.pos[t[0] as usize] + m.pos[t[1] as usize] + m.pos[t[2] as usize]) / 3.0 + p.at; turn * Vec3::new(v.x, v.y, v.z) + Vec3::new(6.5, 0.0, -13.0) })
+    }).filter(|v| (2.0..4.0).contains(&v.y)).max_by(|a, b| a.dot(LOW_SUN).total_cmp(&b.dot(LOW_SUN))).expect("an oak has low leaves")
+}
 fn view(name: &str) -> (Transform, f32) {
+    // One leaf from a metre away, the sun behind it or behind the camera, so many centimetres to the side.
+    if let Some((side, cm)) = name.strip_prefix("leafin").map(|c| (-1.0, c)).or(name.strip_prefix("leafout").map(|c| (1.0, c))) {
+        let (leaf, sun) = (*LEAF.get().unwrap(), LOW_SUN.normalize());
+        let step = sun.cross(Vec3::Y) * cm.parse::<f32>().unwrap_or(0.0) * 0.01;
+        return (Transform::from_translation(leaf + sun * side + step).looking_at(leaf + step, Vec3::Y), 0.6);
+    }
     let (from, to, fov) = match name {
         "fern" => (Vec3::new(-0.7, 1.15, -0.9), Vec3::new(-1.0, 0.28, -3.0), 0.75),
         // Shadows on the ground: a fern's from 3 m, the oak's from 12.
