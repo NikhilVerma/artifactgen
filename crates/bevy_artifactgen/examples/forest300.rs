@@ -10,6 +10,7 @@
 //! `ThingHandles::cut_once`. `reach=300` lets the sun's shadow maps end at 300 m, not at Bevy's 150.
 //! `low` puts the sun 14 degrees high. `one` plants a single tree, 30 m away. `wide` plants 3000 of them, 60 to 360 m away.
 //! It also says what the processor does for one frame, apart from waiting: `game` is Bevy's main schedule, `render` its render schedule.
+//! `card` is what the graphics card still needs once the frame is handed over. It is the one to compare when the processor is busy.
 use bevy::{app::ScheduleRunnerPlugin, camera::{RenderTarget, ShadowLodOrigin}, core_pipeline::prepass::DepthPrepass, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat}, renderer::RenderDevice}};
 use bevy_artifactgen::artifactgen::{skin::TreeKind, thing::Thing, tree::*};
 use bevy_artifactgen::*;
@@ -19,7 +20,7 @@ use std::time::Instant;
 #[derive(Component)]
 struct Wood;
 #[derive(Resource, Default)]
-struct Clock { began: Option<Instant>, game: Vec<f32>, render: Vec<f32>, last: Option<Instant>, phase: usize, frames: Vec<f32>, since: f32, off: Vec<f32>, on: Vec<f32>, done: String }
+struct Clock { began: Option<Instant>, game: Vec<f32>, render: Vec<f32>, card: Vec<f32>, card_on: Vec<f32>, card_off: Vec<f32>, last: Option<Instant>, phase: usize, frames: Vec<f32>, since: f32, off: Vec<f32>, on: Vec<f32>, done: String }
 
 fn asked(what: &str) -> bool {
     std::env::args().any(|a| a == what)
@@ -34,6 +35,7 @@ fn main() {
         .add_systems(Last, |mut c: ResMut<Clock>| if let Some(t) = c.began && c.since > 1.5 {
             c.game.push(t.elapsed().as_secs_f32() * 1000.0);
             c.render.push(RENDERED.load(Ordering::Relaxed) as f32 / 1000.0);
+            c.card.push(CARD.load(Ordering::Relaxed) as f32 / 1000.0);
         });
     app.sub_app_mut(RenderApp)
         .add_systems(Render, (|| *RENDER_BEGAN.lock().unwrap() = Some(Instant::now())).in_set(RenderSystems::ExtractCommands))
@@ -48,13 +50,15 @@ static CLEARED: AtomicU32 = AtomicU32::new(0);
 static RENDER_BEGAN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 /// Microseconds from the start of the last render schedule until its frame was handed over.
 static RENDERED: AtomicU32 = AtomicU32::new(0);
+/// Microseconds the card took for the last frame after that.
+static CARD: AtomicU32 = AtomicU32::new(0);
 /// Runs after each frame was handed to the card.
 fn wait(gpu: Res<RenderDevice>) {
     let from = Instant::now();
     if let Some(t) = *RENDER_BEGAN.lock().unwrap() { RENDERED.store((from - t).as_micros() as u32, Ordering::Relaxed) }
     let drain = || gpu.poll(PollType::wait_indefinitely()).expect("the graphics card stopped answering");
     match CLEAR_IN.load(Ordering::Relaxed) {
-        0 => { if !asked("pile") { drain(); } }
+        0 => { if !asked("pile") { drain(); CARD.store(from.elapsed().as_micros() as u32, Ordering::Relaxed); } }
         1 => {
             drain();
             CLEAR_IN.store(0, Ordering::Relaxed);
@@ -125,9 +129,9 @@ fn tick(mut c: ResMut<Clock>, mut wood: Query<&mut Visibility, With<Wood>>, draw
     let on = c.phase % 2 == 1;
     let line = format!("{}: median {mid:.2} ms over {} frames", if on { "300 trees" } else { "none     " }, c.frames.len());
     let middle = |v: &mut Vec<f32>| { v.sort_by(f32::total_cmp); v.get(v.len() / 2).copied().unwrap_or(0.0) };
-    let (game, render) = (middle(&mut c.game), middle(&mut c.render));
-    println!("{}, processor: game {game:.2} ms, render {render:.2} ms, {} entities with a mesh", if on { "trees" } else { "none" }, drawn.iter().count());
-    if on { c.on.push(mid) } else { c.off.push(mid) }
+    let (game, render, card) = (middle(&mut c.game), middle(&mut c.render), middle(&mut c.card));
+    println!("{}, processor: game {game:.2} ms, render {render:.2} ms, card {card:.2} ms, {} entities with a mesh", if on { "trees" } else { "none" }, drawn.iter().count());
+    if on { c.on.push(mid); c.card_on.push(card) } else { c.off.push(mid); c.card_off.push(card) }
     if asked("pile") && !asked("clear") {
         println!("{line}");
         next(&mut c, &mut wood, &mut exit);
@@ -143,12 +147,14 @@ fn next(c: &mut Clock, wood: &mut Query<&mut Visibility, With<Wood>>, exit: &mut
     c.frames.clear();
     c.game.clear();
     c.render.clear();
+    c.card.clear();
     (c.since, c.last) = (0.0, None);
     c.phase += 1;
     for mut v in wood { *v = if c.phase % 2 == 1 { Visibility::Inherited } else { Visibility::Hidden } }
     if c.phase == 6 {
         let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
         println!("300 trees add {:.2} ms", mean(&c.on) - mean(&c.off));
+        println!("on the card {:.2} ms", mean(&c.card_on) - mean(&c.card_off));
         exit.write(AppExit::Success);
     }
 }
