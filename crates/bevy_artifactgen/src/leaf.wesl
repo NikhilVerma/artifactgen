@@ -8,12 +8,13 @@ import bevy_pbr::render::{
     mesh_view_types::{DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT},
     pbr_ambient::ambient_light,
     pbr_functions::apply_pbr_lighting,
-    pbr_lighting::{LightingInput, LAYER_BASE, directional_light},
+    pbr_lighting::{LightingInput, LAYER_BASE, directional_light, perceptualRoughnessToRoughness},
     pbr_types::PbrInput,
     shadows::fetch_directional_shadow,
     view_transformations::position_world_to_view,
 };
 @if(ENVIRONMENT_MAP) import bevy_pbr::light_probe::environment_map::environment_map_light;
+@if(CONTACT_SHADOWS && DEPTH_PREPASS) import bevy_pbr::render::{mesh_view_bindings::contact_shadows_settings, pbr_functions::calculate_contact_shadow};
 
 // The light from all sides that shines through a leaf, as Bevy works it out for this very scene.
 fn sky_through_leaf(pbr: PbrInput) -> vec3<f32> {
@@ -158,36 +159,60 @@ fn card_normal(world: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     return n * (select(-1.0, 1.0, dot(n, v) >= 0.0) / max(length(n), 1e-20));
 }
 
-// Sunlight through the leaf of a crown, less what Bevy adds for it. A crown lends its leaves a soft direction, so that it looks round. But
-// whether the sun stands behind a leaf, and how squarely, only its own card knows: with the soft one, a leaf in low sun lost a fifth of its
-// glow. Takes out of `flags` the looks into shadow maps that Bevy need not do any more.
+// The near side of a leaf that faces us along `n`, dull and without gloss, as Bevy lights it.
+fn near_side(leaf: PbrInput, n: vec3<f32>) -> LightingInput {
+    var l: LightingInput;
+    l.P = leaf.world_position.xyz;
+    l.V = leaf.V;
+    l.diffuse_color = leaf.material.base_color.rgb * (1.0 - leaf.material.metallic) * (1.0 - leaf.material.specular_transmission) * (1.0 - leaf.material.diffuse_transmission);
+    l.layers[LAYER_BASE].NdotV = max(dot(n, leaf.V), 0.0001);
+    l.layers[LAYER_BASE].N = n;
+    l.layers[LAYER_BASE].R = reflect(-leaf.V, n);
+    l.layers[LAYER_BASE].perceptual_roughness = leaf.material.perceptual_roughness;
+    l.layers[LAYER_BASE].roughness = perceptualRoughnessToRoughness(leaf.material.perceptual_roughness);
+    l.F_ab = vec2(0.1);
+    return l;
+}
+// How much of a sun reaches the near side and the far side, as Bevy finds it.
+fn sun_seen(pbr: PbrInput, i: u32, z: f32) -> vec2<f32> {
+    if (pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u { return vec2(1.0); }
+    let flags = lights.directional_lights[i].flags;
+    var seen = vec2(1.0);
+    if (flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+        seen.x = fetch_directional_shadow(i, pbr.world_position, pbr.world_normal, z, pbr.frag_coord.xy);
+        // Without the push both sides look at the same place.
+        if any(pbr.world_normal != vec3(0.0)) { seen.y = fetch_directional_shadow(i, pbr.world_position, -pbr.world_normal, z, pbr.frag_coord.xy); } else { seen.y = seen.x; }
+        seen.x *= pbr.directional_shadow_factor;
+    }
+@if(CONTACT_SHADOWS && DEPTH_PREPASS) {
+    if contact_shadows_settings.linear_steps > 0u && seen.x > 0.0 && (flags & DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u {
+        seen.x *= calculate_contact_shadow(pbr.world_position.xyz, pbr.frag_coord.xy, lights.directional_lights[i].direction_to_light, contact_shadows_settings.linear_steps);
+    }
+}
+    return seen;
+}
+// Sunlight on the leaf of a crown, less what Bevy adds for it. A crown lends its leaves a soft direction, so that it looks round under the
+// sky and in its gloss. But on which side of a leaf the sun stands, and how squarely, only its own card knows. With the soft one a leaf in
+// low sun lost a fifth of its glow, and a crown gave back up to a third more sun than it got. Takes out of `flags` the looks into shadow
+// maps that Bevy need not do any more.
 fn sun_by_card(leaf: PbrInput, card: vec3<f32>, z: f32, flags: ptr<function, u32>) -> vec3<f32> {
-    let shaded = (leaf.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u;
-    // Lamps need Bevy's looks from both sides. Without a lamp ours are enough.
+    // Lamps need Bevy's look from behind. Without a lamp ours is enough.
     let lamp = lamp_near(leaf, z);
-    var soft = far_side(leaf, leaf.world_position.xyz, leaf.N);
-    var own = far_side(leaf, leaf.world_position.xyz, card);
+    var soft = near_side(leaf, leaf.N);
+    var own = near_side(leaf, card);
+    var soft_far = far_side(leaf, leaf.world_position.xyz, leaf.N);
+    var own_far = far_side(leaf, leaf.world_position.xyz, card);
     var sun = vec3(0.0);
-    var before = false;
     for (var i = 0u; i < lights.n_directional_lights; i++) {
-        let light = lights.directional_lights[i].flags;
-        let casts = (light & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
-        let to_sun = lights.directional_lights[i].direction_to_light;
-        let front = dot(leaf.N, to_sun) > 0.0;
-        before = before || (front && (casts || (light & DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u));
-        if front && dot(card, to_sun) > 0.0 { continue; }
-        var open = 1.0;
-        if shaded && casts { open = fetch_directional_shadow(i, leaf.world_position, -leaf.world_normal, z, leaf.frag_coord.xy); }
-        sun += directional_light(i, &own, true) * open - directional_light(i, &soft, true) * select(1.0, open, lamp);
+        let seen = sun_seen(leaf, i, z);
+        sun += (directional_light(i, &own, true) - directional_light(i, &soft, true)) * seen.x;
+        sun += directional_light(i, &own_far, true) * seen.y - directional_light(i, &soft_far, true) * select(1.0, seen.y, lamp);
     }
-    if shaded && !lamp {
-        *flags &= ~MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT;
-        if !before { *flags &= ~MESH_FLAGS_SHADOW_RECEIVER_BIT; }
-    }
+    if !lamp { *flags &= ~MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT; }
     return sun;
 }
 
-// Light for a tree, near and far. `card`: the leaf's own direction, for light through it.
+// Light for a tree, near and far. `card`: the leaf's own direction, for sunlight.
 // `sky`: the share of the lower half and of the upper one that the plant itself leaves open here, from its mesh or its picture. `leaf`: this is a leaf, not wood or
 // stone. `in.diffuse_occlusion` is what the engine knows of everything around, a wall too. The darker of the two counts: both see the
 // leaves close by. That is how Bevy treats every baked occlusion, and it is the same near and far.

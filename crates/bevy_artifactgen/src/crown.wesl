@@ -4,15 +4,14 @@
 import bevy_pbr::render::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings::{lights, view},
-    mesh_view_types::{DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT, DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT},
+    mesh_view_types::{DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT},
     pbr_functions::{calculate_diffuse_color, calculate_F0_dielectric},
     pbr_lighting::{LightingInput, LAYER_BASE, F_AB, perceptualRoughnessToRoughness, directional_light},
     pbr_types::PbrInput,
-    shadows::fetch_directional_shadow,
     view_transformations::position_world_to_view,
 };
 
-@if(CONTACT_SHADOWS && DEPTH_PREPASS) import bevy_pbr::render::{mesh_view_bindings::contact_shadows_settings, pbr_functions::calculate_contact_shadow};
+import bevy_artifactgen::leaf::{far_side, near_side, sun_seen};
 
 const VIEWS = 8.0;
 const RIM = 6.0 / 256.0;
@@ -82,13 +81,7 @@ fn past_shadow_maps(pbr: PbrInput, card: vec3<f32>, depths: texture_2d<f32>, way
         let hidden = (1.0 - own_shade(to, depths, way, shape, m, pbr.world_position.xyz)) * smoothstep(0.8 * end, end, -z);
         if hidden <= 0.0 { continue; }
         // What Bevy lets through on either side. Past its maps it takes everything for lit.
-        var there = vec2<f32>(fetch_directional_shadow(i, pbr.world_position, pbr.world_normal, z, pbr.frag_coord.xy) * pbr.directional_shadow_factor,
-            fetch_directional_shadow(i, pbr.world_position, -pbr.world_normal, z, pbr.frag_coord.xy));
-@if(CONTACT_SHADOWS && DEPTH_PREPASS) {
-        if contact_shadows_settings.linear_steps > 0u && there.x > 0.0 && (flags & DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u {
-            there.x *= calculate_contact_shadow(pbr.world_position.xyz, pbr.frag_coord.xy, to, contact_shadows_settings.linear_steps);
-        }
-}
+        let there = sun_seen(pbr, i, z);
 @if(LIGHTMAP)
         let diffuse = (flags & DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT) != 0u;
 @else
@@ -105,16 +98,11 @@ fn past_shadow_maps(pbr: PbrInput, card: vec3<f32>, depths: texture_2d<f32>, way
         front.diffuse_color = calculate_diffuse_color(pbr.material.base_color.rgb, 0.0, 0.0, pbr.material.diffuse_transmission);
         front.F0_dielectric = calculate_F0_dielectric(pbr.material.reflectance);
         front.F_ab = F_AB(pbr.material.perceptual_roughness, front.layers[LAYER_BASE].NdotV);
-        var back: LightingInput;
-        back.P = pbr.world_position.xyz;
-        back.V = -pbr.V;
-        back.layers[LAYER_BASE].N = -card;
-        back.layers[LAYER_BASE].NdotV = 1.0;
-        back.layers[LAYER_BASE].perceptual_roughness = 1.0;
-        back.layers[LAYER_BASE].roughness = 1.0;
-        back.diffuse_color = pbr.material.base_color.rgb * pbr.material.diffuse_transmission;
-        back.F_ab = vec2<f32>(0.1);
-        sum -= (directional_light(i, &front, diffuse) * there.x + directional_light(i, &back, diffuse) * there.y) * hidden;
+        // Its dull part goes by the card, see `sun_by_card`.
+        var soft = near_side(pbr, pbr.N);
+        var own = near_side(pbr, card);
+        var back = far_side(pbr, pbr.world_position.xyz, card);
+        sum -= ((directional_light(i, &front, diffuse) - directional_light(i, &soft, diffuse) + directional_light(i, &own, diffuse)) * there.x + directional_light(i, &back, diffuse) * there.y) * hidden;
     }
     return sum * view.exposure;
 }

@@ -1,4 +1,4 @@
-//! Does a crown give back more sunlight than it gets? Its leaves bounce by the crown's soft direction and let light through by their own.
+//! Does a crown give back more sunlight than it gets? Both faces of a leaf go by its own card. By the crown's soft direction it would.
 use artifactgen::{glam::*, skin::TreeKind, thing::*, tree::*};
 
 /// Bevy's dull surface (Burley): how strongly it sends light from `l` to `v`, without the colour and without 1 / pi.
@@ -79,10 +79,11 @@ fn a_crown_gives_back_no_more_sun_than_it_gets() {
                 }
                 let [both, soft, own] = sum.map(|s| s / hit as f64);
                 println!("{kind:?}, level {level}, sun {height} degrees high, {hit} beams: out over in {both:.3} with both sides soft, {soft:.3} with a soft front, {own:.3} with the card's own");
-                worst = worst.max(soft as f32);
+                worst = worst.max(own as f32);
             }
         }
     }
     println!("at most {worst:.3}");
-    assert!(worst.is_finite() && worst > 0.3);
+    // What is over 1 comes from Bevy's own formula for dull surfaces.
+    assert!(worst > 0.9 && worst < 1.03, "a crown gives back {worst:.3} times the sun it gets");
 }
