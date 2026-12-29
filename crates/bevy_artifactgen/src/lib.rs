@@ -173,7 +173,7 @@ pub fn carpet_ranges() -> [VisibilityRange; 3] {
 /// Shadow stand-ins live on this layer. Keep your cameras off it.
 pub const SHADOW_ONLY: usize = 31;
 /// A tree's far card casts its shadow from this share of the distance on at which it shows: 30 of 44 m for an oak of 11 m.
-const CARD_CASTS: f32 = 0.93;
+const CARD_CASTS: f32 = 0.68;
 /// Every entity that makes up one plant. The two near levels cast no shadow; a light stand-in that only lights see does it
 /// for them. Feather moss has a second one for level 2, and none at level 3. `spawn` also hears whether the part casts a shadow; if not, add `NotShadowCaster`. That more than halves the cost of a leafy scene. `CoverPlugin` lets every light see the stand-ins.
 pub fn cover_parts<M: Material>(c: &CoverHandles<M>, variant: usize, q: f32, mut spawn: impl FnMut((Mesh3d, MeshMaterial3d<M>, VisibilityRange, RenderLayers), bool)) {

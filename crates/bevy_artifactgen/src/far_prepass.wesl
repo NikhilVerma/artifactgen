@@ -3,8 +3,10 @@ import bevy_pbr::{
     prepass::io::{Vertex, decompress_vertex},
     render::{mesh_functions, view_transformations::position_world_to_clip},
 };
+@if(SUN_SHADOW)
+import bevy_artifactgen::crown::VIEWS;
 import bevy_artifactgen::turn::{turn, give_at, find, is_leaf, normal_at, surface_at, shape};
-import bevy_artifactgen::wind::bend;
+import bevy_artifactgen::wind::{bend, wind};
 
 @if(MOTION_VECTOR_PREPASS)
 import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
@@ -31,6 +33,19 @@ struct Drawn {
     @location(1) motion_vector: vec2<f32>,
     @if(SUN_SHADOW)
     @builtin(frag_depth) depth: f32,
+}
+
+@if(SUN_SHADOW)
+// The picture mixes the depths of neighbours into a smooth skin, and that would light whole patches of a crown and darken others. In
+// truth the first leaf that a sunbeam meets lies now here, now deeper: mostly near the sunny side, seldom far in. The mean stays 0, or the
+// whole crown would turn brighter or darker. One number for each place of the size of a leaf, fixed to the picture, so nothing crawls.
+fn scattered(uv: vec2<f32>) -> f32 {
+    let leaf = 0.12 / (2.0 * shape.y) / VIEWS;
+    let c = vec2<u32>(uv / leaf);
+    var h = c.x * 1597334677u ^ c.y * 3812015801u;
+    h = (h ^ (h >> 15u)) * 2246822519u;
+    h = h ^ (h >> 13u);
+    return 1.0 + log(max(f32(h & 0xffffu) / 65536.0, 0.02));
 }
 
 @vertex
@@ -71,7 +86,10 @@ fn fragment(in: Out) -> Drawn {
     out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
 @if(SUN_SHADOW)
     // The shadow starts at the leaf, not at the card.
-    out.depth = clamp(position_world_to_clip(in.world_position.xyz + turned * (in.eye.xyz * surface_at(spot).z)).z, 0.0, 1.0);
+    let deep = surface_at(spot).z;
+    let y = in.world_position.y + (turned * in.eye.xyz).y * deep - m[3].y;
+    let more = max(scattered(spot.uv) * wind.before.w, -0.5 * max(y, 0.0) / max(in.eye.y, 0.05));
+    out.depth = clamp(position_world_to_clip(in.world_position.xyz + turned * (in.eye.xyz * (deep + more))).z, 0.0, 1.0);
     return out;
 }
 @else
