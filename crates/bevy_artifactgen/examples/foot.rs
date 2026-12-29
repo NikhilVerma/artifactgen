@@ -34,7 +34,9 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<A
     // The earth takes the material of the ground, at the same texture place, so no seam shows.
     let mound = tree.foot.mound(&Earth::fit(kind, &tree.foot, seed));
     let height = |p: Vec2| ground(TREE + p) - stand.y;
-    let [near, far] = mound.lay(height, |p| (TREE + p) / TILE);
+    // `None` would mean a hole in the ground here. This ground has none.
+    let [near, far] = mound.lay(height, |p| (TREE + p) / TILE).expect("ground everywhere");
+    let places = mound.spots(height, 900, seed).expect("ground everywhere");
     let shows = |from: f32, to: f32| VisibilityRange { start_margin: from..from * 1.1, end_margin: to..to * 1.1, use_aabb: false };
     for (earth, range) in [(near, shows(0.0, 12.0)), (far, shows(12.0, 40.0))] {
         cmd.spawn((Mesh3d(meshes.add(to_mesh(&earth, false))), MeshMaterial3d(soil.clone()), Transform::from_translation(stand), range));
@@ -45,7 +47,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<A
         _ => (CoverParams { species: Species::LeafLitter, tree: Some(Tree::Oak), ..default() }, 2),
     };
     let fallen = generate_cover(&fallen);
-    let litter = strew(&fallen, level, &mound.spots(height, 900, seed), 2300, seed);
+    let litter = strew(&fallen, level, &places, LITTER, seed);
     let look = upload_cover(&fallen, &mut meshes, &mut leaf, &mut images).material;
     cmd.spawn((Mesh3d(meshes.add(to_mesh(&litter, true))), MeshMaterial3d(look), Transform::from_translation(stand), shows(0.0, 20.0)));
 

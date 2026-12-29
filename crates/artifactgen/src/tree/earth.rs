@@ -1,7 +1,8 @@
 //! Earth that has gathered against the foot of a tree. It fills the hollows between the roots, closes over their ends and fades into the ground.
-//! Lengths are in metres here, with the tree at the origin.
+//! Lengths are in metres here, with the tree at the origin. Made for stems 2 cm to 3 m thick, on ground that rises up to 20 degrees.
 use super::*;
 use crate::skin::TreeKind;
+use std::cell::Cell;
 use std::f32::consts::TAU;
 
 /// How much earth lies against a foot.
@@ -37,6 +38,8 @@ pub struct Mound {
     cell: f32,
     seed: u32,
 }
+/// Triangles of litter that keep one tree under 3,000, also while both strips show in the change from near to far. Give it to `strew`.
+pub const LITTER: usize = 2230;
 /// Steps round the wood when it is measured.
 const ROUND: usize = 360;
 /// Columns round the foot, how many times finer they stand along the wood, and the rings as shares of the reach. The first ring lies inside
@@ -46,11 +49,14 @@ const LEVELS: [(usize, usize, &[f32]); 2] = [(48, 3, &[0.0, 0.0, 0.34, 0.67, 1.0
 impl Foot {
     /// Measure how earth gathers here: where much wood stands around a place, it lies thick. So a hollow fills and a thin back stays nearly bare. It climbs over every root end, so the root dives in.
     pub fn mound(&self, earth: &Earth) -> Mound {
-        let reach = earth.reach.max(1e-3);
+        // Settings beyond all measure would ask for a table without end. `clamp` lets NaN through, so that goes first.
+        let sound = |v: f32, low: f32, high: f32| if v.is_nan() { low } else { v.clamp(low, high) };
+        let earth = &Earth { height: sound(earth.height, 0.0, 5.0), reach: sound(earth.reach, 1e-3, 20.0), seed: earth.seed };
+        let reach = earth.reach;
         let cell = reach / 12.0;
         let wood: Vec<f32> = (0..ROUND).map(|i| self.outline(i as f32 / ROUND as f32 * TAU, 0.0) * self.base).collect();
         let half = wood.iter().fold(0.0f32, |a, b| a.max(*b)) + reach * 1.3;
-        let side = ((2.0 * half / cell).ceil() as usize + 1).min(512);
+        let side = (2.0 * half / cell).ceil().clamp(2.0, 511.0) as usize + 1;
         let cell = 2.0 * half / (side - 1) as f32;
         let place = |i: usize| (i % side) as f32 * cell - half;
         let spot = |i: usize| Vec2::new(place(i), place(i / side));
@@ -152,9 +158,18 @@ impl Mound {
         let change = |v: Vec2| (ground(p + v * step) - ground(p - v * step)) / (2.0 * step);
         ground(p) + self.rise(p, Vec2::new(change(Vec2::X), change(Vec2::Y)))
     }
-    /// Places where fallen leaves and needles come to rest, with the direction the earth faces there: many in the hollows, few on root backs,
-    /// and some just outside the earth. Give them to `strew` or `dress`. `ground` is the same as for `lay`.
-    pub fn spots(&self, ground: impl Fn(Vec2) -> f32, count: usize, seed: u32) -> Vec<(Vec3, Vec3)> {
+    /// True if the ground is known wherever earth lies.
+    fn known(&self, ground: &impl Fn(Vec2) -> f32) -> bool {
+        let half = (self.side - 1) as f32 * 0.5;
+        self.table.iter().enumerate().all(|(i, high)| *high <= 0.0 || ground((Vec2::new((i % self.side) as f32, (i / self.side) as f32) - half) * self.cell).is_finite())
+    }
+    /// At most `count` places where fallen leaves and needles come to rest, with the direction the earth faces there: many in the hollows, few on
+    /// root backs, and some just outside the earth. Give them to `strew`. `ground` is the same as for `lay`, and so is `None`.
+    ///
+    /// The earth you see is made of triangles, so a place can lie up to 2 cm above or below it.
+    pub fn spots(&self, ground: impl Fn(Vec2) -> f32, count: usize, seed: u32) -> Option<Vec<(Vec3, Vec3)>> {
+        let hole = Cell::new(!self.known(&ground));
+        let ground = |p: Vec2| whole(ground(p), &hole);
         let (half, base) = ((self.side - 1) as f32 * 0.5 * self.cell, self.foot.base);
         let most = self.table.iter().fold(1e-6f32, |a, b| a.max(*b));
         let step = self.cell * 0.6;
@@ -173,12 +188,18 @@ impl Mound {
             let tilt = |v: Vec2| (self.top(&ground, p - v * step) - self.top(&ground, p + v * step)) / (2.0 * step);
             out.push((Vec3::new(p.x, high, p.y), Vec3::new(tilt(Vec2::X), 1.0, tilt(Vec2::Y)).normalize()));
         }
-        out
+        (!hole.get()).then_some(out)
     }
     /// The earth as a mesh, the near level first. Beyond that nobody sees it. Draw it with the material of your ground.
     ///
     /// `ground` is the height of your ground at x and z, seen from the tree. `uv` is the texture place of your ground there, so the pattern runs on without a seam.
-    pub fn lay(&self, ground: impl Fn(Vec2) -> f32, uv: impl Fn(Vec2) -> Vec2) -> [MeshData; 2] {
+    ///
+    /// Return NaN where your ground has a hole or ends. `None` means that a height or a texture place near the tree was not finite: then draw no earth there.
+    pub fn lay(&self, ground: impl Fn(Vec2) -> f32, uv: impl Fn(Vec2) -> Vec2) -> Option<[MeshData; 2]> {
+        let hole = Cell::new(!self.known(&ground));
+        if hole.get() { return None }
+        let ground = |p: Vec2| whole(ground(p), &hole);
+        let uv = |p: Vec2| { let t = uv(p); Vec2::new(whole(t.x, &hole), whole(t.y, &hole)) };
         let top = |p: Vec2| self.top(&ground, p);
         // Where the wood comes out of the earth. On a slope that is higher or lower than at the middle.
         let base = self.foot.base;
@@ -195,7 +216,8 @@ impl Mound {
             for _ in 0..5 { let mid = (lo + hi) * 0.5; if free(mid) { hi = mid } else { lo = mid } }
             hi
         }).collect();
-        LEVELS.map(|level| self.strip(&wood, level, &ground, &top, &uv))
+        let both = LEVELS.map(|level| self.strip(&wood, level, &ground, &top, &uv));
+        (!hole.get()).then_some(both)
     }
     fn strip(&self, wood: &[f32], (coarse, fine, rings): (usize, usize, &[f32]), ground: &impl Fn(Vec2) -> f32, top: &impl Fn(Vec2) -> f32, uv: &impl Fn(Vec2) -> Vec2) -> MeshData {
         let columns = coarse * fine;
@@ -225,10 +247,12 @@ impl Mound {
         let step = if fine > 1 { 0.02 * scale } else { self.cell * 0.6 };
         // Only the fine columns can show crumbs.
         let near = |p: Vec2| { let y = top(p); if fine > 1 { y + self.crumbs(p, y - ground(p)) } else { y } };
+        // On a thin stem the ring stays a ring and does not shrink to a point.
+        let deep = |r: f32, hide: f32| (r - hide).max(0.15 * r);
         // The first ring hides in the wood, also halfway between two columns in a narrow hollow.
-        let mut hide = vec![0.03 * scale; columns];
+        let mut hide: Vec<f32> = turn.iter().map(|a| (0.03 * scale).min(0.5 * ring(wood, *a))).collect();
         let inner = |c: usize, hide: f32| {
-            let p = way(turn[c]) * (ring(wood, turn[c]) - hide).max(0.0);
+            let p = way(turn[c]) * deep(ring(wood, turn[c]), hide);
             Vec3::new(p.x, near(p), p.y)
         };
         for _ in 0..60 {
@@ -263,12 +287,26 @@ impl Mound {
                 push[d] += short;
             }
         }
+        // Few columns on a thick stem: the edge must not cut through a root end between two of them.
+        for _ in 0..if fine > 1 { 0 } else { 12 } {
+            for c in 0..columns {
+                let d = (c + 1) % columns;
+                let [p, q] = [c, d].map(|c| way(turn[c]) * (ring(wood, turn[c]) + out[c] + push[c]));
+                let short = (1..16).map(|i| p.lerp(q, i as f32 / 16.0)).map(|m| {
+                    // At the height of the ground the wood reaches further out than where it leaves the earth.
+                    let base = self.foot.base;
+                    self.foot.outline(m.x.atan2(m.y), (ground(m) / base).max(-self.foot.depth) - 0.03 * scale / base) * base + 0.01 * scale - m.length()
+                }).fold(0.0, f32::max);
+                push[c] += short;
+                push[d] += short;
+            }
+        }
         let mut m = MeshData::default();
         for (k, share) in rings.iter().enumerate() {
             for c in (0..columns).step_by(if k < 2 { 1 } else { fine }) {
                 let r = ring(wood, turn[c]);
                 let p = way(turn[c]) * match k {
-                    0 => (r - hide[c]).max(0.0),
+                    0 => deep(r, hide[c]),
                     1 if fine > 1 => first(c),
                     _ => r + share * out[c] + push[c],
                 };
@@ -277,17 +315,25 @@ impl Mound {
                 let high: &dyn Fn(Vec2) -> f32 = if edge { ground } else if k < 2 { &near } else { top };
                 let tilt = |v: Vec2| (high(p - v * step) - high(p + v * step)) / (2.0 * step);
                 let n = Vec3::new(tilt(Vec2::X), 1.0, tilt(Vec2::Y)).normalize();
-                let change = |v: Vec2| (uv(p + v * step) - uv(p - v * step)) / (2.0 * step);
-                let (x, z) = (change(Vec2::X), change(Vec2::Y));
-                let u = Vec3::new(x.x, 0.0, z.x);
-                let t = (u - n * u.dot(n)).normalize_or(basis(n).0);
-                // The same side as Bevy's plane and our own sheets, or the light falls on the bumps from the wrong side.
-                let hand = if n.cross(t).dot(Vec3::new(x.y, 0.0, z.y)) > 0.0 { -1.0 } else { 1.0 };
                 let y = high(p) - if edge { 0.02 * scale } else { 0.0 };
-                m.push(Vec3::new(p.x, y, p.y), n, uv(p), t.extend(hand), Vec2::ZERO);
+                m.push(Vec3::new(p.x, y, p.y), n, uv(p), Vec3::X.extend(1.0), Vec2::ZERO);
             }
         }
         m.aux.clear();
+        // The outer edge stays in the ground along its whole length, also where a furrow runs across it.
+        let last = m.pos.len() - coarse;
+        let mut sink = vec![0.0f32; coarse];
+        for c in 0..coarse {
+            let d = (c + 1) % coarse;
+            let (p, q) = (m.pos[last + c], m.pos[last + d]);
+            let steps = (p.distance(q) / (0.01 * scale)).clamp(8.0, 256.0) as usize;
+            // The highest edge of each short piece against its lowest ground, or a step between two samples would slip through.
+            let along: Vec<(f32, f32)> = (0..=steps).map(|i| p.lerp(q, i as f32 / steps as f32)).map(|m| (m.y, ground(Vec2::new(m.x, m.z)))).collect();
+            let bare = along.windows(2).map(|w| w[0].0.max(w[1].0) - w[0].1.min(w[1].1) + 0.01 * scale).fold(0.0, f32::max);
+            sink[c] = sink[c].max(bare);
+            sink[d] = sink[d].max(bare);
+        }
+        for (p, sink) in m.pos[last..].iter_mut().zip(sink) { p.y -= sink }
         let (mut a, mut n) = (0, columns);
         for k in 0..rings.len() - 1 {
             let b = a + n;
@@ -305,20 +351,38 @@ impl Mound {
             }
             (a, n) = (b, next);
         }
-        // Outside the wood each point faces the way its own triangles do. Bumps smaller than a triangle would only leave dark spots.
-        let mut faces = vec![Vec3::ZERO; m.pos.len()];
-        for t in m.idx.chunks_exact(3) {
+        // Two columns can meet in one point beside a steep root. What is left there has no face.
+        m.idx = m.idx.chunks_exact(3).filter(|t| {
             let [a, b, c] = [0, 1, 2].map(|k| m.pos[t[k] as usize]);
-            for k in t { faces[*k as usize] += (b - a).cross(c - a) }
+            (b - a).cross(c - a).length() > 1e-6 * (b - a).length().max((c - a).length()).powi(2)
+        }).flatten().copied().collect();
+        // Outside the wood each point faces the way its own triangles do. Bumps smaller than a triangle would only leave dark spots.
+        // The tangents follow the texture on the same triangles.
+        let (mut faces, mut along, mut down) = (vec![Vec3::ZERO; m.pos.len()], vec![Vec3::ZERO; m.pos.len()], vec![Vec3::ZERO; m.pos.len()]);
+        for t in m.idx.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| t[k] as usize);
+            let (e, f) = (m.pos[b] - m.pos[a], m.pos[c] - m.pos[a]);
+            let (g, h) = (m.uv[b] - m.uv[a], m.uv[c] - m.uv[a]);
+            let turned = g.perp_dot(h).signum();
+            for k in [a, b, c] {
+                faces[k] += e.cross(f);
+                along[k] += (e * h.y - f * g.y) * turned;
+                down[k] += (f * g.x - e * h.x) * turned;
+            }
         }
-        for i in columns..m.pos.len() - coarse {
-            let n = faces[i].normalize_or(m.nrm[i]);
-            let t = m.tan[i].truncate();
-            m.nrm[i] = n;
-            m.tan[i] = (t - n * t.dot(n)).normalize_or(basis(n).0).extend(m.tan[i].w);
+        for i in 0..m.pos.len() {
+            if (columns..last).contains(&i) { m.nrm[i] = faces[i].normalize_or(m.nrm[i]) }
+            let n = m.nrm[i];
+            let t = (along[i] - n * along[i].dot(n)).normalize_or(basis(n).0);
+            // The same side as Bevy's plane and our own sheets, or the light falls on the bumps from the wrong side.
+            m.tan[i] = t.extend(if n.cross(t).dot(down[i]) > 0.0 { -1.0 } else { 1.0 });
         }
         m
     }
+}
+/// Notes a number that is none, and goes on with zero.
+fn whole(v: f32, hole: &Cell<bool>) -> f32 {
+    if v.is_finite() { v } else { hole.set(true); 0.0 }
 }
 /// Direction of an angle, seen from above. Angles turn with the bark, from z to x.
 fn way(a: f32) -> Vec2 {
@@ -378,11 +442,11 @@ mod tests {
         for (kind, seed, f) in feet() {
             let mound = f.mound(&Earth::fit(kind, &f, seed));
             for (name, ground) in &grounds {
-                for (level, m) in mound.lay(ground, same).iter().enumerate() {
+                for (level, m) in mound.lay(ground, same).unwrap().iter().enumerate() {
                     let what = format!("{kind:?} {seed}, {name}, level {level}");
                     let (coarse, fine, _) = LEVELS[level];
                     let columns = coarse * fine;
-                    assert_eq!(m.tris(), [672, 96][level]);
+                    assert!(m.tris() <= [672, 96][level] && m.tris() > [640, 90][level], "{what}: {} triangles", m.tris());
                     assert!(m.pos.iter().chain(&m.nrm).all(|p| p.is_finite()) && m.tan.iter().all(|t| t.is_finite()), "{what}");
                     for c in 0..columns {
                         let (p, q) = (m.pos[c], m.pos[(c + 1) % columns]);
@@ -437,10 +501,10 @@ mod tests {
     #[test]
     fn earth_is_lit_like_the_ground() {
         let f = foot(TreeKind::Oak, 0.3, 0.6, 1);
-        for m in f.mound(&Earth::default()).lay(flat, same) {
+        for m in f.mound(&Earth::default()).lay(flat, same).unwrap() {
             assert!(m.tan.iter().all(|t| t.w == 1.0 && t.x > 0.5));
         }
-        for m in f.mound(&Earth::default()).lay(flat, |p| Vec2::new(p.x, -p.y)) {
+        for m in f.mound(&Earth::default()).lay(flat, |p| Vec2::new(p.x, -p.y)).unwrap() {
             assert!(m.tan.iter().all(|t| t.w == -1.0 && t.x > 0.5));
         }
     }
@@ -450,9 +514,9 @@ mod tests {
         for (kind, seed, f) in feet() {
             let mound = f.mound(&Earth::fit(kind, &f, seed));
             let ground = |p: Vec2| p.x * 0.2;
-            let spots = mound.spots(ground, 200, seed);
+            let spots = mound.spots(ground, 200, seed).unwrap();
             assert_eq!(spots.len(), 200, "{kind:?} {seed}");
-            assert_eq!(spots, mound.spots(ground, 200, seed));
+            assert_eq!(spots, mound.spots(ground, 200, seed).unwrap());
             for (p, n) in &spots {
                 assert!(p.x.hypot(p.z) >= f.outline(p.x.atan2(p.z), p.y / f.base) * f.base - 1e-4, "{kind:?} {seed}: litter in the wood");
                 assert!(p.y >= ground(Vec2::new(p.x, p.z)) - 1e-4 && n.is_normalized() && n.y > 0.4, "{kind:?} {seed}: {p} {n}");
@@ -469,8 +533,9 @@ mod tests {
         let (mut worst, mut steepest) = ((0.0f32, String::new()), (0.0f32, String::new()));
         for (kind, seed, f) in feet() {
             for (name, ground) in &grounds {
-                let m = &f.mound(&Earth::fit(kind, &f, seed)).lay(ground, same)[0];
-                let (coarse, fine, _) = LEVELS[0];
+                for level in [0, 1] {
+                let m = &f.mound(&Earth::fit(kind, &f, seed)).lay(ground, same).unwrap()[level];
+                let (coarse, fine, _) = LEVELS[level];
                 let mut faces = vec![Vec3::ZERO; m.pos.len()];
                 let mut steep = vec![];
                 let plain = Vec3::new(ground(-Vec2::X * 0.5) - ground(Vec2::X * 0.5), 1.0, 0.0).normalize();
@@ -480,7 +545,7 @@ mod tests {
                     for k in t { faces[*k as usize] += n }
                     if t.iter().all(|k| *k as usize >= coarse * fine) { steep.push((n.length(), n.normalize_or(plain).dot(plain).clamp(-1.0, 1.0).acos().to_degrees())) }
                 }
-                for i in 2 * coarse * fine..m.pos.len() - coarse {
+                for i in coarse * fine..m.pos.len() - coarse {
                     let off = faces[i].normalize().dot(m.nrm[i]).clamp(-1.0, 1.0).acos().to_degrees();
                     if off > worst.0 { worst = (off, format!("{kind:?} {seed} {name}")) }
                 }
@@ -489,7 +554,8 @@ mod tests {
                 let all: f32 = steep.iter().map(|s| s.0).sum();
                 let mut left = all * 0.1;
                 let at = steep.iter().find(|s| { left -= s.0; left <= 0.0 }).unwrap().1;
-                if at > steepest.0 { steepest = (at, format!("{kind:?} {seed} {name}")) }
+                if at > steepest.0 { steepest = (at, format!("{kind:?} {seed} {name} {level}")) }
+                }
             }
         }
         println!("off by at most {worst:?} degrees, steepest tenth from {steepest:?} degrees");
@@ -514,15 +580,15 @@ mod tests {
             for kind in TreeKind::ALL {
                 let f = foot(kind, base, roots, 3);
                 let earth = Earth::fit(kind, &f, 3);
-                let [a, b] = [0, 1].map(|_| f.mound(&earth).lay(flat, same));
+                let [a, b] = [0, 1].map(|_| f.mound(&earth).lay(flat, same).unwrap());
                 for (a, b) in a.iter().zip(&b) {
                     assert!(a.pos == b.pos && a.nrm == b.nrm && a.pos.iter().all(|p| p.is_finite()), "{kind:?} {base} {roots}");
                 }
             }
         }
         let f = foot(TreeKind::Oak, 0.3, 0.6, 1);
-        for (height, reach) in [(0.0, 0.6), (0.1, 0.0), (0.1, 1e-9), (5.0, 9.0)] {
-            assert!(f.mound(&Earth { height, reach, seed: 1 }).lay(flat, same)[0].pos.iter().all(|p| p.is_finite()));
+        for (height, reach) in [(0.0, 0.6), (0.1, 0.0), (0.1, 1e-9), (5.0, 9.0), (f32::MAX, f32::MAX), (f32::NAN, f32::NAN), (-1.0, -1.0), (0.1, f32::INFINITY)] {
+            assert!(f.mound(&Earth { height, reach, seed: 1 }).lay(flat, same).unwrap()[0].pos.iter().all(|p| p.is_finite()));
         }
     }
     /// Meadows and height maps ask for every blade, so one answer only reads the table. Far away there is no earth.
@@ -539,5 +605,115 @@ mod tests {
         assert!(mound.side <= 130, "{} cells a side", mound.side);
         assert_eq!(mound.rise(Vec2::splat(50.0), Vec2::ZERO), 0.0);
         assert_eq!(mound.rise(Vec2::splat(f32::NAN), Vec2::ZERO), 0.0);
+    }
+    /// A furrow 4 cm deep, or a step, may run across the outer edge anywhere. No lip hangs over it, near or far.
+    #[test]
+    fn the_outer_edge_stays_in_the_ground() {
+        let furrow = |x: f32| -0.04 * (1.0 - ((x + 0.17).rem_euclid(0.34) - 0.17).abs() / 0.068).max(0.0);
+        let grounds: [(&str, &dyn Fn(Vec2) -> f32); 4] = [("furrows x", &|p| furrow(p.x)), ("furrows z", &|p| furrow(p.y)), ("furrows on a slope", &|p| furrow(p.x + p.y) + p.x * 0.36), ("step", &|p| if p.x > 0.53 { -1.0 } else { 0.0 })];
+        // Codex' stem without roots and earth comes first.
+        let plain = (TreeKind::Oak, 0, foot(TreeKind::Oak, 0.33, 0.0, 1));
+        for (kind, seed, f) in std::iter::once(plain).chain(feet()) {
+            let earth = if seed == 0 { Earth { height: 0.0, ..Default::default() } } else { Earth::fit(kind, &f, seed) };
+            for (name, ground) in &grounds {
+                for (level, m) in f.mound(&earth).lay(ground, same).unwrap().iter().enumerate() {
+                    let coarse = LEVELS[level].0;
+                    let edge = &m.pos[m.pos.len() - coarse..];
+                    for c in 0..coarse {
+                        for i in 0..=300 {
+                            let p = edge[c].lerp(edge[(c + 1) % coarse], i as f32 / 300.0);
+                            let over = p.y - ground(Vec2::new(p.x, p.z));
+                            assert!(over < 0.0, "{kind:?} {seed}, {name}, level {level}: the edge hangs {over} m over the ground");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    /// A hole in the ground gives no earth, and never a broken mesh. A hole far away does no harm.
+    #[test]
+    fn a_hole_gives_no_earth() {
+        let f = foot(TreeKind::Oak, 0.33, 0.6, 1);
+        let mound = f.mound(&Earth::fit(TreeKind::Oak, &f, 1));
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let half = |p: Vec2| if p.x > 0.1 { bad } else { 0.0 };
+            let small = |p: Vec2| if p.distance(Vec2::new(0.9, 0.3)) < 0.1 { bad } else { 0.0 };
+            let far = |p: Vec2| if p.x > 6.0 { bad } else { 0.0 };
+            for hole in [&half as &dyn Fn(Vec2) -> f32, &small] {
+                assert!(mound.lay(hole, same).is_none() && mound.spots(hole, 100, 1).is_none());
+            }
+            assert!(mound.lay(far, same).is_some() && mound.spots(far, 100, 1).is_some());
+            assert!(mound.lay(flat, |p| Vec2::new(p.x, half(p))).is_none());
+        }
+    }
+    /// The sizes we name: 2 cm to 3 m thick. No triangle without a face, no slit, and an edge in the ground.
+    #[test]
+    fn thin_and_thick_stems_get_sound_earth() {
+        for kind in TreeKind::ALL {
+            for base in [0.001, 0.01, 0.03, 0.1, 0.7, 1.5] {
+                for roots in [0.0, 0.6] {
+                    let f = foot(kind, base, roots, 3);
+                    for (level, m) in f.mound(&Earth::fit(kind, &f, 3)).lay(flat, same).unwrap().iter().enumerate() {
+                        let what = format!("{kind:?}, radius {base}, roots {roots}, level {level}");
+                        let n = LEVELS[level].0 * LEVELS[level].1;
+                        for t in m.idx.chunks_exact(3) {
+                            let [a, b, c] = [0, 1, 2].map(|k| m.pos[t[k] as usize]);
+                            assert!((b - a).cross(c - a).length() > 0.0, "{what}: a triangle without a face");
+                        }
+                        assert!(m.tris() > [640, 90][level], "{what}: only {} triangles", m.tris());
+                        for c in 0..n {
+                            for i in 0..8 {
+                                let p = m.pos[c].lerp(m.pos[(c + 1) % n], i as f32 / 8.0);
+                                let wood = f.outline(p.x.atan2(p.z), p.y / f.base) * f.base;
+                                assert!(p.x.hypot(p.z) < wood, "{what}: a slit of {} m", p.x.hypot(p.z) - wood);
+                            }
+                        }
+                        // Seen from above, the edge lies outside the wood all the way.
+                        let edge = &m.pos[m.pos.len() - LEVELS[level].0..];
+                        for (c, p) in edge.iter().enumerate() {
+                            let q = p.lerp(edge[(c + 1) % edge.len()], 0.5);
+                            assert!(q.x.hypot(q.z) > f.outline(q.x.atan2(q.z), q.y / f.base) * f.base, "{what}: the edge runs into the wood");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    /// One tree stays under 3,000 triangles, also while both strips show.
+    #[test]
+    fn earth_and_litter_stay_in_their_budget() {
+        use crate::cover::{CoverParams, Species, ecology::strew, generate_cover};
+        for (kind, species, level) in [(TreeKind::Oak, Species::LeafLitter, 2), (TreeKind::Pine, Species::Needles, 3)] {
+            let cover = generate_cover(&CoverParams { species, variants: 2, texture_size: 256, ..Default::default() });
+            for seed in 1..=6 {
+                let f = foot(kind, 0.33, 0.6, seed);
+                let mound = f.mound(&Earth::fit(kind, &f, seed));
+                let ground = |p: Vec2| p.x * 0.3;
+                let [near, far] = mound.lay(ground, same).unwrap();
+                let litter = strew(&cover, level, &mound.spots(ground, 900, seed).unwrap(), LITTER, seed);
+                let all = near.tris() + far.tris() + litter.tris();
+                assert!(all < 3000 && litter.tris() > LITTER - 100, "{kind:?} {seed}: {all}, litter {}", litter.tris());
+            }
+        }
+    }
+    /// The tangent follows the texture on the finished triangles, also where the texture lies askew or a bump hides between two points.
+    #[test]
+    fn tangents_follow_the_texture() {
+        let f = foot(TreeKind::Oak, 0.33, 0.0, 1);
+        let bump = |p: Vec2| 0.011 * ((p.x * 90.0).sin() + (p.y * 90.0).sin());
+        for m in f.mound(&Earth { height: 0.0, ..Default::default() }).lay(flat, |p| Vec2::new(p.x + p.y, p.y)).unwrap() {
+            // Only the way into the ground at the edge may tilt it. The texture itself would turn it by 45 degrees if the tangent went across it.
+            let worst = m.tan.iter().map(|t| t.z.abs()).fold(0.0, f32::max);
+            println!("aside by {worst}, least along x {}", m.tan.iter().map(|t| t.x).fold(1.0, f32::min));
+            assert!(m.tan.iter().all(|t| t.w == 1.0) && worst < 0.1);
+        }
+        for (level, m) in f.mound(&Earth::default()).lay(bump, same).unwrap().iter().enumerate() {
+            let (coarse, fine, _) = LEVELS[level];
+            assert!(m.nrm.iter().zip(&m.tan).all(|(n, t)| n.dot(t.truncate()).abs() < 1e-3 && t.w == 1.0));
+            // Up and down with the faces, not aside with a bump nobody sees. From the bump alone it would be up to 0.45.
+            let worst = m.tan[coarse * fine..m.pos.len() - coarse].iter().map(|t| t.z.abs()).fold(0.0, f32::max);
+            println!("bumps: aside by {worst}");
+            assert!(worst < 0.2, "level {level}: {worst}");
+        }
     }
 }

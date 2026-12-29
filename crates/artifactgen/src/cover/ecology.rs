@@ -215,11 +215,9 @@ pub fn dress(site: &Site, layers: &[Layer], spots: &[(Vec3, Vec3)]) -> Vec<Plant
         }
         let s = layers[l].plant.species;
         let flat = matches!(s, Species::FeatherMoss | Species::StarMoss);
-        // Fallen things seek no light. They lie flat on what holds them.
-        let loose = s.loose();
-        let up = (*n + Vec3::Y * if loose { 0.0 } else if flat { 0.1 } else { 0.55 }).normalize_or(*n);
+        let up = (*n + Vec3::Y * if flat { 0.1 } else { 0.55 }).normalize_or(*n);
         let rot = Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(rng.range(0.0, 6.283));
-        out.push(Plant { layer: l, variant: rng.int(layers[l].plant.variants.max(1) as usize), pos: *p - *n * s.radius() * if loose { 0.0 } else { 0.06 }, rot, scale: rng.log_normal(if flat { 1.15 } else { 0.85 }, 0.16) });
+        out.push(Plant { layer: l, variant: rng.int(layers[l].plant.variants.max(1) as usize), pos: *p - *n * s.radius() * 0.06, rot, scale: rng.log_normal(if flat { 1.15 } else { 0.85 }, 0.16) });
     }
     out
 }
@@ -353,19 +351,23 @@ mod tests {
         assert_eq!(m.pos, strew(&cover, 3, &spots, 2300, 1).pos);
         assert_eq!(strew(&cover, 3, &[], 2300, 1).tris(), 0);
     }
-    /// Leaves on a bank lie on it. A fern on the same bank turns up to the light.
+    /// On a bank every piece lies flat on it.
     #[test]
-    fn fallen_things_lie_flat() {
+    fn strewn_pieces_lie_flat() {
         let n = Vec3::new(0.5, 1.0, 0.0).normalize();
-        let spots: Vec<(Vec3, Vec3)> = (0..50).map(|i| (Vec3::X * i as f32 * 0.1, n)).collect();
-        for (species, flat) in [(Species::LeafLitter, true), (Species::Needles, true), (Species::Fern, false)] {
-            let layers = [Layer { plant: CoverParams { species, ..Default::default() }, amount: 1.0 }];
-            let plants = dress(&Site { gaps: 0.0, ..Default::default() }, &layers, &spots);
-            assert!(plants.len() > 25, "{species:?}: {}", plants.len());
-            for p in plants {
-                assert_eq!((p.rot * Vec3::Y).distance(n) < 1e-3, flat, "{species:?}");
-                assert_eq!(spots.iter().any(|s| s.0 == p.pos), flat, "{species:?}");
-            }
-        }
+        let cover = super::super::generate_cover(&CoverParams { species: Species::Needles, variants: 1, texture_size: 256, ..Default::default() });
+        let spots: Vec<(Vec3, Vec3)> = (0..50).map(|i| { let z = i as f32 * 0.1; (Vec3::new(0.0, 0.0, z), n) }).collect();
+        assert!(strew(&cover, 3, &spots, 2300, 1).pos.iter().all(|p| (0.0..0.03).contains(&p.dot(n))));
+    }
+    /// Who dresses a rock with litter, moss and plants today finds each piece where it was before the earth came. The numbers are from main fdc8533.
+    #[test]
+    fn dressed_places_stay_as_they_were() {
+        let layers = [Species::LeafLitter, Species::Fern, Species::FeatherMoss, Species::Needles, Species::Gravel].map(|species| Layer { plant: CoverParams { species, ..Default::default() }, amount: 0.6 });
+        let spots: Vec<(Vec3, Vec3)> = (0..300).map(|i| { let a = i as f32 * 0.7; (Vec3::new(a.sin() * 2.0, (i % 7) as f32 * 0.1, a.cos() * 2.0), Vec3::new(a.sin(), 0.8, a.cos()).normalize()) }).collect();
+        let plants = dress(&Site { seed: 5, gaps: 0.1, ..Default::default() }, &layers, &spots);
+        let sum = |f: &dyn Fn(&Plant) -> f32| plants.iter().map(|p| f(p) as f64).sum::<f64>();
+        let found = [plants.len() as f64, plants.iter().map(|p| p.layer * 10 + p.variant).sum::<usize>() as f64, sum(&|p| p.pos.dot(Vec3::new(1.0, 2.0, 3.0))), sum(&|p| (p.rot * Vec3::Y).dot(Vec3::new(3.0, 1.0, 2.0))), sum(&|p| (p.rot * Vec3::X).y), sum(&|p| p.scale)];
+        let main = [209.0, 4940.0, 140.778010, 178.923162, 0.907685, 192.187104];
+        assert!(found.iter().zip(main).all(|(a, b): (&f64, f64)| (a - b).abs() < 1e-3 * b.abs().max(1.0)), "{found:?}");
     }
 }

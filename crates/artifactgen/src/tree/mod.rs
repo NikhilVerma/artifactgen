@@ -11,7 +11,7 @@ mod low;
 
 pub use climb::{Climber, Ivy, hanging_moss};
 pub(crate) use climb::hanging_threads;
-pub use earth::{Earth, Mound};
+pub use earth::{Earth, LITTER, Mound};
 pub use far::{FarTree, TURNS, Turning};
 pub use foliage::Leafage;
 pub use foot::{Foot, Root};

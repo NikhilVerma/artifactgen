@@ -465,19 +465,28 @@ Split choices use integer identifiers. Floating-point growth and thresholds can 
 Real roots dive into the ground. Lay earth against the foot, and the hard line between wood and ground is gone:
 
 ```rust
-use artifactgen::{cover::{ecology::strew, *}, tree::*};
+use artifactgen::{cover::{ecology::strew, *}, glam::Vec2, tree::*};
 
 let mound = tree.foot.mound(&Earth::fit(tree.params.kind, &tree.foot, seed));
 // The height of your ground at x and z, seen from the tree, and the texture place of your ground there.
 let height = |p: Vec2| my_ground.height(tree_at + p) - my_ground.height(tree_at);
 let uv = |p: Vec2| (tree_at + p) / metres_per_tile;
-let [near, far] = mound.lay(height, uv);   // draw with the material of your ground
+// None: there is a hole in the ground near this tree. Draw no earth and no litter there.
+if let (Some([near, far]), Some(places)) = (mound.lay(height, uv), mound.spots(height, 900, seed)) {
+    // Draw `near` and `far` with the material of your ground.
 
-let leaves = generate_cover(&CoverParams { species: Species::LeafLitter, tree: Some(Tree::Oak), ..Default::default() });
-let litter = strew(&leaves, 2, &mound.spots(height, 900, seed), 2300, seed);   // draw with the material of `leaves`
+    let leaves = generate_cover(&CoverParams { species: Species::LeafLitter, tree: Some(Tree::Oak), ..Default::default() });
+    let litter = strew(&leaves, 2, &places, LITTER, seed);   // draw with the material of `leaves`
+}
 ```
 
-- `near` has 672 triangles, `far` has 96. Further off, draw none. `strew` stops at the number of triangles you give it, here 2,300.
+- `near` has at most 672 triangles, `far` at most 96. Further off, draw none. `strew` stops at the number of triangles you give it. `LITTER` is 2,230, so one tree stays under 3,000 also while `near` fades into `far` and both show.
+- Move all of it to where the tree stands, height included. Make the leaves once and strew them under many trees.
+- Return NaN where your ground has a hole or ends. `lay` and `spots` then give `None` if the hole is under the earth of this tree, and never a broken mesh.
+- Made for ground that rises up to 20 degrees, and tested there. On steeper ground the wood may end above the ground. Beside a cliff, draw no earth.
+- Made for stems 2 cm to 3 m thick. Thinner and thicker ones give a sound mesh, but nobody has looked at them.
+- The edge of the strip stays in the ground, also where a furrow runs across it.
+- The height of the litter is approximate: a leaf can lie up to 2 cm above or below the earth you see.
 - `uv` must be the same place as on your ground, or a seam shows. Your ground needs tangents if it has a normal map.
 - Under a pine use `Species::Needles` at level 3. Real needles are thinner than a pixel from 3 m on, so give them `height: 1.5, width: 2.4`.
 - Grass, stones and feet stand on the earth with `mound.rise(place, slope)`, in metres above your ground. It only reads a small table, so call it for every blade. Measure the mound once per tree and keep it.
