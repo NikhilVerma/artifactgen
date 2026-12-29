@@ -753,6 +753,113 @@ fn the_field_answers_every_light_alike() {
     println!("the field gives back {:.4}, a leaf leaves over {leaf:.4}", high / white);
     assert!((high / white).cmplt(leaf).all(), "{} is more than a leaf leaves over, {leaf}", high / white);
 }
+/// A meadow from 1.5 m, to ask if a lamp without any light changes the picture. Near a lamp leaves are lit another way, so both ways must agree.
+#[derive(Clone, Default)]
+struct Still {
+    /// Where suns come from.
+    suns: &'static [Vec3],
+    /// They throw shadows from maps, or by contact alone.
+    maps: bool,
+    contact: bool,
+    sky: bool,
+    ssao: bool,
+    /// A lamp that gives no light: where, and how far it would reach.
+    dark: Option<(Vec3, f32)>,
+    /// A bright rectangle behind the grass.
+    window: bool,
+    /// A thin meadow on this soil and no blades, in place of a full one with blades.
+    soil: Option<StandardMaterial>,
+}
+fn still(p: Still) -> Vec<[u8; 3]> {
+    use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
+    static M: std::sync::OnceLock<std::sync::Arc<Meadow>> = std::sync::OnceLock::new();
+    let m = M.get_or_init(|| {
+        let layers = [Layer { amount: 1.0, plant: CoverParams { species: Species::Meadow, texture_size: 256, variants: 2, ..default() } }];
+        let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
+        std::sync::Arc::new(meadow(&MeadowParams { variants: 2, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() })))
+    }).clone();
+    // The tables for rectangles take one texture more, and a sky with SSAO is more than sixteen on the ground of a meadow.
+    let mut app = app(20);
+    app.insert_resource(Wind { strength: 0.0, ..default() }).insert_resource(bevy::light::GlobalAmbientLight::NONE);
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut turfs: ResMut<Assets<TurfMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let density = if p.soil.is_some() { Density::new(Vec2::splat(-50.0), Vec2::splat(100.0), (16, 16), |_| 0.8) } else { Density::full() };
+        let h = upload_meadow(&m, &density, &mut meshes, &mut leaves, &mut images);
+        let sheet = Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0).build().with_generated_tangents().unwrap()));
+        cmd.spawn((sheet, MeshMaterial3d(turfs.add(h.turf(p.soil.clone().unwrap_or(StandardMaterial { perceptual_roughness: 1.0, ..default() })))), bevy::light::TransmittedShadowReceiver));
+        if p.soil.is_none() { cmd.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: vec![], density, ground: Box::new(|_| 0.0) }); }
+        let mut picture = Image::new_target_texture(600, 300, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        let mut eye = cmd.spawn((Camera3d::default(), Camera { clear_color: Color::BLACK.into(), ..default() }, Walker, (Hdr, Msaa::Off, CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)), bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 0.0, -6.0), Vec3::Y)));
+        if p.sky { eye.insert(GeneratedEnvironmentMapLight { environment_map: images.add(sky::Sky { sun_height: 40.0, sun_turn: 0.0, cloud: 0.3, haze: 0.3, horizon: 0.6, seed: 1 }.cubemap(64)), intensity: if p.soil.is_some() { 300.0 } else { 1000.0 }, ..default() }); }
+        if p.ssao { eye.insert(ScreenSpaceAmbientOcclusion::default()); }
+        if p.contact { eye.insert(ContactShadows::default()); }
+        for from in p.suns { cmd.spawn((DirectionalLight { illuminance: 5000.0, shadow_maps_enabled: p.maps, contact_shadows_enabled: p.contact, ..default() }, Transform::from_translation(*from).looking_at(Vec3::ZERO, Vec3::Y))); }
+        if let Some((at, range)) = p.dark { cmd.spawn((PointLight { intensity: 0.0, range, ..default() }, Transform::from_translation(at))); }
+        // Its light goes along -Z of its own, so towards the eye.
+        if p.window { cmd.spawn((RectLight { intensity: 3_000_000.0, range: 60.0, width: 8.0, height: 3.0, ..default() }, Transform::from_xyz(0.0, 2.5, -12.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y))); }
+        cmd.insert_resource(Target(picture));
+    });
+    photo(app).expect("the device refused").0
+}
+/// Everywhere near the eye.
+const ALL_ROUND: Option<(Vec3, f32)> = Some((Vec3::new(0.0, 1.0, -5.0), 300.0));
+/// How many pixels differ by more than a rounding error or two, and how bright the first picture is.
+fn differ(what: &str, a: &[[u8; 3]], b: &[[u8; 3]]) -> usize {
+    let n = a.iter().zip(b).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 3)).count();
+    let most = a.iter().zip(b).map(|(a, b)| (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap()).max().unwrap();
+    let light = a.iter().flatten().map(|x| *x as f32).sum::<f32>() / (a.len() * 3) as f32;
+    println!("{what}: {n} of {} pixels differ, by {most} at most, mean light {light:.1}", a.len());
+    assert!((5.0..230.0).contains(&light), "{what}: too dark or too bright to tell");
+    n
+}
+/// A sun in front of a leaf keeps its contact shadows, with shadow maps and without.
+#[test]
+#[ignore = "needs a graphics card"]
+fn blades_keep_contact_shadows() {
+    const FRONT: &[Vec3] = &[Vec3::new(1.0, 1.5, 3.0)];
+    for maps in [false, true] {
+        let p = Still { suns: FRONT, maps, contact: true, ..default() };
+        let with = still(p.clone());
+        if !maps { assert!(differ("contact shadows on and off", &with, &still(Still { contact: false, ..p.clone() })) > 1000, "no contact shadow to lose") }
+        assert!(differ(&format!("contact shadows, maps {maps}"), &with, &still(Still { dark: ALL_ROUND, ..p })) < 20, "contact shadows are lost");
+    }
+}
+/// Bevy keeps lamps in a grid of boxes before the eye. A lamp without light that walks over their borders changes nothing.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_lamp_without_light_changes_nothing() {
+    const ROUND: &[Vec3] = &[Vec3::new(0.5, 2.0, -2.0), Vec3::new(2.0, 3.0, 1.0)];
+    for (what, ssao, suns) in [("sky", false, &[][..]), ("sky and SSAO", true, &[]), ("sky, SSAO and two suns", true, ROUND)] {
+        let p = Still { sky: true, ssao, suns, maps: true, ..default() };
+        let none = still(p.clone());
+        for (at, range) in [(Vec3::new(-2.0, 0.5, -5.0), 1.0), (Vec3::new(0.3, 0.5, -5.0), 1.0), (Vec3::new(1.0, 0.5, -9.0), 2.0), ALL_ROUND.unwrap()] {
+            let n = differ(&format!("{what}, lamp at {at}"), &none, &still(Still { dark: Some((at, range)), ..p.clone() }));
+            assert!(n < 20, "{what}: a lamp without light at {at} changes {n} pixels");
+        }
+    }
+}
+/// Soil that is metal or glass shines as before where plants grow on it.
+#[test]
+#[ignore = "needs a graphics card"]
+fn thin_turf_leaves_metal_and_glass_alone() {
+    let metal = StandardMaterial { base_color: Color::srgb(0.9, 0.75, 0.5), metallic: 1.0, perceptual_roughness: 0.4, ..default() };
+    let glass = StandardMaterial { specular_transmission: 0.6, perceptual_roughness: 0.4, ..default() };
+    for (what, soil) in [("metal", metal), ("glass", glass)] {
+        let p = Still { sky: true, soil: Some(soil), ..default() };
+        assert!(differ(what, &still(p.clone()), &still(Still { dark: ALL_ROUND, ..p })) < 20, "{what} below thin turf changes near a lamp without light");
+    }
+}
+/// The light of a rectangle passes a leaf as that of any lamp. Bevy needs its tables for such lamps, and they take a texture that the other tests
+/// have no room for, so run this one alone: `--features bevy/area_light_luts -- --ignored a_rectangle`. Without them it says that it did nothing.
+#[test]
+#[ignore = "needs a graphics card and --features bevy/area_light_luts"]
+fn a_rectangle_shines_through_leaves() {
+    let p = Still { window: true, ..default() };
+    let alone = still(p.clone());
+    if alone.iter().flatten().all(|x| *x == 0) { println!("NOT TESTED: Bevy is built without area_light_luts"); return }
+    assert!(differ("rectangle", &alone, &still(Still { dark: ALL_ROUND, ..p })) < 20, "a rectangle loses light that passes leaves");
+}
 /// A flat square of 2 m that faces one axis, seen from 2 m, with a grain that is one even slope over 4 m along U or V.
 /// `normal`: what its corners say, `lights`: where the light comes from, in the world. Brightness of 100 x 100 pixels.
 fn slope(axis: usize, along_v: bool, normal: Vec3, light: Vec3, host: Option<[u8; 2]>) -> Vec<f32> {
