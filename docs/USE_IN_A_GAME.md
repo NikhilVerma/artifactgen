@@ -667,7 +667,7 @@ Please do not spend time finding these again.
 - **Thatch edges have a few small dents** where two rows overlap.
 - **The leaf maps of pine and oak end at 32 x 32 pixels on purpose.** Sixteen pictures share them, and in smaller copies the neighbours run into each other. Upload `Tex::mips` as it is and let your engine make no smaller ones.
 - **A few oaks have small faults we know.** Of 60 oaks we tested, one has two big limbs that go through each other: seed 18 at 9.5 m. A 12 m oak with an `age` under 0.15 can show thin wood without leaves for up to an eighth of its height; `None` never gives such a tree. Four of the twenty old oaks we looked at have a few leaves low at the stem, under 1.8 m. The foot changes a little by leaps if you change the `height` of an oak and not its `age`.
-- **Leaves of a very tall oak are larger than real ones.** Up to about 23 m a leaf is about 9 cm long close by, as in nature. Above that the leaves grow, to about 11 cm at 28 m. The furthest level draws fewer and larger leaves on every tree.
+- **Leaves of a very tall oak are larger than real ones.** On oaks as `fit` makes them a leaf is about 9 cm long close by up to about 23 m, as in nature. Above that the leaves grow, to about 11 cm at 28 m. The furthest level draws fewer and larger leaves on every tree.
 - **Open: we have not checked the cut-out of pine and oak leaves after BC7.** Their smaller copies are drawn with an exact edge at one half, and compression may shift a few pixels across it.
 - **Far trees in exported files are three crossed cards.** From closer than their switch distance you see the cards. Bevy uses `Turning` instead.
 

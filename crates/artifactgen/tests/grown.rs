@@ -1570,10 +1570,10 @@ fn trees_are_the_same_on_any_number_of_threads() {
     }
 }
 
-/// Prints a number for the shape of six oaks. Run it with `--nocapture` on two kinds of computer to see whether they grow the same trees.
+/// Prints a number for the shape of six oaks and for the pictures their leaves show. Run it with `--nocapture` on two kinds of computer to see whether they grow the same trees.
 #[test]
 fn six_oaks_have_a_print() {
-    let print = |t: &TreeAsset| t.lods.iter().flat_map(|l| [&l.wood, &l.leaves]).flat_map(|m| m.pos.iter().flat_map(|v| v.to_array()).map(f32::to_bits).chain(m.idx.iter().copied())).fold(0xcbf2_9ce4_8422_2325u64, |h, v| (h ^ v as u64).wrapping_mul(0x100_0000_01b3));
+    let print = |t: &TreeAsset| t.lods.iter().flat_map(|l| [&l.wood, &l.leaves]).flat_map(|m| m.pos.iter().flat_map(|v| v.to_array()).chain(m.uv.iter().flat_map(|v| v.to_array())).map(f32::to_bits).chain(m.idx.iter().copied())).fold(0xcbf2_9ce4_8422_2325u64, |h, v| (h ^ v as u64).wrapping_mul(0x100_0000_01b3));
     for (h, seed) in [(5.0, 1), (5.0, 9), (9.5, 5), (9.5, 11), (13.5, 1), (13.5, 9)] {
         let make = || print(&generate_tree(&TreeParams { texture_size: 64, ..TreeParams::fit(TreeKind::Oak, h, seed) }));
         let (one, two) = (make(), make());
