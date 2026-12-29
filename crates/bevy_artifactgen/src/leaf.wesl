@@ -51,21 +51,19 @@ fn hidden_sky_through_leaf(pbr: PbrInput) -> vec3<f32> {
 }
 
 // How much of its light a side facing `n` keeps, if the plant leaves the share `open.y` of the upper half free and `open.x` of the lower.
-// Each half counts by how bright the engine says it is: `down` and `up` are what a surface facing straight down or up would get. `gap` is
-// the same as `up` for the piece of sky that the plant leaves open.
-fn kept(open: vec2<f32>, n: vec3<f32>, down: vec3<f32>, up: vec3<f32>, gap: vec3<f32>, own: vec3<f32>) -> vec3<f32> {
+// Each half counts by how bright the engine says it is: `down` and `up` are what a surface facing straight down or up would get.
+fn kept(open: vec2<f32>, n: vec3<f32>, down: vec3<f32>, up: vec3<f32>, own: vec3<f32>) -> vec3<f32> {
     let above = up * (0.5 + 0.5 * n.y);
     let below = down * (0.5 - 0.5 * n.y);
     // The leaf sum of `light_leaf`, for each half.
     let hidden = vec2<f32>(1.0) - open;
-    return (gap * (0.5 + 0.5 * n.y) * open.y / (1.0 - own * hidden.y) + below * open.x / (1.0 - own * hidden.x)) / max(above + below, vec3<f32>(1e-9));
+    return (above * open.y / (1.0 - own * hidden.y) + below * open.x / (1.0 - own * hidden.x)) / max(above + below, vec3<f32>(1e-9));
 }
 
 // `sky`: the share of the lower half and of the upper one that the plant itself leaves open here, from its mesh or its picture. `leaf`: this is a leaf, not wood or
 // stone. `in.diffuse_occlusion` is what the engine knows of everything around, a wall too. The darker of the two counts: both see the
 // leaves close by. That is how Bevy treats every baked occlusion, and it is the same near and far.
-// `outward`: from the middle of the crown to here, any length.
-fn light_leaf(in: PbrInput, sky: vec2<f32>, outward: vec3<f32>, leaf: bool) -> vec4<f32> {
+fn light_leaf(in: PbrInput, sky: vec2<f32>, leaf: bool) -> vec4<f32> {
     var pbr = in;
     let open = saturate(sky);
     // Where the plant hides the sky stand leaves like this one. They bounce a part of their light and let a part through, together the
@@ -75,18 +73,13 @@ fn light_leaf(in: PbrInput, sky: vec2<f32>, outward: vec3<f32>, leaf: bool) -> v
     let engine = pbr.diffuse_occlusion;
     let up = light_from(pbr, vec3<f32>(0.0, 1.0, 0.0), vec3(1.0));
     let down = light_from(pbr, vec3<f32>(0.0, -1.0, 0.0), vec3(1.0));
-    // Deep in a crown the sky shows to the side, not above, and at noon it is brighter there. A leaf in the open sees all of it.
-    let aside = normalize(vec3<f32>(outward.x, max(outward.y, 0.0), outward.z) + vec3<f32>(0.0, 1e-4, 0.0));
-    let seen = light_from(pbr, aside, vec3(1.0));
-    let there = max(seen - down * (0.5 - 0.5 * aside.y), vec3<f32>(0.0)) / (0.5 + 0.5 * aside.y);
-    let gap = mix(up, there, select(0.0, 1.0 - open.y, leaf));
-    pbr.diffuse_occlusion = min(engine, kept(open, pbr.N, down, up, gap, own));
+    pbr.diffuse_occlusion = min(engine, kept(open, pbr.N, down, up, own));
     pbr.specular_occlusion = min(pbr.specular_occlusion, mix(open.x, open.y, 0.5 + 0.5 * reflect(-pbr.V, pbr.N).y));
     // Sunlight through a leaf meets the engine's shadow map like all other sunlight.
     pbr.flags |= MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT;
     let color = apply_pbr_lighting(pbr).rgb;
     // What a leaf lets through comes from its other side.
-    pbr.diffuse_occlusion = min(engine, kept(open, -pbr.N, down, up, gap, own));
+    pbr.diffuse_occlusion = min(engine, kept(open, -pbr.N, down, up, own));
     return vec4(max(color - hidden_sky_through_leaf(pbr), vec3(0.0)), pbr.material.base_color.a);
 }
 

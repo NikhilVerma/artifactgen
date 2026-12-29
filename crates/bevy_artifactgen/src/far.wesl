@@ -81,7 +81,7 @@ fn fragment(in: Out) -> FragmentOutput {
 }
     var out: FragmentOutput;
     let past = past_shadow_maps(pbr, metallic_roughness_texture, base_color_sampler, shape, m);
-    let color = vec4<f32>(max(light_leaf(pbr, vec2<f32>(surface.x), v.world_normal, leaf).rgb + past, vec3<f32>(0.0)), 1.0);
+    let color = vec4<f32>(max(light_leaf(pbr, vec2<f32>(surface.x), leaf).rgb + past, vec3<f32>(0.0)), 1.0);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }
