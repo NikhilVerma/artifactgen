@@ -144,7 +144,8 @@ fn bad_settings_neither_hang_nor_break() {
         let (send, get) = std::sync::mpsc::channel();
         let given = covers.clone();
         std::thread::spawn(move || send.send(singles(&p, &given)));
-        let s = get.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_else(|e| panic!("{what}: {e}"));
+        // Catches a run without end, not a slow computer: GitHub's Mac once needed more than 20 seconds.
+        let s = get.recv_timeout(std::time::Duration::from_secs(180)).unwrap_or_else(|e| panic!("{what}: {e}"));
         assert!(s.tex.albedo.size <= 8192);
         for (c, k) in covers.iter().zip(&s.kinds) {
             assert_eq!(c.variants.len(), k.len(), "{what}");
