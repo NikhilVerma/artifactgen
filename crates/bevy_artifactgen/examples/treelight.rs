@@ -109,7 +109,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         let (a, r) = (i as f32 * 2.4, 0.26 * (i as f32).sqrt());
         spawn_cover(&mut cmd, &fern, i, turned(a.cos() * r - 1.0, a.sin() * r - 3.0), 2.0);
     }
-    let mut ground = cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(600.0, 600.0))), MeshMaterial3d(mats.add(StandardMaterial { base_color: GROUND, perceptual_roughness: 1.0, ..default() }))));
+    let mut ground = cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(600.0, 600.0))), MeshMaterial3d(mats.add(StandardMaterial { base_color: GROUND, perceptual_roughness: 1.0, reflectance: 0.0, ..default() }))));
     // Bevy's sky light does not know of the ground either.
     if plan.says("truth") { ground.insert(NotShadowCaster); }
     let suns = if plan.says("truth") { ONCE + 2 } else { 2 };
@@ -151,7 +151,8 @@ fn sky(height: f32, cloud: f32, side: Vec3) -> Sky {
     (0..360).map(|d| Sky { sun_height: height, sun_turn: d as f32, cloud, ..default() }).max_by(|a, b| a.sun_dir().dot(side).total_cmp(&b.sun_dir().dot(side))).unwrap()
 }
 type Light = Box<dyn Fn(Vec3) -> Vec3 + Sync>;
-/// Light by direction in thousands of cd/m2, the suns, and the exposure.
+/// Light by direction in thousands of cd/m2, the suns, and the exposure. Under cloud it follows photos of real oaks in fields; that noon needs
+/// the same stop more is an assumption.
 fn light(l: &str) -> (Light, Vec<(Vec3, Color, f32)>, f32) {
     if l.ends_with(".hdr") {
         let h = Hdri::load(std::path::Path::new(l)).unwrap();
@@ -165,7 +166,7 @@ fn light(l: &str) -> (Light, Vec<(Vec3, Color, f32)>, f32) {
     let (c, lux) = s.sun();
     let mut suns = if lux > 0.0 { vec![(s.sun_dir(), c, lux)] } else { vec![] };
     if l == "suns" { suns.push((Vec3::new(0.9, 0.45, -0.1).normalize(), Color::srgb(1.0, 0.62, 0.38), 60_000.0)); }
-    (Box::new(move |d| s.radiance(d)), suns, match l { "cloud" => 11.2, "low" => 12.6, _ => 13.6 })
+    (Box::new(move |d| s.radiance(d)), suns, match l { "cloud" => 10.2, "low" => 12.6, _ => 12.6 })
 }
 /// The same light, with our own ground below in place of the painted one.
 fn over_real_ground((of, suns, ev): (Light, Vec<(Vec3, Color, f32)>, f32)) -> (Light, Vec<(Vec3, Color, f32)>, f32) {

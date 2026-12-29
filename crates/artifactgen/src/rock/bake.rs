@@ -335,7 +335,7 @@ pub(crate) fn smooth_shaded(pos: Vec<Vec3>, idx: Vec<u32>) -> MeshData {
         [a, b, c].iter().for_each(|i| nrm[*i] += n);
     }
     nrm.iter_mut().for_each(|n| *n = n.normalize_or(Vec3::Y));
-    MeshData { uv: vec![Vec2::ZERO; pos.len()], tan: vec![], aux: vec![], pos, nrm, idx }
+    MeshData { uv: vec![Vec2::ZERO; pos.len()], tan: vec![], aux: vec![], below: vec![], pos, nrm, idx }
 }
 
 /// Shape only, for pebbles, previews and colliders. Metres, standing on y = 0.

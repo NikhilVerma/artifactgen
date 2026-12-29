@@ -17,8 +17,11 @@ import bevy_pbr::render::{
 
 // The light from all sides that shines through a leaf, as Bevy works it out for this very scene.
 fn sky_through_leaf(pbr: PbrInput) -> vec3<f32> {
-    let color = pbr.material.base_color.rgb * (1.0 - pbr.material.metallic) * pbr.material.diffuse_transmission;
-    var light = ambient_light(pbr.world_position, -pbr.N, -pbr.V, 1.0, color, vec3(0.0), 1.0, vec3(1.0));
+    return light_from(pbr, -pbr.N, pbr.material.base_color.rgb * (1.0 - pbr.material.metallic) * pbr.material.diffuse_transmission);
+}
+// The light from all sides that a dull surface of this colour gives back here if it faces along `n`.
+fn light_from(pbr: PbrInput, n: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
+    var light = ambient_light(pbr.world_position, n, n, 1.0, color, vec3(0.0), 1.0, vec3(1.0));
 @if(ENVIRONMENT_MAP) {
     let z = position_world_to_view(pbr.world_position.xyz).z;
     var ranges = clustering::unpack_clusterable_object_index_ranges(
@@ -28,8 +31,8 @@ fn sky_through_leaf(pbr: PbrInput) -> vec3<f32> {
     i.P = pbr.world_position.xyz;
     i.V = pbr.V;
     i.layers[LAYER_BASE].NdotV = 1.0;
-    i.layers[LAYER_BASE].N = -pbr.N;
-    i.layers[LAYER_BASE].R = -pbr.N;
+    i.layers[LAYER_BASE].N = n;
+    i.layers[LAYER_BASE].R = n;
     i.layers[LAYER_BASE].perceptual_roughness = 1.0;
     i.layers[LAYER_BASE].roughness = 1.0;
     i.F0_dielectric = vec3(1.0);
@@ -47,21 +50,36 @@ fn hidden_sky_through_leaf(pbr: PbrInput) -> vec3<f32> {
     return sky_through_leaf(pbr) * hidden;
 }
 
-// `sky`: the share of the sky that the plant itself leaves open here, from its mesh or its picture. `leaf`: this is a leaf, not wood or
+// How much of its light a side facing `n` keeps, if the plant leaves the share `open.y` of the upper half free and `open.x` of the lower.
+// Each half counts by how bright the engine says it is: `down` and `up` are what a surface facing straight down or up would get.
+fn kept(open: vec2<f32>, n: vec3<f32>, down: vec3<f32>, up: vec3<f32>, own: vec3<f32>) -> vec3<f32> {
+    let above = up * (0.5 + 0.5 * n.y);
+    let below = down * (0.5 - 0.5 * n.y);
+    // The leaf sum of `light_leaf`, for each half.
+    let from = vec2<f32>(1.0) - open;
+    return (above * open.y / (1.0 - own * from.y) + below * open.x / (1.0 - own * from.x)) / max(above + below, vec3<f32>(1e-9));
+}
+
+// `sky`: the share of the lower half and of the upper one that the plant itself leaves open here, from its mesh or its picture. `leaf`: this is a leaf, not wood or
 // stone. `in.diffuse_occlusion` is what the engine knows of everything around, a wall too. The darker of the two counts: both see the
 // leaves close by. That is how Bevy treats every baked occlusion, and it is the same near and far.
-fn light_leaf(in: PbrInput, sky: f32, leaf: bool) -> vec4<f32> {
+fn light_leaf(in: PbrInput, sky: vec2<f32>, leaf: bool) -> vec4<f32> {
     var pbr = in;
     let open = saturate(sky);
     // Where the plant hides the sky stand leaves like this one. They bounce a part of their light and let a part through, together the
     // leaf's colour, and that comes on to this leaf, again and again: 1 + x + x² and so on. No more than the open sky gives, ever.
     // What hides the sky from wood is not wood, and a wall beside a leaf is no leaf, so neither gets this.
-    let x = select(vec3(0.0), clamp(pbr.material.base_color.rgb, vec3(0.0), vec3(0.95)) * (1.0 - open), leaf);
-    pbr.diffuse_occlusion = min(pbr.diffuse_occlusion, open / (1.0 - x));
-    pbr.specular_occlusion = min(pbr.specular_occlusion, sky);
+    let own = select(vec3(0.0), clamp(pbr.material.base_color.rgb, vec3(0.0), vec3(0.95)), leaf);
+    let engine = pbr.diffuse_occlusion;
+    let up = light_from(pbr, vec3<f32>(0.0, 1.0, 0.0), vec3(1.0));
+    let down = light_from(pbr, vec3<f32>(0.0, -1.0, 0.0), vec3(1.0));
+    pbr.diffuse_occlusion = min(engine, kept(open, pbr.N, down, up, own));
+    pbr.specular_occlusion = min(pbr.specular_occlusion, mix(open.x, open.y, 0.5 + 0.5 * reflect(-pbr.V, pbr.N).y));
     // Sunlight through a leaf meets the engine's shadow map like all other sunlight.
     pbr.flags |= MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT;
     let color = apply_pbr_lighting(pbr).rgb;
+    // What a leaf lets through comes from its other side.
+    pbr.diffuse_occlusion = min(engine, kept(open, -pbr.N, down, up, own));
     return vec4(max(color - hidden_sky_through_leaf(pbr), vec3(0.0)), pbr.material.base_color.a);
 }
 

@@ -12,6 +12,8 @@ pub struct MeshData {
     /// x: the fraction is how far the vertex moves in full wind, in metres. The whole part names the stem or blade it belongs to
     /// (0..64), so that all of it moves as one. y: sky visibility 0..1. Empty for rocks.
     pub aux: Vec<Vec2>,
+    /// How much of the lower half each vertex sees, 0..1: the ground, past the plant's own leaves. Only trees have it. `aux.y` is then the upper half.
+    pub below: Vec<f32>,
     pub idx: Vec<u32>,
 }
 impl MeshData {
@@ -56,6 +58,13 @@ impl MeshData {
         self.nrm.extend(o.nrm.iter().map(|p| d(*p).normalize_or(Vec3::Y)));
         self.tan.extend(o.tan.iter().map(|t| d(t.truncate()).normalize_or(Vec3::X).extend(t.w)));
         self.uv.extend_from_slice(&o.uv);
+        // A part without a share for the ground gets the one for the sky.
+        if !(self.below.is_empty() && o.below.is_empty()) {
+            let have = self.below.len();
+            self.below.extend(self.aux[have..].iter().map(|a| a.y));
+            self.below.extend_from_slice(&o.below);
+            self.below.extend(o.aux[o.below.len()..].iter().map(|a| a.y));
+        }
         self.aux.extend_from_slice(&o.aux);
         self.idx.extend(o.idx.iter().map(|i| i + base));
     }

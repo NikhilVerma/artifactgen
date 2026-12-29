@@ -53,7 +53,8 @@ fn vertex(v: Vertex) -> Placed {
     out.position = position_world_to_clip(out.world_position.xyz);
     out.uv = vertex.uv;
 @if(VERTEX_UVS_B)
-    out.uv_b = vertex.uv_b;
+    // From here on the sky's share below and above. Wind is done. Two shares come packed in one number, see `both_shares`.
+    out.uv_b = select(vec2<f32>(vertex.uv_b.y), vec2<f32>((floor(vertex.uv_b.y) - 2.0) / 254.0, fract(vertex.uv_b.y) / 0.999), vertex.uv_b.y >= 2.0);
 @if(VERTEX_TANGENTS)
     out.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, vertex.tangent, v.instance_index);
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
@@ -73,7 +74,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.base_color = alpha_discard(pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
 @if(ALREADY_CUT)
     pbr.material.base_color.a = 1.0;
-    var sky = 1.0;
+    var sky = vec2<f32>(1.0);
     // Whole cards: a twig between leaves counts as one of them. Wood and walls let nothing through.
     let leaf = pbr.material.diffuse_transmission > 0.0;
 @if(VERTEX_UVS_A) {
@@ -81,11 +82,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // No `if` around it: browsers refuse a texture read that only some pixels do.
     let packed = textureSampleBias(metallic_roughness_texture, base_color_sampler, in.uv, view.mip_bias);
     pbr.material.diffuse_transmission *= packed.a;
-    if (pbr.material.flags & STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT) != 0u { sky = packed.r; }
+    if (pbr.material.flags & STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT) != 0u { sky = vec2<f32>(packed.r); }
 }
     pbr.material.perceptual_roughness = rougher(pbr.material.perceptual_roughness, wind.before.z);
 @if(VERTEX_UVS_B)
-    sky *= in.uv_b.y;
+    sky *= in.uv_b;
     let past = past_shadow_maps(pbr, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
     var out: FragmentOutput;
     let lit = light_leaf(pbr, sky, leaf);

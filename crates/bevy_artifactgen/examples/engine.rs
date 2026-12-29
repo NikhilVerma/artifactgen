@@ -37,7 +37,7 @@ fn load(path: &str) -> (MeshData, PbrTextures) {
     let idx = words(i);
     let mut tex = |kind| { let n = (w * h * 4) as usize; let t = Tex::new(w, h, kind, b[at..at + n].to_vec()); at += n; t };
     let tex = PbrTextures { albedo: tex(TexKind::Color), normal: tex(TexKind::Normal), orm: tex(TexKind::Linear) };
-    (MeshData { pos, nrm, uv, tan, idx, aux: vec![] }, tex)
+    (MeshData { pos, nrm, uv, tan, idx, aux: vec![], below: vec![] }, tex)
 }
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();

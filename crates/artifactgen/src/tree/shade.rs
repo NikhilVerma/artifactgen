@@ -13,7 +13,8 @@ pub(super) struct Shade {
     low: Vec3,
     cell: f32,
     size: [usize; 3],
-    open: Vec<f32>,
+    /// The upper half and the lower one.
+    open: Vec<[f32; 2]>,
 }
 /// The eight corners round a place, with their weights.
 fn corners(size: [usize; 3], q: Vec3) -> [(usize, f32); 8] {
@@ -54,24 +55,27 @@ impl Shade {
         let end = Vec3::new(size[0] as f32 - 1.0, size[1] as f32 - 1.0, size[2] as f32 - 1.0);
         let open = (0..thick.len()).into_par_iter().map(|i| {
             let at = Vec3::new((i % size[0]) as f32, (i / size[0] % size[1]) as f32, (i / size[0] / size[1]) as f32);
-            let sum: f32 = looks.iter().map(|d| {
-                let (mut q, mut met) = (at + *d * 0.5, 0.0);
+            // Leaves stand in the way, the ground does not: how bright it is, the engine knows.
+            [1.0, -1.0].map(|side| looks.iter().map(|d| {
+                let d = Vec3::new(d.x, d.y * side, d.z);
+                let (mut q, mut met) = (at + d * 0.5, 0.0);
                 while q.cmpge(Vec3::ZERO).all() && q.cmple(end).all() && met < 6.0 {
                     met += corners(size, q).iter().map(|(i, w)| thick[*i] * w).sum::<f32>() * cell;
-                    q += *d;
+                    q += d;
                 }
                 (-met).exp()
-            }).sum();
-            sum / LOOKS as f32
+            }).sum::<f32>() / LOOKS as f32)
         }).collect();
         Some(Shade { low, cell, size, open })
     }
-    pub(super) fn at(&self, p: Vec3) -> f32 {
-        corners(self.size, (p - self.low) / self.cell).iter().map(|(i, w)| self.open[*i] * w).sum()
+    /// The share of the upper half that this place sees, and of the lower one.
+    pub(super) fn at(&self, p: Vec3) -> [f32; 2] {
+        let c = corners(self.size, (p - self.low) / self.cell);
+        [0, 1].map(|k| c.iter().map(|(i, w)| self.open[*i][k] * w).sum())
     }
     /// Writes it into leaves or wood, where the light through the canopy belongs.
     pub(super) fn cast(&self, m: &mut MeshData) {
-        for (p, aux) in m.pos.iter().zip(&mut m.aux) { aux.y = self.at(*p) }
+        m.below = m.pos.iter().zip(&mut m.aux).map(|(p, aux)| { let [up, down] = self.at(*p); aux.y = up; down }).collect();
     }
 }
 /// The share of each leaf picture that is not cut away.
@@ -107,7 +111,7 @@ mod tests {
     fn the_middle_of_a_ball_of_leaves_sees_as_much_sky_as_the_sums_say() {
         // From the middle every look passes one metre of leaves: exp(-half the area in a cubic metre).
         for area in [2.0, 6.0, 12.0] {
-            let (seen, sums) = (Shade::of(&ball(area), [1.0; SLOTS]).unwrap().at(Vec3::ZERO), (-0.5 * area / (4.0 / 3.0 * std::f32::consts::PI)).exp());
+            let (seen, sums) = (Shade::of(&ball(area), [1.0; SLOTS]).unwrap().at(Vec3::ZERO)[0], (-0.5 * area / (4.0 / 3.0 * std::f32::consts::PI)).exp());
             assert!((seen - sums).abs() < 0.05, "{area} m2: sees {seen:.2}, should see {sums:.2}");
         }
     }
@@ -116,7 +120,7 @@ mod tests {
         let mut half = [1.0; SLOTS];
         half[0] = 0.5;
         // The ball's leaves all show picture 0.
-        let (full, holes) = (Shade::of(&ball(12.0), [1.0; SLOTS]).unwrap().at(Vec3::ZERO), Shade::of(&ball(12.0), half).unwrap().at(Vec3::ZERO));
+        let (full, holes) = (Shade::of(&ball(12.0), [1.0; SLOTS]).unwrap().at(Vec3::ZERO)[0], Shade::of(&ball(12.0), half).unwrap().at(Vec3::ZERO)[0]);
         assert!((holes - full.sqrt()).abs() < 0.05, "{holes} {full}");
         let n = 64;
         let t = Tex::new(n, n, TexKind::Color, (0..n * n).flat_map(|i| [0, 0, 0, if i / n < 16 && i % n >= 16 && i % n < 24 { 255 } else { 0 }]).collect());
@@ -126,7 +130,9 @@ mod tests {
     #[test]
     fn top_and_foot_see_what_the_sums_say_and_a_lone_leaf_sees_all() {
         let s = Shade::of(&ball(12.0), [1.0; SLOTS]).unwrap();
-        let (top, foot) = (s.at(Vec3::Y * 0.95), s.at(Vec3::Y * -0.95));
+        let (top, foot) = (s.at(Vec3::Y * 0.95)[0], s.at(Vec3::Y * -0.95)[0]);
+        // The ball is the same upside down.
+        assert!((s.at(Vec3::Y * -0.95)[1] - top).abs() < 0.05 && (s.at(Vec3::Y * 0.95)[1] - foot).abs() < 0.05);
         assert!(top > 0.8, "{top}");
         // From the lowest point a look upwards passes two metres of leaves, one to the side none. All looks together:
         let k = 0.5 * 12.0 / (4.0 / 3.0 * std::f32::consts::PI) * 2.0;
@@ -134,7 +140,7 @@ mod tests {
         assert!((foot - sums).abs() < 0.05, "{foot} {sums}");
         let mut one = MeshData::default();
         for p in [Vec3::ZERO, Vec3::X, Vec3::Z * 1e-4] { one.idx.push(one.pos.len() as u32); one.push(p, Vec3::Y, Vec2::ZERO, Vec3::X.extend(1.0), Vec2::ONE); }
-        assert!(Shade::of(&one, [1.0; SLOTS]).unwrap().at(Vec3::ZERO) > 0.98);
+        assert!(Shade::of(&one, [1.0; SLOTS]).unwrap().at(Vec3::ZERO)[0] > 0.98);
         assert!(Shade::of(&MeshData::default(), [1.0; SLOTS]).is_none());
     }
 }

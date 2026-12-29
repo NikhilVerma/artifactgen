@@ -30,10 +30,12 @@ pub fn to_mesh(m: &MeshData, sway: bool) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, m.tan.iter().map(|v| v.to_array()).collect::<Vec<_>>())
         .with_inserted_indices(Indices::U32(m.idx.clone()));
     if sway && m.aux.len() == m.pos.len() {
-        out.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.aux.iter().map(|v| v.to_array()).collect::<Vec<_>>());
+        out.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.aux.iter().enumerate().map(|(i, v)| [v.x, m.below.get(i).map_or(v.y, |b| both_shares(v.y, *b))]).collect::<Vec<_>>());
     }
     out
 }
+/// Two shares in one number: `sway.wesl` takes them apart before they are blended over a triangle. Up to 1 it is one share for both halves.
+fn both_shares(above: f32, below: f32) -> f32 { 2.0 + (below.clamp(0.0, 1.0) * 254.0).round() + above.clamp(0.0, 1.0) * 0.999 }
 
 pub fn to_image(t: &Tex, repeat: bool) -> Image {
     let mut img = Image::new_uninit(
@@ -143,7 +145,7 @@ pub fn upload_cover(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Assets
 /// This gives the leaf a real second side, each with its own normal.
 pub fn two_sided(m: &MeshData) -> MeshData {
     let n = m.pos.len() as u32;
-    let mut o = MeshData { aux: vec![], ..m.clone() };
+    let mut o = MeshData { aux: vec![], below: vec![], ..m.clone() };
     o.pos.extend(m.pos.iter().zip(&m.nrm).map(|(p, d)| *p - *d * 0.00005));
     o.nrm.extend(m.nrm.iter().map(|d| -*d));
     o.uv.extend_from_slice(&m.uv);

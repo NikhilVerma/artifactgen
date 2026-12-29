@@ -59,6 +59,7 @@ fn main() {
             uv: corners.to_vec(),
             tan: vec![Vec3::X.extend(1.); 4],
             aux: vec![],
+            below: vec![],
             idx: vec![0, 2, 1, 0, 3, 2],
         };
         look(&wall, &s.tex, 750., 900, &format!("{dir}/{{}}_wall_{tag}.png"));

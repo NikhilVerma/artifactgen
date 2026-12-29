@@ -56,7 +56,7 @@ pub fn extract_part(f: &RockField, res: u32, near: Which) -> (MeshData, f32) {
         })
         .collect();
     let n = pos.len();
-    (MeshData { pos, nrm, uv: vec![Vec2::ZERO; n], tan: vec![], aux: vec![], idx }, h)
+    (MeshData { pos, nrm, uv: vec![Vec2::ZERO; n], tan: vec![], aux: vec![], below: vec![], idx }, h)
 }
 fn raw(f: &RockField, res: u32) -> (Vec<Vec3>, Vec<u32>, f32) {
     let cells = ((res as f32 * EXT) as usize / S + 1) * S;

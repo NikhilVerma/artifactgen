@@ -126,7 +126,7 @@ fn main() {
     let tint = number("green=").map(|g| ([number("red=").unwrap(), g, number("blue=").unwrap()], number("through=").unwrap()));
     let find = |height: f32, cloud: f32, side: Vec3| (0..360).map(|d| Sky { sun_height: height, sun_turn: d as f32, cloud, ..Default::default() }).max_by(|a, b| a.sun_dir().dot(side).total_cmp(&b.sun_dir().dot(side))).unwrap();
     // As in `treelight`.
-    let (sky, ev) = match a[1].as_str() { "cloud" => (find(50.0, 1.0, Vec3::new(-0.5, 0.0, 1.0)), 11.2f32), "low" => (find(14.0, 0.15, Vec3::new(1.0, 0.0, -0.45)), 12.6), _ => (find(58.0, 0.15, Vec3::new(-0.6, 0.0, 0.8)), 13.6) };
+    let (sky, ev) = match a[1].as_str() { "cloud" => (find(50.0, 1.0, Vec3::new(-0.5, 0.0, 1.0)), 10.2f32), "low" => (find(14.0, 0.15, Vec3::new(1.0, 0.0, -0.45)), 12.6), _ => (find(58.0, 0.15, Vec3::new(-0.6, 0.0, 0.8)), 12.6) };
     let (colour, lux) = sky.sun();
     let c = colour.to_linear();
     let sun = Vec3::new(c.red, c.green, c.blue) * lux;
