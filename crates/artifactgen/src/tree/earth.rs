@@ -1,6 +1,7 @@
-//! Earth that has gathered against the foot of a tree. It fills the hollows between the roots, thins out on their backs and fades into the ground.
+//! Earth that has gathered against the foot of a tree. It fills the hollows between the roots, closes over their ends and fades into the ground.
 //! Lengths are in metres here, with the tree at the origin.
 use super::*;
+use crate::skin::TreeKind;
 use std::f32::consts::TAU;
 
 /// How much earth lies against a foot.
@@ -8,7 +9,7 @@ use std::f32::consts::TAU;
 pub struct Earth {
     /// How high it climbs in a deep hollow.
     pub height: f32,
-    /// How far it runs out there. On root backs it ends much sooner.
+    /// How far it runs out there. Beside root backs it ends much sooner.
     pub reach: f32,
     pub seed: u32,
 }
@@ -18,10 +19,11 @@ impl Default for Earth {
     }
 }
 impl Earth {
-    /// The right amount for the size of this foot.
-    pub fn fit(foot: &Foot, seed: u32) -> Earth {
+    /// The right amount for this foot. Needles and flakes of bark pile up higher under a pine.
+    pub fn fit(kind: TreeKind, foot: &Foot, seed: u32) -> Earth {
         let size = (foot.base / 0.33).clamp(0.1, 1.5);
-        Earth { height: 0.115 * size, reach: 0.6 * size, seed }
+        let (high, far) = if kind == TreeKind::Pine { (1.35 * size.powf(-0.4), 1.15) } else { (1.0, 1.0) };
+        Earth { height: 0.115 * size * high, reach: 0.6 * size * far, seed }
     }
 }
 /// The earth round one foot, measured once.
@@ -33,14 +35,16 @@ pub struct Mound {
     table: Vec<f32>,
     side: usize,
     cell: f32,
+    seed: u32,
 }
 /// Steps round the wood when it is measured.
 const ROUND: usize = 360;
-/// Columns round the foot, and the rings from the wood outwards as shares of the reach. The first ring lies inside the wood.
-const LEVELS: [(usize, &[f32]); 2] = [(48, &[0.0, 0.10, 0.34, 0.67, 1.0]), (24, &[0.0, 0.40, 1.0])];
+/// Columns round the foot, how many times finer they stand along the wood, and the rings as shares of the reach. The first ring lies inside
+/// the wood. The fine columns let the line on the wood run uneven, like soil.
+const LEVELS: [(usize, usize, &[f32]); 2] = [(48, 3, &[0.0, 0.0, 0.34, 0.67, 1.0]), (24, 1, &[0.0, 0.40, 1.0])];
 
 impl Foot {
-    /// Measure how earth gathers here: where much wood stands around a place, it lies thick. So a hollow fills, and a thin root end stays nearly bare.
+    /// Measure how earth gathers here: where much wood stands around a place, it lies thick. So a hollow fills and a thin back stays nearly bare. It climbs over every root end, so the root dives in.
     pub fn mound(&self, earth: &Earth) -> Mound {
         let reach = earth.reach.max(1e-3);
         let cell = reach / 12.0;
@@ -56,54 +60,141 @@ impl Foot {
             ((ring(&wood, p.x.atan2(p.y)) - p.length()) / cell + 0.5).clamp(0.0, 1.0)
         }).collect();
         blur(&mut near, side, reach * 0.35 / cell);
-        // The ends of two or three strong roots stay nearly bare.
-        let mut rng = Rng::new(earth.seed as u64 ^ 0xea47);
-        let bare: Vec<Vec2> = tips(&wood, 2 + rng.int(2)).into_iter().map(|i| way(i as f32 / ROUND as f32 * TAU) * wood[i] * 0.95).collect();
+        let ends = self.ends(&wood, earth);
+        // Rain washes one flank of two or three roots nearly clean, so the earth is no even ring.
+        let mut rng = Rng::new(earth.seed as u64 ^ 0xba2e);
+        let clean: Vec<Vec2> = tips(&wood, 2 + rng.int(2)).into_iter().map(|i| {
+            let side = rng.range(0.34, 0.50) * if rng.chance(0.5) { 1.0 } else { -1.0 };
+            let a = i as f32 / ROUND as f32 * TAU + side;
+            way(a) * ring(&wood, a)
+        }).collect();
         let uneven = |p: Vec2, size: f32, k: u32| fbm(Vec3::new(p.x, k as f32 * 7.3, p.y) / (size * reach), 2, 0.6, earth.seed ^ (0x51 + k));
         let table = near.iter().enumerate().map(|(i, near)| {
             let p = spot(i);
-            let bare = bare.iter().map(|b| (-(p - *b).length_squared() / (0.37 * reach).powi(2)).exp()).fold(0.0, f32::max);
-            let k = (near * (1.0 + 0.6 * uneven(p, 0.8, 0)) - 0.07 - 0.10 * bare + 0.07 * uneven(p, 0.4, 1)) / 0.70;
-            let high = k.clamp(0.0, 1.0).powf(1.45) * (1.0 - 0.85 * bare);
+            let k = (near * (1.0 + 0.6 * uneven(p, 0.8, 0)) - 0.07 + 0.07 * uneven(p, 0.4, 1)) / 0.70;
+            let high = k.clamp(0.0, 1.0).powf(1.45);
+            // Hollows and root ends flow into one apron: what lies between two ends gets from both.
+            let sum = high.powf(1.5) + ends.iter().map(|e| (e.high(p) / earth.height.max(1e-6)).powf(1.5)).sum::<f32>();
+            let high = sum.powf(1.0 / 1.5);
+            let high = high / (1.0 + (high / 1.15).powi(4)).powf(0.25);
+            let clean = clean.iter().map(|c| (-(p - *c).length_squared() / (0.27 * reach).powi(2)).exp()).fold(0.0, f32::max);
+            let high = high * (1.0 - 0.75 * clean);
             // Small bays and tongues where it lies thick enough.
             let high = high + 0.18 * uneven(p, 0.25, 2) * smoothstep(0.0, 0.2, high);
             high.max(0.0) * earth.height
         }).collect();
-        Mound { foot: self.clone(), reach, table, side, cell }
+        Mound { foot: self.clone(), reach, table, side, cell, seed: earth.seed }
+    }
+    /// The earth over each root end: it covers the last 15 to 25 cm, as far as it can climb.
+    fn ends(&self, wood: &[f32], earth: &Earth) -> Vec<End> {
+        let size = earth.reach / 0.6;
+        let mut rng = Rng::new(earth.seed as u64 ^ 0xea47);
+        tips(wood, 9).into_iter().filter_map(|i| {
+            let long = rng.range(0.15, 0.25) * size;
+            // How far this end stands out from the hollows beside it.
+            let low = |s: usize| (0..ROUND / 7).map(|k| wood[(i + s * k) % ROUND]).fold(f32::MAX, f32::min);
+            let out = wood[i] - low(1).max(low(ROUND - 1));
+            if out < 0.05 * size { return None }
+            let a = i as f32 / ROUND as f32 * TAU;
+            // Follow the back of the root inwards and up.
+            let mut end = (0.0, 0.0);
+            for k in 1..=24 {
+                let y = earth.height * 0.66 * k as f32 / 24.0;
+                let back = wood[i] - self.outline(a, y / self.base) * self.base;
+                if back > long.min(out) { break }
+                end = (back, y);
+            }
+            let (back, high) = end;
+            let wide = (0..ROUND / 7).take_while(|k| wood[(i + k) % ROUND] > wood[i] - back && wood[(i + ROUND - k) % ROUND] > wood[i] - back).count() as f32 / ROUND as f32 * TAU * wood[i];
+            (high > 0.0).then(|| End { at: way(a) * (wood[i] - back), way: way(a), high: high + 0.012 * size, long: back + 0.42 * size, wide: wide * 0.6, side: 0.31 * size })
+        }).collect()
+    }
+}
+/// Earth over one root end: highest where the wood comes out of it, and running out beyond the end and to both sides.
+struct End { at: Vec2, way: Vec2, high: f32, long: f32, wide: f32, side: f32 }
+impl End {
+    fn high(&self, p: Vec2) -> f32 {
+        let d = p - self.at;
+        let (along, across) = (d.dot(self.way), (d.perp_dot(self.way).abs() - self.wide).max(0.0) / self.side);
+        let along = if along > 0.0 { along / self.long } else { -along / self.side };
+        let t = along * along + across * across;
+        if t < 1.0 { self.high * (1.0 - t).powi(2) } else { 0.0 }
     }
 }
 impl Mound {
     /// How many metres the earth stands above the ground at `at` (x and z). `slope` says how much the ground rises for each metre along x and z;
     /// zero is level. Earth gathers on the uphill side.
     ///
-    /// Cheap: it only reads four cells of a table. Grass, meadows and height maps may call it for every blade.
+    /// Cheap: it only reads eight cells of a table. Grass, meadows and height maps may call it for every blade.
     pub fn rise(&self, at: Vec2, slope: Vec2) -> f32 {
+        let up = slope.dot(at.normalize_or_zero());
+        // Uphill it lies wide and flat, not as a dune.
+        let high = if up > 0.0 { self.read(at).max(self.read(at * (1.0 - 0.45 * up.min(0.5)))) } else { self.read(at) };
+        high * if up > 0.0 { 1.0 + 0.5 * up.min(0.6) } else { (1.0 + 1.6 * up).max(0.4) }
+    }
+    fn read(&self, at: Vec2) -> f32 {
         let p = at / self.cell + Vec2::splat((self.side - 1) as f32 * 0.5);
         let last = (self.side - 1) as f32;
         if !(p.x >= 0.0 && p.y >= 0.0 && p.x < last && p.y < last) { return 0.0 }
         let (x, y) = (p.x as usize, p.y as usize);
         let t = |x: usize, y: usize| self.table[y * self.side + x];
-        let high = lerp(lerp(t(x, y), t(x + 1, y), p.x.fract()), lerp(t(x, y + 1), t(x + 1, y + 1), p.x.fract()), p.y.fract());
-        high * (1.0 + 1.6 * slope.dot(at.normalize_or_zero())).clamp(0.4, 1.6)
+        lerp(lerp(t(x, y), t(x + 1, y), p.x.fract()), lerp(t(x, y + 1), t(x + 1, y + 1), p.x.fract()), p.y.fract())
+    }
+    /// Crumbs along the wood: the line goes up and down by 1 to 3 cm, with small tongues up into the furrows. None where there is no earth.
+    fn crumbs(&self, p: Vec2, high: f32) -> f32 {
+        let scale = self.reach / 0.6;
+        let at = |size: f32, k: u32| noise(Vec3::new(p.x, k as f32 * 3.7, p.y) / (size * scale), self.seed ^ (0xc7 + k));
+        (0.022 * at(0.17, 0) + 0.020 * at(0.085, 1) + 0.035 * (at(0.10, 2) - 0.15).max(0.0)) * scale * smoothstep(0.004, 0.03, high / scale)
+    }
+    /// Height of the finished earth.
+    fn top(&self, ground: &impl Fn(Vec2) -> f32, p: Vec2) -> f32 {
+        let step = self.cell * 0.6;
+        let change = |v: Vec2| (ground(p + v * step) - ground(p - v * step)) / (2.0 * step);
+        ground(p) + self.rise(p, Vec2::new(change(Vec2::X), change(Vec2::Y)))
+    }
+    /// Places where fallen leaves and needles come to rest, with the direction the earth faces there: many in the hollows, few on root backs,
+    /// and some just outside the earth. Give them to `strew` or `dress`. `ground` is the same as for `lay`.
+    pub fn spots(&self, ground: impl Fn(Vec2) -> f32, count: usize, seed: u32) -> Vec<(Vec3, Vec3)> {
+        let (half, base) = ((self.side - 1) as f32 * 0.5 * self.cell, self.foot.base);
+        let most = self.table.iter().fold(1e-6f32, |a, b| a.max(*b));
+        let step = self.cell * 0.6;
+        let mut rng = Rng::new(seed as u64 ^ 0x1eaf);
+        let mut out = vec![];
+        for _ in 0..count.saturating_mul(500) {
+            if out.len() == count { break }
+            let p = Vec2::new(rng.range(-half, half), rng.range(-half, half));
+            if !rng.chance(1.5 * (self.rise(p, Vec2::ZERO) / most).powf(1.3) + 0.012) { continue }
+            let high = self.top(&ground, p);
+            if p.length() < self.foot.outline(p.x.atan2(p.y), (high / base).max(-self.foot.depth)) * base { continue }
+            let tilt = |v: Vec2| (self.top(&ground, p - v * step) - self.top(&ground, p + v * step)) / (2.0 * step);
+            out.push((Vec3::new(p.x, high, p.y), Vec3::new(tilt(Vec2::X), 1.0, tilt(Vec2::Y)).normalize()));
+        }
+        out
     }
     /// The earth as a mesh, the near level first. Beyond that nobody sees it. Draw it with the material of your ground.
     ///
     /// `ground` is the height of your ground at x and z, seen from the tree. `uv` is the texture place of your ground there, so the pattern runs on without a seam.
     pub fn lay(&self, ground: impl Fn(Vec2) -> f32, uv: impl Fn(Vec2) -> Vec2) -> [MeshData; 2] {
-        let step = self.cell * 0.6;
-        let slope = |p: Vec2| Vec2::new(ground(p + Vec2::X * step) - ground(p - Vec2::X * step), ground(p + Vec2::Y * step) - ground(p - Vec2::Y * step)) / (2.0 * step);
-        let top = |p: Vec2| ground(p) + self.rise(p, slope(p));
+        let top = |p: Vec2| self.top(&ground, p);
         // Where the wood comes out of the earth. On a slope that is higher or lower than at the middle.
         let base = self.foot.base;
         let wood: Vec<f32> = (0..ROUND).map(|i| {
             let a = i as f32 / ROUND as f32 * TAU;
-            let mut r = self.foot.outline(a, 0.0) * base;
-            for _ in 0..5 { r = (r + self.foot.outline(a, (top(way(a) * r) / base).max(-self.foot.depth)) * base) * 0.5 }
-            r
+            // Come from outside, or a root end that sticks through would be missed.
+            let free = |r: f32| self.foot.outline(a, (top(way(a) * r) / base).max(-self.foot.depth)) * base < r;
+            let mut r = self.foot.outline(a, -self.foot.depth) * base;
+            let low = ground(way(a) * r);
+            r = r.min(self.foot.outline(a, (low / base).clamp(-self.foot.depth, 0.0)) * base * 1.02);
+            let step = 0.05 * self.reach;
+            for _ in 0..60 { if !free(r) || r < base * 0.5 { break } r -= step }
+            let (mut lo, mut hi) = (r, r + step);
+            for _ in 0..5 { let mid = (lo + hi) * 0.5; if free(mid) { hi = mid } else { lo = mid } }
+            hi
         }).collect();
-        LEVELS.map(|(columns, rings)| self.strip(&wood, columns, rings, &ground, &top, &uv))
+        LEVELS.map(|level| self.strip(&wood, level, &ground, &top, &uv))
     }
-    fn strip(&self, wood: &[f32], columns: usize, rings: &[f32], ground: &impl Fn(Vec2) -> f32, top: &impl Fn(Vec2) -> f32, uv: &impl Fn(Vec2) -> Vec2) -> MeshData {
+    fn strip(&self, wood: &[f32], (coarse, fine, rings): (usize, usize, &[f32]), ground: &impl Fn(Vec2) -> f32, top: &impl Fn(Vec2) -> f32, uv: &impl Fn(Vec2) -> Vec2) -> MeshData {
+        let columns = coarse * fine;
         // Columns stand evenly along the wood, so hollows and root ends get their share.
         let mut long = vec![0.0f32];
         for i in 0..ROUND {
@@ -120,16 +211,23 @@ impl Mound {
         let out: Vec<f32> = turn.iter().map(|a| {
             let r = ring(wood, *a);
             let far = |i: i32| self.reach * 1.25 * i as f32 / 40.0;
-            (2..40).map(far).find(|d| self.rise(way(*a) * (r + d), Vec2::ZERO) < 0.002 * scale).unwrap_or(far(40))
+            let left = |p: Vec2| top(p) - ground(p);
+            (10..56).map(far).find(|d| left(way(*a) * (r + d)) < 0.002 * scale).unwrap_or(far(56))
         }).collect();
-        let out: Vec<f32> = (0..columns).map(|c| (out[(c + columns - 1) % columns] + 2.0 * out[c] + out[(c + 1) % columns]) * 0.25).collect();
+        let out: Vec<f32> = (0..columns).map(|c| {
+            let far = |k: usize| out[(c + columns + k - 2 * fine) % columns] * (1.0 - (k as f32 / (2 * fine) as f32 - 1.0).abs());
+            (0..=4 * fine).map(far).sum::<f32>() / (2 * fine) as f32
+        }).collect();
+        let step = if fine > 1 { 0.02 * scale } else { self.cell * 0.6 };
+        // Only the fine columns can show crumbs.
+        let near = |p: Vec2| { let y = top(p); if fine > 1 { y + self.crumbs(p, y - ground(p)) } else { y } };
         // The first ring hides in the wood, also halfway between two columns in a narrow hollow.
         let mut hide = vec![0.03 * scale; columns];
         let inner = |c: usize, hide: f32| {
             let p = way(turn[c]) * (ring(wood, turn[c]) - hide).max(0.0);
-            Vec3::new(p.x, top(p), p.y)
+            Vec3::new(p.x, near(p), p.y)
         };
-        for _ in 0..12 {
+        for _ in 0..60 {
             let mut calm = true;
             for c in 0..columns {
                 let d = (c + 1) % columns;
@@ -146,15 +244,33 @@ impl Mound {
             }
             if calm { break }
         }
+        // Where the columns thin out, the outer ring keeps clear of the inner one, also halfway between two columns.
+        let mut push = vec![0.0f32; columns];
+        let first = |c: usize| ring(wood, turn[c]) + 0.03 * scale;
+        for _ in 0..if fine > 1 { 12 } else { 0 } {
+            for c in (0..columns).step_by(fine) {
+                let d = (c + fine) % columns;
+                let [p, q] = [c, d].map(|c| way(turn[c]) * (ring(wood, turn[c]) + rings[2] * out[c] + push[c]));
+                let short = (0..=fine).map(|i| {
+                    let c = (c + i) % columns;
+                    first(c) + 0.01 * scale - p.perp_dot(q) / way(turn[c]).perp_dot(q - p)
+                }).fold(0.0, f32::max);
+                push[c] += short;
+                push[d] += short;
+            }
+        }
         let mut m = MeshData::default();
-        let step = self.cell * 0.6;
         for (k, share) in rings.iter().enumerate() {
-            for c in 0..columns {
+            for c in (0..columns).step_by(if k < 2 { 1 } else { fine }) {
                 let r = ring(wood, turn[c]);
-                let p = way(turn[c]) * if k == 0 { (r - hide[c]).max(0.0) } else { r + share * out[c] };
+                let p = way(turn[c]) * match k {
+                    0 => (r - hide[c]).max(0.0),
+                    1 if fine > 1 => first(c),
+                    _ => r + share * out[c] + push[c],
+                };
                 let edge = k + 1 == rings.len();
                 // The last ring lies under the ground and is lit like it.
-                let high: &dyn Fn(Vec2) -> f32 = if edge { ground } else { top };
+                let high: &dyn Fn(Vec2) -> f32 = if edge { ground } else if k < 2 { &near } else { top };
                 let tilt = |v: Vec2| (high(p - v * step) - high(p + v * step)) / (2.0 * step);
                 let n = Vec3::new(tilt(Vec2::X), 1.0, tilt(Vec2::Y)).normalize();
                 let change = |v: Vec2| (uv(p + v * step) - uv(p - v * step)) / (2.0 * step);
@@ -168,11 +284,22 @@ impl Mound {
             }
         }
         m.aux.clear();
+        let (mut a, mut n) = (0, columns);
         for k in 0..rings.len() - 1 {
-            for c in 0..columns {
-                let at = |k: usize, c: usize| (k * columns + c % columns) as u32;
-                m.idx.extend([at(k, c), at(k + 1, c), at(k + 1, c + 1), at(k, c), at(k + 1, c + 1), at(k, c + 1)]);
+            let b = a + n;
+            let next = if k == 0 { columns } else { coarse };
+            let (p, q) = (|c: usize| (a + c % n) as u32, |c: usize| (b + c % next) as u32);
+            for c in 0..next {
+                let each = n / next;
+                // Where the columns thin out, the outer edge goes to the place that leaves the best triangles.
+                let split = |at: usize| (0..each).map(move |i| [c * each + i, c + (i >= at) as usize, c * each + i + 1]);
+                let area = |t: [u32; 3]| { let [a, b, c] = t.map(|i| m.pos[i as usize]); (b - a).cross(c - a).y };
+                let worst = |at: usize| split(at).map(|[i, o, j]| area([p(i), q(o), p(j)])).fold(area([p(c * each + at), q(c), q(c + 1)]), f32::min);
+                let at = (0..=each).max_by(|a, b| worst(*a).total_cmp(&worst(*b))).unwrap();
+                m.idx.extend([p(c * each + at), q(c), q(c + 1)]);
+                m.idx.extend(split(at).flat_map(|[i, o, j]| [p(i), q(o), p(j)]));
             }
+            (a, n) = (b, next);
         }
         m
     }
@@ -219,7 +346,6 @@ fn blur(t: &mut Vec<f32>, side: usize, wide: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skin::TreeKind;
     fn foot(kind: TreeKind, base: f32, roots: f32, seed: u32) -> Foot {
         Foot::grow(kind, roots, base, &[(seed as f32, 1.0), (seed as f32 * 2.4, 0.7)], seed)
     }
@@ -234,12 +360,13 @@ mod tests {
         let slope = 20f32.to_radians().tan();
         let grounds: [(&str, &dyn Fn(Vec2) -> f32); 4] = [("level", &flat), ("slope x", &|p| p.x * slope), ("slope z", &|p| -p.y * slope), ("bumps", &|p| 0.05 * (p.x * 5.0).sin() * (p.y * 4.0).cos())];
         for (kind, seed, f) in feet() {
-            let mound = f.mound(&Earth::fit(&f, seed));
+            let mound = f.mound(&Earth::fit(kind, &f, seed));
             for (name, ground) in &grounds {
                 for (level, m) in mound.lay(ground, same).iter().enumerate() {
                     let what = format!("{kind:?} {seed}, {name}, level {level}");
-                    let (columns, rings) = LEVELS[level];
-                    assert_eq!(m.tris(), columns * (rings.len() - 1) * 2);
+                    let (coarse, fine, _) = LEVELS[level];
+                    let columns = coarse * fine;
+                    assert_eq!(m.tris(), [672, 96][level]);
                     assert!(m.pos.iter().chain(&m.nrm).all(|p| p.is_finite()) && m.tan.iter().all(|t| t.is_finite()), "{what}");
                     for c in 0..columns {
                         let (p, q) = (m.pos[c], m.pos[(c + 1) % columns]);
@@ -248,7 +375,7 @@ mod tests {
                             let wood = f.outline(p.x.atan2(p.z), p.y / f.base) * f.base;
                             assert!(p.x.hypot(p.z) < wood, "{what}: a slit of {} m between wood and earth", p.x.hypot(p.z) - wood);
                         }
-                        let end = m.pos[m.pos.len() - columns + c];
+                        let end = m.pos[m.pos.len() - coarse + c % coarse];
                         assert!(end.y < ground(Vec2::new(end.x, end.z)) - 0.01, "{what}: the edge stands up");
                     }
                     for t in m.idx.chunks_exact(3) {
@@ -259,22 +386,35 @@ mod tests {
             }
         }
     }
-    /// Deep in the hollows, thin on the backs, and never a ring of one height.
+    /// Deep in the hollows, and thin beside the backs of the roots before it climbs over their ends.
     #[test]
     fn earth_fills_hollows_and_spares_the_backs() {
         for (kind, seed, f) in feet().filter(|f| f.0 != TreeKind::Birch) {
-            let mound = f.mound(&Earth::fit(&f, seed));
-            let mut at: Vec<(f32, f32)> = (0..360).map(|i| {
-                let a = i as f32 / 360.0 * TAU;
-                let r = f.outline(a, 0.0);
-                (r, mound.rise(way(a) * r * f.base, Vec2::ZERO))
+            let mound = f.mound(&Earth::fit(kind, &f, seed));
+            let wood: Vec<f32> = (0..ROUND).map(|i| f.outline(i as f32 / ROUND as f32 * TAU, 0.0) * f.base).collect();
+            let rise: Vec<f32> = (0..ROUND).map(|i| mound.rise(way(i as f32 / ROUND as f32 * TAU) * wood[i], Vec2::ZERO)).collect();
+            let mut by: Vec<usize> = (0..ROUND).collect();
+            by.sort_by(|a, b| wood[*a].total_cmp(&wood[*b]));
+            let hollow = by[..60].iter().map(|i| rise[*i]).sum::<f32>() / 60.0;
+            let (least, most) = rise.iter().fold((f32::MAX, 0.0f32), |(a, b), x| (a.min(*x), b.max(*x)));
+            println!("{kind:?} {seed}: hollows {:.1} cm, least {:.1} cm, most {:.1} cm", hollow * 100.0, least * 100.0, most * 100.0);
+            // Manager and judges asked for more under a pine, so its limit is higher.
+            assert!(hollow > 1.5 * least && hollow > 0.03 && most < if kind == TreeKind::Pine { 0.20 } else { 0.15 }, "{kind:?} {seed}: hollows {hollow}, least {least}, most {most}");
+        }
+    }
+    /// The end of every root that stands out lies under the earth, so the root dives in and does not lie on top.
+    #[test]
+    fn earth_covers_the_root_ends() {
+        for (kind, seed, f) in feet().filter(|f| matches!(f.0, TreeKind::Oak | TreeKind::Pine)) {
+            let earth = Earth::fit(kind, &f, seed);
+            let mound = f.mound(&earth);
+            let wood: Vec<f32> = (0..ROUND).map(|i| f.outline(i as f32 / ROUND as f32 * TAU, 0.0) * f.base).collect();
+            let under: Vec<f32> = tips(&wood, 3).into_iter().map(|i| {
+                let a = i as f32 / ROUND as f32 * TAU;
+                (0..40).map(|k| k as f32 * 0.01).take_while(|d| { let r = wood[i] - d - 0.002; f.outline(a, mound.rise(way(a) * r, Vec2::ZERO) / f.base) * f.base < r }).last().unwrap_or(0.0)
             }).collect();
-            at.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mean = |v: &[(f32, f32)]| v.iter().map(|x| x.1).sum::<f32>() / v.len() as f32;
-            let (hollow, back) = (mean(&at[..60]), mean(&at[330..]));
-            let most = at.iter().map(|x| x.1).fold(0.0, f32::max);
-            println!("{kind:?} {seed}: hollows {:.1} cm, backs {:.1} cm, most {:.1} cm", hollow * 100.0, back * 100.0, most * 100.0);
-            assert!(hollow > 1.5 * back && hollow > 0.03 && most < 0.15, "{kind:?} {seed}: hollows {hollow}, backs {back}, most {most}");
+            println!("{kind:?} {seed}: under the earth {:?} cm", under.iter().map(|d| (d * 100.0).round()).collect::<Vec<_>>());
+            assert!(under[0] > 0.10, "{kind:?} {seed}: {under:?}");
         }
     }
     /// Its tangents point like those of Bevy's level plane, where the pattern runs with x and z.
@@ -286,6 +426,23 @@ mod tests {
         }
         for m in f.mound(&Earth::default()).lay(flat, |p| Vec2::new(p.x, -p.y)) {
             assert!(m.tan.iter().all(|t| t.w == -1.0 && t.x > 0.5));
+        }
+    }
+    /// Litter lies on the earth and never in the wood, and most of it where the earth is thick.
+    #[test]
+    fn litter_gathers_in_the_hollows() {
+        for (kind, seed, f) in feet() {
+            let mound = f.mound(&Earth::fit(kind, &f, seed));
+            let ground = |p: Vec2| p.x * 0.2;
+            let spots = mound.spots(ground, 200, seed);
+            assert_eq!(spots.len(), 200, "{kind:?} {seed}");
+            assert_eq!(spots, mound.spots(ground, 200, seed));
+            for (p, n) in &spots {
+                assert!(p.x.hypot(p.z) >= f.outline(p.x.atan2(p.z), p.y / f.base) * f.base - 1e-4, "{kind:?} {seed}: litter in the wood");
+                assert!(p.y >= ground(Vec2::new(p.x, p.z)) - 1e-4 && n.is_normalized() && n.y > 0.4, "{kind:?} {seed}: {p} {n}");
+            }
+            let thick = spots.iter().filter(|(p, _)| mound.rise(Vec2::new(p.x, p.z), Vec2::ZERO) > 0.02).count();
+            assert!(thick > 100, "{kind:?} {seed}: only {thick} of 200 lie where the earth is thick");
         }
     }
     #[test]
@@ -305,7 +462,7 @@ mod tests {
         for (base, roots) in [(0.004, 0.6), (0.3, 0.0), (0.3, 2.0), (1.5, 1.5)] {
             for kind in TreeKind::ALL {
                 let f = foot(kind, base, roots, 3);
-                let earth = Earth::fit(&f, 3);
+                let earth = Earth::fit(kind, &f, 3);
                 let [a, b] = [0, 1].map(|_| f.mound(&earth).lay(flat, same));
                 for (a, b) in a.iter().zip(&b) {
                     assert!(a.pos == b.pos && a.nrm == b.nrm && a.pos.iter().all(|p| p.is_finite()), "{kind:?} {base} {roots}");
