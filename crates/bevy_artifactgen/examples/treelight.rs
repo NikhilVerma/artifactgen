@@ -15,6 +15,7 @@
 //! `rough=1.5` makes leaves that much rougher.
 //! `map=4096` sets the size of the sun's shadow maps, `bias=0.5` how many of their texels Bevy looks away from the leaf (1.8 otherwise).
 //! `reach=300` lets the sun's shadow maps end at 300 m, not 60. `bare` takes the sky value out of every mesh and far picture.
+//! Pictures go through Bevy's own tone curve, with `agx` through AgX, which makes the shade in a crown nearly black.
 //! `raw` writes linear light as 32-bit floats. `truth` does too, and replaces the sky by 240 small suns that all cast shadows: slow,
 //! but Bevy's own lighting then gives the right occlusion on both sides of a leaf. It holds no light that bounces between leaves.
 //! `open` with `truth`: the same suns without shadows. truth / open is the share of the sky that arrives. Bevy shades suns and skies
@@ -123,7 +124,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     }
     let big = if plan.says("big") { 2 } else { 1 };
     tour.target = images.add(Image::new_target_texture(SIZE.0 * big, SIZE.1 * big, if plan.linear() { TextureFormat::Rgba16Float } else { TextureFormat::Rgba8UnormSrgb }, None));
-    let mut cam = cmd.spawn((Camera3d::default(), Hdr, Msaa::Off, DepthPrepass, ShadowLodOrigin, RenderTarget::Image(tour.target.clone().into()), Camera { clear_color: Color::BLACK.into(), ..default() }, if plan.linear() { Tonemapping::None } else { Tonemapping::AgX }));
+    let mut cam = cmd.spawn((Camera3d::default(), Hdr, Msaa::Off, DepthPrepass, ShadowLodOrigin, RenderTarget::Image(tour.target.clone().into()), Camera { clear_color: Color::BLACK.into(), ..default() }, if plan.linear() { Tonemapping::None } else if plan.says("agx") { Tonemapping::AgX } else { Tonemapping::default() }));
     if !plan.linear() && big == 1 { cam.insert(Fxaa::default()); }
     if !plan.says("noao") && !plan.says("truth") { cam.insert(ScreenSpaceAmbientOcclusion::default()); }
 }
