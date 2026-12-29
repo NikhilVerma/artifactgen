@@ -1,6 +1,11 @@
 //! Paints sprigs, leaves, reeds and beard moss into one cut-out texture. A tree has too many leaves to model each.
 mod birch;
 pub(super) use birch::size as birch_size;
+pub(super) fn birch_sway(seed: u32, id: usize) -> f32 {
+    let mut r = Rng::new((seed as u64) << 8 ^ id as u64 ^ 0x1eaf);
+    r.f(); // The first draw sets the colour of this spray.
+    r.range(-0.055, 0.055)
+}
 use crate::mesh::*;
 use crate::rock::bake::bleed;
 use crate::util::*;
@@ -431,7 +436,7 @@ pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth:
         let mut rng = Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf);
         if let Some((bare,fans)) = branches {
             let start = if bare {4} else {8};
-            if i < start { return birch::spray(i,&mut rng,bare) }
+            if i < start { return if bare { Vec::new() } else { birch::spray(i,&mut rng) } }
             let mut strokes=Vec::new();
             if let Some(lines)=fans.get(i-start) {
                 for &(a,b,r) in lines {wood(&mut strokes,a,b,r,hex(0x8f8276))}
@@ -540,6 +545,17 @@ pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth:
     if matches!(k, Leafage::Pine | Leafage::Oak) { spray_mips(&mut tex, k, &things, &owner, tint) } else { keep_cover(&mut tex.albedo) }
     for (p, d) in tex.albedo.mips[0].chunks_exact_mut(4).zip(coverage) {
         p[3] = d;
+    }
+    if matches!(branches, Some((true, _))) {
+        birch::winter_mips(&mut tex.albedo, seed, tint);
+        // Winter has no leaf transmission. Its fine forks use the card normal.
+        for level in &mut tex.orm.mips {
+            for p in level.chunks_exact_mut(4) { p[3] = 0; }
+        }
+        for level in &mut tex.normal.mips {
+            let count = level.len() / 16;
+            for p in level.chunks_exact_mut(4).take(count) { p.copy_from_slice(&[128,128,255,255]); }
+        }
     }
     tex
 }

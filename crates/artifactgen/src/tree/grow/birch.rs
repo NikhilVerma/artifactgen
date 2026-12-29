@@ -314,6 +314,7 @@ struct Bud {
     size: f32,
     id: usize,
     node: usize,
+    parent: Option<usize>,
 }
 impl Bud {
     fn half(&self) -> Vec3 {
@@ -388,8 +389,14 @@ pub(super) fn curtain(
             size,
             id: r.int(4),
             node: i,
+            parent: None,
         });
     }
+    let attached = buds.len();
+    if !bare {
+        drape(&mut buds, p, nodes, stem, load, age);
+    }
+    let count = buds.len();
     let mut edge = vec![false; count];
     let mut limits = Vec::new();
     for d in (0..48)
@@ -413,20 +420,52 @@ pub(super) fn curtain(
         } else {
             (want * [1., 0.34, 0.10][level]) as usize
         };
-        let mut left = target.saturating_sub(edge.iter().filter(|&&e| e).count());
         if target == 0 {
             continue;
         }
-        for (j, b) in buds.iter().enumerate() {
-            if !edge[j] {
-                if left == 0 {
-                    continue;
+        // A bud on a fine wand must keep the path back to its
+        // attachment. Reserve these paths before sampling other buds.
+        let mut keep = edge.clone();
+        if level > 0 {
+            let mut left = target.saturating_sub(keep.iter().filter(|&&v| v).count());
+            for j in (attached..count).rev() {
+                if keep[j] {
+                    if let Some(k) = buds[j].parent {
+                        if !keep[k] && left > 0 {
+                            keep[k] = true;
+                            left -= 1
+                        }
+                    }
                 }
-                left -= 1;
+            }
+            let mut allowance = (target / 6).min(left / 2);
+            for j in attached..count {
+                if allowance == 0 {
+                    break;
+                }
+                if !keep[j] {
+                    keep[j] = true;
+                    allowance -= 1;
+                    left -= 1;
+                }
+            }
+            for flag in &mut keep[..attached] {
+                if left == 0 {
+                    break;
+                }
+                if !*flag {
+                    *flag = true;
+                    left -= 1;
+                }
+            }
+        }
+        for (j, b) in buds.iter().enumerate() {
+            if level > 0 && !keep[j] {
+                continue;
             }
             let mut slot = b.id;
             let mut at = b.at;
-            if level > 0 && !edge[j] {
+            if level > 0 && !edge[j] && j < attached {
                 for group in (1..=level).rev() {
                     let k = 2 + 2 * group + b.id % 2;
                     let growth = birch_size(k) - 1.;
@@ -590,7 +629,11 @@ fn fans(
             .fold(f32::NEG_INFINITY, f32::max);
         // Keep the cutout clear of both edges. At winter distances
         // include the fine laterals lost when flattening to the midrib.
-        let reach = if bare { 1.019 } else { 1. };
+        let reach = if bare {
+            1.019 + 0.11 / nodes[stem - 1].p.y.max(6.)
+        } else {
+            1.
+        };
         let size = Vec2::new(width, (hi - lo).max(0.001));
         let ratio = Leafage::Birch.span() / size;
         for (a, b, r) in &mut strokes {
@@ -621,4 +664,109 @@ fn fans(
         result.push(strokes);
     }
     result
+}
+// The woody scaffold stops at the first hanging wands. Add finer
+// ones along the lit sides of its inner branches, in connected runs.
+// Keep enough of each run together to reach down into the next arch.
+fn drape(buds: &mut Vec<Bud>, p: &TreeParams, nodes: &[Node], stem: usize, load: &[f32], age: f32) {
+    let h = p.height;
+    let count = (3000. * (h / 20.).min(1.).powi(2) * p.leaves.clamp(0., 1.)) as usize;
+    let mut sites = Vec::new();
+    let mut mass = 0.;
+    let mut parent = vec![0; nodes.len()];
+    for i in stem..nodes.len() {
+        let j = nodes[i].up;
+        parent[i] = if j < stem { j } else { parent[j] };
+        if load[i] < 4. || j < stem {
+            continue;
+        }
+        // A bud close to the leader gets little light. As the crown
+        // widens the well-lit outer part of a branch carries more.
+        let q = nodes[i].p - nodes[parent[i]].p;
+        let light = smoothstep(0.016, 0.105, q.x.hypot(q.z) / h);
+        // Give priority to the shoulders above a gap, where lateral
+        // shoots can hang in open sky.
+        let middle =
+            smoothstep(0.42, 0.62, nodes[i].p.y / h) * smoothstep(0.95, 0.74, nodes[i].p.y / h);
+        mass += nodes[i].p.distance(nodes[j].p) * light * (1. + 2.3 * age * middle);
+        sites.push((mass, i));
+    }
+    if mass <= 0. {
+        return;
+    }
+    let mut r = Rng::new(((p.seed as u64) << 32) ^ 0x4649);
+    let floor = lerp(0.20, 0.15, smoothstep(0., 0.43, age)) * h + 0.15;
+    let mut low = Vec::new();
+    for &(_, i) in &sites {
+        let q = nodes[i].p - nodes[parent[i]].p;
+        if q.x.hypot(q.z) < h * 0.075 {
+            continue;
+        }
+        if !low.iter().any(|&k| parent[k] == parent[i]) {
+            low.push(i)
+        }
+        if low.len() == 3 {
+            break;
+        }
+    }
+    let finish = buds.len() + count;
+    for strand in 0..count {
+        if buds.len() >= finish {
+            break;
+        }
+        let ticket = r.f() * mass;
+        let i = low.get(strand).copied().unwrap_or_else(|| {
+            sites[sites
+                .partition_point(|&(w, _)| w < ticket)
+                .min(sites.len() - 1)]
+            .1
+        });
+        let n = &nodes[i];
+        let mut at = nodes[n.up].p.lerp(n.p, r.range(0.42, 1.));
+        let q = at - nodes[parent[i]].p;
+        let outward = heading(q.z.atan2(q.x) + r.range(-1.14, 1.14));
+        let drop = if strand < low.len() {
+            floor + r.f() * 0.025 * h
+        } else {
+            (at.y - h * r.range(0.058, lerp(0.13, 0.295, age))).max(floor + r.range(0., 0.1) * h)
+        };
+        let mut d = (outward + Vec3::Y * (r.range(-0.48, 0.53) - (1. - age) * 0.63)).normalize();
+        let mut previous = None;
+        for step in 0..26 {
+            if buds.len() == finish || at.y < drop + 0.23 {
+                break;
+            }
+            let size = 1.26 * r.range(0.92, 1.08);
+            d = (d + r.dir() * 0.28 - Vec3::Y * lerp(0.66, 0.31, age)).normalize_or(-Vec3::Y);
+            let id = r.int(4);
+            let front = r.dir();
+            buds.push(Bud {
+                at,
+                along: d,
+                front,
+                size,
+                id,
+                node: i,
+                parent: previous,
+            });
+            previous = Some(buds.len() - 1);
+            // The spine is drawn through these exact knots.
+            let side = d.cross(front).normalize_or(basis(d).0);
+            let t: f32 = 5. * 0.91 / 7.;
+            at +=
+                d * size * 0.34 * t + side * size * 0.22 * birch_sway(p.seed, id) * (t * 4.).sin();
+            if step > 0 && buds.len() < finish && r.chance(0.63) {
+                let along = (d * 0.5 + r.dir()).normalize_or(d);
+                buds.push(Bud {
+                    at,
+                    along,
+                    front: r.dir(),
+                    size,
+                    id: r.int(4),
+                    node: i,
+                    parent: previous,
+                });
+            }
+        }
+    }
 }
