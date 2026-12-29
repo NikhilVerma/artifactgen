@@ -204,7 +204,7 @@ fn broad(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
 /// Twigs grow towards free air until every spot of it has one near.
 /// Only the nodes in `live` and what grows from them can branch.
 #[allow(clippy::too_many_arguments)]
-fn fill(nodes: &mut Vec<Node>, mut live: Vec<usize>, mut air: Vec<Vec3>, step: f32, low: f32, droop: f32, gnarl: f32, rng: &mut Rng) {
+pub(super) fn fill(nodes: &mut Vec<Node>, mut live: Vec<usize>, mut air: Vec<Vec3>, step: f32, low: f32, droop: f32, gnarl: f32, rng: &mut Rng) {
     let reach = step * 9.0;
     for _ in 0..90 {
         let near: Vec<Option<usize>> = air.par_iter().map(|a| live.iter().map(|&i| (nodes[i].p.distance_squared(*a), i)).min_by(|a, b| a.0.total_cmp(&b.0)).filter(|b| b.0 < reach * reach * 4.0).map(|b| b.1)).collect();
@@ -333,7 +333,7 @@ fn fewer(pts: &mut Vec<(Vec3, f32)>, keep: usize, hold: f32) {
     }
 }
 /// A crooked limb: short, slightly bowed pieces with a kink of up to 50 degrees between them, mostly about 35, where a side shoot took over. Every piece goes on towards the goal, so it never turns back.
-fn crooked(nodes: &mut Vec<Node>, from: usize, goal: Vec3, step: f32, rng: &mut Rng) -> Vec<usize> {
+pub(super) fn crooked(nodes: &mut Vec<Node>, from: usize, goal: Vec3, step: f32, rng: &mut Rng) -> Vec<usize> {
     let (mut at, mut path) = (from, vec![]);
     let far = nodes[from].p.distance(goal);
     let mut round = rng.f() * std::f32::consts::TAU;
@@ -376,7 +376,7 @@ fn crooked(nodes: &mut Vec<Node>, from: usize, goal: Vec3, step: f32, rng: &mut 
     path
 }
 /// How far a place is from the axis of the stem, level with it. Above the stem the axis goes straight up.
-fn off_axis(trunk: &[Vec3], q: Vec3) -> f32 {
+pub(super) fn off_axis(trunk: &[Vec3], q: Vec3) -> f32 {
     let i = trunk.partition_point(|p| p.y < q.y).min(trunk.len() - 1);
     (q.x - trunk[i].x).hypot(q.z - trunk[i].z)
 }
@@ -394,7 +394,7 @@ fn oak_wood(nodes: &mut [Node], load: &[f32], stem: usize) {
         let share = load[i] / load[0];
         let up = nodes[i].up;
         let most = nodes[up].r * if up < stem { 0.80 } else { 1.0 };
-        nodes[i].r = (nodes[i].r * (1.0 + 0.45 * smoothstep(0.008, 0.05, share) * smoothstep(0.60, 0.30, share))).min(most);
+        nodes[i].r = (nodes[i].r * (1.0 + 0.70 * smoothstep(0.008, 0.05, share) * smoothstep(0.60, 0.30, share))).min(most);
     }
 }
 /// How many twigs each piece of wood carries, and how far it is from there outwards to the nearest leaves. Leaves stand on living wood with two twigs at most.
@@ -1202,7 +1202,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     // A field oak can reach the mature bark stage at 66 cm and keep
     // adding girth afterwards. The crown age control still belongs to pine.
     let bark_age = if oak {
-        p.age.filter(|a| a.is_finite()).unwrap_or((2. * base - 0.05) / 0.61).clamp(0., 1.)
+        // Bark splits as the stem gets thicker. An age you set can make it older than its stem, never younger.
+        p.age.filter(|a| a.is_finite()).unwrap_or(0.0).max((2. * base - 0.05) / 0.61).clamp(0., 1.)
     } else { age };
     let bark_params = SheetParams { relief: if p.kind == TreeKind::Pine && !p.dead { 0.62 } else { 1.0 }, material: Material::Bark(Bark { tree: p.kind, age: if grown {bark_age} else {smoothstep(0.08, 0.9, base * 2.0).max(0.25)}, dead: p.dead as u32 as f32, tint: p.tint }), metres: Vec2::new(1.0, 1.0), seed: p.seed, texture_size: bark_width, growth: Growth { moss: p.moss, soil: 0.0, drips: 0.0, ..Default::default() }, ..Default::default() };
     let tile = bark_params.metres;
@@ -1451,7 +1452,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             let at = if p.kind == TreeKind::Oak && level > 0 {
                 let old = smoothstep(0.45, 0.85, life::age(p));
                 let longer = (s - s / (big * [1.10, 0.86, 0.97][level]) * natural * 1.10) * span.y;
-                at - (along + away.normalize_or_zero()) * longer * [0.0, lerp(0.62, 0.77, old), lerp(0.375, 0.59, old)][level]
+                at - (along + away.normalize_or_zero()) * longer * [0.0, lerp(0.62, 0.77, old), lerp(0.39, 0.48, old)][level]
             } else { at };
             let sky = lerp(0.35, 1.0, smoothstep(0.25, 0.95, away.length() + 0.25 * away.y));
             let g = give(at);
@@ -1642,8 +1643,8 @@ mod tests {
                 let p = TreeParams::fit(TreeKind::Oak, h, seed);
                 let mut nodes = life::oak(&p, life::age(&p));
                 let (load, stem) = (leafless(&nodes).0, stem_of(&nodes));
-                // An old stem may hand over to a limb and lean, but it goes up all the way and past the middle.
-                assert!(nodes[stem - 1].p.y > h * 0.55, "seed {seed}, {h} m: the stem ends at {:.2} m", nodes[stem - 1].p.y);
+                // An old stem ends in its limbs, but not before the crown begins. A young one goes up into the crown.
+                assert!(nodes[stem - 1].p.y > h * if h < 6.0 { 0.55 } else { 0.35 }, "seed {seed}, {h} m: the stem ends at {:.2} m", nodes[stem - 1].p.y);
                 assert!((1..stem).all(|i| nodes[i].p.y > nodes[i - 1].p.y), "seed {seed}, {h} m: the stem goes down again");
                 for (n, l) in nodes.iter_mut().zip(&load) { n.r = l.powf(0.55) }
                 oak_wood(&mut nodes, &load, stem);

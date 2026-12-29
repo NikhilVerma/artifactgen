@@ -1,6 +1,6 @@
 //! How an oak gets old. It grows step by step from its seed and stops at its age, so a young oak is the old one earlier in its life.
 //! A leader goes up and sets limbs, and all of them grow towards the light. Buds at the top die, and the leader gives way to its limbs. Strong limbs push weak ones out. The few that are left reach far, sink, and carry a dome of leaves each.
-use super::{grow::{Node, shoots}, *};
+use super::{grow::{Node, crooked, fill, off_axis, shoots}, *};
 use crate::skin::TreeKind;
 use std::f32::consts::TAU;
 
@@ -15,7 +15,7 @@ const MOST: usize = 900;
 /// Metres of an oak that grows as most do, from a sapling to an old tree.
 fn height(t: f32) -> f32 { 0.6 + 12.9 * (1.0 - (-1.5 * t).exp()) / (1.0 - (-1.5f32).exp()) }
 /// Width of the crown as a share of the height.
-fn broad(age: f32) -> f32 { if age < 0.5 { lerp(0.50, 0.85, age * 2.0) } else { lerp(0.85, 1.17, age * 2.0 - 1.0) } }
+fn broad(age: f32) -> f32 { if age < 0.2 { 0.50 + 0.70 * age } else if age < 0.5 { lerp(0.64, 1.0, (age - 0.2) / 0.3) } else { lerp(1.0, 1.17, age * 2.0 - 1.0) } }
 /// How old an oak of this height looks.
 fn ripe(height: f32) -> f32 { smoothstep(6.0, 13.0, height) }
 /// The age that gives a live oak its shape, from 0 to 1.
@@ -26,7 +26,7 @@ pub(super) fn figure(height: f32, age: Option<f32>) -> (f32, f32) {
     let age = age.unwrap_or(ripe(height));
     // Above 12 m the stem gets thicker more slowly than the tree gets higher.
     let tall = lerp(1.0, (height / 12.0).max(1.0), age);
-    let stem = if age < 0.5 { lerp(0.022, 0.050, age * 2.0) } else { lerp(0.050, 0.088, age * 2.0 - 1.0) };
+    let stem = if age < 0.2 { 0.022 + 0.056 * age } else if age < 0.5 { lerp(0.0332, 0.068, (age - 0.2) / 0.3) } else { lerp(0.068, 0.088, age * 2.0 - 1.0) };
     (broad(age) / tall.powf(0.25), stem / tall.sqrt())
 }
 fn age_at(t: f32) -> f32 { ((t - 0.25) / 0.75).clamp(0.0, 1.0) }
@@ -41,8 +41,8 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> Vec<Node> {
     let last = (t_end * STEPS as f32).ceil() as usize;
     let part = t_end * STEPS as f32 - (last as f32 - 1.0);
     let r = |k: u32| own(me, 0, 100 + k);
-    let keeps = r(0) < 0.33;
-    let lost = if keeps { usize::MAX } else { ((0.25 + 0.75 * lerp(0.25, 0.55, r(1))) * STEPS as f32) as usize };
+    let keeps = r(0) < 0.15;
+    let lost = if keeps { usize::MAX } else { ((0.25 + 0.75 * lerp(0.23, 0.38, r(1))) * STEPS as f32) as usize };
     let (lumps, turn) = ([r(2) * TAU, r(3) * TAU, r(4) * TAU], r(5) * TAU);
     let lean = Vec2::from_angle(r(6) * TAU) * 0.10 * r(7);
     let reaches = r(8) < 0.2;
@@ -77,7 +77,7 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> Vec<Node> {
         let ends: Vec<(usize, Vec3)> = limbs.iter().enumerate().filter(|(_, l)| l.died.is_none()).map(|(i, l)| (i, l.tip)).collect();
         if step == lost {
             // The leader gives way. Two to four strong limbs near the top take over.
-            let mut near: Vec<usize> = (1..limbs.len()).filter(|&i| limbs[i].order == 1 && limbs[i].died.is_none() && limbs[i].tip.y > h * 0.45 && !limbs[i].great).collect();
+            let mut near: Vec<usize> = (1..limbs.len()).filter(|&i| limbs[i].order == 1 && limbs[i].died.is_none() && limbs[i].foot > 2.6 && limbs[i].foot < 5.6 && !limbs[i].great).collect();
             near.sort_by(|a, b| (limbs[*b].vigour * limbs[*b].tip.y).total_cmp(&(limbs[*a].vigour * limbs[*a].tip.y)));
             let mut ways: Vec<f32> = vec![];
             for i in near { if ways.len() < 2 + (r(9) * 3.0) as usize && ways.iter().all(|w| (w - limbs[i].way).cos() < 0.45) { if ways.is_empty() && hands { next = i }
@@ -95,6 +95,12 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> Vec<Node> {
                 if ways.is_empty() && reaches { limbs[i].low = true }
                 ways.push(limbs[i].way); limbs[i].great = true; limbs[i].vigour = lerp(1.05, 1.30, own(limbs[i].id, 0, 8));
             } }
+        }
+        // The leader above them has lost: its limbs go one by one, the highest last.
+        if step > lost.saturating_add(1) {
+            let fork = limbs.iter().filter(|l| l.heir).map(|l| l.foot).fold(0.0, f32::max);
+            let above = (1..limbs.len()).filter(|&i| fork > 0.0 && limbs[i].order == 1 && !limbs[i].heir && limbs[i].died.is_none() && limbs[i].foot > fork + 0.05).min_by(|a, b| limbs[*a].foot.total_cmp(&limbs[*b].foot));
+            if let Some(i) = above { limbs[i].died = Some(step) }
         }
         let grown = limbs.len();
         let mut young: Vec<Limb> = vec![];
@@ -220,6 +226,10 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> Vec<Node> {
             if let (Some(d), None) = (limbs[u].died, limbs[i].died) { if limbs[u].segs.len() <= limbs[i].from.unwrap().1 + 1 || limbs[u].order > 0 && false { limbs[i].died = Some(d) } }
         }
     }
+    // From middle age on the small wood is not grown one by one. Clumps of leaves hang on the limbs instead.
+    let full = smoothstep(0.24, 0.45, age);
+    for l in &mut limbs { if l.died.is_none() && (l.order > 2 && unit(hash_u32(l.id ^ 0x3b)) < full) { l.died = Some(0) } }
+    for i in 1..limbs.len() { if limbs[i].from.is_some_and(|f| f.0 > 0 && limbs[f.0].died == Some(0)) { limbs[i].died = Some(0) } }
     // A very dense crown gives up some of its last little twigs, so no oak costs far more than the others.
     let mut busy = vec![false; limbs.len()];
     for l in &limbs { if let (None, Some((u, _))) = (l.died, l.from) { busy[u] = true } }
@@ -245,7 +255,7 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> Vec<Node> {
         let l = &limbs[i];
         let from = match l.from { None => 0, Some((u, s)) => { if !alive[i] || at[u].len() <= s { continue } at[u][s] } };
         let years = (t_end - l.born as f32 / STEPS as f32).max(0.0);
-        sink[i] = match l.from { None => 0.0, Some((u, _)) => sink[u] + if l.order == 1 && !l.heir { (if l.great { 0.46 } else { 0.22 }) * years * (1.0 - nodes[from].p.y).clamp(0.0, 1.0) * age } else { 0.0 } };
+        sink[i] = match l.from { None => 0.0, Some((u, _)) => sink[u] + if l.order == 1 && !l.heir { (if l.great { 0.46 } else { 0.22 }) * years * (1.0 - nodes[from].p.y).clamp(0.0, 1.0) * age } else { 0.0 } + if l.order == 1 && i != next { 0.34 * smoothstep(0.2, 0.5, age) * (1.0 - nodes[from].p.y).clamp(0.0, 1.0) } else { 0.0 } };
         let mut here = from;
         let n = l.segs.len();
         // Ends that lost all their leaves are gone; the wood up to the last living side limb stays.
@@ -259,10 +269,16 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> Vec<Node> {
         for (k, (v, step)) in l.segs.iter().enumerate() {
             if k as f32 >= keep { break }
             let f = (if *step == last { part } else { 1.0 }) * (keep - k as f32).min(1.0);
+            // The straight shoots of its youth get crooked as the wood thickens and bears.
+            let bent = *v + dir(l.id, *step, 60) * v.length() * [0.10, 0.30, 0.40, 0.30][l.order.min(3) as usize] * if l.order == 1 { smoothstep(0.0, 4.0, k as f32) } else { 1.0 } * gnarl * smoothstep(0.2, 0.5, age);
+            let v = &(bent.normalize_or_zero() * v.length());
             let flat = Vec3::new(v.x, 0.0, v.z);
             let turn = sink[i] * (1.0 - 0.9 * (k as f32 / n as f32).powi(2));
             let (s, c) = (-turn).sin_cos();
             let v = if flat.length() > 1e-4 { let o = flat.normalize(); let (x, y) = (flat.length(), v.y); o * (x * c - y * s) + Vec3::Y * (x * s + y * c) } else { *v } * f * scale;
+            // A kink never leads a big limb back to its stem.
+            let away = ((nodes[here].p - nodes[from].p) * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
+            let v = if l.order == 1 && i != next { v - away * v.dot(away).min(0.0) } else { v };
             // Thin wood is short and nearly straight, so it needs fewer pieces.
             let pieces = (v.length() / [0.03, 0.036, 0.07, 0.10][l.order.min(3) as usize]).ceil().max(1.0) as usize;
             let start = nodes[here].p;
@@ -304,8 +320,117 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> Vec<Node> {
     let mut last = vec![true; nodes.len()];
     for n in &nodes[1..] { last[n.up] = false }
     let mut out: Vec<Node> = order.iter().map(|&i| { let n = &nodes[i]; Node { p: n.p * scale, up: if i == 0 { usize::MAX } else { to[n.up] }, r: 0.0, torn: n.dead > 0.0 && last[i], dead: n.dead * thick } }).collect();
-    // Old limbs grow short leafy shoots on their inner parts, where the light comes in through the gaps.
-    let inner: Vec<bool> = order.iter().map(|&i| { let l = &limbs[nodes[i].limb]; nodes[i].limb > 0 && l.order <= 2 && nodes[i].p.y * height(t_end) / top > lerp(9.0, 3.1, age) }).collect();
-    shoots(&mut out, &|i| inner[i], p.height, &mut Rng::new((p.seed as u64) << 32 ^ 0x51c0));
+    if full > 0.0 {
+        let kept = clouds(&mut out, path.len(), p, age, full);
+        order = kept.into_iter().map(|k| order[k]).collect();
+    }
+    // Old limbs grow short leafy shoots on their inner parts, well up in the crown and away from the stem.
+    let trunk: Vec<Vec3> = out[..path.len()].iter().map(|n| n.p).collect();
+    // The twigs that carry the clumps count too.
+    let inner: Vec<bool> = (0..out.len()).map(|k| order.get(k).is_none_or(|&i| nodes[i].limb > 0 && limbs[nodes[i].limb].order <= 2) && out[k].p.y > p.height * 0.34 && off_axis(&trunk, out[k].p) > p.height * 0.12).collect();
+    shoots(&mut out, &|i| inner.get(i).copied().unwrap_or(false), p.height, &mut Rng::new((p.seed as u64) << 32 ^ 0x51c0));
     out
+}
+/// Leaves stand in masses, each a heap of small clouds, over the inside of one broad uneven dome. Each cloud hangs on the nearest wood that lies further in. Three windows between them show the limbs.
+/// Returns which of the old nodes stay: twigs that grew out of the dome are cut back.
+fn clouds(nodes: &mut Vec<Node>, stem: usize, p: &TreeParams, age: f32, full: f32) -> Vec<usize> {
+    let h = p.height;
+    let step = h * 0.028;
+    let rng = &mut Rng::new(p.seed as u64 ^ 0x7ee5);
+    let wide = Vec2::new(rng.range(0.88, 1.08), rng.range(0.88, 1.08)) * h * p.spread * 0.5;
+    let tilt = rng.disc() * 0.20;
+    rng.f();
+    // An egg on a clear stem in middle age, an old one sinks towards the ground.
+    let down = smoothstep(0.4, 0.95, age);
+    let middle = Vec3::new(tilt.x * 0.44, lerp(0.54, 0.45, down), tilt.y * 0.44) * h;
+    let lumps = [rng.f() * 6.28, rng.f() * 6.28, rng.f() * 6.28];
+    let peak = { let a = rng.f() * 6.28; Vec2::new(a.cos(), a.sin()) * rng.range(0.12, 0.38) };
+    let hang = if rng.chance(0.4) { 0.32 } else { 0.265 } * lerp(0.92, 1.0, down);
+    let dome = |d: Vec3| {
+        let a = d.z.atan2(d.x);
+        let crest = 0.84 + 0.22 * (-(Vec2::new(d.x, d.z) - peak).length_squared() / 0.40).exp();
+        let hill = 1.0 + 0.095 * (2.0 * a + lumps[0]).sin() + 0.085 * (3.0 * a + lumps[1] + 2.0 * d.y).sin() + 0.055 * (5.0 * a + lumps[2] - 4.0 * d.y).sin();
+        let square = (d.x.hypot(d.z).powf(2.2) + d.y.abs().powf(2.2)).powf(-1.0 / 2.2);
+        let up = (h - middle.y) * 0.89;
+        let q = d * square * Vec3::new(wide.x, if d.y > 0.0 { up * crest } else { h * hang }, wide.y) * hill;
+        q.with_y(q.y.min(up * 1.02))
+    };
+    // A window opens over the inner part of a big limb, where one sees it from the side.
+    let turn = rng.f() * TAU;
+    let many = 3;
+    let windows: Vec<Vec3> = (0..many).map(|k| { let (a, y) = (turn + k as f32 * TAU / many as f32 + rng.normal() * 0.3, rng.range(-0.30, 0.20)); Vec3::new(a.cos(), y, a.sin()).normalize() }).collect();
+    let open = |d: Vec3| windows.iter().any(|w| w.dot(d) > 0.94);
+    let flat = Vec3::new(1.0, 1.0 / 0.74, 1.0);
+    let floor = lerp(2.4 / 9.5, 0.13, down) * h;
+    // What stands out of the dome is cut back, from its end to the first wood inside. The stem and dead stumps stay.
+    let edge = lerp(1.6, 0.96, full);
+    let mut keep = vec![false; nodes.len()];
+    for i in (0..nodes.len()).rev() {
+        let q = nodes[i].p - middle;
+        let inside = q.length() < dome(q.normalize_or(Vec3::Y)).length() * edge && nodes[i].p.y > floor * full;
+        if i <= stem || nodes[i].dead > 0.0 || inside { keep[i] = true }
+        if keep[i] && i > 0 { keep[nodes[i].up] = true }
+    }
+    let kept: Vec<usize> = (0..nodes.len()).filter(|&i| keep[i]).collect();
+    let mut to = vec![0; nodes.len()];
+    for (k, i) in kept.iter().enumerate() { to[*i] = k }
+    let mut i = 0;
+    nodes.retain(|_| { i += 1; keep[i - 1] });
+    for n in &mut nodes[1..] { n.up = to[n.up] }
+    let mut masses: Vec<(Vec3, Vec3, f32)> = vec![];
+    for _ in 0..4000 {
+        let (d, big) = (rng.dir(), h * rng.range(0.100, 0.165));
+        let rim = dome(d);
+        if d.y < -0.12 && d.x.hypot(d.z) < 0.75 || open(d) { continue }
+        let c = middle + rim * (1.0 - 0.85 * big / rim.length()).max(0.2);
+        if masses.iter().all(|(o, _, s)| ((*o - c) * flat).length() > (big + s) * 0.98) { masses.push((c, d, big)) }
+    }
+    let mut clouds: Vec<(Vec3, f32)> = vec![];
+    if masses.is_empty() { return kept }
+    for _ in 0..9000 {
+        if clouds.len() >= 152 { break }
+        let (c, out, big) = masses[rng.int(masses.len())];
+        let (q, r) = (rng.dir(), h * rng.range(0.030, 0.056));
+        if q.dot(out + Vec3::Y * 0.5) < -0.25 { continue }
+        let c = c + q / flat * (big * rng.range(0.80, 1.14) - r * 0.6);
+        if c.y < floor { continue }
+        if clouds.iter().all(|(o, s)| ((*o - c) * flat).length() > (r + s) * 0.70) { clouds.push((c, r)) }
+    }
+    let mut deep = 0;
+    for _ in 0..3000 {
+        if deep >= 40 { break }
+        let (d, r) = (rng.dir(), h * rng.range(0.050, 0.075));
+        if d.y < -0.25 || open(d) { continue }
+        let c = middle + dome(d) * rng.range(0.50, 0.74);
+        if clouds.iter().all(|(o, s)| ((*o - c) * flat).length() > (r + s) * 0.85) { clouds.push((c, r)); deep += 1 }
+    }
+    clouds.retain(|c| unit(hash_u32((c.0.x * 977.0 / h) as i32 as u32 ^ ((c.0.z * 613.0 / h) as i32 as u32) << 12)) < full);
+    clouds.sort_by(|a, b| (a.0 - middle).length().total_cmp(&(b.0 - middle).length()));
+    let mut forks = vec![0u32; nodes.len()];
+    let trunk: Vec<Vec3> = nodes[..stem].iter().map(|n| n.p).collect();
+    for (c, r) in clouds {
+        let foot = c - Vec3::Y * r * 0.35;
+        let deep = foot.distance(middle);
+        let ahead = |i: usize| (nodes[i].p - nodes[nodes[i].up].p).normalize_or(Vec3::Y);
+        let near = off_axis(&trunk, foot);
+        let cost = |i: usize| {
+            let (way, far) = (foot - nodes[i].p, nodes[i].p.distance(foot));
+            let back = if i < stem { h * 0.05 } else { (off_axis(&trunk, nodes[i].p) - near - h * 0.03).max(0.0) * 8.0 };
+            far * (1.0 + 3.0 * (0.75 - ahead(i).dot(way.normalize_or(Vec3::Y))).max(0.0)) + 1.2 * (nodes[i].p.distance(middle) - deep + r).max(0.0) + h * 0.05 * forks[i] as f32 + back
+        };
+        let Some(at) = (1..nodes.len()).filter(|&i| nodes[i].p.y > h * 0.15 && nodes[i].dead == 0.0).min_by(|a, b| cost(*a).total_cmp(&cost(*b))) else { continue };
+        forks[at] += 1;
+        let path = crooked(nodes, at, foot, step, rng);
+        forks.resize(nodes.len(), 0);
+        let mut live: Vec<usize> = path.into_iter().rev().take(3).collect();
+        if live.is_empty() { live.push(at) }
+        let mut air = vec![];
+        for _ in 0..(70.0 * (r / (h * 0.1)).powi(2)).max(7.0) as u32 {
+            let q = rng.dir() * rng.range(0.70, 1.0);
+            if q.y > -0.20 { air.push(c + q * r / flat) }
+        }
+        fill(nodes, live, air, h * 0.022, h * 0.07, 0.10, p.gnarl, rng);
+        forks.resize(nodes.len(), 3);
+    }
+    kept
 }
