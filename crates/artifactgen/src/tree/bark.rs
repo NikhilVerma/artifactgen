@@ -1992,8 +1992,8 @@ pub(super) fn limb(
 
 // Every boundary is a multiple of one guard width. Until the guard is
 // one pixel wide, every 2x2 reduction therefore belongs to one strip.
-// Reconcile the two edge rows at each scale, then use a shared distant
-// material before a footprint could cross columns or drop an odd row.
+// Reconcile the two edge rows at each scale. Below that `distant` goes on
+// halving, strip by strip.
 fn atlas(width: usize, oak: bool, kind: TexKind, data: Vec<u8>, vertical: usize) -> Tex {
     let h = ROWS_IN_MAP * (width / 256) * vertical;
     let mut map = Tex::new(width as u32, h as u32, kind, data);
@@ -2138,34 +2138,90 @@ fn atlas(width: usize, oak: bool, kind: TexKind, data: Vec<u8>, vertical: usize)
             }
         }
     }
-    let src = &map.mips[last];
-    let mut sum = [0f32; 4];
-    for p in src.chunks_exact(4) {
-        for c in 0..4 {
-            sum[c] += if kind == TexKind::Color && c < 3 {
-                hex(p[c] as u32).z
-            } else {
-                p[c] as f32 / 255.
-            };
-        }
-    }
-    let mut fallback = std::array::from_fn(|c| {
-        let v = sum[c] / (src.len() / 4) as f32;
-        if kind == TexKind::Color && c < 3 {
-            to_srgb8(v)
-        } else {
-            to_u8(v)
-        }
-    });
-    if kind == TexKind::Normal {
-        unit_normal(&mut fallback)
-    }
-    for level in &mut map.mips[last + 1..] {
-        for p in level.chunks_exact_mut(4) {
-            p.copy_from_slice(&fallback)
-        }
-    }
+    distant(&mut map, last, oak, kind, vertical);
     map
+}
+
+/// Which strip a texel belongs to, guard included, on the size where a guard
+/// is one texel wide.
+fn owner(oak: bool, x: usize, y: usize) -> usize {
+    if y >= COLUMN {
+        return 0;
+    }
+    if oak {
+        return 1 + x / 128;
+    }
+    1 + upper(oak)
+        .iter()
+        .position(|&(a, n)| x < a + n + 1)
+        .unwrap_or(upper(oak).len() - 1)
+}
+
+/// The sizes below the last one with whole guards. One texel can lie across
+/// two strips there, so each takes its colour only from the strip under its
+/// middle. The two sides of a join no longer read exactly the same here, but
+/// they differ no more than any two neighbours on the bark, so no step shows.
+fn distant(map: &mut Tex, last: usize, oak: bool, kind: TexKind, vertical: usize) {
+    let (w0, h0) = (256, ROWS_IN_MAP * vertical);
+    let (near, far) = map.mips.split_at_mut(last + 1);
+    let colour = |c: usize| kind == TexKind::Color && c < 3;
+    let light: Vec<[f32; 4]> = near[last]
+        .chunks_exact(4)
+        .map(|p| {
+            std::array::from_fn(|c| {
+                if colour(c) {
+                    hex(p[c] as u32).z
+                } else {
+                    p[c] as f32 / 255.
+                }
+            })
+        })
+        .collect();
+    // Texels of the last whole size under one texel, with the share of each.
+    let under = |i: usize, n: usize, n0: usize| {
+        let step = n0 as f32 / n as f32;
+        let (lo, hi) = (i as f32 * step, (i + 1) as f32 * step);
+        (lo as usize..(hi.ceil() as usize).min(n0))
+            .map(move |j| (j, (hi.min(j as f32 + 1.) - lo.max(j as f32)).max(0.)))
+    };
+    for (k, level) in far.iter_mut().enumerate() {
+        let (w, h) = ((w0 >> (k + 1)).max(1), (h0 >> (k + 1)).max(1));
+        // The upper strips have no texels of their own any more.
+        let whole = w < 8;
+        for (o, texel) in level.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (o % w, o / w);
+            let own = |x: usize, y: usize| owner(oak, x, y / vertical);
+            let middle = own((2 * x + 1) * w0 / (2 * w), (2 * y + 1) * h0 / (2 * h));
+            let mut sum = [0f32; 4];
+            let mut total = 0.;
+            let mut add = |i: usize, j: usize, part: f32| {
+                total += part;
+                for c in 0..4 {
+                    sum[c] += part * light[j * w0 + i][c];
+                }
+            };
+            if whole {
+                for (o, _) in light.iter().enumerate() {
+                    add(o % w0, o / w0, 1.);
+                }
+            } else {
+                for (j, b) in under(y, h, h0) {
+                    for (i, a) in under(x, w, w0) {
+                        if own(i, j) == middle {
+                            add(i, j, a * b)
+                        }
+                    }
+                }
+            }
+            let mean: [f32; 4] = std::array::from_fn(|c| sum[c] / total);
+            let mut p: [u8; 4] =
+                std::array::from_fn(|c| if colour(c) { to_srgb8(mean[c]) } else { to_u8(mean[c]) });
+            if kind == TexKind::Normal {
+                unit_normal(&mut p)
+            }
+            texel.copy_from_slice(&p);
+        }
+    }
 }
 
 /// A curve through four points, read between the two middle ones. A straight
@@ -2869,5 +2925,37 @@ fn long_limbs_repeat_by_distance_and_leave_the_parent_skin_gradually() {
             wraps >= 5 && (metres - 5.3).abs() < 0.32,
             "{wraps} wraps, {metres} m"
         );
+    }
+}
+
+#[test]
+fn strips_of_different_tone_do_not_mix_from_afar() {
+    // A black foot under strips that go from grey to white.
+    for (oak, vertical) in [(true, 1), (false, 1), (false, 2)] {
+        for width in [256, 512, 1024] {
+            let g = width / 256;
+            let tone = |band: usize| if band == 0 { 20. } else { 120. + 25. * band as f32 };
+            let data: Vec<u8> = (0..width * ROWS_IN_MAP * g * vertical)
+                .flat_map(|o| {
+                    let v = tone(owner(oak, o % width / g, o / width / (g * vertical))) as u8;
+                    [v, v, v, 255]
+                })
+                .collect();
+            let map = atlas(width, oak, TexKind::Linear, data, vertical);
+            let last = g.ilog2() as usize;
+            for level in last..=last + 3 {
+                let (w, h) = (width >> level, (ROWS_IN_MAP * g * vertical) >> level);
+                for band in 0..=upper(oak).len() {
+                    // The texel under the middle of the strip.
+                    let at = uv(oak, band, 0.5, 0.5) * Vec2::new(w as f32, h as f32);
+                    let v = map.mips[level][4 * (at.y as usize * w + at.x as usize)] as f32;
+                    assert!(
+                        (v - tone(band)).abs() < 20.,
+                        "oak {oak}, rows x {vertical}, width {width}, size {level}: strip {band} is {v}, not {}",
+                        tone(band)
+                    );
+                }
+            }
+        }
     }
 }
