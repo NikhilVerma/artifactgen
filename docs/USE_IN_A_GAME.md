@@ -544,17 +544,25 @@ A meadow without end, on an M3 Pro at 1920 x 1080, seen from 1.5 m (`cargo run -
 
 The example prints the memory of your mix.
 
-What blades and their shadows add to a plain ground. Each number is the mean of two to four runs, which differ by up to 0.8 ms:
+What blades and their shadows add to a plain ground. Each number is the mean of two runs with two readings each, which differ by up to 0.4 ms:
 
 | | shadows to | grass | grass and flowers |
 |---|---|---|---|
-| no smoothing | 15 m | 5.9 ms | 7.1 ms |
-| four samples | 15 m | 7.6 ms | 9.0 ms |
-| four samples | 40 m | 7.7 ms | 10.0 ms |
+| no smoothing | 15 m | 6.8 ms | 8.5 ms |
+| four samples | 15 m | 9.1 ms | 10.9 ms |
+| four samples | 40 m | 9.1 ms | 11.5 ms |
 
-**To save time, shorten the range first.** `fade: (106.0, 200.0)`, blades to 200 m instead of 400, saves about 1.2 of 9.9 ms (four samples and flowers, on a slower day). Shadows to 15 m instead of 40 save 1.0, no smoothing saves 1.9, no flowers 1.2 to 1.4. Half the blades (`per_100m2: 150_000`) saves most, 3.3 ms, but one clearly sees it: flat green ground shows between them, and judges chose the full meadow every time.
+**To save time on a slow machine, take fewer blades first and shorten the range last.** Both cost looks, and judges who saw them beside the full meadow never chose them. With four samples, flowers and shadows to 15 m, 10.9 ms:
 
-On a walk over hills, with four samples and trees, 99 of 100 frames stay below 21.2 ms with flowers and 19.6 without, against 19.1 and 17.5 in the middle. The slowest frames are those that lay new tiles of grass (`-- x time rolling walk=40:600`).
+| | saves | what one sees |
+|---|---|---|
+| no smoothing | 2.4 ms | jagged blades, unless you smooth another way |
+| no flowers | 1.8 ms | grass alone |
+| `per_100m2: 200_000` instead of 300,000 | 2.1 ms | dark flat ground between the tufts |
+| `per_100m2: 150_000` | 3.4 ms | more of the same |
+| `fade: (106.0, 200.0)`, blades to 200 m instead of 400 | 0.7 ms | far hills like green plastic, and a line where the grass stops |
+
+On a walk over hills, with four samples, shadows and trees, half of the frames take less than 22.1 ms with flowers and 18.3 without, and 99 of 100 less than 26.6 and 21.3. The slowest are mostly those that lay new grass or flowers. With flowers one frame in 600 took 41 ms in one run and 75 ms in the other, at the same place, while the card worked; we do not know why yet (`-- x time rolling walk=40:600`).
 
 Start with rocks at `texture_size: 1024` and a small planted area. Clover, Fern, Heather and FeatherMoss cost the most triangles.
 
