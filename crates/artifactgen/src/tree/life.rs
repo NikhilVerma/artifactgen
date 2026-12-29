@@ -470,9 +470,10 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> (Vec<Node>, Vec<u32>, Vec<f32>, V
     let all = |history: &History| rayon::join(|| rayon::join(|| ask(history, &old, KEYS).0, || ask(history, &half, KEYS * 0.5).0), || rayon::join(|| ask(history, p, low).1, || ask(history, p, low + 1.0).1));
     let (mut z, mut ab) = all(&history);
     // Where two big parts of the old tree go through each other, the weaker one was never born, at no age.
-    let whole = dress(&old, &history, 1.0, Laid { nodes: z.0.nodes.clone(), marks: z.0.marks.clone(), stem: z.0.stem }, &z.0, &z.1);
+    let mut whole = dress(&old, &history, 1.0, Laid { nodes: z.0.nodes.clone(), marks: z.0.marks.clone(), stem: z.0.stem }, &z.0, &z.1);
     // Its clumps end a little under the height one asks for. The upper crown makes up for it, by the same share at every age.
     let rise = (0.96 * old.height / whole.0.iter().map(|n| n.p.y).fold(0.0, f32::max) - 1.0).clamp(0.0, 0.09);
+    raise(&mut whole.0, old.height, rise);
     let wood = thick_oak(whole.0, &old);
     // The roots follow its limbs, so they have one place and one share at every age.
     let pulls = pulls(&wood, &whole.1);
@@ -480,9 +481,13 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> (Vec<Node>, Vec<u32>, Vec<f32>, V
     if !history.unborn.is_empty() { (z, ab) = all(&history) }
     let today = lay(p, &history, age, full(age), &Gave::Know(&ab.0, &ab.1, age * KEYS - low));
     let (mut nodes, marks) = dress(p, &history, age, today, &z.0, &z.1);
-    for n in &mut nodes { n.p.y *= 1.0 + rise * full(age) * smoothstep(0.3, 0.75, n.p.y / p.height) }
+    raise(&mut nodes, p.height, rise * full(age).powi(2));
     let leaf = leaves(&nodes, &marks, full(age)).0;
     (nodes, marks.iter().map(|m| m.name).collect(), leaf, pulls)
+}
+/// Stretches the upper crown by this share.
+fn raise(nodes: &mut [Node], h: f32, by: f32) {
+    for n in nodes { n.p.y *= 1.0 + by * smoothstep(0.3, 0.75, n.p.y / h) }
 }
 /// How hard each limb on the stem pulls at the foot, and which way: with its thickness and its reach. The lean of the stem pulls too.
 fn pulls(n: &[Node], marks: &[Mark]) -> Vec<(Vec3, f32)> {

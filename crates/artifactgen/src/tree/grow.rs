@@ -1331,7 +1331,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             let sides = if stub && level == 1 { 3 }
                 else if level == 2 && joins.len() > 16 { 4 }
                 // A twig of a finger's width looks the same with three sides.
-                else if oak && !p.dead && k > 0 && r0 < tip * 2.0 { 3 }
+                else if oak && !p.dead && k > 0 && r0 < tip * 2.2 { 3 }
                 else { sides };
             if oak && !p.dead { drawn[k] = (pts.clone(), sides) }
             let end = !stub && nodes[*l.last().unwrap()].torn && pts.last().unwrap().1 > tip * 1.5;
@@ -1482,7 +1482,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             let at = if p.kind == TreeKind::Oak && level > 0 {
                 let (grown, old) = (smoothstep(0.2, 0.5, life::age(p)), smoothstep(0.45, 0.85, life::age(p)));
                 let longer = (s - s / (big * [1.10, 0.86, 0.97][level]) * natural * 1.10) * span.y;
-                at - (along + away.normalize_or_zero()) * longer * [0.0, lerp(0.55, 0.77, old), lerp(lerp(0.41, 0.44, grown), 0.48, old)][level]
+                at - (along + away.normalize_or_zero()) * longer * [0.0, lerp(0.55, 0.77, old), lerp(lerp(0.41, 0.43, grown), 0.465, old)][level]
             } else { at };
             let sky = lerp(0.35, 1.0, smoothstep(0.25, 0.95, away.length() + 0.25 * away.y));
             let g = give(at);
