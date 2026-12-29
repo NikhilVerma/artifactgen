@@ -1,5 +1,5 @@
 //! Does a crown give back more sunlight than it gets? Its leaves bounce by the crown's soft direction and let light through by their own.
-use artifactgen::{glam::*, thing::*, tree::*};
+use artifactgen::{glam::*, skin::TreeKind, thing::*, tree::*};
 
 /// Bevy's dull surface (Burley): how strongly it sends light from `l` to `v`, without the colour and without 1 / pi.
 fn burley(rough: f32, nv: f32, nl: f32, lh: f32) -> f32 {

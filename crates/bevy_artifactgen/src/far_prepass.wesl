@@ -42,7 +42,7 @@ struct Drawn {
 fn scattered(uv: vec2<f32>) -> f32 {
     let leaf = 0.12 / (2.0 * shape.y) / VIEWS;
     let c = vec2<u32>(uv / leaf);
-    var h = c.x * 1597334677u ^ c.y * 3812015801u;
+    var h = (c.x * 1597334677u) ^ (c.y * 3812015801u);
     h = (h ^ (h >> 15u)) * 2246822519u;
     h = h ^ (h >> 13u);
     return 1.0 + log(max(f32(h & 0xffffu) / 65536.0, 0.02));
