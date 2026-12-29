@@ -108,14 +108,14 @@ pub(super) fn winter_mips(tex: &mut Tex, seed: u32, tint: Vec3) {
         for id in 0..4 {
             let sway = birch_sway(seed, id);
             let mut r = Rng::new((seed as u64) << 32 ^ id as u64 ^ 0xe0);
-            let color = (hex(0x926957) * tint * r.range(0.84, 1.08))
+            let color = (hex(0x76575d) * tint * r.range(0.88, 1.06))
                 .to_array()
                 .map(to_srgb8);
             let n = cell as f32;
             let mut alpha = vec![0u8; cell * cell];
             let mut draw = |a: Vec2, b: Vec2, radius: f32| {
                 let ab = b - a;
-                let width = (n * radius).max(0.81);
+                let width = (n * radius).max(0.73);
                 let lo = (a.min(b) - Vec2::splat(width + 1.)).as_uvec2();
                 let hi = (a.max(b) + Vec2::splat(width + 1.))
                     .min(Vec2::splat(n - 1.))
@@ -135,7 +135,7 @@ pub(super) fn winter_mips(tex: &mut Tex, seed: u32, tint: Vec3) {
                 Vec2::new(0.5 + 0.94 * sway * (4. * v).sin(), 0.985 - v * 0.97) * n
             };
             for j in 0..10 {
-                draw(stem(j), stem(j + 1), 0.009 - j as f32 * 0.0006);
+                draw(stem(j), stem(j + 1), 0.007 - j as f32 * 0.00045);
             }
             for (rank, j) in [4, 6, 2, 8, 5, 3, 7, 1, 9].into_iter().enumerate() {
                 let side = if rank % 2 == 0 { 1. } else { -1. };
@@ -147,7 +147,7 @@ pub(super) fn winter_mips(tex: &mut Tex, seed: u32, tint: Vec3) {
                 let mid =
                     base.lerp(tip, 0.49) + Vec2::new(n * side * 0.062, n * r.range(-0.01, 0.058));
                 let end = mid + Vec2::new(-side * 0.036, -0.117) * n;
-                if rank >= cell / 12 {
+                if rank >= cell / 10 {
                     continue;
                 }
                 draw(base, mid, 0.005);

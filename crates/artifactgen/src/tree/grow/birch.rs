@@ -79,12 +79,13 @@ fn arm(
         let t = (s as f32 + 0.5) / steps as f32;
         let tilt = divergence + arch * t * t * growth + r.range(-0.29, 0.29) * t;
         let d =
-            heading(angle + turn * t + r.range(-0.31, 0.31)) * tilt.sin() + Vec3::Y * tilt.cos();
+            heading(angle + turn * t + r.range(-0.21, 0.21)) * tilt.sin() + Vec3::Y * tilt.cos();
         at = add(nodes, at, nodes[at].p + d * length / steps as f32);
         path.push(at);
     }
     let vigour = (length * 0.44).min(4.25);
-    let hanging = (0.48 + 0.62 * old) * smoothstep(0.2, 2.8, elapsed);
+    let hanging = (0.48 + 0.62 * old * lerp(1., 0.22, smoothstep(8., 0., elapsed)))
+        * smoothstep(0.2, 2.8, elapsed);
     shoot(
         nodes,
         at,
@@ -108,8 +109,8 @@ fn arm(
         let bow = b.range(0.79, 1.61) * growth;
         let mut twig = path[j];
         for s in 0..4 {
-            let pitch = up - bow * (s as f32 / 3.).powi(2) + b.range(-0.19, 0.19);
-            let dir = heading(bearing + b.range(-0.43, 0.43)) * pitch.cos() + Vec3::Y * pitch.sin();
+            let pitch = up - bow * (s as f32 / 3.).powf(1.35) + b.range(-0.13, 0.13);
+            let dir = heading(bearing + b.range(-0.25, 0.25)) * pitch.cos() + Vec3::Y * pitch.sin();
             twig = add(nodes, twig, nodes[twig].p + dir * reach * 0.25);
             if !small || s % 2 == 1 || (old < 0.8 && s == 2) {
                 let a = bearing + side * [-1.32, 1.16, -0.88, 0.][s];
@@ -140,7 +141,10 @@ pub(super) fn taper(
 ) {
     let split = division(p.seed);
     let share = smoothstep(21., 26., stem as f32 - 1.);
-    let base = nodes[0].r;
+    // Keep the basal ring count independent of rounding in the
+    // load exponent as the tree gains and loses terminal shoots.
+    let base = 0.5 * p.height * p.girth;
+    nodes[0].r = base;
     let top = nodes[stem - 1].p.y;
     for i in 1..nodes.len() {
         let j = nodes[i].up;
@@ -165,6 +169,18 @@ pub(super) fn taper(
     }
 }
 
+// Root direction belongs to the mature stem. Use its lean halfway
+// up, before the high fork, independent of buds that come and go.
+pub(super) fn lean(p: &TreeParams) -> Vec3 {
+    let mature = TreeParams {
+        height: 20.,
+        age: Some(1.),
+        ..p.clone()
+    };
+    let wood = grow(&mature);
+    wood[stem_of(&wood) / 2].p
+}
+
 pub(super) fn grow(p: &TreeParams) -> Vec<Node> {
     // Time in leader extensions, independent of the final world scale.
     let years = p
@@ -172,7 +188,9 @@ pub(super) fn grow(p: &TreeParams) -> Vec<Node> {
         .filter(|v| v.is_finite())
         .unwrap_or_else(|| ((p.height - 6.) / 14.).clamp(0., 1.))
         .clamp(0., 1.);
-    let time = 10. + years * 22.;
+    // At first height comes mainly from extending the leader.
+    // More lateral buds open per metre as the crown broadens.
+    let time = 10. + years * (13. + 9. * smoothstep(0., 0.9, years));
     let old = smoothstep(9., 28., time);
     let seed = ((p.seed as u64) << 32) ^ 0xb47c;
     let mut r = Rng::new(seed);
@@ -202,7 +220,7 @@ pub(super) fn grow(p: &TreeParams) -> Vec<Node> {
     let stem = nodes.len();
     for i in 2..stem {
         let elapsed = time - i as f32;
-        if elapsed < 0.7 {
+        if elapsed < 0.08 {
             continue;
         }
         let fork = if i == divide {
@@ -216,9 +234,16 @@ pub(super) fn grow(p: &TreeParams) -> Vec<Node> {
         let small = !main;
         let key = seed ^ (i as u64 * 0x7127aa3);
         let mut bud = Rng::new(key ^ 77);
-        if small && (elapsed > bud.range(10., 15.) || (i > 7 && bud.chance(0.34))) {
-            continue;
-        }
+        // Preserve the lifetime draw before the draw for an empty site.
+        let elapsed = if small {
+            let life = bud.range(10., 15.);
+            if elapsed >= life - 0.04 || (i > 7 && bud.chance(0.34)) {
+                continue;
+            }
+            elapsed.min((life - elapsed) * 2.)
+        } else {
+            elapsed
+        };
         let angle = if main {
             // Vigorous arms take turns on opposite sides of the trunk.
             phase + ((i - 5) / 3) as f32 * 2.39996
@@ -252,7 +277,7 @@ pub(super) fn grow(p: &TreeParams) -> Vec<Node> {
         let key = seed ^ (i as u64 * 0x361ae51);
         let mut bud = Rng::new(key);
         let life = bud.range(12., 17.);
-        if elapsed < 1. || elapsed >= life - 1. {
+        if elapsed < 0.08 || elapsed >= life - 0.04 {
             continue;
         }
         arm(
@@ -283,7 +308,7 @@ pub(super) fn grow(p: &TreeParams) -> Vec<Node> {
 }
 
 // Measure from the local stem after smoothing and scaling. Ease the
-// correction into the second segment so the elbow stays round.
+// correction over three more segments so the elbow stays round.
 pub(super) fn elbows(nodes: &mut [Node], stem: usize) {
     for i in stem..nodes.len() {
         let j = nodes[i].up;
@@ -301,7 +326,9 @@ pub(super) fn elbows(nodes: &mut [Node], stem: usize) {
             .clamp(0.53, 0.866);
         let shift = (radial * a.sin() + axis * a.cos()) * d.length() - d;
         nodes[i].p += shift;
-        nodes[i + 1].p += shift * 0.57;
+        for (step, weight) in [0.80, 0.46, 0.14].into_iter().enumerate() {
+            nodes[i + 1 + step].p += shift * weight;
+        }
     }
 }
 
@@ -352,7 +379,7 @@ pub(super) fn curtain(
         .clamp(0., 1.);
     let want = (demand.clamp(700., 9000.) * p.leaves).clamp(0., 36000.);
     let count = if bare {
-        400
+        lerp(595., 440., age) as usize
     } else {
         (lerp(1.07, 1.48, age) * want) as usize
     };
@@ -361,16 +388,43 @@ pub(super) fn curtain(
     }
 
     let mut buds = Vec::with_capacity(count);
-    for j in 0..count {
-        let mut r = Rng::new(((p.seed as u64) << 32) ^ j as u64 ^ 0x377);
-        let mut i = young[r.int(young.len())];
-        if load[i] > 1. && r.chance(0.68) {
-            i = young[r.int(young.len())]
+    // A bud's number belongs to its shoot. Rank the candidates separately
+    // so opening one new arm cannot reassign the rest of the crown.
+    let mut names: Vec<u32> = (0..nodes.len() as u32).collect();
+    let mut light = vec![1.; nodes.len()];
+    let mut axis = 0;
+    let mut socket = vec![0u32; stem];
+    for i in stem..nodes.len() {
+        let up = nodes[i].up;
+        if up < stem {
+            axis = i;
+            socket[up] += 1;
         }
-        // Long wands carry more buds than an incipient shoot.
-        if nodes[i].p.distance(nodes[nodes[i].up].p) < 0.012 * p.height {
-            i = young[r.int(young.len())];
+        let at = nodes[axis].up;
+        // A retiring lower shoot loses its leaves before it is
+        // swallowed by the trunk. Keep the new leader buds in light.
+        let reach = nodes[i].p.distance(nodes[at].p) / p.height;
+        if nodes[at].p.y < 0.5 * p.height {
+            light[i] = smoothstep(0.014, 0.058, reach).max(0.0001);
         }
+        names[i] = ((socket[at] - 1) << 24) | ((at as u32) << 16) | (i - axis) as u32;
+    }
+    let mut order = Vec::new();
+    for &i in young {
+        let len = nodes[i].p.distance(nodes[nodes[i].up].p) / p.height;
+        let weight =
+            (0.18 + 0.82 * smoothstep(0.001, 0.018, len)) * if load[i] > 1. { 0.55 } else { 1. };
+        for j in 0..(2 * count.div_ceil(young.len()) + 2) {
+            let key = hash_u32(names[i] ^ p.seed) ^ hash_u32(j as u32);
+            let rank = (j as f32 + unit(hash_u32(key))) / (weight * light[i]);
+            order.push((rank, i, key))
+        }
+    }
+    order.select_nth_unstable_by(count, |a, b| a.0.total_cmp(&b.0));
+    order.truncate(count);
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, i, key) in order {
+        let mut r = Rng::new(((p.seed as u64) << 32) ^ key as u64 ^ 0x377);
         let a = nodes[nodes[i].up].p;
         let b = nodes[i].p;
         let d = (b - a).normalize_or(Vec3::Y);
@@ -378,7 +432,7 @@ pub(super) fn curtain(
         let along = (d * 0.65 + r.dir() * 0.91 - Vec3::Y * lerp(0.19, 0.89, age)).normalize_or(d);
         let front = r.dir();
         let size = if bare {
-            r.range(1.45, 2.15) * p.height.min(12.) / 12.
+            r.range(1.19, 1.88) * p.height.min(12.) / 12.
         } else {
             1.26 * r.range(0.92, 1.08) * p.height.min(2.) / 2.
         };
@@ -394,7 +448,7 @@ pub(super) fn curtain(
     }
     let attached = buds.len();
     if !bare {
-        drape(&mut buds, p, nodes, stem, load, age);
+        drape(&mut buds, p, nodes, stem, load, age, &names);
     }
     let count = buds.len();
     let mut edge = vec![false; count];
@@ -668,7 +722,15 @@ fn fans(
 // The woody scaffold stops at the first hanging wands. Add finer
 // ones along the lit sides of its inner branches, in connected runs.
 // Keep enough of each run together to reach down into the next arch.
-fn drape(buds: &mut Vec<Bud>, p: &TreeParams, nodes: &[Node], stem: usize, load: &[f32], age: f32) {
+fn drape(
+    buds: &mut Vec<Bud>,
+    p: &TreeParams,
+    nodes: &[Node],
+    stem: usize,
+    load: &[f32],
+    age: f32,
+    names: &[u32],
+) {
     let h = p.height;
     let count = (3000. * (h / 20.).min(1.).powi(2) * p.leaves.clamp(0., 1.)) as usize;
     let mut sites = Vec::new();
@@ -687,14 +749,27 @@ fn drape(buds: &mut Vec<Bud>, p: &TreeParams, nodes: &[Node], stem: usize, load:
         // Give priority to the shoulders above a gap, where lateral
         // shoots can hang in open sky.
         let middle =
-            smoothstep(0.42, 0.62, nodes[i].p.y / h) * smoothstep(0.95, 0.74, nodes[i].p.y / h);
-        mass += nodes[i].p.distance(nodes[j].p) * light * (1. + 2.3 * age * middle);
-        sites.push((mass, i));
+            smoothstep(0.4, 0.62, nodes[i].p.y / h) * smoothstep(0.94, 0.80, nodes[i].p.y / h);
+        let weight = nodes[i].p.distance(nodes[j].p) * light * (1. + 6.0 * age * middle);
+        if weight > 0. {
+            mass += weight;
+            sites.push((weight, i));
+        }
     }
     if mass <= 0. {
         return;
     }
-    let mut r = Rng::new(((p.seed as u64) << 32) ^ 0x4649);
+    // Give each pendant shoot its own stream too. When one twig
+    // lengthens by a bud the next twig keeps its site and direction.
+    let mut tickets = Vec::new();
+    for &(weight, i) in &sites {
+        let share = count as f32 * (weight / mass);
+        for j in 0..share.ceil() as u32 {
+            let key = hash_u32(names[i] ^ p.seed ^ 0x4649) ^ hash_u32(j);
+            tickets.push(((j as f32 + unit(hash_u32(key))) / weight, i, key));
+        }
+    }
+    tickets.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let floor = lerp(0.20, 0.15, smoothstep(0., 0.43, age)) * h + 0.15;
     let mut low = Vec::new();
     for &(_, i) in &sites {
@@ -710,29 +785,31 @@ fn drape(buds: &mut Vec<Bud>, p: &TreeParams, nodes: &[Node], stem: usize, load:
         }
     }
     let finish = buds.len() + count;
-    for strand in 0..count {
+    for (strand, (_, site, key)) in tickets.into_iter().enumerate() {
         if buds.len() >= finish {
             break;
         }
-        let ticket = r.f() * mass;
-        let i = low.get(strand).copied().unwrap_or_else(|| {
-            sites[sites
-                .partition_point(|&(w, _)| w < ticket)
-                .min(sites.len() - 1)]
-            .1
-        });
+
+        // A low bud carries a fan of short shoots. Only mature
+        // trees have enough pendulous growth to reach the floor.
+        let bundle = 3;
+        let (i, key) = low
+            .get(strand / bundle)
+            .map_or((site, key), |&i| (i, hash_u32(strand as u32)));
+        let mut r = Rng::new(((p.seed as u64) << 32) ^ key as u64 ^ 0x4649);
         let n = &nodes[i];
         let mut at = nodes[n.up].p.lerp(n.p, r.range(0.42, 1.));
         let q = at - nodes[parent[i]].p;
         let outward = heading(q.z.atan2(q.x) + r.range(-1.14, 1.14));
-        let drop = if strand < low.len() {
+        let drop = if strand < low.len() * bundle {
             floor + r.f() * 0.025 * h
         } else {
             (at.y - h * r.range(0.058, lerp(0.13, 0.295, age))).max(floor + r.range(0., 0.1) * h)
         };
+        let drop = drop.max(at.y - lerp(0.55, 4.8, age * age) * r.range(0.74, 1.22));
         let mut d = (outward + Vec3::Y * (r.range(-0.48, 0.53) - (1. - age) * 0.63)).normalize();
         let mut previous = None;
-        for step in 0..26 {
+        for _ in 0..26 {
             if buds.len() == finish || at.y < drop + 0.23 {
                 break;
             }
@@ -755,7 +832,7 @@ fn drape(buds: &mut Vec<Bud>, p: &TreeParams, nodes: &[Node], stem: usize, load:
             let t: f32 = 5. * 0.91 / 7.;
             at +=
                 d * size * 0.34 * t + side * size * 0.22 * birch_sway(p.seed, id) * (t * 4.).sin();
-            if step > 0 && buds.len() < finish && r.chance(0.63) {
+            if buds.len() < finish && r.chance(lerp(0.97, 0.62, age)) {
                 let along = (d * 0.5 + r.dir()).normalize_or(d);
                 buds.push(Bud {
                     at,

@@ -27,7 +27,7 @@ pub struct TreeParams {
     pub seed: u32,
     pub texture_size: u32,
     /// 0 is young and pointed, 1 is old: a long bare trunk, few heavy limbs and a flat, open crown.
-    /// `None` takes it from the height, from 8 m (young) to 14 m (old). Other living trees infer bark age from diameter when omitted. On birch and beech this also controls the loss of weak low limbs.
+    /// `None` takes it from the height, from 8 m (young) to 14 m (old). Other living trees infer bark age from diameter when omitted. On live birch age also sets the crown shape (6 to 20 m when omitted). On both birch and beech it controls the loss of weak low limbs.
     /// `aged` sets it together with the width and the stem that go with it. Setting it alone, or changing the height later, leaves those two as they are.
     pub age: Option<f32>,
     /// Living oak and pine round bark width up to a power of two in 256..=4096.
@@ -989,6 +989,7 @@ impl Leader {
         h: f32,
         foot: &Foot,
         level: usize,
+        silver: bool,
     ) -> (Vec<(Vec3, f32)>, Vec<Join>, Vec<f32>) {
         let top = self.axis[stem.len() - 1];
         let mut pts = foot_ends(stem[0], foot, level);
@@ -1030,6 +1031,16 @@ impl Leader {
                 let f = j as f32 / n as f32;
                 let height = if j == n {
                     next
+                } else if silver && band == 0 && pin > n / 2 && j <= pin {
+                    // Keep the same samples on the roots as the trunk grows.
+                    // The remaining rings bridge the gap to the bark seam.
+                    let root = (foot.top * foot.base).min(0.72 * self.chest);
+                    let k = n / 2;
+                    if j <= k {
+                        root * (j as f32 / k as f32).powf(1.6)
+                    } else {
+                        lerp(root, self.chest, (j-k) as f32 / (pin-k) as f32)
+                    }
                 } else if j == pin {
                     self.chest
                 } else {
@@ -1046,7 +1057,13 @@ impl Leader {
                     / (self.axis[at] - self.axis[at - 1]).max(f32::MIN_POSITIVE))
                 .clamp(0., 1.);
                 distances.push(height);
-                pts.push((a.lerp(b, t), lerp(r, s, t)));
+                let mut center = a.lerp(b, t);
+                if silver && band == 0 {
+                    let bend = smoothstep(2. * foot.base, 6. * foot.base, height);
+                    center.x *= bend;
+                    center.z *= bend;
+                }
+                pts.push((center, lerp(r, s, t)));
             }
             joins.push(Join {
                 ring: pts.len() - 1,
@@ -1061,7 +1078,7 @@ impl Leader {
         (pts, joins, distances)
     }
 }
-fn leader_uv(m: &mut MeshData, ys: &[f32], sides: usize, joins: &[Join], oak: bool, lengths: &[f32;65]) {
+fn leader_uv(m: &mut MeshData, ys: &[f32], sides: usize, joins: &[Join], oak: bool, lengths: &[f32;65], silver: bool) {
     let row = sides + 1;
     let cap = m.pos.len() - 1;
     for (i, pair) in joins.windows(2).enumerate() {
@@ -1085,6 +1102,7 @@ fn leader_uv(m: &mut MeshData, ys: &[f32], sides: usize, joins: &[Join], oak: bo
                 let u = j as f32 / sides as f32;
                 let wave = (ys[ring] - joins[2].length).max(0.);
                 let u = u + 0.042 * wave.sin() * (std::f32::consts::TAU * u).sin();
+                let u = if silver && band > 0 { bark::BOLE * u } else { u };
                 let uv = bark::uv(oak, band, u, t);
                 if split {
                     let mut tangent = m.tan[k];
@@ -1295,11 +1313,18 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let next = |at: usize| if at + 1 < stem { Some(at + 1) } else { kids[at].iter().copied().max_by(|a, b| load[*a].total_cmp(&load[*b])) };
     // Steps make corners; growing wood does not.
     // An oak is the exception: its limbs keep their kinks.
-    let soft = if oak { 0.12 } else if silver { 0.35 } else { 0.5 };
-    for _ in 0..if oak { 1 } else { 2 } {
+    let soft = if oak { 0.12 } else if silver { 0.41 } else { 0.5 };
+    for _ in 0..if oak { 1 } else if silver { 3 } else { 2 } {
         let old: Vec<Vec3> = nodes.iter().map(|n| n.p).collect();
         for i in 1..nodes.len() {
-            if let Some(k) = next(i) {
+            // On slender birch axes a heavy side shoot can turn almost
+            // square to the advancing tip. Round along the continuation.
+            let onward = if silver && i >= stem {
+                let axis = (old[i] - old[nodes[i].up]).normalize_or(Vec3::Y);
+                let score = |j:usize| axis.dot((old[j]-old[i]).normalize_or(axis)) + 0.48*load[j]/load[i];
+                kids[i].iter().copied().max_by(|a,b| score(*a).total_cmp(&score(*b)))
+            } else { next(i) };
+            if let Some(k) = onward {
                 nodes[i].p = old[i] * (1.0 - soft) + (old[nodes[i].up] + old[k]) * (soft * 0.5);
             }
         }
@@ -1346,12 +1371,15 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let foot = {
         // A limb pulls with its thickness and its reach. The lean of the stem pulls too.
         let turn = |v: Vec3| v.dot(Vec3::Y.cross(side)).atan2(v.dot(side));
-        let mut pulls: Vec<(f32, f32)> = limbs[1..].iter().filter(|l| limbs[0].contains(&l[0])).map(|l| {
-            let away = l.iter().map(|i| nodes[*i].p - nodes[l[0]].p).max_by(|a, b| a.x.hypot(a.z).total_cmp(&b.x.hypot(b.z))).unwrap();
-            (turn(away), away.x.hypot(away.z) * nodes[l[1]].r.powi(2))
-        }).collect();
-        let lean = nodes[limbs[0][limbs[0].len() / 2]].p;
-        pulls.push((turn(lean), lean.x.hypot(lean.z) * base * base));
+        let pulls = if silver { vec![(turn(birch::lean(p)), 1.)] } else {
+            let mut pulls: Vec<(f32, f32)> = limbs[1..].iter().filter(|l| limbs[0].contains(&l[0])).map(|l| {
+                let away = l.iter().map(|i| nodes[*i].p - nodes[l[0]].p).max_by(|a, b| a.x.hypot(a.z).total_cmp(&b.x.hypot(b.z))).unwrap();
+                (turn(away), away.x.hypot(away.z) * nodes[l[1]].r.powi(2))
+            }).collect();
+            let lean = nodes[limbs[0][limbs[0].len() / 2]].p;
+            pulls.push((turn(lean), lean.x.hypot(lean.z) * base * base));
+            pulls
+        };
         Foot::grow(p.kind, p.roots, base, &pulls, p.seed)
     };
     let whorl = if live_pine {
@@ -1397,6 +1425,14 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             if silver && k > 0 && (level == 2 || (level == 1 && load[l[1]] < 12.)) {continue}
             if radius < thin && !(grown && k == 0) { continue }
             let mut pts: Vec<(Vec3, f32)> = l.iter().enumerate().map(|(j, i)| (nodes[*i].p, if j == 0 && k > 0 { (r0 * 1.25).min(nodes[*i].r * 0.9) } else { nodes[*i].r })).collect();
+            if silver && level == 0 && k > 0 && pts.len() == 3 && load[l[1]] == 1. {
+                // Save the middle ring only where it lies inside the
+                // straight branch. The bark still encloses its buds.
+                let (a,b,c) = (pts[0].0,pts[1].0,pts[2].0);
+                let axis = c-a;
+                let t = ((b-a).dot(axis)/axis.length_squared().max(1e-12)).clamp(0.,1.);
+                if b.distance(a.lerp(c,t)) < 0.7*pts[1].1 { pts.remove(1); }
+            }
             if stub {
                 // Reshape only the dead wood, after growth. Keep the random
                 // sequence and the attachments of all live shoots unchanged.
@@ -1439,7 +1475,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             let mut distances=vec![];
             let mut joins = Vec::new();
             if grown && k == 0 {
-                (pts, joins,distances) = leader.as_ref().unwrap().rings(&pts, h, &foot, level);
+                (pts, joins,distances) = leader.as_ref().unwrap().rings(&pts, h, &foot, level, silver);
             } else if k == 0 {
                 // The foot needs rings of its own, and it goes on under the ground.
                 // The plain stem begins at one height on every level, so the bark stays in place when the level changes.
@@ -1487,10 +1523,10 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             }
             if grown {
                 if k == 0 {
-                    leader_uv(&mut m, &distances, sides as usize, &joins, paired, &lengths);
+                    leader_uv(&mut m, &distances, sides as usize, &joins, paired, &lengths, silver);
                 } else {
                     let stem = if limbs[0].contains(&l[0]) { stem_indices } else { 0 };
-                    bark::limb(&mut m, stem, start, indices, sides as usize, &pts, paired, base, foot.bark_end(oak), whorl, p.seed ^ l[1] as u32);
+                    bark::limb(&mut m, stem, start, indices, sides as usize, &pts, paired, base, foot.bark_end(oak), whorl, p.seed ^ l[1] as u32, silver);
                 }
             }
             if k == 0 && low > 0 && level < 2 {
@@ -1523,8 +1559,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         let skin=wood(0,None,&gone);
         let mut scars=prune_lower(&skin,p,&limbs,&nodes,&kids,&load,&mut gone,years,foot.bark_end(false));
         sapling_sites(&skin,p,&limbs,&nodes,years,foot.bark_end(false),&mut scars);
-        // Live sockets only compress the skin, without leaving an eye.
-        if p.kind == TreeKind::Beech {
+        // The upper birch repeats. Only the foot records unique sockets.
+        if p.kind == TreeKind::Beech || silver {
             for l in limbs[1..].iter().filter(|l| !gone[l[1]] && limbs[0].contains(&l[0]) && nodes[l[0]].p.y < foot.bark_end(false)).take(24) {
                 if let Some(uv) = l.windows(2).find_map(|ab| bark::branch_exit(&skin,nodes[ab[0]].p,nodes[ab[1]].p)) {
                     if let Some(site) = bark::Scar::live(uv,nodes[l[1]].r,l[1] as u32,foot.bark_end(false)) {
@@ -1690,7 +1726,7 @@ mod tests {
             let plan = Leader::new(&stem, 1e9, whorl, 42, &[0.; 65], 2.5);
             assert!(plan.bands.len() <= 130);
             let foot = Foot::grow(TreeKind::Pine, 0., 1., &[], 42);
-            let (p, _, axis) = plan.rings(&pts, 1e9, &foot, 0);
+            let (p, _, axis) = plan.rings(&pts, 1e9, &foot, 0, false);
             assert!(p.len() < 256);
             assert_eq!(axis.last(), Some(&1e9));
             assert!(axis.windows(2).all(|ab| ab[1] > ab[0]));
@@ -1709,7 +1745,7 @@ mod tests {
                 let wood = stem.map(|p| (p, 0.31));
                 for level in 0..3 {
                     let truncated = &wood[..4 - level];
-                    let (pts, joins, axis) = plan.rings(truncated, h, &foot, level);
+                    let (pts, joins, axis) = plan.rings(truncated, h, &foot, level, false);
                     let end = truncated.last().unwrap().0.y;
                     let expected: Vec<_> = plan
                         .bands
@@ -1731,7 +1767,7 @@ mod tests {
                             torn: None,
                         },
                     );
-                    leader_uv(&mut m, &axis, 8, &joins, oak, &lengths);
+                    leader_uv(&mut m, &axis, 8, &joins, oak, &lengths, false);
                     if end >= plan.chest {
                         let j = axis.iter().position(|&x| x == plan.chest).unwrap();
                         let expected = bark::uv(oak,0,0.,bark::CHEST/2.5);

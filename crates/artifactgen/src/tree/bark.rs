@@ -1804,6 +1804,7 @@ pub(super) fn limb(
     border: f32,
     whorl: f32,
     seed: u32,
+    silver: bool,
 ) {
     let row = sides + 1;
     let end = m.pos.len();
@@ -1943,7 +1944,17 @@ pub(super) fn limb(
                         .extend(tan.w);
                 }
             }
-            let tex = uv(oak, band, u, v);
+            let tex = if silver {
+                let young = smoothstep(0.030, 0.008, radius);
+                // Bark tears above a socket and closes sooner underneath.
+                let lip = site.as_ref().map_or(0., |site| {
+                    let length = (3. * pts[0].1).clamp(0.10, 0.30);
+                    let top = m.nrm[i].y.max(0.);
+                    1. - smoothstep(0., length * (1. + top), s - site.distance)
+                });
+                let grain = 0.68 + 0.06 * u + 0.19 * young;
+                uv(true, band.max(1), lerp(grain, 0.995, lip), v)
+            } else { uv(oak, band, u, v) };
             if ring == b && b < last {
                 m.push(m.pos[i], n, tex, tan, m.aux[i]);
             } else {
@@ -2602,10 +2613,14 @@ pub(super) fn bake(
             });
     }
     let tex = |k, data| atlas(width, oak, k, data, vertical);
+    let mut albedo = tex(TexKind::Color, albedo);
+    if matches!(thin, Some((true, _, _))) {
+        birch_branches(&mut albedo, tint, p.seed);
+    }
     Sheet {
         params: p.clone(),
         tex: PbrTextures {
-            albedo: tex(TexKind::Color, albedo),
+            albedo,
             normal: tex(TexKind::Normal, normal),
             orm: tex(TexKind::Linear, orm),
         },
@@ -2876,7 +2891,7 @@ fn long_limbs_repeat_by_distance_and_leave_the_parent_skin_gradually() {
             1.,
             2.5,
             6.,
-            123,
+            123, false,
         );
         assert_eq!(mesh.tris(), before);
         let corner = |ring: usize| 3 + ring * (sides as usize + 1);
@@ -2954,6 +2969,59 @@ fn strips_of_different_tone_do_not_mix_from_afar() {
                         "oak {oak}, rows x {vertical}, width {width}, size {level}: strip {band} is {v}, not {}",
                         tone(band)
                     );
+                }
+            }
+        }
+    }
+}
+
+// The leader and large arms sample the white part. The outer edge
+// carries the brown of thin twigs and the split skin of the collar.
+pub(super) const BOLE: f32 = 0.70;
+
+fn birch_branches(map: &mut Tex, tint: Vec3, seed: u32) {
+    let width = map.size as usize;
+    let h = map.height as usize;
+    let mut r = Rng::new(seed as u64 ^ 0x7b29);
+    let marks = [
+        (0.21, r.range(0.25, 0.60), 0.052),
+        (0.51, r.range(0.64, 0.90), 0.023),
+        (1.41, r.range(0.27, 0.69), 0.045),
+    ];
+    // Continue the pigment through the guards after filtering. Otherwise
+    // the common seam would carry the twig colour onto the trunk.
+    for (level, pixels) in map.mips.iter_mut().enumerate() {
+        let w = width >> level;
+        if w < 16 {
+            break;
+        }
+        let rows = (h >> level) * 30 / 156;
+        for (y, row) in pixels.chunks_exact_mut(w * 4).take(rows).enumerate() {
+            let v = (y as f32 + 0.5) / rows as f32;
+            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                let t = (x as f32 + 0.5) / (w / 2) as f32;
+                let u = t.fract();
+                let texture = p[1] as f32 / 255.;
+                let ink = smoothstep(0.757, 0.886, u);
+                if ink > 0. {
+                    let torn = smoothstep(0.91, 0.975, u + 0.055 * (0.62 - texture));
+                    let c =
+                        hex(0x583d41).lerp(hex(0x271d1a), torn) * tint * (0.61 + 0.56 * texture);
+                    for j in 0..3 {
+                        p[j] = lerp(p[j] as f32, to_srgb8(c[j]) as f32, ink) as u8
+                    }
+                } else {
+                    for (center, at, size) in marks {
+                        let a = (t - center) / size;
+                        let b = (v - at) / (size * 0.74) + 0.21 * a;
+                        let edge = a.abs() + b.abs() + 0.5 * (texture - 0.64);
+                        let shade = 0.86 * (1. - smoothstep(0.48, 1.19, edge));
+                        if shade > 0. {
+                            for c in &mut p[..3] {
+                                *c = (*c as f32 * (1. - shade)) as u8
+                            }
+                        }
+                    }
                 }
             }
         }

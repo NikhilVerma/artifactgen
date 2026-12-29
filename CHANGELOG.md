@@ -4,7 +4,8 @@ The same settings and seed give the same asset on the same version. A new versio
 
 ## Unreleased
 
-- **Every live silver birch changes shape for the same seed.** Young trees have a narrow crown. Older stems fork high up and carry arching limbs with hanging twigs. Leaf blades keep their size across all three levels. A live winter birch (`leaves = 0`) now returns twig pictures in `TreeAsset::leaves` and uses the leaf mesh for those twigs, with a texture width capped at 512. Regenerate wood, pictures and cards together. Dead birches keep their old shape.
+- **Every live silver birch changes shape for the same seed.** Young trees have a narrow crown. Older stems fork high up and carry arching limbs with hanging twigs. Leaf blades keep their size across all three levels. The `age` setting now controls the shape of the crown as well as the bark. Dead birches keep their old shape.
+  - For winter twigs, bake with `leaves = 0` and keep drawing the leaf mesh. A bare birch now has `TreeAsset::leaves` (up to 512 pixels wide), so its presence no longer means the tree is in leaf. Regenerate wood, pictures and cards together.
 
 - **Every seed of live beech and birch gets new bark and wood, including trees without leaves.** Age and girth shape the bark. Beech skin has mottled grey patches and fine pores, with folds near roots and old branch scars. In middle age birch shows dark horizontal dashes, peeling paper and the first short cracks near the ground. Older birches grow dark, broken ridges at the foot, with pale scraps of paper on the crests. A few weak low branches can drop, changing the crown. Regenerate the mesh and maps together. Bark width follows the leaf setting unless set separately and rounds up to a power of two from 256 to 1024. The largest sheet uses 4.88 MiB compressed with mips. Dead trees keep their old bark. Dense algae on pine and oak now look olive.
 

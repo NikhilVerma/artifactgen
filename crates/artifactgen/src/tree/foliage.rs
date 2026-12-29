@@ -439,7 +439,7 @@ pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth:
             if i < start { return if bare { Vec::new() } else { birch::spray(i,&mut rng) } }
             let mut strokes=Vec::new();
             if let Some(lines)=fans.get(i-start) {
-                for &(a,b,r) in lines {wood(&mut strokes,a,b,r,hex(0x8f8276))}
+                for &(a,b,r) in lines {wood(&mut strokes,a,b,r,hex(if bare {0x72595d} else {0x8f8276}))}
             }
             strokes
         } else { arrange(k,i,&mut rng,growth) }
