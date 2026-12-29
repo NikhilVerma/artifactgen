@@ -13,7 +13,7 @@ import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(VISIBILITY_RANGE_DITHER)
-import bevy_pbr::mesh_bindings::mesh;
+import bevy_pbr::{mesh_bindings::mesh, render::mesh_view_bindings::{view, visibility_ranges}};
 
 struct Out {
     // Both passes must land on the very same depth.
@@ -56,6 +56,16 @@ fn fading(instance_index: u32, at: vec4<f32>) -> i32 {
     if (mesh[instance_index].flags & 0xffffu) == 0xffffu { return 0; }
     return mesh_functions::get_visibility_range_dither_level(instance_index, at);
 }
+@if(VISIBILITY_RANGE_DITHER)
+// How much the depth is scattered: in full over real leaves, and not at all once the far picture itself shows. Its own smooth depth would cross
+// the scattered one again and again, and each crossing draws a line. `spawn_thing` hides the distance from which it shows in the far end of
+// the caster's range.
+fn scatter_at(instance_index: u32, at: vec3<f32>) -> f32 {
+    let i = mesh[instance_index].flags & 0xffffu;
+    if i == 0xffffu { return 0.0; }
+    let shows = visibility_ranges[i].w - visibility_ranges[i].z;
+    return 1.0 - smoothstep(0.8 * shows, 0.93 * shows, length(view.lod_view_world_position.xyz - at));
+}
 
 @vertex
 fn vertex(v: Vertex) -> Out {
@@ -70,6 +80,8 @@ fn vertex(v: Vertex) -> Out {
     out.position.z = min(out.position.z, 1.0);
     out.card = c.flat_at;
     out.eye = vec4<f32>(c.eye, 0.0);
+@if(VISIBILITY_RANGE_DITHER)
+    out.eye.w = scatter_at(v.instance_index, world_from_local[3].xyz);
     out.instance_index = v.instance_index;
 @if(MOTION_VECTOR_PREPASS)
     // The card turns with the camera, the tree does not. So only wind and moving the tree itself count as motion.
@@ -98,7 +110,7 @@ fn fragment(in: Out) -> Drawn {
     let deep = surface_at(spot).z;
     let y = in.world_position.y + (turned * in.eye.xyz).y * deep - m[3].y;
     // An eighth of half the width: 0.8 m for an oak of 11 m. There the patches of its crown at noon are as strong as under real leaves.
-    let more = max(scattered(spot.uv) * 0.125 * shape.y, -0.5 * max(y, 0.0) / max(in.eye.y, 0.05));
+    let more = max(scattered(spot.uv) * 0.125 * shape.y * in.eye.w, -0.5 * max(y, 0.0) / max(in.eye.y, 0.05));
     out.depth = clamp(position_world_to_clip(in.world_position.xyz + turned * (in.eye.xyz * (deep + more))).z, 0.0, 1.0);
 }
     return out;

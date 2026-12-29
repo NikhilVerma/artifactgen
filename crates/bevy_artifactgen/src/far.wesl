@@ -11,7 +11,7 @@ import bevy_artifactgen::turn::{turn, give_at, find, is_leaf, color_at, normal_a
 import bevy_artifactgen::crown::past_shadow_maps;
 import bevy_artifactgen::wind::{bend, wind};
 
-import bevy_artifactgen::leaf::{light_crown, rougher, unpushed};
+import bevy_artifactgen::leaf::{light_crown, rougher};
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::render::mesh_view_bindings::{view, screen_space_ambient_occlusion_texture};
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::render::pbr_lighting::perceptualRoughnessToRoughness;
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::ssao::utils::ssao_multibounce;
@@ -73,7 +73,7 @@ fn fragment(in: Out) -> FragmentOutput {
     let leaf = surface.w > 0.05;
     pbr.material.perceptual_roughness = rougher(surface.y * material.perceptual_roughness, select(0.0, wind.before.z, leaf));
     pbr.material.diffuse_transmission = surface.w;
-    pbr.world_normal = unpushed(pbr.world_normal, leaf);
+    // Bevy's push along the normal stays, unlike on real leaves: the smooth depth of the picture would shade itself in lines.
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
     // As Bevy does it for every near mesh, so nothing changes where a tree switches.
     let near = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy - view.viewport.xy), 0i).r;

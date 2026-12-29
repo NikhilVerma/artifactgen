@@ -359,11 +359,12 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
                     if a > 0.0 || who > 0 { c.spawn((Mesh3d(m.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place), still(a, b), RenderLayers::layer(SHADOW_ONLY))); }
                 }
             }
-            if let (Some((mesh, mat, _)), Some(card), Some(())) = (&h.far, card, from_card.map(|_| ())) {
+            if let (Some((mesh, mat, _)), Some(card), Some(_)) = (&h.far, card, from_card) {
                 c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: edge(card), end_margin: 1e5..1e5 + 1.0, use_aabb: false }, NotShadowCaster));
+                // The width of the end margin tells its shader from where the card shows, see `scatter_at`.
                 // Over the real leaves of a near level its shadow lights the top of the crown in one patch and leaves the middle dark. So it casts
                 // only from where leaves are too small on the screen to pay for their own.
-                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: hand_over.clone(), end_margin: 1e5..1e5, use_aabb: false }, RenderLayers::layer(SHADOW_ONLY)));
+                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: hand_over.clone(), end_margin: 1e5..1e5 + card, use_aabb: false }, RenderLayers::layer(SHADOW_ONLY)));
             }
         })
         .id()
