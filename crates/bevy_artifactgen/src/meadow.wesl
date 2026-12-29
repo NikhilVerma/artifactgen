@@ -8,12 +8,12 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, lights},
     pbr_bindings::{base_color_sampler, metallic_roughness_texture},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::main_pass_post_lighting_processing,
 };
 import bevy_artifactgen::blades::{Blade, SOUTH, head_strength, stood, laws, merged, slope_at, share_at, bloom_at, pack, unpack};
 import bevy_artifactgen::field::{broad_tint, aged};
 
-import bevy_artifactgen::leaf::hidden_sky_through_leaf;
+import bevy_artifactgen::leaf::light_leaf;
 
 // Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes, and how much of a far drift's white and
 // yellow lies here.
@@ -117,8 +117,7 @@ fn fragment(got: Placed, @builtin(front_facing) is_front: bool) -> FragmentOutpu
     }
     if laws.c.z > 0.5 { pbr.directional_shadow_factor = pow(sky, laws.c.x * pow(max(sun_height(), 0.08), -laws.c.y)); }
     var out: FragmentOutput;
-    var color = apply_pbr_lighting(pbr);
-    color = vec4(max(color.rgb - hidden_sky_through_leaf(pbr), vec3(0.0)), color.a);
+    let color = light_leaf(pbr);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }
