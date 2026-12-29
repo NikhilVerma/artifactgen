@@ -6,10 +6,10 @@
 //! Words: `noao` without the engine's occlusion. `seed=5` grows other trees, `pine` puts a pine where the near oak and the one 30 m away stand.
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
-//! `dull` takes the gloss off leaves. `faces` gives every leaf the direction of its own face, not the soft one of the crown.
+//! `dull` takes the gloss off leaves, near and far. `faces` gives every leaf the direction of its own face, not the soft one of the crown.
 //! `ground` lights the lower half of the sky map like the ground of this scene: by its real suns and sky. The painted one gets about a
 //! third of the noon sun.
-//! `sunonly` takes the sky's light away and leaves the sun, `front` stops light through leaves.
+//! `sunonly` takes the sky's light away and leaves the sun, `front` stops light through leaves, but not through those of far cards.
 //! `nofloor` takes the light from the lower half of the sky map away.
 //! `quality=100` keeps the finest mesh and its own shadows at every distance.
 //! `pair=12` shows level 1 of every tree at any distance, and level 2 casts its shadow. No far card then.
@@ -108,7 +108,11 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     }
     // The canopy shade that comes with the mesh. There is no wind here, which sits beside it.
     if bare { for (_, m) in meshes.iter_mut() { m.remove_attribute(Mesh::ATTRIBUTE_UV_1); } }
-    for (_, m) in far.iter_mut() { m.extension.wind.before.w = plan.number("nearer=", 0.0) + plan.number("leaves=", 0.0) }
+    for (_, m) in far.iter_mut() {
+        if plan.says("dull") { m.base.reflectance = 0.0 }
+        m.base.perceptual_roughness *= plan.number("rough=", 1.0);
+        m.extension.wind.before.w = plan.number("nearer=", 0.0) + plan.number("leaves=", 0.0);
+    }
     let turned = |x: f32, z: f32| Transform::from_xyz(x, 0.0, z).with_rotation(Quat::from_rotation_y(x * 1.7 + z));
     for (kind, x, z) in [(plan.says("pine") as usize, 6.5, -13.0), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)] { spawn_thing(&mut cmd, &trees[kind], turned(x, z), plan.number("quality=", 1.0)); }
     if plan.shots.iter().any(|s| s.0 == "thirty") { spawn_thing(&mut cmd, &trees[plan.says("pine") as usize], turned(60.0, -36.0), plan.number("quality=", 1.0)); }
