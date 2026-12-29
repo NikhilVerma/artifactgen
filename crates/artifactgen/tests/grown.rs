@@ -377,6 +377,32 @@ fn leaf_outline(m: &MeshData, tex: &artifactgen::PbrTextures, h: f32) -> f32 {
         grow(&grow(&on, true), false).iter().filter(|b| **b).count() as f32
     }).sum()
 }
+/// One can walk up to four in five old oaks: no leaf hangs lower than 1.8 m within 1.5 m of the middle of the stem.
+#[test]
+fn old_oaks_have_a_clear_stem() {
+    let mut low = vec![];
+    for seed in 1..=20 {
+        let t = generate_tree(&TreeParams { texture_size: 64, bark_size: Some(256), ..TreeParams::fit(TreeKind::Oak, 13.5, seed) });
+        let m = &t.lods[0].leaves;
+        let there: Vec<Vec3> = m.idx.chunks_exact(3).map(|q| (m.pos[q[0] as usize] + m.pos[q[1] as usize] + m.pos[q[2] as usize]) / 3.0).filter(|c| c.y < 1.8 && c.x.hypot(c.z) < 1.5).collect();
+        if !there.is_empty() { low.push(format!("seed {seed}: {} leaf triangles at the stem, down to {:.2} m", there.len(), there.iter().map(|c| c.y).fold(9.0, f32::min))) }
+    }
+    println!("clear stem: {} of 20 old oaks have low leaves {low:#?}", low.len());
+    assert!(low.len() <= 4, "{low:#?}");
+}
+/// Old records leave fields out. The numbers they get must never change, whatever tree it is.
+#[test]
+fn a_record_without_width_and_stem_keeps_the_old_numbers() {
+    for kind in ["Pine", "Oak", "Beech", "Birch"] { for dead in [false, true] {
+        let p: TreeParams = serde_json::from_str(&format!(r#"{{"kind":"{kind}","dead":{dead}}}"#)).unwrap();
+        assert_eq!((p.height, p.spread, p.girth, p.gnarl, p.roots, p.age), (12.0, 1.17, 0.088, 0.8, 0.6, None), "{kind}, dead: {dead}");
+    } }
+    // An oak saved before oaks had an age dies as it did then.
+    let was = TreeParams { spread: 1.17, girth: 0.088, ..TreeParams::fit(TreeKind::Oak, 12.0, 3) }.dead();
+    assert_eq!((was.spread, was.girth), (0.95, 0.055));
+    // No number for an age is no age.
+    assert_eq!(TreeParams::fit(TreeKind::Oak, 9.0, 3).aged(f32::NAN), TreeParams::fit(TreeKind::Oak, 9.0, 3));
+}
 /// An oak that swells or thins where a level changes catches the eye as one walks past.
 #[test]
 fn an_oak_keeps_its_outline_from_level_to_level() {
