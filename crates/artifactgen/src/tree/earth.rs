@@ -1,5 +1,6 @@
 //! Earth that has gathered against the foot of a tree. It fills the hollows between the roots, closes over their ends and fades into the ground.
-//! Lengths are in metres here, with the tree at the origin. Made for stems 2 cm to 3 m thick, on ground that rises up to 20 degrees.
+//! Lengths are in metres here, with the tree at the origin. Made for stems 2 cm to 3 m thick, on ground that rises up to 20 degrees, and
+//! for wood drawn near. Coarse wood can leave a gap of some millimetres on a slope.
 use super::*;
 use crate::skin::TreeKind;
 use std::cell::Cell;
@@ -158,7 +159,7 @@ impl Mound {
         let change = |v: Vec2| (ground(p + v * step) - ground(p - v * step)) / (2.0 * step);
         ground(p) + self.rise(p, Vec2::new(change(Vec2::X), change(Vec2::Y)))
     }
-    /// True if the ground is known wherever earth lies.
+    /// True if the ground is known at every cell where earth lies.
     fn known(&self, ground: &impl Fn(Vec2) -> f32) -> bool {
         let half = (self.side - 1) as f32 * 0.5;
         self.table.iter().enumerate().all(|(i, high)| *high <= 0.0 || ground((Vec2::new((i % self.side) as f32, (i / self.side) as f32) - half) * self.cell).is_finite())
@@ -166,7 +167,7 @@ impl Mound {
     /// At most `count` places where fallen leaves and needles come to rest, with the direction the earth faces there: many in the hollows, few on
     /// root backs, and some just outside the earth. Give them to `strew`. `ground` is the same as for `lay`, and so is `None`.
     ///
-    /// The earth you see is made of triangles, so a place can lie up to 2 cm above or below it.
+    /// The height is approximate. The earth you see is made of triangles, so a piece can sink in a little or float a little.
     pub fn spots(&self, ground: impl Fn(Vec2) -> f32, count: usize, seed: u32) -> Option<Vec<(Vec3, Vec3)>> {
         let hole = Cell::new(!self.known(&ground));
         let ground = |p: Vec2| whole(ground(p), &hole);
@@ -194,7 +195,10 @@ impl Mound {
     ///
     /// `ground` is the height of your ground at x and z, seen from the tree. `uv` is the texture place of your ground there, so the pattern runs on without a seam.
     ///
-    /// Return NaN where your ground has a hole or ends. `None` means that a height or a texture place near the tree was not finite: then draw no earth there.
+    /// Return NaN where your ground has a hole or ends. `None` means that a sample met a height or a texture place that is not finite: then draw no
+    /// earth there. A hole of a few centimetres can slip between the samples, so keep trees at least `Earth::reach` away from holes.
+    ///
+    /// The outer edge lies below the ground at samples 1 to 2 cm apart. The step grows with the reach, and a narrower furrow can slip through.
     pub fn lay(&self, ground: impl Fn(Vec2) -> f32, uv: impl Fn(Vec2) -> Vec2) -> Option<[MeshData; 2]> {
         let hole = Cell::new(!self.known(&ground));
         if hole.get() { return None }
@@ -276,6 +280,7 @@ impl Mound {
         let mut push = vec![0.0f32; columns];
         let first = |c: usize| ring(wood, turn[c]) + 0.03 * scale;
         for _ in 0..if fine > 1 { 12 } else { 0 } {
+            let mut calm = true;
             for c in (0..columns).step_by(fine) {
                 let d = (c + fine) % columns;
                 let [p, q] = [c, d].map(|c| way(turn[c]) * (ring(wood, turn[c]) + rings[2] * out[c] + push[c]));
@@ -283,12 +288,15 @@ impl Mound {
                     let c = (c + i) % columns;
                     first(c) + 0.01 * scale - p.perp_dot(q) / way(turn[c]).perp_dot(q - p)
                 }).fold(0.0, f32::max);
+                calm &= short <= 0.0;
                 push[c] += short;
                 push[d] += short;
             }
+            if calm { break }
         }
         // Few columns on a thick stem: the edge must not cut through a root end between two of them.
         for _ in 0..if fine > 1 { 0 } else { 12 } {
+            let mut calm = true;
             for c in 0..columns {
                 let d = (c + 1) % columns;
                 let [p, q] = [c, d].map(|c| way(turn[c]) * (ring(wood, turn[c]) + out[c] + push[c]));
@@ -297,9 +305,11 @@ impl Mound {
                     let base = self.foot.base;
                     self.foot.outline(m.x.atan2(m.y), (ground(m) / base).max(-self.foot.depth) - 0.03 * scale / base) * base + 0.01 * scale - m.length()
                 }).fold(0.0, f32::max);
+                calm &= short <= 0.0;
                 push[c] += short;
                 push[d] += short;
             }
+            if calm { break }
         }
         let mut m = MeshData::default();
         for (k, share) in rings.iter().enumerate() {
@@ -683,6 +693,10 @@ mod tests {
     #[test]
     fn earth_and_litter_stay_in_their_budget() {
         use crate::cover::{CoverParams, Species, ecology::strew, generate_cover};
+        // The most that both strips can have, whatever the tree, and the most litter.
+        let [near, far] = LEVELS.map(|(coarse, fine, rings)| (1..rings.len()).map(|k| coarse * match k { 1 => 2 * fine, 2 => fine + 1, _ => 2 }).sum::<usize>());
+        assert_eq!([near, far], [672, 96]);
+        assert!(near + far + LITTER < 3000);
         for (kind, species, level) in [(TreeKind::Oak, Species::LeafLitter, 2), (TreeKind::Pine, Species::Needles, 3)] {
             let cover = generate_cover(&CoverParams { species, variants: 2, texture_size: 256, ..Default::default() });
             for seed in 1..=6 {

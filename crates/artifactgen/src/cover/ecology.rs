@@ -357,7 +357,8 @@ mod tests {
         let n = Vec3::new(0.5, 1.0, 0.0).normalize();
         let cover = super::super::generate_cover(&CoverParams { species: Species::Needles, variants: 1, texture_size: 256, ..Default::default() });
         let spots: Vec<(Vec3, Vec3)> = (0..50).map(|i| { let z = i as f32 * 0.1; (Vec3::new(0.0, 0.0, z), n) }).collect();
-        assert!(strew(&cover, 3, &spots, 2300, 1).pos.iter().all(|p| (0.0..0.03).contains(&p.dot(n))));
+        let m = strew(&cover, 3, &spots, 2300, 1);
+        assert!(m.tris() > 50 && m.pos.iter().all(|p| (0.0..0.03).contains(&p.dot(n))));
     }
     /// Who dresses a rock with litter, moss and plants today finds each piece where it was before the earth came. The numbers are from main fdc8533.
     #[test]
