@@ -6,6 +6,7 @@
 //! Words: `noao` without the engine's occlusion. `seed=5` grows other trees, `pine`, `beech` or `birch` puts one where the near oak and the one 30 m away stand.
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
+//! `hd` draws 1920 by 1080, `lens=0.785` takes a game's usual lens (the angle from top to bottom) for every view.
 //! `dull` takes the gloss off leaves, near and far. `faces` gives every leaf the direction of its own face, not the soft one of the crown.
 //! `ground` lights the lower half of the sky map like the ground of this scene: by its real suns and sky. The painted one gets about a
 //! third of the noon sun.
@@ -134,7 +135,8 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
         cmd.spawn((Sun(i), DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, shadow_normal_bias: plan.number("bias=", DirectionalLight::DEFAULT_SHADOW_NORMAL_BIAS), ..default() }, CascadeShadowConfigBuilder { maximum_distance: reach, first_cascade_far_bound: 7.0, ..default() }.build(), Transform::default()));
     }
     let big = if plan.says("big") { 2 } else { 1 };
-    tour.target = images.add(Image::new_target_texture(SIZE.0 * big, SIZE.1 * big, if plan.linear() { TextureFormat::Rgba16Float } else { TextureFormat::Rgba8UnormSrgb }, None));
+    let size = if plan.says("hd") { (1920, 1080) } else { SIZE };
+    tour.target = images.add(Image::new_target_texture(size.0 * big, size.1 * big, if plan.linear() { TextureFormat::Rgba16Float } else { TextureFormat::Rgba8UnormSrgb }, None));
     let mut cam = cmd.spawn((Camera3d::default(), Hdr, Msaa::Off, DepthPrepass, ShadowLodOrigin, RenderTarget::Image(tour.target.clone().into()), Camera { clear_color: Color::BLACK.into(), ..default() }, if plan.linear() { Tonemapping::None } else if plan.says("agx") { Tonemapping::AgX } else { Tonemapping::default() }));
     if !plan.linear() && big == 1 { cam.insert(Fxaa::default()); }
     if !plan.says("noao") && !plan.says("truth") { cam.insert(ScreenSpaceAmbientOcclusion::default()); }
@@ -264,6 +266,7 @@ fn drive(mut cmd: Commands, mut t: ResMut<Tour>, plan: Res<Plan>, mut cam: Query
     let radiance: Light = if plan.says("nofloor") { Box::new(move |d: Vec3| if d.y < 0.0 { Vec3::ZERO } else { radiance(d) }) } else { radiance };
     if t.frame == 0 {
         let (place, fov) = view(&v);
+        let fov = plan.number("lens=", fov);
         *at = place;
         *lens = Projection::from(PerspectiveProjection { fov, far: 500.0, ..default() });
         if t.step == 0 || plan.shots[t.step - 1].1 != l {
