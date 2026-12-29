@@ -1046,7 +1046,7 @@ fn sapling_sites(
     let ceiling = sites.first().map_or(0., |l| nodes[l[0]].p.y).min(border);
     let mut used: Vec<(f32, f32)> = Vec::new();
     let beech = p.kind == TreeKind::Beech;
-    let limit = if beech { (age / 10).clamp(2, 10) as usize } else { 9 };
+    let limit = if beech { (age / 21).clamp(1, 5) as usize } else { 9 };
     for l in sites {
         let y = nodes[l[0]].p.y * scale;
         if y >= ceiling - 0.12 || used.len() >= limit {
@@ -1068,7 +1068,7 @@ fn sapling_sites(
             continue;
         };
         let radius = (nodes[l[1]].r * scale).min(0.023);
-        if radius < (if !beech && age > 65 { 0.003 } else { 0.006 })
+        if radius < (if !beech && age > 30 { 0.003 } else { 0.006 })
             || used.iter().any(|&(h, u)| {
                 let du = (uv.x - u + 0.5).rem_euclid(1.) - 0.5;
                 (h - y).hypot(du * base * std::f32::consts::TAU) < radius * 5.

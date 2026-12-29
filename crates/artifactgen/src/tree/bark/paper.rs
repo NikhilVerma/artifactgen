@@ -174,7 +174,86 @@ impl<'a> Stem<'a> {
         while stem.year < maturity {
             stem.grow()
         }
+        if birch {
+            stem.paper_tears();
+        }
         stem
+    }
+    // Old slits stretch with the paper. Before thick cork forms, some
+    // near the soil also start a short tear along the grain.
+    fn paper_tears(&mut self) {
+        let middle = self.middle();
+        if middle <= 0. {
+            return;
+        }
+        let girth = surface_girth(self.foot);
+        let mut tears = Vec::new();
+        let mut opened = Vec::<f32>::new();
+        for e in &mut self.events {
+            let Mark::Pore { half, thick } = &mut e.mark else {
+                continue;
+            };
+            let draw = |salt| unit(crate::util::hash_u32(e.id ^ salt));
+            // Neighbouring pores follow the same growth band, with
+            // occasional pairs sharing a longer, partly healed lip.
+            let band = noise(e.at.u, e.at.y / 78., 5, self.seed ^ 103);
+            e.at.y += middle * (55. * band);
+            let strong = smoothstep(
+                -0.21,
+                0.24,
+                noise(e.at.u, e.at.y / 92., 7, self.seed ^ 343) + 0.16 * draw(51),
+            );
+            *half *= 1. + middle * (0.21 + 1.15 * strong);
+            *thick = lerp(*thick, 1. + strong * (1.2 + 0.8 * draw(26)), middle);
+            // A strip over a root comes under tension first. The tear
+            // relieves its neighbours, leaving unbroken paper between.
+            let y = elevation(self.foot, &self.path, e.at.y);
+            if self.year >= 35
+                && (18.0..235.).contains(&y)
+                && *half > 6.
+                && opened.iter().all(|&u| wrap(e.at.u - u).abs() * girth > 62.)
+            {
+                let (_, r) = self.foot.at(e.at.u, y / (1000. * self.foot.base));
+                if draw(143) < 0.54 + 0.36 * (r - 1.).clamp(0., 1.) {
+                    opened.push(e.at.u);
+                    tears.push(Event {
+                        at: e.at,
+                        id: e.id ^ 403,
+                        born: e.born,
+                        mark: Mark::Split {
+                            down: 20. + 53. * draw(64),
+                            up: 34. + 58. * draw(33),
+                            open: middle * (12. + 14. * draw(65)),
+                            drift: draw(91) * 0.40 - 0.20,
+                        },
+                    });
+                }
+            }
+            if strong > 0.58 && draw(120) < 0.46 * middle {
+                tears.push(Event {
+                    at: Site {
+                        u: (e.at.u + (*half + 13. + 47. * draw(13)) / girth).rem_euclid(1.),
+                        y: e.at.y + 8. * (draw(46) - 0.5),
+                    },
+                    id: e.id ^ 806,
+                    born: e.born,
+                    mark: Mark::Pore {
+                        half: 4. + 9. * draw(23),
+                        thick: 1. + 1.7 * draw(107),
+                    },
+                });
+            }
+        }
+        self.events.extend(tears);
+    }
+    fn middle(&self) -> f32 {
+        if !self.birch {
+            return 0.;
+        }
+        let age = self.year as f32;
+        smoothstep(16., 35., age)
+            * (1. - smoothstep(56., 91., age))
+            * smoothstep(365., 640., surface_girth(self.foot))
     }
     fn girth(&self, year: u32) -> f32 {
         // Fit the growth curve to the actual final circumference.
@@ -186,13 +265,17 @@ impl<'a> Stem<'a> {
         let year = self.year;
         let girth = self.girth(year);
         let delta = girth - self.girth(year - 1);
+        // Follow the unique strip and both 105 cm repeats, including
+        // their margins. The bake caps the unique part at nine metres.
+        let extent = self.foot.bark_end(false).min(9.) * 1000. + 2200.;
+        let density = extent / 4700.;
         let rng = &mut self.rng;
         // New lenticels occupy new circumference. Old ones keep their
         // positions and stretch to varying degrees with the surrounding skin.
-        for _ in 0..(delta * if self.birch { 0.88 } else { 0.33 }).round() as usize {
+        for _ in 0..(delta * density * if self.birch { 0.88 } else { 0.86 }).round() as usize {
             let at = Site {
                 u: rng.f(),
-                y: rng.range(10., 4700.),
+                y: rng.range(10., extent),
             };
             if at.y > year as f32 * 480. {
                 continue;
@@ -212,10 +295,10 @@ impl<'a> Stem<'a> {
         }
         let peel =
             smoothstep(9., 35., year as f32) * (1. - 0.87 * smoothstep(50., 92., year as f32));
-        for _ in 0..(peel * girth / 72.) as usize {
+        for _ in 0..(peel * girth * density / 72.) as usize {
             let at = Site {
                 u: rng.f(),
-                y: rng.range(0., 4700.),
+                y: rng.range(0., extent),
             };
             self.events.push(Event {
                 at,
@@ -309,11 +392,13 @@ impl Stem<'_> {
     ) -> Vec<Skin> {
         let girth = surface_girth(self.foot);
         let dx = girth / w as f32;
+        let middle = self.middle();
         let old = if self.birch {
             smoothstep(55., 95., self.year as f32) * smoothstep(825., 1120., girth)
         } else {
             0.
         };
+        let torn_edge = |d: f32| 1. - smoothstep(-dx.max(6.), dx.max(10.), d);
         // Old lenticels can tear open along the grain of the paper.
         let torn = |e: &Event| {
             old * smoothstep(0.72, 0.93, unit(e.id))
@@ -330,9 +415,11 @@ impl Stem<'_> {
             let age = self.year - e.born;
             let stretch = (self.girth(self.year) / self.girth(e.born)).powf(0.62);
             let (rx, ry) = match e.mark {
-                Mark::Collar { radius, .. } => (radius * 4.8, radius * 3.4),
+                Mark::Collar { radius, .. } => {
+                    ((radius + middle * 9.) * 4.8, (radius + middle * 9.) * 3.4)
+                }
                 Mark::Pore { half, .. } => (
-                    (half * stretch).min(76.) + 5. + 44. * torn(e),
+                    (half * stretch).min(76. - 16. * middle) + 5. + 44. * torn(e),
                     13. + 15. * torn(e),
                 ),
                 Mark::Sheet {
@@ -419,31 +506,62 @@ impl Stem<'_> {
                                 + 110. * mottled
                                 + 34. * fine
                                 + 127. * (radius[x] - 1.).clamp(0., 1.));
-                        weathered[x] = old * (1. - smoothstep(-dx, dx, height - front));
+                        weathered[x] = old * torn_edge(height - front);
                     }
                     let white = smoothstep(5., 16., local_age + 3. * broad);
-                    p.colour = hex(0x765039).lerp(hex(0xd6d2c5), white);
+                    p.colour = hex(0x765039).lerp(hex(0xd6d2c5), white) * (1. - middle * 0.065);
                     p.rough = 0.64 + 0.13 * mottled;
                     p.z = 0.18 * crease + 0.13 * fine;
                 } else {
                     let grown = smoothstep(12., 100., local_age);
-                    let film = smoothstep(-0.03, 0.31, broad + 0.56 * mottled + 0.09 * fine);
-                    let silver = hex(0x92918d).lerp(hex(0x73795e), film * (0.32 + 0.36 * grown));
+                    // Soft colour changes persist when the finest pores
+                    // disappear. Keep their scale in mm on thicker stems.
+                    let patch = |mm: f32, key| {
+                        noise(
+                            v + 0.012 * mottled,
+                            h / mm,
+                            (girth / mm).round().max(2.) as i32,
+                            key,
+                        )
+                    };
+                    let cloud = 0.61 * patch(346., self.seed ^ 204)
+                        + 0.48 * patch(176., 179)
+                        + 0.32 * patch(96., 233);
+                    let pore = noise(u, y / 6.3, (girth / 7.).round() as i32, self.seed ^ 108);
+                    let pit = smoothstep(0.21, 0.46, pore + 0.24 * fine);
+                    let damp = 1. - smoothstep(40., 1250., height);
+                    let film = smoothstep(
+                        -0.03,
+                        0.31,
+                        broad + 0.56 * mottled + 0.09 * fine + 0.25 * damp,
+                    );
+                    let silver = hex(0x8d8c89).lerp(hex(0x636954), film * (0.18 + 0.48 * damp));
                     let spot = noise(v + fine * 0.001, y / 22., (girth / 24.) as i32, 812);
                     let lichen = smoothstep(0.38, 0.59, spot + 0.57 * mottled + 0.14 * fine);
                     p.colour = hex(0x776654)
                         .lerp(silver, smoothstep(3., 18., local_age))
                         .lerp(hex(0xa1ad9f), lichen * 0.35 * grown);
                     p.rough = 0.77 + 0.1 * mottled + 0.07 * lichen;
-                    let force = (pressure[x] + 0.62 * gathering).min(1.);
+                    // Creases gather only at a shoulder or socket.
+                    let force = (pressure[x] + 0.79 * gathering).min(1.);
                     let h = y + 0.56 * warp + 24. * noise(u, y / 221., 9, self.seed ^ 91) - lift[x];
-                    let fold = noise(u, h / 31., 12, 39);
-                    let fine_fold = noise(u, h / 5.1, 10, 511);
+                    let h = h + 6.7 * noise(u, h / 43., 32, 91);
+                    let fold = noise(u, h / 31., 21, 39);
+                    let fine_fold = noise(u, h / 5.1, 24, 511);
+                    let broken =
+                        smoothstep(-0.35, 0.14, noise(u, y / 46., 37, 216) + 0.23 * mottled);
                     let seam = smoothstep(0.04, 0.43, fine_fold + 0.12 * fold + 0.06 * fine)
-                        * (3.3 / steps[j]).min(1.);
-                    let wrinkle = seam * (0.14 + 0.36 * grown + 1.48 * force);
-                    p.z = fold * (0.52 + 6.9 * force) + crease * 0.31 + 0.19 * fine - wrinkle;
-                    p.colour *= (1. + 0.39 * broad + 0.24 * mottled) * (1. - 0.32 * wrinkle);
+                        * (3.3 / steps[j]).min(1.)
+                        * broken;
+                    let wrinkle = seam * (0.055 + 0.09 * grown + 0.67 * force);
+                    p.z = fold * (0.11 + 2.55 * force * broken)
+                        + crease * 0.09
+                        + 0.17 * fine
+                        + 0.53 * pore
+                        - 0.50 * pit
+                        - wrinkle;
+                    p.colour *= (1. + 0.82 * cloud + 0.24 * broad + 0.32 * mottled).max(0.28)
+                        * (1. - 0.31 * pit - 0.24 * wrinkle);
                 }
                 p.colour *= 1. + 0.24 * broad + 0.15 * mottled + 0.086 * fine + 0.07 * crease;
             }
@@ -461,7 +579,7 @@ impl Stem<'_> {
                         Mark::Pore { half, thick } => {
                             let rip = torn(e);
                             let t = d
-                                / ((half * stretch).min(76.)
+                                / ((half * stretch).min(76. - 16. * middle)
                                     + (12. + 32. * unit(crate::util::hash_u32(e.id))) * rip);
                             if t.abs() >= 1. {
                                 continue;
@@ -501,10 +619,22 @@ impl Stem<'_> {
                             let gap = (width / steps[j]).min(1.)
                                 * (1. - smoothstep(0., width + steps[j] * 0.5, off.abs()))
                                 * (1. - t.abs().powi(6));
+                            // Integrate the aperture across the row. A
+                            // 2 mm opening still darkens a 5 mm sample.
+                            let height = thick * (1. - t.abs().powi(4)) * (1. + 0.38 * rag);
+                            let row = steps[j];
+                            let cover = ((off + 0.5 * row).min(height)
+                                - (off - 0.5 * row).max(-height))
+                            .max(0.)
+                                / row;
+                            let gap = lerp(gap, cover, middle);
                             let lip = 1. - smoothstep(0., 1.8, (off.abs() - width - 0.6).abs());
                             let dark = if self.birch { 0.91 } else { 0.53 };
                             let intact = smoothstep(-0.5, -0.12, rag + 0.35 * grain[x]);
-                            p.colour = p.colour.lerp(hex(0x44362d), dark * gap * intact);
+                            p.colour = p.colour.lerp(
+                                hex(0x44362d).lerp(hex(0x281e1b), middle),
+                                (dark + 0.085 * middle) * gap * lerp(intact, 1., 0.78 * middle),
+                            );
                             p.z += intact * (0.36 * lip - 0.74 * gap);
                             p.rough += gap * 0.12;
                         }
@@ -525,8 +655,11 @@ impl Stem<'_> {
                                 * smoothstep(-width * tip, -width * tip + 3., margin)
                                 * (1. - smoothstep(-1., 1., margin));
                             let curl = tip * (1. - smoothstep(0., 4., (margin - 1.6).abs()));
-                            p.z += curl * (0.6 + travel * 1.45) - peeled * 0.5;
-                            p.colour = p.colour.lerp(hex(0xb88a60), peeled * 0.23);
+                            p.z += curl * (0.6 + travel * 1.45 + 1.2 * middle) - peeled * 0.5;
+                            p.colour = p.colour.lerp(
+                                hex(0xb88a60).lerp(hex(0xbf8167), middle),
+                                peeled * (0.23 + 0.36 * middle),
+                            );
                             p.rough -= 0.09 * peeled;
                         }
                         Mark::Collar { radius, drop } => {
@@ -536,31 +669,25 @@ impl Stem<'_> {
                                 radius / 1.9,
                                 (self.year as f32 - drop as f32).max(0.),
                             );
-                            let radius = radius * smoothstep(-6., 13., age);
+                            let radius = (radius + middle * 9.) * smoothstep(-6., 13., age);
                             let a = d / radius;
                             let b = (dy + rag * 2.) / radius;
                             let ellipse = (a + b * (unit(e.id) - 0.5) * 0.48)
                                 .hypot(b * (1.05 + 0.63 * unit(e.id ^ 0x7582_51fc)));
                             let lean = unit(e.id) - 0.5;
                             if !self.birch {
-                                let edge = ellipse
-                                    + 0.08 * noise(a / 4., b * 2., 10, e.id)
-                                    + 0.033 * rag
-                                    + 0.025 * grain[x];
-                                let rim = 1. - smoothstep(0., 0.25, (edge - 0.96).abs());
-                                let face = 1. - smoothstep(0.49, 0.96, edge);
-                                let centre = 1. - smoothstep(0., 0.27, edge);
-                                let brow =
-                                    smoothstep(0., 0.66, b) * (1. - smoothstep(1., 1.68, edge));
-                                let roll = 0.5 + 0.5 * ((edge + 0.022 * rag) * 33.).cos();
-                                p.z += radius * (0.05 * rim - 0.02 * face)
-                                    - centre * 2.4
-                                    - brow * roll * 2.;
-                                p.colour *= 1.
-                                    - 0.18 * rim * (1. + 0.62 * b.clamp(-1., 1.))
-                                    - 0.14 * face
-                                    - 0.33 * centre
-                                    - 0.49 * brow * roll;
+                                let healed =
+                                    smoothstep(0.08, 0.92, unit(crate::util::hash_u32(e.id ^ 664)));
+                                // A scar closes from the sides into a short
+                                // slit under one rolled lip. No circular rim.
+                                let span = 1. - smoothstep(0.34, 1.14, a.abs());
+                                let bend = 0.22 * (1. - a * a) + 0.19 * lean * a;
+                                let line = b - bend + 0.026 * rag;
+                                let depth = lerp(0.42, 0.075, healed * closed);
+                                let lid = span * (1. - smoothstep(0., depth, line.abs()));
+                                let lip = span * (1. - smoothstep(0., 0.21, (line - 0.19).abs()));
+                                p.z += radius * (0.016 * lip - 0.019 * lid);
+                                p.colour *= 1. - lid * (0.29 + 0.17 * healed);
                                 continue;
                             }
                             let opening = 1. - closed * (0.56 + 0.20 * lean);
@@ -573,10 +700,10 @@ impl Stem<'_> {
                                 - 0.19 * lean * a
                                 + 0.10 * rag;
                             let reach = 1.1 + (1.95 + lean * a.signum()) * closed;
-                            let arm = (1. - smoothstep(0., 0.24, trail.abs()))
+                            let arm = (1. - smoothstep(0., 0.24 + 0.16 * middle, trail.abs()))
                                 * smoothstep(0., 0.32, wing)
                                 * (1. - smoothstep(0.6, reach, wing))
-                                * (0.36 + 0.64 * old);
+                                * (0.36 + 0.64 * old.max(middle));
                             let collar =
                                 radius * (0.16 * rim - 0.14 * socket) * (1. - 0.58 * closed);
 
@@ -633,7 +760,7 @@ impl Stem<'_> {
                                 * (0.91 + 0.36 * pull + 0.105 * strip);
                             let margin =
                                 edge + 4. * rag + 2. * grain[x] - bank * (1. + 0.77 * sheet);
-                            let old = 1. - smoothstep(-dx, dx, margin);
+                            let old = torn_edge(margin) * (1. - 0.95 * middle);
                             weathered[x] = weathered[x].max(old);
                         }
                     }
@@ -690,7 +817,12 @@ impl Stem<'_> {
                         .lerp(hex(0xaaa9a4), paper)
                         * (1. + 0.52 * coarse + 0.52 * broken + 0.59 * grain[x])
                         * (1. - 0.81 * tear);
-                    p.colour = p.colour.lerp(pigment, old);
+                    // Grey fibres cling between the white skin and the
+                    // exposed bank. Keep the edge narrow even at small mips.
+                    p.colour = p
+                        .colour
+                        .lerp(pigment, old)
+                        .lerp(hex(0x96928a), 2.1 * old * (1. - old));
                     p.z += old
                         * (1.3
                             + 3.8 * coarse
@@ -751,6 +883,32 @@ mod tests {
                     .iter()
                     .any(|e| matches!(e.mark, Mark::Split { .. } | Mark::Collar { .. }))
             );
+        }
+    }
+    #[test]
+    fn thick_feet_leave_pores_in_both_repeats() {
+        for kind in [TreeKind::Beech, TreeKind::Birch] {
+            let foot = Foot::grow(kind, 0.6, 1.1, &[], 2);
+            let stem = Stem::new(
+                kind == TreeKind::Birch,
+                2,
+                &foot,
+                &[],
+                100,
+                paper_lengths(&foot),
+            );
+            for i in 0..2 {
+                let start = foot.bark_end(false) * 1000. + i as f32 * 1050.;
+                let count = stem
+                    .events
+                    .iter()
+                    .filter(|e| {
+                        matches!(e.mark, Mark::Pore { .. })
+                            && (start..start + 1050.).contains(&e.at.y)
+                    })
+                    .count();
+                assert!(count > 250, "{kind:?} strip {i} has {count} pores");
+            }
         }
     }
     #[test]
