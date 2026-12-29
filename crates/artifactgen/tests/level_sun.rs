@@ -85,3 +85,82 @@ fn how_much_sun_each_level_lets_in() {
         }
     }
 }
+
+/// A far picture is a smooth skin. Where it says "lit", only some of the leaves behind a texel are in the sun: they shade each other. This counts
+/// how many, on the finest leaves, and how much sunlight they send to the eye against what the picture's soft directions would send.
+#[test]
+#[ignore = "prints numbers, proves nothing"]
+fn how_much_of_a_lit_texel_is_lit() {
+    let view = |i: u32, j: u32| {
+        let [a, b] = [i, j].map(|v| v as f32 / (TURNS - 1) as f32 * 2.0 - 1.0);
+        let (x, z) = ((a + b) * 0.5, (a - b) * 0.5);
+        let eye = Vec3::new(x, 1.0 - x.abs() - z.abs(), z).normalize();
+        let right = Vec3::new(eye.z, 0.0, -eye.x).normalize();
+        (right, eye.cross(right), eye)
+    };
+    for (kind, seed) in [(TreeKind::Oak, 2), (TreeKind::Oak, 5), (TreeKind::Pine, 2), (TreeKind::Pine, 5), (TreeKind::Beech, 2), (TreeKind::Birch, 2)] {
+        let t = Thing::Tree(TreeParams { texture_size: 1024, ..TreeParams::fit(kind, 11.0, seed) }).bake();
+        let Some(mut far) = t.turning.clone() else { continue };
+        for m in [&mut far.tex.albedo, &mut far.tex.normal, &mut far.tex.orm] { m.unpack() }
+        let part = t.parts.iter().find(|p| p.leafy && p.name != "far").unwrap();
+        let (mesh, cut) = (&part.levels[0].mesh, &t.tex[part.levels[0].tex].albedo);
+        // Everything at the size of the packed map, which holds the depth.
+        let n = far.tex.orm.size as usize;
+        let cell = n / TURNS as usize;
+        let (depth, bump, cover) = (&far.tex.orm.mips[0], &far.tex.normal.mips[1], &far.tex.albedo.mips[1]);
+        let frame = |v: &(Vec3, Vec3, Vec3)| { let (sin, cos) = (v.2.y, (1.0 - v.2.y * v.2.y).max(0.0).sqrt()); (far.wide, far.tall * cos + far.wide * sin, far.wide * cos + far.tall * sin) };
+        let room = cell as f32 * (1.0 - 2.0 * Turning::RIM);
+        // Where a point of the tree lies in a view's cell, and the other way round.
+        let into = |v: &(Vec3, Vec3, Vec3), p: Vec3| { let (w, h, _) = frame(v); let q = p - far.centre; Vec2::new((q.dot(v.0) / w * 0.5 + 0.5) * room, (0.5 - q.dot(v.1) / h * 0.5) * room) + Turning::RIM * cell as f32 };
+        let texel = |(i, j): (u32, u32), x: usize, y: usize| ((j as usize * cell + y) * n + i as usize * cell + x) * 4;
+        let eyes = [(0, 3), (7, 4), (3, 0), (4, 7)];
+        let mut sums = [[0.0f64; 6]; 3];
+        for (which, sun_at) in [(0usize, (2u32, 3u32)), (0, (5, 4)), (1, (1, 3)), (1, (6, 4)), (2, (0, 5)), (2, (7, 2))] {
+            let sv = view(sun_at.0, sun_at.1);
+            let sun = sv.2;
+            let (x, y) = sun.any_orthonormal_pair();
+            let map = first_leaves(mesh, cut, sun);
+            for eye_at in eyes {
+                let ev = view(eye_at.0, eye_at.1);
+                // What the real leaves send, gathered for each texel: light, how many looks, how many of them lit.
+                let mut real = vec![(0.0f32, 0u32, 0u32); cell * cell];
+                for (_, p, card, g) in first_leaves(mesh, cut, ev.2).iter().filter(|f| f.0 > f32::MIN) {
+                    let c = into(&ev, *p);
+                    if c.min_element() < 0.0 || c.max_element() >= cell as f32 { continue }
+                    let r = &mut real[c.y as usize * cell + c.x as usize];
+                    r.1 += 1;
+                    let q = flat(*p, x, y, sun);
+                    if q.x < 0.0 || q.y < 0.0 || q.x >= N as f32 || q.y >= N as f32 || map[q.y as usize * N + q.x as usize].0 >= q.z + 0.04 { continue }
+                    let through = if kind == TreeKind::Pine { 0.1 } else { 0.65 };
+                    let side = if card.dot(sun) * card.dot(ev.2) > 0.0 { 1.0 - through } else { through };
+                    r.0 += card.dot(sun).abs() * side * g;
+                    r.2 += 1;
+                }
+                for cy in 0..cell { for cx in 0..cell {
+                    let at = texel(eye_at, cx, cy);
+                    let r = real[cy * cell + cx];
+                    if cover[at + 3] < 128 || depth[at + 3] < 13 || r.1 == 0 { continue }
+                    let (w, h, deep) = frame(&ev);
+                    let edge = Turning::RIM * cell as f32;
+                    let p = far.centre + ev.0 * (((cx as f32 + 0.5 - edge) / room * 2.0 - 1.0) * w) + ev.1 * ((1.0 - (cy as f32 + 0.5 - edge) / room * 2.0) * h) + ev.2 * ((depth[at + 2] as f32 / 255.0 * 2.0 - 1.0) * deep);
+                    // Is the skin in the sun? Its own picture from the sun says so.
+                    let c = into(&sv, p);
+                    let s = texel(sun_at, (c.x.max(0.0) as usize).min(cell - 1), (c.y.max(0.0) as usize).min(cell - 1));
+                    let before = (depth[s + 2] as f32 / 255.0 * 2.0 - 1.0) * frame(&sv).2;
+                    let lit = cover[s + 3] < 128 || before < (p - far.centre).dot(sun) + 0.08;
+                    let m = Vec3::from_array([0, 1, 2].map(|k| bump[at + k] as f32 / 255.0 * 2.0 - 1.0)).normalize_or(Vec3::Z);
+                    let soft = (ev.0 * m.x + ev.1 * m.y + ev.2 * m.z).dot(sun);
+                    let through = depth[at + 3] as f32 / 255.0;
+                    let skin = if soft > 0.0 { soft * (1.0 - through) } else { -soft * through } * (cover[at + 1] as f32 / 255.0).powf(2.2);
+                    let light = (r.0 / r.1 as f32) as f64;
+                    let k = &mut sums[which];
+                    if lit { k[0] += 1.0; k[1] += r.2 as f64 / r.1 as f64; k[2] += light; k[3] += skin as f64 } else { k[4] += 1.0; k[5] += light }
+                } }
+            }
+        }
+        for (k, name) in sums.iter().zip(["sun at 61 degrees", "sun at 29 degrees", "sun on the horizon"]) {
+            println!("{kind:?}, seed {seed}, {name}: the picture casts {:.2} of its texels as lit; of the leaves there {:.2} are lit; they send {:.2} of the sun that the picture would; in its shade real leaves still send {:.2} of that; over all {:.2}",
+                k[0] / (k[0] + k[4]), k[1] / k[0], k[2] / k[3], (k[5] / k[4].max(1.0)) / (k[3] / k[0]), (k[2] + k[5]) / k[3]);
+        }
+    }
+}
