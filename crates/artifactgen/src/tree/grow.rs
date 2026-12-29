@@ -250,6 +250,51 @@ fn seat(pts: &[(Vec3, f32)], q: Vec3) -> Option<(Vec3, f32)> {
         (w[0].0 + d * t, lerp(w[0].1, w[1].1, t))
     }).min_by(|a, b| a.0.distance(q).total_cmp(&b.0.distance(q)))
 }
+/// A side limb runs along with its parent first, then turns away, with a thicker foot, as living wood does. Without that it stands there like a post on a beam.
+fn collared(pts: &mut Vec<(Vec3, f32)>, parent: &[(Vec3, f32)]) {
+    let mut far = vec![0.0];
+    for w in pts.windows(2) { far.push(far.last().unwrap() + w[0].0.distance(w[1].0)) }
+    let long = *far.last().unwrap();
+    let on = |s: f32| {
+        let i = far.partition_point(|f| *f <= s).clamp(1, far.len() - 1);
+        let t = ((s - far[i - 1]) / (far[i] - far[i - 1]).max(1e-6)).clamp(0.0, 1.0);
+        (pts[i - 1].0.lerp(pts[i].0, t), lerp(pts[i - 1].1, pts[i].1, t))
+    };
+    // Where the middle of the limb comes out of the parent.
+    let step = pts[0].1 * 0.2;
+    let Some((out, thick)) = (1..60).map(|i| i as f32 * step).take_while(|s| *s < long * 0.5).find_map(|s| {
+        let q = on(s).0;
+        seat(parent, q).filter(|(at, r)| at.distance(q) > r * 0.9).map(|(_, r)| (s, r))
+    }) else { return };
+    let r = on(out).1;
+    // It starts further back in its parent, runs along with it, and then turns away.
+    let mut back = 2.2 * thick;
+    let k = parent.windows(2).enumerate().min_by(|a, b| {
+        let near = |w: &[(Vec3, f32)]| seat(w, pts[0].0).unwrap().0.distance(pts[0].0);
+        near(a.1).total_cmp(&near(b.1))
+    }).unwrap().0;
+    let mut from = pts[0].0;
+    let mut root = pts[0].1;
+    for i in (0..=k).rev() {
+        let long = from.distance(parent[i].0);
+        // Never back to the parent's own open start.
+        let step = back.min(if i == 0 { long * 0.5 } else { long });
+        from += (parent[i].0 - from).normalize_or_zero() * step;
+        root = root.min(parent[i].1 * 0.8);
+        back -= step;
+        if back <= 1e-4 { break }
+    }
+    let turn = (out + 2.2 * r).min(long * 0.6);
+    let (seat, end) = (pts[0].0, on(turn));
+    let mut path = vec![(from, root)];
+    for q in [0.3, 0.5, 0.7, 0.85, 1.0] {
+        let at = from.lerp(seat, q).lerp(seat.lerp(end.0, q), q);
+        let wide = lerp(root, end.1, q) * (1.0 + 0.8 * q * (1.0 - q));
+        path.push((at, wide.min((thick * 0.9).max(end.1))));
+    }
+    path.extend(far.iter().zip(pts.iter()).filter(|(s, _)| **s > turn + 0.4 * r).map(|k| *k.1));
+    *pts = path;
+}
 /// The arc that takes the place of the corner at `b`, from 0 to 1. None where the wood runs nearly straight: under 12 degrees nobody sees a corner.
 fn arc((a, ra): (Vec3, f32), (b, r): (Vec3, f32), (c, rc): (Vec3, f32)) -> Option<impl Fn(f32) -> (Vec3, f32)> {
     let (to, on) = (b - a, c - b);
@@ -1239,6 +1284,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 }
                 pts = rounded(&pts);
                 fewer(&mut pts, (n - 1).div_ceil([1, 2, 4][level]) + 1, if limbs[0].contains(&l[0]) && level == 0 { from + 0.45 } else { 0.0 });
+                if level == 0 && home[l[0]] > 0 && pts[0].1 > 0.025 { collared(&mut pts, &drawn[home[l[0]]].0) }
             } else if level > 0 && !(grown && k == 0) {
                 // Fewer rings where a limb runs straight.
                 let every = [1, 2, 4][level];

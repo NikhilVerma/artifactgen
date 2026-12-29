@@ -1174,8 +1174,10 @@ fn tree_feet_end_deep_and_stay_whole() {
 #[test]
 fn oak_limbs_start_inside_other_wood() {
     let mut bad = vec![];
-    for seed in 1..5 {
-        let t = generate_tree(&TreeParams { texture_size: 64, leaves: 0., ..TreeParams::fit(TreeKind::Oak, 12., seed) });
+    // The default oaks, and one that is wider and thicker.
+    let fit = |seed| TreeParams { texture_size: 64, leaves: 0., ..TreeParams::fit(TreeKind::Oak, 12., seed) };
+    for (seed, p) in (1..5).map(|s| (s, fit(s))).chain([(1, TreeParams { spread: 1.17, girth: 0.088, ..fit(1) })]) {
+        let t = generate_tree(&p);
         for (level, l) in t.lods.iter().enumerate().take(2) {
             let (pos, mut tris) = welded(&l.wood);
             // Two corners at one place can round to two numbers. Join them, or a closed skin seems to have a slit.
