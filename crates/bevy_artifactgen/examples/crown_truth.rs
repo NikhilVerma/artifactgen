@@ -1,8 +1,10 @@
 //! What light really does in the trees of `treelight`: a small path tracer on the processor, for the view `near`. Leaves are flat cards
-//! cut out of their own texture. They bounce a part of the light and let a part through, evenly to all sides, again and again. No gloss.
+//! cut out of their own texture. They bounce a part of the light and let a part through, evenly to all sides, again and again.
 //! cargo run --release -p bevy_artifactgen --example crown_truth -- OUT.f32 noon|cloud|low [paths a pixel] [green=0.177 red=.. blue=.. through=0.66]
 //! [seed=2] [pine] [size=400x250] [rows=0..250]. `pine` puts a pine where the near oak stands.
 //! `thirty` takes that view of `treelight`, one oak 30 m away, and counts its leaves in place of the near tree's.
+//! `gloss` adds the sheen of leaves and wood, with the engine's own numbers: 4 % seen from the front (GGX and Schlick), roughness and normals
+//! from the textures. What it does not mirror goes on as before.
 //! Each pixel has 22 numbers: all light; straight from the sun; straight from the sky; sun by way of leaves; sky by way of
 //! leaves; anything that touched the ground (three colours each); how much of the pixel is the near tree's leaves, how much of that the sun reaches,
 //! and the mean share of the upper sky those leaves see, and of the whole sphere.
@@ -14,7 +16,7 @@ use rayon::prelude::*;
 const OUT: usize = 22;
 const BOUNCES: usize = 24;
 
-struct Skin { rgba: Vec<u8>, pass: Vec<u8>, w: usize, h: usize, leaf: bool }
+struct Skin { rgba: Vec<u8>, pass: Vec<u8>, rough: Vec<u8>, turn: Vec<[i8; 2]>, w: usize, h: usize, leaf: bool }
 struct Tri { p: [Vec3; 3], uv: [[f32; 2]; 3], skin: u16, near: bool }
 struct Node { lo: Vec3, hi: Vec3, at: u32, n: u32 }
 struct Scene { tris: Vec<Tri>, nodes: Vec<Node>, skins: Vec<Skin>, tint: Option<([f32; 3], f32)>, mean: Vec<[f32; 3]>, linear: [f32; 256] }
@@ -92,6 +94,26 @@ impl Scene {
 /// `way`: 1 straight from the sun, 2 straight from the sky, 3 sun by leaves, 4 sky by leaves, 5 by the ground.
 fn add(sum: &mut [f64; OUT], light: Vec3, way: usize) { for c in 0..3 { sum[c] += light[c] as f64; sum[way * 3 + c] += light[c] as f64 } }
 fn about(n: Vec3, r: &mut Rng) -> Vec3 { (n + r.round() * 0.9999).normalize_or(n) }
+/// The way a dull mirror with this roughness faces, as seen along `d`, and how much light it gives back that way (Schlick).
+fn facet(n: Vec3, d: Vec3, alpha: f32, r: &mut Rng) -> (Vec3, f32) {
+    // Heitz 2018, "Sampling the GGX Distribution of Visible Normals".
+    let t = n.any_orthonormal_vector();
+    let b = n.cross(t);
+    let v = Vec3::new(-d.dot(t) * alpha, -d.dot(b) * alpha, (-d.dot(n)).max(1e-3)).normalize();
+    let l = (v.x * v.x + v.y * v.y).sqrt();
+    let t1 = if l > 1e-6 { Vec3::new(-v.y, v.x, 0.0) / l } else { Vec3::X };
+    let t2 = v.cross(t1);
+    let (q, a) = (r.f().sqrt(), r.f() * std::f32::consts::TAU);
+    let (x, y) = (q * a.cos(), q * a.sin());
+    let s = 0.5 * (1.0 + v.z);
+    let y = (1.0 - s) * (1.0 - x * x).max(0.0).sqrt() + s * y;
+    let m = t1 * x + t2 * y + v * (1.0 - x * x - y * y).max(0.0).sqrt();
+    let m = Vec3::new(m.x * alpha, m.y * alpha, m.z.max(1e-6)).normalize();
+    let m = (t * m.x + b * m.y + n * m.z).normalize();
+    (m, 0.04 + 0.96 * (1.0 + d.dot(m)).clamp(0.0, 1.0).powi(5))
+}
+/// Smith's share of facets that others do not hide, for one way.
+fn seen(cos: f32, alpha: f32) -> f32 { 2.0 * cos / (cos + (alpha * alpha + (1.0 - alpha * alpha) * cos * cos).sqrt()) }
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let number = |n: &str| a.iter().find_map(|w| w.strip_prefix(n)?.parse::<f32>().ok());
@@ -126,12 +148,16 @@ fn main() {
             let leaf = b.parts.iter().any(|p| p.leafy && p.levels[0].tex == i);
             let (w, h) = (c.size as usize, c.height as usize);
             let pass = (0..w * h).map(|j| { let (x, y) = (j % w * o.size as usize / w, j / w * o.height as usize / h); o.mips[0][(y * o.size as usize + x) * 4 + 3] }).collect();
+            let rough = (0..w * h).map(|j| { let (x, y) = (j % w * o.size as usize / w, j / w * o.height as usize / h); o.mips[0][(y * o.size as usize + x) * 4 + 1] }).collect();
+            let mut bump = t.normal.clone();
+            bump.unpack();
+            let turn = (0..w * h).map(|j| { let (x, y) = (j % w * bump.size as usize / w, j / w * bump.height as usize / h); let i = (y * bump.size as usize + x) * 4; [0, 1].map(|k| (bump.mips[0][i + k] as i32 - 128).clamp(-127, 127) as i8) }).collect();
             let rgba = c.mips[0].clone();
             let solid: Vec<_> = rgba.chunks_exact(4).filter(|t| !leaf || t[3] >= 128).collect();
             let mean = [0, 1, 2].map(|k| solid.iter().map(|t| s.linear[t[k] as usize]).sum::<f32>() / solid.len().max(1) as f32);
             if leaf { println!("leaves pass on {mean:.3?} on average") }
             s.mean.push(mean);
-            s.skins.push(Skin { rgba, pass, w, h, leaf });
+            s.skins.push(Skin { rgba, pass, rough, turn, w, h, leaf });
         }
     }
     let mut stand = vec![(a.iter().any(|w| w == "pine") as usize, 6.5f32, -13.0f32), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)];
@@ -158,6 +184,7 @@ fn main() {
     let right = front.cross(Vec3::Y).normalize();
     let up = right.cross(front);
     let tall = (fov * 0.5).tan();
+    let gloss = a.iter().any(|w| w == "gloss");
     let start = std::time::Instant::now();
     let out: Vec<f32> = (rows.start * size.0..rows.end * size.0).into_par_iter().flat_map_iter(|i| {
         let mut r = Rng(0x9e37_79b9_7f4a_7c15 ^ (i as u64 + 1).wrapping_mul(0xbf58_476d_1ce4_e5b9));
@@ -190,6 +217,41 @@ fn main() {
                         if up_only { e.y = e.y.abs() }
                         let side = if n.dot(e) > 0.0 { n } else { -n };
                         if s.hit(at + side * 1e-3, e, true).is_none() { sum[k] += 1.0 }
+                    }
+                }
+                if gloss && let Some((l, j, x)) = hit && l < floor {
+                    // The way the picture says this spot leans. Right and up on it follow from the corners.
+                    let (t, k) = (&s.tris[j as usize], &s.skins[s.tris[j as usize].skin as usize]);
+                    let (e, f) = (t.p[1] - t.p[0], t.p[2] - t.p[0]);
+                    let (a, b) = ([0, 1].map(|i| t.uv[1][i] - t.uv[0][i]), [0, 1].map(|i| t.uv[2][i] - t.uv[0][i]));
+                    let det = a[0] * b[1] - a[1] * b[0];
+                    let mut lean = n;
+                    if det.abs() > 1e-12 {
+                        let right = ((e * b[1] - f * a[1]) / det).normalize_or_zero();
+                        // The picture's rows run down.
+                        let up = ((f * a[0] - e * b[0]) / -det).normalize_or_zero();
+                        let [x, y] = k.turn[x].map(|v| v as f32 / 127.0);
+                        // Seen from behind, a bump leans the same way in the world and only faces the eye.
+                        lean = (right * x + up * y + n * (1.0 - x * x - y * y).max(0.05).sqrt()).normalize();
+                        if lean.dot(d) > -0.02 { lean = n }
+                    }
+                    let alpha = (k.rough[x] as f32 / 255.0).max(0.089).powi(2);
+                    let (m, mirrors) = facet(lean, d, alpha, &mut r);
+                    // The sun is too small to meet by chance.
+                    let (nl, nv) = (lean.dot(to_sun), -lean.dot(d));
+                    if lux > 0.0 && nl > 0.0 && n.dot(to_sun) > 0.0 && nv > 0.0 && s.hit(at + n * 1e-3, to_sun, true).is_none() {
+                        let h = (to_sun - d).normalize();
+                        let (nh, a2) = (lean.dot(h), alpha * alpha);
+                        let spread = a2 / (std::f32::consts::PI * (nh * nh * (a2 - 1.0) + 1.0).powi(2));
+                        let fresnel = 0.04 + 0.96 * (1.0 - to_sun.dot(h)).clamp(0.0, 1.0).powi(5);
+                        add(&mut sum, w * sun * (spread * fresnel * seen(nl, alpha) * seen(nv, alpha) / (4.0 * nv) * show), if soil { 5 } else if step == 0 { 1 } else { 3 });
+                    }
+                    if r.f() < mirrors {
+                        let out = d - m * (2.0 * d.dot(m));
+                        if out.dot(n) <= 0.0 || out.dot(lean) <= 0.0 { break }
+                        w *= seen(out.dot(lean), alpha);
+                        (o, d) = (at + n * 1e-3, out);
+                        continue;
                     }
                 }
                 w *= colour;
