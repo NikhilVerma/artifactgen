@@ -9,8 +9,7 @@ fn burley(rough: f32, nv: f32, nl: f32, lh: f32) -> f32 {
 }
 /// What a white leaf sends out for each unit of sunlight that its card catches. `card` and `soft` are unit directions.
 /// `front` and `back` say which of the two each side goes by: true is the card.
-fn sent(card: Vec3, soft: Vec3, sun: Vec3, (front, back): (bool, bool), views: &[Vec3]) -> f32 {
-    const THROUGH: f32 = 0.65;
+fn sent(card: Vec3, soft: Vec3, sun: Vec3, (front, back): (bool, bool), through: f32, views: &[Vec3]) -> f32 {
     let got = card.dot(sun).abs();
     let (x, y) = card.any_orthonormal_pair();
     // Views are spread by how much of the card they see, so their plain mean is the light that leaves it.
@@ -20,9 +19,9 @@ fn sent(card: Vec3, soft: Vec3, sun: Vec3, (front, back): (bool, bool), views: &
         let (n, c) = (soft * side, card * side);
         let (front, c) = (if front { c } else { n }, if back { c } else { n });
         let h = (sun + v).normalize_or(front);
-        let bounced = (1.0 - THROUGH) * front.dot(sun).max(0.0) * burley(0.36, front.dot(v).max(1e-4), front.dot(sun).max(0.0), sun.dot(h).max(0.0));
+        let bounced = (1.0 - through) * front.dot(sun).max(0.0) * burley(0.36, front.dot(v).max(1e-4), front.dot(sun).max(0.0), sun.dot(h).max(0.0));
         let back = (sun - v).normalize_or(-c);
-        bounced + THROUGH * (-c).dot(sun).max(0.0) * burley(1.0, 1.0, (-c).dot(sun).max(0.0), sun.dot(back).max(0.0))
+        bounced + through * (-c).dot(sun).max(0.0) * burley(1.0, 1.0, (-c).dot(sun).max(0.0), sun.dot(back).max(0.0))
     }).sum::<f32>() / views.len() as f32;
     out / got
 }
@@ -37,6 +36,10 @@ fn a_crown_gives_back_no_more_sun_than_it_gets() {
         for level in 0..2 {
             let l = &part.levels[level];
             let (m, cut) = (&l.mesh, &t.tex[l.tex].albedo);
+            // What the leaves of this kind let through, from their own picture.
+            let (n, all) = t.tex[l.tex].orm.mips[0].chunks_exact(4).filter(|t| t[3] > 0).fold((0u64, 0u64), |(n, a), t| (n + 1, a + t[3] as u64));
+            let through = all as f32 / n.max(1) as f32 / 255.0;
+            println!("{kind:?}, level {level}: {through:.2} of the light goes through");
             for (height, turn) in suns {
                 let (s, c) = f32::to_radians(height).sin_cos();
                 let sun = Vec3::new(c * f32::cos(turn), s, c * f32::sin(turn));
@@ -71,7 +74,7 @@ fn a_crown_gives_back_no_more_sun_than_it_gets() {
                     // The mesh's front is where its soft direction points.
                     let card = if card.dot(n) < 0.0 { -card } else { card };
                     if card.dot(sun).abs() < 1e-4 { continue }
-                    for (s, sides) in sum.iter_mut().zip([(false, false), (false, true), (true, true)]) { *s += sent(card, n, sun, sides, &views) as f64 }
+                    for (s, sides) in sum.iter_mut().zip([(false, false), (false, true), (true, true)]) { *s += sent(card, n, sun, sides, through, &views) as f64 }
                     hit += 1;
                 }
                 let [both, soft, own] = sum.map(|s| s / hit as f64);
