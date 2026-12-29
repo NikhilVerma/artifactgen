@@ -793,13 +793,6 @@ impl Default for Bark {
 }
 impl Bark {
     fn at(&self, s: &Space, q: &Spot) -> Look {
-        self.sample(s, q, None)
-    }
-    pub(super) fn pine_at(&self, s: &Space, q: &Spot, strip: usize) -> Look {
-        self.sample(s, q, Some(strip))
-    }
-    fn sample(&self, s: &Space, q: &Spot, strip: Option<usize>) -> Look {
-        let lower_pine = matches!(strip, Some(0..=2));
         // Everything here is drawn along the trunk: x across the grain, y with it.
         let g = q.uv.extend(0.0);
         let old = self.age.clamp(0.0, 1.0);
@@ -809,22 +802,12 @@ impl Bark {
             TreeKind::Pine => {
                 // Plates like jigsaw pieces, each a stack of thin flakes. Orange where a flake has just gone.
                 let w = Vec3::new(s.fbm(g, 0.09, 3, 0.6, 92), s.fbm(g, 0.09, 3, 0.6, 93), 0.0) * 0.022;
-                let mut cell = Vec3::new(lerp(0.035, 0.085, old), lerp(0.07, 0.20, old), 1e3);
-                if lower_pine {
-                    // 3/8 of the tile instead of 3/5, and twice as many plates around the stem.
-                    cell.x *= 0.3125;
-                    cell.y *= 0.62;
-                }
-                let w = if lower_pine { w * Vec3::new(0.42, 0.82, 1.0) } else { w };
+                let cell = Vec3::new(lerp(0.035, 0.085, old), lerp(0.07, 0.20, old), 1e3);
                 let (gap, id, at) = s.cells(g + w, cell, 94);
                 let d = gap * cell.x * 1.4;
                 let deep = lerp(0.003, 0.020, old);
-                let plate = if lower_pine {
-                    let split = s.fbm3(g, Vec3::new(0.013, 0.045, 1.0), 3, 0.6, 102);
-                    let width = lerp(0.001, 0.0045, smoothstep(-0.48, 0.45, split));
-                    smoothstep(0.0, width.max(s.least), d)
-                } else { smoothstep(0.0, lerp(0.006, 0.018, old), d - 0.0005) };
-                let flake = if lower_pine { Vec3::new(0.008, 0.019, 1e3) } else { Vec3::new(0.030, 0.045, 1e3) };
+                let plate = smoothstep(0.0, lerp(0.006, 0.018, old), d - 0.0005);
+                let flake = Vec3::new(0.030, 0.045, 1e3);
                 let flakes = s.facets(g + w * 0.5, flake, 0.03, 95) + 0.5 * s.fbm(g, 0.035, 3, 0.6, 96) + 0.4 * at.y;
                 let step = (flakes * 4.0).floor() * 0.25;
                 let lip = flakes * 4.0 - (flakes * 4.0).floor();
@@ -832,27 +815,8 @@ impl Bark {
                 let c = hex(0x75604f).lerp(hex(0x94694f), r * r).lerp(hex(0x8d857a), smoothstep(-0.45, 0.5, broad + 0.7 * (unit(id) - 0.5)) * 0.85);
                 let c = c * (1.0 + 0.10 * fine(97)) * lerp(0.80, 1.0, smoothstep(0.0, 0.25, lip));
                 let furrow = hex(0x352419) * (1.0 + 0.3 * s.fbm(g, 0.02, 3, 0.6, 98));
-                let mut pigment = furrow.lerp(c, plate);
-                if let Some(strip) = strip {
-                    // Fissures expose brown fibre. Fresh flakes appear plate by
-                    // plate over one vertical repeat, before tint and growth.
-                    let warmth = match strip {
-                        1 => {
-                            let change = (0.5 + 0.39 * (unit(hash_u32(id ^ 41)) - 0.5) + 0.24 * broad).clamp(0.2, 0.8);
-                            smoothstep(change - 0.12, change + 0.12, q.uv.y)
-                        }
-                        2 => 1.0,
-                        _ => 0.0,
-                    };
-                    pigment = pigment.lerp(hex(0x69523e), 0.66 * (1.0 - plate))
-                        * Vec3::ONE.lerp(Vec3::new(1.36, 1.17, 0.99), warmth);
-                }
-                let height = if lower_pine {
-                    // Rolled shoulders and lifted flake edges belong in relief, not pigment.
-                    let shoulder = smoothstep(0.0, 0.45 * cell.x, d);
-                    let lift = 0.0025 * step + 0.0014 * lip + 0.0013 * shoulder;
-                    deep * 0.42 * (plate - 0.6) + plate * lift + fine(99) * 0.0008
-                } else { plate * deep + plate * (step * 0.0045 + lip * 0.0006) + fine(99) * 0.0005 - deep * 0.6 };
+                let pigment = furrow.lerp(c, plate);
+                let height = plate * deep + plate * (step * 0.0045 + lip * 0.0006) + fine(99) * 0.0005 - deep * 0.6;
                 Look { color: pigment, height, rough: 0.9, metal: 0.0, grip: 1.0 - plate }
             }
             TreeKind::Oak => {

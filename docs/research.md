@@ -383,3 +383,17 @@ The passes below were traced before the last changes, at 3.5 and 5.8 ms.
 ## Light through tree leaves (28 December 2026)
 
 Of the light a leaf passes on, how much goes through it? In green, medians, with 0.04 taken off for the gloss of its skin (a usual value, not measured here): ANGERS 0.66 (93 leaves with 35 to 70 micrograms of chlorophyll per cm2), LOPEX 0.61 and 0.65 (14 and 17 fresh leaves). With 0.03 or 0.05 for the gloss it is 0.58 to 0.72. Neither file names the species. We use 0.65 for oak, beech and birch. Sources: Jacquemoud et al. 2003 (ANGERS), Hosgood et al. 1993 (LOPEX93), both listed at https://data.ecosis.org. Only our averages are kept, not the tables.
+
+## Meadows, 27 December 2026
+
+Goal: grass to the horizon without a line, a pop or a change of colour, for 200,000 triangles per 100 m². Judged beside the truth: the full plants everywhere, at a hundred times the triangles and more.
+
+- **Far blades may be few, because one looks along the ground.** A look from 1.5 m up crosses more meadow the further off it lands. So blades keep their true width to 4 m and still thin out as `1 / d^1.4`. Our first try kept the covered area the same with fewer and wider blades. It read as young reeds.
+- **Ranks instead of levels.** Each blade narrows to nothing before its rank goes, so meshes change unseen. Over 120 frames of walking, the change from frame to frame shows no spike.
+- **What fills the gaps matters more than more blades.** Soil between blades looked bald, plain green looked painted. A picture of the same plants from above, lit as a whole, made it a meadow.
+- **One flat colour cannot follow the sun.** Tuned to fit by day, it gives a third of the light at low sun and a thirteenth against the sun, because light comes through the blades there. A table of 100 colours, measured on the plants for any sun and any view, brings the glow back. It holds no light of its own.
+- **Choose blades by what one sees of them.** Picked by their size, fallen leaves lay on top of everything. Now we look at the tile from three heights and count.
+- **Faces must look the way their normals do.** Half of ours did not, and the field was about 15 percent too dark.
+- **Large leaves must not grow or tilt like blades.** Few blades hide little, so a fallen leaf far off stood out as a black plate. Now large leaves hardly grow with distance and lie flatter.
+- **Entities cost more than triangles.** Six levels for each of 10,000 tiles took 9 of 10.5 ms. One entity for each tile, with its mesh swapped, takes under 2.
+- **Still visible:** on dead flat ground, a thin band past the last blades is smoother than the rest. On hills it is hard to find.

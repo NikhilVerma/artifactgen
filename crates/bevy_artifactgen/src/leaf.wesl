@@ -39,6 +39,14 @@ fn sky_through_leaf(pbr: PbrInput) -> vec3<f32> {
     return light * view.exposure;
 }
 
+// Light of the sky that Bevy lets pass a leaf although other leaves hide that sky: take it away once. Bevy occludes only what a leaf
+// bounces and has no place to say so. `pbr.diffuse_occlusion` says how much of the sky is seen.
+fn hidden_sky_through_leaf(pbr: PbrInput) -> vec3<f32> {
+    let hidden = 1.0 - pbr.diffuse_occlusion;
+    if max(hidden.r, max(hidden.g, hidden.b)) < 0.03 || pbr.material.diffuse_transmission <= 0.0 { return vec3(0.0); }
+    return sky_through_leaf(pbr) * hidden;
+}
+
 // `sky`: the share of the sky that the plant itself leaves open here, from its mesh or its picture. `leaf`: this is a leaf, not wood or
 // stone. `in.diffuse_occlusion` is what the engine knows of everything around, a wall too. The darker of the two counts: both see the
 // leaves close by. That is how Bevy treats every baked occlusion, and it is the same near and far.
@@ -54,10 +62,7 @@ fn light_leaf(in: PbrInput, sky: f32, leaf: bool) -> vec4<f32> {
     // Sunlight through a leaf meets the engine's shadow map like all other sunlight.
     pbr.flags |= MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT;
     let color = apply_pbr_lighting(pbr).rgb;
-    // Bevy occludes the sky light a leaf bounces, but not what it lets through, and has no place to say so. This makes it that light
-    // times the same occlusion: it is in `color` once already.
-    let hidden = sky_through_leaf(pbr) * (1.0 - pbr.diffuse_occlusion);
-    return vec4(max(color - hidden, vec3(0.0)), pbr.material.base_color.a);
+    return vec4(max(color - hidden_sky_through_leaf(pbr), vec3(0.0)), pbr.material.base_color.a);
 }
 
 // The leaves of a crown share its soft direction. `spread` is how far their true directions lie around it: see `hidden_spread`.

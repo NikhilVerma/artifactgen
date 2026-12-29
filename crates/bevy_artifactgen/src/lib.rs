@@ -2,10 +2,12 @@
 pub mod cover;
 pub mod hdri;
 pub mod laid;
+pub mod meadow;
 pub mod stone;
 pub mod sky;
 pub use cover::*;
 pub use laid::*;
+pub use meadow::*;
 pub use stone::*;
 pub use artifactgen;
 
@@ -186,7 +188,7 @@ pub fn cover_parts<M: Material>(c: &CoverHandles<M>, variant: usize, q: f32, mut
 }
 /// Spawns one plant with its levels of detail. `quality` stretches the switch distances: 1 suits a close camera.
 pub fn spawn_cover<M: Material>(cmd: &mut Commands, c: &CoverHandles<M>, variant: usize, at: Transform, quality: f32) -> Entity {
-    let q = at.scale.max_element() * quality;
+    let q = scale_step(at.scale.max_element() * quality);
     cmd.spawn((at, Visibility::default()))
         .with_children(|k| {
             cover_parts(c, variant, q, |part, casts| {
