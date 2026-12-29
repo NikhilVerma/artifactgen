@@ -1470,7 +1470,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             (0..want as u32).map(|j| { let mut r = Rng::new((p.seed as u64) << 20 ^ j as u64); (young[r.int(young.len())], r) }).collect()
         };
         for (i, mut r) in sprays {
-            if r.f() > share { continue }
+            // Its few large sprays show a little more green than the many small ones closer by.
+            if r.f() > share * if p.kind == TreeKind::Oak && !names.is_empty() && level == 2 { 0.97 } else { 1.0 } { continue }
             let (a, b) = (nodes[nodes[i].up].p, nodes[i].p);
             let d = (b - a).normalize_or(Vec3::Y);
             let at = if p.kind == TreeKind::Pine {
@@ -1502,9 +1503,9 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             };
             // The bigger sprays of a far level start further in, by as much as they are longer. So the tree keeps its outline from level to level.
             let at = if p.kind == TreeKind::Oak && level > 0 {
-                let (grown, old) = (smoothstep(0.2, 0.5, life::age(p)), smoothstep(0.45, 0.85, life::age(p)));
+                let old = smoothstep(0.45, 0.85, life::age(p));
                 let longer = (s - s / (big * [1.10, 0.86, 0.97][level]) * natural * 1.10) * span.y;
-                at - (along + away.normalize_or_zero()) * longer * [0.0, lerp(0.55, 0.77, old), lerp(lerp(0.41, 0.43, grown), 0.465, old)][level]
+                at - (along + away.normalize_or_zero()) * longer * [0.0, lerp(0.55, 0.77, old), lerp(0.41, 0.445, old)][level]
             } else { at };
             let sky = lerp(0.35, 1.0, smoothstep(0.25, 0.95, away.length() + 0.25 * away.y));
             let g = give(at);

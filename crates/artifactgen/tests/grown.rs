@@ -1103,27 +1103,34 @@ fn crossed_pictures_hold_a_lopsided_crown() {
     }
 }
 
-/// A far card is large. A picture made for close by would show one tuft or leaf blown up on it.
+/// A far card is large. A picture made for close by would show one tuft or leaf blown up on it. And a crown must not get much greener or thinner where the level changes.
+/// Dice choose the sprays that stay, so the mean of twelve trees counts, and no single one may be far off.
 #[test]
 fn far_cards_show_whole_twigs() {
-    for p in [TreeParams::fit(TreeKind::Pine, 16., 2), TreeParams::fit(TreeKind::Oak, 12., 1)] {
-        let t = generate_tree(&TreeParams { texture_size: 512, ..p });
-        let a = &t.leaves.as_ref().unwrap().albedo;
-        let cell = a.size as usize / 4;
-        let share: Vec<f32> = (0..16).map(|i| (0..cell * cell).filter(|o| a.mips[0][((i / 4 * cell + o / cell) * a.size as usize + i % 4 * cell + o % cell) * 4 + 3] >= 128).count() as f32 / (cell * cell) as f32).collect();
-        let green: Vec<f32> = t.lods.iter().enumerate().map(|(level, l)| {
-            let m = &l.leaves;
-            m.idx.chunks_exact(3).map(|q| {
-                let [a, b, c] = [0, 1, 2].map(|k| q[k] as usize);
-                let uv = (m.uv[a] + m.uv[b] + m.uv[c]) / 3. * 4.;
-                let slot = uv.y as usize * 4 + uv.x as usize;
-                assert_eq!(slot >= 10, level > 0, "{:?} level {level} uses picture {slot}", t.params.kind);
-                (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).length() * 0.5 * share[slot]
-            }).sum()
+    use rayon::prelude::*;
+    for (kind, h) in [(TreeKind::Pine, 16.), (TreeKind::Oak, 9.5), (TreeKind::Oak, 12.), (TreeKind::Oak, 16.), (TreeKind::Beech, 12.), (TreeKind::Birch, 12.)] {
+        let steps: Vec<[f32; 2]> = (1..=12u32).into_par_iter().map(|seed| {
+            let t = generate_tree(&TreeParams { texture_size: 512, bark_size: Some(256), ..TreeParams::fit(kind, h, seed) });
+            let a = &t.leaves.as_ref().unwrap().albedo;
+            let cell = a.size as usize / 4;
+            let share: Vec<f32> = (0..16).map(|i| (0..cell * cell).filter(|o| a.mips[0][((i / 4 * cell + o / cell) * a.size as usize + i % 4 * cell + o % cell) * 4 + 3] >= 128).count() as f32 / (cell * cell) as f32).collect();
+            let green: Vec<f32> = t.lods.iter().enumerate().map(|(level, l)| {
+                let m = &l.leaves;
+                m.idx.chunks_exact(3).map(|q| {
+                    let [a, b, c] = [0, 1, 2].map(|k| q[k] as usize);
+                    let uv = (m.uv[a] + m.uv[b] + m.uv[c]) / 3. * 4.;
+                    let slot = uv.y as usize * 4 + uv.x as usize;
+                    // Only pines and oaks have pictures of their own for far away.
+                    if matches!(kind, TreeKind::Pine | TreeKind::Oak) { assert_eq!(slot >= 10, level > 0, "{kind:?} level {level} uses picture {slot}") }
+                    (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).length() * 0.5 * share[slot]
+                }).sum()
+            }).collect();
+            [green[1] / green[0], green[2] / green[1]]
         }).collect();
-        println!("{:?}: {green:?} square metres of green", t.params.kind);
-        for (near, far) in [(0, 1), (1, 2)] {
-            assert!((0.7..1.15).contains(&(green[far] / green[near])), "{:?} has {green:?} square metres of green, too great a step from level {near} to {far}", t.params.kind);
+        for level in [0, 1] {
+            let (mean, most) = (steps.iter().map(|s| s[level]).sum::<f32>() / 12., steps.iter().map(|s| s[level]).fold(0., f32::max));
+            println!("{kind:?} {h} m, level {level} to {}: {mean:.3} times the green, at most {most:.3}", level + 1);
+            assert!((0.7..1.15).contains(&mean) && most < 1.25, "{kind:?} {h} m has {mean:.3} times the green from level {level} to {}, at most {most:.3}: too great a step", level + 1);
         }
     }
 }
