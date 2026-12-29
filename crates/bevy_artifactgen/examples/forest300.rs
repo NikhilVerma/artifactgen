@@ -8,7 +8,8 @@
 //!
 //! The camera draws depth first and takes one sample a pixel. `no_prepass` and `four_samples` undo that. `cut_once` calls
 //! `ThingHandles::cut_once`. `reach=300` lets the sun's shadow maps end at 300 m, not at Bevy's 150.
-//! `low` puts the sun 14 degrees high. `one` plants a single tree, 30 m away.
+//! `low` puts the sun 14 degrees high. `one` plants a single tree, 30 m away. `wide` plants 3000 of them, 60 to 360 m away.
+//! It also says what the processor does for one frame, apart from waiting: `game` is Bevy's main schedule, `render` its render schedule.
 use bevy::{app::ScheduleRunnerPlugin, camera::{RenderTarget, ShadowLodOrigin}, core_pipeline::prepass::DepthPrepass, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat}, renderer::RenderDevice}};
 use bevy_artifactgen::artifactgen::{skin::TreeKind, thing::Thing, tree::*};
 use bevy_artifactgen::*;
@@ -18,7 +19,7 @@ use std::time::Instant;
 #[derive(Component)]
 struct Wood;
 #[derive(Resource, Default)]
-struct Clock { last: Option<Instant>, phase: usize, frames: Vec<f32>, since: f32, off: Vec<f32>, on: Vec<f32>, done: String }
+struct Clock { began: Option<Instant>, game: Vec<f32>, render: Vec<f32>, last: Option<Instant>, phase: usize, frames: Vec<f32>, since: f32, off: Vec<f32>, on: Vec<f32>, done: String }
 
 fn asked(what: &str) -> bool {
     std::env::args().any(|a| a == what)
@@ -28,8 +29,15 @@ fn main() {
     app.add_plugins((DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }), ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO), CoverPlugin))
         .init_resource::<Clock>()
         .add_systems(Startup, setup)
-        .add_systems(Update, tick);
-    app.sub_app_mut(RenderApp).add_systems(Render, wait.in_set(RenderSystems::Cleanup));
+        .add_systems(First, |mut c: ResMut<Clock>| c.began = Some(Instant::now()))
+        .add_systems(Update, tick)
+        .add_systems(Last, |mut c: ResMut<Clock>| if let Some(t) = c.began && c.since > 1.5 {
+            c.game.push(t.elapsed().as_secs_f32() * 1000.0);
+            c.render.push(RENDERED.load(Ordering::Relaxed) as f32 / 1000.0);
+        });
+    app.sub_app_mut(RenderApp)
+        .add_systems(Render, (|| *RENDER_BEGAN.lock().unwrap() = Some(Instant::now())).in_set(RenderSystems::ExtractCommands))
+        .add_systems(Render, wait.in_set(RenderSystems::Cleanup));
     app.run();
 }
 /// Frames to go until the render world clears the pile. Bevy draws a frame while the next one is worked out, so the last frames of a
@@ -37,9 +45,13 @@ fn main() {
 static CLEAR_IN: AtomicU32 = AtomicU32::new(0);
 /// Microseconds the last clearing took, plus one. 0 while it is still to come.
 static CLEARED: AtomicU32 = AtomicU32::new(0);
+static RENDER_BEGAN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+/// Microseconds from the start of the last render schedule until its frame was handed over.
+static RENDERED: AtomicU32 = AtomicU32::new(0);
 /// Runs after each frame was handed to the card.
 fn wait(gpu: Res<RenderDevice>) {
     let from = Instant::now();
+    if let Some(t) = *RENDER_BEGAN.lock().unwrap() { RENDERED.store((from - t).as_micros() as u32, Ordering::Relaxed) }
     let drain = || gpu.poll(PollType::wait_indefinitely()).expect("the graphics card stopped answering");
     match CLEAR_IN.load(Ordering::Relaxed) {
         0 => { if !asked("pile") { drain(); } }
@@ -69,7 +81,12 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<A
         let e = spawn_thing(&mut cmd, &kinds[1], Transform::from_xyz(0.0, 0.0, -22.0), quality);
         cmd.entity(all).add_child(e);
     }
-    for i in 0..if asked("one") { 0 } else { 300u32 } {
+    for i in 0..if asked("wide") { 3000u32 } else { 0 } {
+        let (x, z) = ((i % 60) as f32, (i / 60) as f32);
+        let e = spawn_thing(&mut cmd, &kinds[(i % 3) as usize], Transform::from_xyz((x - 29.5) * 6.0, 0.0, -52.0 - z * 6.0).with_rotation(Quat::from_rotation_y(i as f32)), quality);
+        cmd.entity(all).add_child(e);
+    }
+    for i in 0..if asked("one") || asked("wide") { 0 } else { 300u32 } {
         let (x, z) = ((i % 15) as f32, (i / 15) as f32);
         let jitter = |k: u32| ((i * 7919 + k * 104729) % 1000) as f32 / 1000.0 - 0.5;
         let place = Transform::from_xyz((x - 7.0) * 9.0 + jitter(1) * 6.0, 0.0, -6.0 - z * 9.0 + jitter(2) * 6.0).with_rotation(Quat::from_rotation_y(jitter(3) * 6.28));
@@ -88,7 +105,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<A
     cmd.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, cascades, Transform::from_translation(if asked("low") { Vec3::new(-3.0, 0.8, 1.0) } else { Vec3::new(-2.0, 3.0, 3.0) }).looking_at(Vec3::ZERO, Vec3::Y)));
 }
 /// Six stretches of 4 s, none and all turn about. The first 1.5 s of each do not count.
-fn tick(mut c: ResMut<Clock>, mut wood: Query<&mut Visibility, With<Wood>>, mut exit: MessageWriter<AppExit>) {
+fn tick(mut c: ResMut<Clock>, mut wood: Query<&mut Visibility, With<Wood>>, drawn: Query<(), With<Mesh3d>>, mut exit: MessageWriter<AppExit>) {
     if !c.done.is_empty() {
         // Between two stretches. The clock stands still until the card has nothing left to draw.
         let took = CLEARED.swap(0, Ordering::Acquire);
@@ -107,6 +124,9 @@ fn tick(mut c: ResMut<Clock>, mut wood: Query<&mut Visibility, With<Wood>>, mut 
     let mid = c.frames.get(c.frames.len() / 2).copied().unwrap_or(0.0);
     let on = c.phase % 2 == 1;
     let line = format!("{}: median {mid:.2} ms over {} frames", if on { "300 trees" } else { "none     " }, c.frames.len());
+    let middle = |v: &mut Vec<f32>| { v.sort_by(f32::total_cmp); v.get(v.len() / 2).copied().unwrap_or(0.0) };
+    let (game, render) = (middle(&mut c.game), middle(&mut c.render));
+    println!("{}, processor: game {game:.2} ms, render {render:.2} ms, {} entities with a mesh", if on { "trees" } else { "none" }, drawn.iter().count());
     if on { c.on.push(mid) } else { c.off.push(mid) }
     if asked("pile") && !asked("clear") {
         println!("{line}");
@@ -121,6 +141,8 @@ fn tick(mut c: ResMut<Clock>, mut wood: Query<&mut Visibility, With<Wood>>, mut 
 /// Shows or hides the trees and starts the clock anew.
 fn next(c: &mut Clock, wood: &mut Query<&mut Visibility, With<Wood>>, exit: &mut MessageWriter<AppExit>) {
     c.frames.clear();
+    c.game.clear();
+    c.render.clear();
     (c.since, c.last) = (0.0, None);
     c.phase += 1;
     for mut v in wood { *v = if c.phase % 2 == 1 { Visibility::Inherited } else { Visibility::Hidden } }
