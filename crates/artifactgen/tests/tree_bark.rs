@@ -344,10 +344,10 @@ fn fine_detail_fades_before_the_first_bark_join() {
 
 #[test]
 fn surface_density_at_chest_height() {
-    for kind in [TreeKind::Pine, TreeKind::Oak] {
+    for (kind, h) in [(TreeKind::Pine, 4.), (TreeKind::Pine, 8.), (TreeKind::Pine, 12.), (TreeKind::Oak, 12.)] {
         let t = generate_tree(&TreeParams {
             bark_size: Some(2048),
-            ..params(kind, 12.)
+            ..params(kind, h)
         });
         let m = &t.lods[0].wood;
         let width = t.bark.tex.normal.size as f32;
@@ -372,7 +372,7 @@ fn surface_density_at_chest_height() {
             assert!(values.len() > 20);
             values.sort_by(f32::total_cmp);
             println!(
-                "{kind:?}: mm per pixel median {:.3}, p95 {:.3}",
+                "{kind:?} {h} m: mm per pixel median {:.3}, p95 {:.3}",
                 values[values.len() / 2],
                 values[values.len() * 95 / 100]
             );
@@ -406,4 +406,39 @@ fn tree_cost() {
             t.bark.ms, t.ms
         );
     }
+}
+
+#[test]
+fn crown_age_changes_pine_cracks_even_at_fixed_diameter() {
+    // Hold diameter, seed and roots fixed. A different crown must not be
+    // able to change the bark indirectly through the pull from a root.
+    let at = |age| {
+        let tree = generate_tree(&TreeParams {
+            age: Some(age),
+            roots: 0.,
+            bark_size: Some(512),
+            ..params(TreeKind::Pine, 10.)
+        });
+        let z = tree.bark.height;
+        let mut floor = Vec::new();
+        let mut splits = 0;
+        for y in z.height - 180..z.height - 20 {
+            let mut open = z.metres(z.width - 1, y) < -0.002;
+            for x in 0..z.width {
+                let h = z.metres(x, y);
+                floor.push(h);
+                if !open && h < -0.002 {
+                    splits += 1;
+                }
+                open = h < -0.002;
+            }
+        }
+        floor.sort_by(f32::total_cmp);
+        (floor[floor.len() / 100], splits)
+    };
+    let young = at(0.);
+    let old = at(1.);
+    println!("1% depth and split crossings, young {young:?}, old {old:?}");
+    assert!(young.0 > -0.002 && old.0 < -0.004);
+    assert!(old.1 > young.1 * 3 + 160);
 }
