@@ -82,9 +82,10 @@ fn main() {
 fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>) {
     let bare = plan.says("bare") || plan.says("truth");
     let other = if plan.says("beech") { TreeKind::Beech } else if plan.says("birch") { TreeKind::Birch } else { TreeKind::Pine };
+    let near = if ["pine", "beech", "birch", "all"].iter().any(|k| plan.says(k)) { other } else { TreeKind::Oak };
     let trees = [if plan.says("all") { other } else { TreeKind::Oak }, other].map(|k| {
         let mut t = Thing::Tree(TreeParams::fit(k, 11.0, plan.number("seed=", 2.0) as u32)).bake();
-        if k == TreeKind::Oak { let _ = LEAF.set(sunny_leaf(&t)); }
+        if k == near { let _ = LEAF.set(sunny_leaf(&t)); }
         // The far picture holds the same shade as the mesh.
         if bare && let Some(far) = &mut t.turning {
             far.tex.orm.unpack();
@@ -146,7 +147,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     if !plan.linear() && big == 1 { cam.insert(Fxaa::default()); }
     if !plan.says("noao") && !plan.says("truth") { cam.insert(ScreenSpaceAmbientOcclusion::default()); }
 }
-/// The near oak's outermost leaf card towards the low sun, between 2 and 4 m up.
+/// The near tree's outermost leaf card towards the low sun, between 2 and 4 m up.
 static LEAF: std::sync::OnceLock<Vec3> = std::sync::OnceLock::new();
 const LOW_SUN: Vec3 = Vec3::new(1.0, 0.0, -0.45);
 fn sunny_leaf(oak: &bevy_artifactgen::artifactgen::thing::Baked) -> Vec3 {

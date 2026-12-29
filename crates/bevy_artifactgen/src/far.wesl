@@ -58,7 +58,7 @@ fn chance(p: vec3<f32>, soft: vec3<f32>, size: f32) -> u32 {
 }
 // The picture knows only the soft direction of the crown. Lit by that, a whole side of the crown shines at once, 40 % too bright at noon. Real
 // leaves lie every which way. So each place of the size of a leaf gets a direction of its own, spread as leaves are that lie evenly all round.
-// It stays the same from frame to frame. `pixel`: metres.
+// Which place gets which number, and when it takes the next size, is fixed to the tree. The direction itself turns with the eye. `pixel`: metres.
 fn one_leaf(p: vec3<f32>, soft: vec3<f32>, eye: vec3<f32>, pixel: f32) -> vec3<f32> {
     // Never under one and a half pixels, or it would shimmer in the distance.
     let doubled = log2(1.5 * pixel / 0.12);

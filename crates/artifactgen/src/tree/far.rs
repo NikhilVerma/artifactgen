@@ -158,7 +158,7 @@ pub struct Turning {
     pub give: f32,
     /// Draw it from this many metres on, instead of the levels.
     pub from: f32,
-    /// Where the picture casts the sun's shadow on real leaves, move it nearer to the sun by this share of `wide`, 0 to 1. The picture is a skin,
+    /// Where the picture casts the sun's shadow on real leaves, move it nearer to the sun by this share of `wide`, 0 to 1; what is no number counts as 0. The picture is a skin,
     /// and real leaves also stand in front of it. Not where the picture itself shows.
     pub nearer: f32,
     /// Light each place of the size of a leaf by a direction of its own, as leaves lie every which way. The picture knows only the soft direction of

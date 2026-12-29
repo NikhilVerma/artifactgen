@@ -252,17 +252,19 @@ pub struct ThingHandles {
     /// A tree's far shape, and from where on it stands in for the whole tree.
     far: Option<(Handle<Mesh>, Handle<FarMaterial>, f32)>,
     /// Up to this many metres a tree's leaves cast its shadow, and from there on its far card does, which costs less and draws coarser
-    /// patches. It counts at scale 1 and quality 1, like all distances here. 0 turns it off: then only the finest leaves cast for themselves,
-    /// up to where they end. `f32::INFINITY` lets leaves cast as far as they show.
+    /// patches. It counts at scale 1 and quality 1, like all distances here. With 0 the card takes over
+    /// where the finest leaves end, in a tree with several kinds of leaves where the longest of them end. `f32::INFINITY` lets leaves cast as far as they show.
     pub leaves_cast_to: f32,
 }
+/// `Turning::nearer` as it may be. What is no number counts as 0.
+fn shift(nearer: f32) -> f32 { if nearer.is_finite() { nearer.clamp(0.0, 1.0) } else { 0.0 } }
 fn upload_far(t: &Turning, swings: f32, spread: f32, meshes: &mut Assets<Mesh>, mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> (Handle<Mesh>, Handle<FarMaterial>) {
     let mut tex = t.tex.clone();
     if !cover::READS_BC.load(std::sync::atomic::Ordering::Relaxed) { for t in [&mut tex.albedo, &mut tex.normal, &mut tex.orm] { t.unpack() } }
     let base = to_material(&tex, images, false);
     filter_less(&base, images);
     let base = StandardMaterial { opaque_render_method: OpaqueRendererMethod::Forward, alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: 1.0, double_sided: true, cull_mode: None, occlusion_texture: None, ..base };
-    let nearer = t.nearer.clamp(0.0, 1.0);
+    let nearer = shift(t.nearer);
     let nearer = if t.every_way { nearer } else { -1.0 - nearer };
     let shape = Vec4::new(t.centre.y, t.wide, t.tall, t.give);
     let mat = mats.add(FarMaterial { base, extension: Turn { wind: WindUniform { before: Vec4::new(0.0, swings, spread, nearer), ..default() }, shape, ..default() } });
@@ -530,6 +532,10 @@ mod tests {
         let four = [Mesh::ATTRIBUTE_POSITION.id, Mesh::ATTRIBUTE_NORMAL.id, Mesh::ATTRIBUTE_UV_0.id, Mesh::ATTRIBUTE_TANGENT.id];
         assert_eq!(has(to_mesh(wood, false)), four);
         assert!(has(to_grown_mesh(wood, false)).contains(&Mesh::ATTRIBUTE_UV_1.id), "a still tree lost its shares");
+    }
+    #[test]
+    fn a_shift_that_is_no_number_does_nothing() {
+        assert_eq!([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.05, 7.0].map(shift), [0.0, 0.0, 0.0, 0.0, 0.05, 1.0]);
     }
     #[test]
     fn wider_cards_stay_where_they_are() {
