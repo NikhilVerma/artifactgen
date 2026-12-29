@@ -56,8 +56,8 @@ fn kept(open: vec2<f32>, n: vec3<f32>, down: vec3<f32>, up: vec3<f32>, own: vec3
     let above = up * (0.5 + 0.5 * n.y);
     let below = down * (0.5 - 0.5 * n.y);
     // The leaf sum of `light_leaf`, for each half.
-    let from = vec2<f32>(1.0) - open;
-    return (above * open.y / (1.0 - own * from.y) + below * open.x / (1.0 - own * from.x)) / max(above + below, vec3<f32>(1e-9));
+    let hidden = vec2<f32>(1.0) - open;
+    return (above * open.y / (1.0 - own * hidden.y) + below * open.x / (1.0 - own * hidden.x)) / max(above + below, vec3<f32>(1e-9));
 }
 
 // `sky`: the share of the lower half and of the upper one that the plant itself leaves open here, from its mesh or its picture. `leaf`: this is a leaf, not wood or
