@@ -2,7 +2,7 @@
 //! cargo run --release -p bevy_artifactgen --example treelight -- OUT TAG LIGHTS VIEWS [words]
 //! Lights: noon, low, cloud, colour (orange from one side, blue from the other, no sun), suns (two of them), or a SKY.hdr.
 //! Views: fern, near, canopy, middle, thirty (one oak 30 m away, sun from the side), far, floor and leaves (shadows on the ground), row, walk0 to walk9 (68 to 50 m from a tree).
-//! Words: `noao` without the engine's occlusion. `seed=5` grows other trees, `pine` puts a pine where the near oak stands.
+//! Words: `noao` without the engine's occlusion. `seed=5` grows other trees, `pine` puts a pine where the near oak and the one 30 m away stand.
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
 //! `dull` takes the gloss off leaves. `faces` gives every leaf the direction of its own face, not the soft one of the crown.
@@ -106,7 +106,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     if bare { for (_, m) in meshes.iter_mut() { m.remove_attribute(Mesh::ATTRIBUTE_UV_1); } }
     let turned = |x: f32, z: f32| Transform::from_xyz(x, 0.0, z).with_rotation(Quat::from_rotation_y(x * 1.7 + z));
     for (kind, x, z) in [(plan.says("pine") as usize, 6.5, -13.0), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)] { spawn_thing(&mut cmd, &trees[kind], turned(x, z), plan.number("quality=", 1.0)); }
-    if plan.shots.iter().any(|s| s.0 == "thirty") { spawn_thing(&mut cmd, &trees[0], turned(60.0, -36.0), plan.number("quality=", 1.0)); }
+    if plan.shots.iter().any(|s| s.0 == "thirty") { spawn_thing(&mut cmd, &trees[plan.says("pine") as usize], turned(60.0, -36.0), plan.number("quality=", 1.0)); }
     for i in 0..14 { spawn_thing(&mut cmd, &trees[i % 2], turned(i as f32 * 8.0 - 52.0 + (i * 5 % 3) as f32, -112.0 - (i * 7 % 5) as f32 * 4.0), plan.number("quality=", 1.0)); }
     for i in 0..26 {
         let (a, r) = (i as f32 * 2.4, 0.26 * (i as f32).sqrt());

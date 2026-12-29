@@ -1,7 +1,7 @@
 //! What light really does in the trees of `treelight`: a small path tracer on the processor, for the view `near`. Leaves are flat cards
 //! cut out of their own texture. They bounce a part of the light and let a part through, evenly to all sides, again and again.
 //! cargo run --release -p bevy_artifactgen --example crown_truth -- OUT.f32 noon|cloud|low [paths a pixel] [green=0.177 red=.. blue=.. through=0.66]
-//! [seed=2] [pine] [size=400x250] [rows=0..250]. `pine` puts a pine where the near oak stands.
+//! [seed=2] [pine] [size=400x250] [rows=0..250]. `pine` puts a pine where the near oak and the one 30 m away stand.
 //! `thirty` takes that view of `treelight`, one oak 30 m away, and counts its leaves in place of the near tree's.
 //! `level=1` takes that tree on its second mesh level: the engine shows an 11 m oak so from 17.6 m on.
 //! `canopy` looks up from under the near tree, as `treelight` does.
@@ -167,7 +167,7 @@ fn main() {
     stand.extend((0..14usize).map(|i| (i % 2, i as f32 * 8.0 - 52.0 + (i * 5 % 3) as f32, -112.0 - (i * 7 % 5) as f32 * 4.0)));
     let thirty = a.iter().any(|w| w == "thirty");
     let level = number("level=").unwrap_or(0.0) as usize;
-    if thirty { stand.insert(0, (0, 60.0, -36.0)) }
+    if thirty { stand.insert(0, (stand[0].0, 60.0, -36.0)) }
     for (n, (kind, x, z)) in stand.into_iter().enumerate() {
         let turn = bevy::math::Quat::from_rotation_y(x * 1.7 + z);
         for p in baked[kind].parts.iter().filter(|p| p.name != "far") {
