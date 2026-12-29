@@ -240,6 +240,8 @@ use artifactgen::{thing::Baked, tree::Turning};
 pub struct ThingHandles {
     /// Place, then levels: mesh (none shows nothing), material, and how far it shows. The flag says if it is made of leaves.
     parts: Vec<(Vec3, bool, Vec<(Option<Handle<Mesh>>, Handle<CoverMaterial>, f32)>)>,
+    /// For each part the leaves that cast behind the first level, if not the ones that show. See `WIDER`.
+    wide: Vec<Option<Handle<Mesh>>>,
     /// A tree's far shape, and from where on it stands in for the whole tree.
     far: Option<(Handle<Mesh>, Handle<FarMaterial>, f32)>,
     /// Up to this many metres a tree's leaves cast its shadow, and from there on its far card does, which costs less and draws coarser
@@ -293,6 +295,26 @@ fn hidden_spread(leaves: &artifactgen::mesh::MeshData) -> f32 {
     let mean = (sum / area).clamp(0.05, 1.0);
     2.0 * (1.0 - mean * mean) / (3.0 * mean - mean.powi(3))
 }
+/// How much wider a tree's leaves cast than they are, behind the finest level. Coarser levels let more sun in: at noon an oak on its second
+/// level is a fifth brighter than on its first, and in a path trace the finest oak is the darker one too.
+const WIDER: f32 = 1.1;
+/// Every card grown round its own middle.
+fn wider(m: &MeshData, by: f32) -> MeshData {
+    fn find(root: &mut [usize], mut i: usize) -> usize {
+        while root[i] != i { root[i] = root[root[i]]; i = root[i] }
+        i
+    }
+    let mut root: Vec<usize> = (0..m.pos.len()).collect();
+    for t in m.idx.chunks_exact(3) { for k in 1..3 {
+        if t.iter().any(|i| *i as usize >= m.pos.len()) { continue }
+        let (a, b) = (find(&mut root, t[0] as usize), find(&mut root, t[k] as usize));
+        root[a] = b;
+    } }
+    let own: Vec<usize> = (0..root.len()).map(|i| find(&mut root, i)).collect();
+    let mut mid = vec![(crate::artifactgen::glam::Vec3::ZERO, 0.0f32); root.len()];
+    for (p, o) in m.pos.iter().zip(&own) { mid[*o] = (mid[*o].0 + *p, mid[*o].1 + 1.0) }
+    MeshData { pos: m.pos.iter().zip(&own).map(|(p, o)| { let c = mid[*o].0 / mid[*o].1; c + (*p - c) * by }).collect(), ..m.clone() }
+}
 /// Leaves that share a texture and a swing share a material, so the finest level of the first part speaks for all of them.
 pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, far_mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> ThingHandles {
     let mut made: Vec<((usize, bool, u32), Handle<CoverMaterial>)> = vec![];
@@ -324,7 +346,12 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
         (p.at, p.leafy, levels)
     }).collect();
     let leaves_cast_to = far.as_ref().map_or(0.0, |f| f.2 * LEAVES_CAST);
-    ThingHandles { parts, far, leaves_cast_to }
+    // The third level casts behind the first, see `casters`.
+    let wide = b.parts.iter().filter(|p| b.turning.is_none() || p.name != "far").map(|p| {
+        let l = p.levels.get(2).filter(|l| p.leafy && far.is_some() && !l.mesh.idx.is_empty())?;
+        Some(meshes.add(to_mesh(&wider(&l.mesh, WIDER), p.swings > 0.0)))
+    }).collect();
+    ThingHandles { parts, wide, far, leaves_cast_to }
 }
 /// Spawns a thing with all its levels of detail. `quality` stretches the switch distances.
 pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality: f32) -> Entity {
@@ -340,7 +367,7 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
     let casts = |a: f32, b: f32| VisibilityRange { start_margin: edge(a), end_margin: if Some(b) == from_card { hand_over.clone() } else { edge(b) }, use_aabb: false };
     cmd.spawn((at, Visibility::default()))
         .with_children(|c| {
-            for (place, _, levels) in &h.parts {
+            for ((place, _, levels), wide) in h.parts.iter().zip(&h.wide) {
                 let mut from = 0.0;
                 for (i, (mesh, mat, until)) in levels.iter().enumerate() {
                     let last = i + 1 == levels.len();
@@ -357,6 +384,7 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
                 let Some(end) = from_card else { continue };
                 for (who, a, b) in casters(&levels.iter().map(|l| (l.0.is_some(), l.2 * q)).collect::<Vec<_>>(), end) {
                     let (Some(m), mat, _) = &levels[who] else { continue };
+                    let m = wide.as_ref().filter(|_| who == 2).unwrap_or(m);
                     if a > 0.0 || who > 0 { c.spawn((Mesh3d(m.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place), casts(a, b), RenderLayers::layer(SHADOW_ONLY))); }
                 }
             }
@@ -401,6 +429,17 @@ mod tests {
         assert!(casters(&[(false, 10.0), (false, 44.0)], 30.0).is_empty());
         // An oak takes one more entity for each part.
         assert_eq!(casters(&[(true, 17.6), (true, 44.0), (true, 99.0)], 29.92), [(0, 0.0, 17.6), (2, 17.6, 29.92)]);
+    }
+    #[test]
+    fn wider_cards_stay_where_they_are() {
+        let two = MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::X * 5.0, Vec3::X * 6.0, Vec3::X * 5.0 + Vec3::Y], idx: vec![0, 1, 2, 3, 4, 5], ..Default::default() };
+        let w = wider(&two, 1.1);
+        for t in 0..2 {
+            let v = |m: &MeshData, k: usize| m.pos[t * 3 + k];
+            let mid = |m: &MeshData| (v(m, 0) + v(m, 1) + v(m, 2)) / 3.0;
+            assert!(mid(&w).distance(mid(&two)) < 1e-5 && (v(&w, 0).distance(v(&w, 1)) - 1.1).abs() < 1e-5);
+        }
+        assert!(wider(&MeshData::default(), 1.1).pos.is_empty());
     }
     #[test]
     fn a_tree_without_wind_keeps_its_shares() {
