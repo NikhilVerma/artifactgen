@@ -13,7 +13,11 @@ import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(VISIBILITY_RANGE_DITHER)
-import bevy_pbr::render::{mesh_bindings::mesh, mesh_view_bindings::{view, visibility_ranges}};
+import bevy_artifactgen::range::fading;
+@if(VISIBILITY_RANGE_DITHER && SUN_SHADOW)
+import bevy_artifactgen::range::{far_end, has_range};
+@if(VISIBILITY_RANGE_DITHER && SUN_SHADOW)
+import bevy_pbr::render::mesh_view_bindings::view;
 
 struct Out {
     // Both passes must land on the very same depth.
@@ -47,23 +51,18 @@ fn scattered(uv: vec2<f32>) -> f32 {
     var h = (c.x * 1597334677u) ^ (c.y * 3812015801u);
     h = (h ^ (h >> 15u)) * 2246822519u;
     h = h ^ (h >> 13u);
-    return 1.0 + log(max(f32(h & 0xffffu) / 65536.0, 0.02));
+    // The cut at 0.02 lifts the mean of the logarithm from -1 to -0.98.
+    return 0.98 + log(max(f32(h & 0xffffu) / 65536.0, 0.02));
 }
 
-@if(VISIBILITY_RANGE_DITHER)
-// How far this plant fades. Bevy takes one without distances for gone.
-fn fading(instance_index: u32, at: vec4<f32>) -> i32 {
-    if (mesh[instance_index].flags & 0xffffu) == 0xffffu { return 0; }
-    return mesh_functions::get_visibility_range_dither_level(instance_index, at);
-}
-@if(VISIBILITY_RANGE_DITHER)
+@if(VISIBILITY_RANGE_DITHER && SUN_SHADOW)
 // How much the depth is scattered: in full over real leaves, and not at all once the far picture itself shows. Its own smooth depth would cross
 // the scattered one again and again, and each crossing draws a line. `spawn_thing` hides the distance from which it shows in the far end of
 // the caster's range.
 fn scatter_at(instance_index: u32, at: vec3<f32>) -> f32 {
-    let i = mesh[instance_index].flags & 0xffffu;
-    if i == 0xffffu { return 0.0; }
-    let shows = visibility_ranges[i].w - visibility_ranges[i].z;
+    if !has_range(instance_index) { return 0.0; }
+    let end = far_end(instance_index);
+    let shows = end.y - end.x;
     return 1.0 - smoothstep(0.8 * shows, 0.93 * shows, length(view.lod_view_world_position.xyz - at));
 }
 
@@ -80,7 +79,7 @@ fn vertex(v: Vertex) -> Out {
     out.position.z = min(out.position.z, 1.0);
     out.card = c.flat_at;
     out.eye = vec4<f32>(c.eye, 0.0);
-@if(VISIBILITY_RANGE_DITHER)
+@if(VISIBILITY_RANGE_DITHER && SUN_SHADOW)
     out.eye.w = scatter_at(v.instance_index, world_from_local[3].xyz);
     out.instance_index = v.instance_index;
 @if(MOTION_VECTOR_PREPASS)
@@ -108,10 +107,13 @@ fn fragment(in: Out) -> Drawn {
 @if(SUN_SHADOW) {
     // The shadow starts at the leaf, not at the card.
     let deep = surface_at(spot).z;
-    let y = in.world_position.y + (turned * in.eye.xyz).y * deep - m[3].y;
-    // An eighth of half the width: 0.8 m for an oak of 11 m. There the patches of its crown at noon are as strong as under real leaves. `w`: `Turning::nearer`.
-    let more = max((scattered(spot.uv) * 0.125 + wind.before.w) * shape.y * in.eye.w, -0.5 * max(y, 0.0) / max(in.eye.y, 0.05));
-    out.depth = clamp(position_world_to_clip(in.world_position.xyz + turned * (in.eye.xyz * (deep + more))).z, 0.0, 1.0);
+    // One step along the look, in the world: as long as the tree is large.
+    let along = turned * in.eye.xyz;
+    let y = in.world_position.y + along.y * deep - m[3].y;
+    let nearer = select(wind.before.w, -1.0 - wind.before.w, wind.before.w < 0.0);
+    // An eighth of half the width: 0.8 m for an oak of 11 m. There the patches of its crown at noon are as strong as under real leaves.
+    let more = max((scattered(spot.uv) * 0.125 + nearer) * shape.y * in.eye.w, -0.5 * max(y, 0.0) / max(along.y, 0.05 * length(along)));
+    out.depth = clamp(position_world_to_clip(in.world_position.xyz + along * (deep + more)).z, 0.0, 1.0);
 }
     return out;
 }

@@ -1653,7 +1653,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     // Measured on 11 m trees from 30 m, at noon and with the sun 14 degrees high, against the shadow of their own leaves: the sun on oak and beech comes nearer
     // to it, on pine and birch it gets too weak.
     let nearer = if matches!(p.kind, TreeKind::Oak | TreeKind::Beech) { 0.05 } else { 0.0 };
-    let turning = Turning { nearer, ..Turning::draw(&whole, p.texture_size.min(2048) * 2, give(Vec3::Y * h), h * 4.0) };
+    // The same way from 52 and 68 m, as a player sees it: the crown comes nearer to its own leaves, but a birch moves away from them.
+    let turning = Turning { nearer, every_way: p.kind != TreeKind::Birch, ..Turning::draw(&whole, p.texture_size.min(2048) * 2, give(Vec3::Y * h), h * 4.0) };
     TreeAsset { params: p.clone(), bark, leaves: tex, lods, far, turning, trunk: base, foot, ms: clock.ms() }
 }
 

@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct WindUniform {
     pub now: Vec4,
     /// `y` holds how many times a second this kind of plant swings, `z` how far its leaves spread round their soft direction,
-    /// `w` on a far picture `Turning::nearer`.
+    /// `w` on a far picture `Turning::nearer`, or -1 less that
+    /// where its leaves keep the soft direction.
     pub before: Vec4,
 }
 /// The wind and shade of leaves and wood. A tree's depth pictures sit in `StandardMaterial::depth_map`, with 0 parallax layers: that
@@ -146,6 +147,7 @@ impl MaterialExtension for Turn {
         fade_in_sun(d, key.mesh_key);
         if key.mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) && let Some(f) = &mut d.fragment {
             f.shader_defs.push("SUN_SHADOW".into());
+            d.vertex.shader_defs.push("SUN_SHADOW".into());
         }
         Ok(())
     }
@@ -154,6 +156,7 @@ pub struct CoverPlugin;
 impl Plugin for CoverPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "wind.wesl");
+        bevy::shader::load_shader_library!(app, "range.wesl");
         bevy::shader::load_shader_library!(app, "leaf.wesl");
         bevy::shader::load_shader_library!(app, "crown.wesl");
         bevy::shader::load_shader_library!(app, "turn.wesl");

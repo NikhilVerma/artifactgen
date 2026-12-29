@@ -17,6 +17,8 @@ import bevy_artifactgen::leaf::{card_normal, light_crown, light_leaf, rougher, u
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(VISIBILITY_RANGE_DITHER)
+import bevy_artifactgen::range::fading;
 
 // Only trees have this: their size as in `turn.wesl`. A width of 0 means it is none. Their depth pictures sit in Bevy's own slot for
 // a depth map, because some devices allow only 16 textures and Bevy already uses most.
@@ -60,7 +62,7 @@ fn vertex(v: Vertex) -> Placed {
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = v.instance_index;
 @if(VISIBILITY_RANGE_DITHER)
-    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(v.instance_index, world_from_local[3]);
+    out.visibility_range_dither = fading(v.instance_index, world_from_local[3]);
     return out;
 }
 

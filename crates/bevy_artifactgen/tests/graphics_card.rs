@@ -1201,10 +1201,44 @@ fn the_lower_half_counts_near_and_far() {
             let y = up / (1.0 + up * up as f32).sqrt();
             let want = 0.2 * (0.5 + 0.5 * y) + 0.6 * (0.5 - 0.5 * y);
             println!("{}, leaning {up}: {:.3}, should be {want:.3}", if made == Made::Wood { "near" } else { "far" }, some[1] / all[1]);
-            if (some[1] / all[1] - want).abs() > 0.03 { wrong += 1 }
+            // Black over black is no number, and no number is wrong too.
+            assert!(all[1] > 0.005, "the open card is black");
+            if !((some[1] / all[1] - want).abs() <= 0.03) { wrong += 1 }
         }
     }
     assert_eq!(wrong, 0);
+}
+/// The light of a far oak in the sun, seen from here. Linear, all pixels it covers.
+fn far_oak_from(eye: Vec3) -> Vec<f32> {
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() });
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let mut picture = Image::new_target_texture(200, 200, TextureFormat::Rgba16Float, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::linear_rgb(0.0, 0.0, 1.0).into(), ..default() }, Hdr, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, bevy::core_pipeline::tonemapping::DebandDither::Disabled, Projection::from(PerspectiveProjection { fov: 0.12, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_translation(eye).looking_at(Vec3::Y * 3.0, Vec3::Z)));
+        cmd.insert_resource(Target(picture));
+        cmd.spawn((DirectionalLight::default(), Transform::from_translation(LEFT).looking_at(Vec3::ZERO, Vec3::Y)));
+        let oak = Thing::Tree(TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Oak, 6.0, 1) }).bake();
+        let h = upload_thing(&oak, &mut meshes, &mut leaves, &mut far, &mut images);
+        spawn_thing(&mut cmd, &h, Transform::default(), 1.0);
+    });
+    let image = shot(app).expect("the device refused");
+    let v: Vec<f32> = image.data.as_ref().unwrap().chunks_exact(2).map(|b| half::f16::from_le_bytes([b[0], b[1]]).to_f32()).collect();
+    assert!(v.iter().all(|v| v.is_finite()), "a pixel is no number, seen from {eye}");
+    v.chunks_exact(4).filter(|p| p[2] < 0.9).map(|p| p[1]).collect()
+}
+/// Straight above or below a tree no side is right or left. Nothing may turn black or into no number there, as on a map.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_far_tree_is_lit_from_straight_above_and_below() {
+    let mean = |p: &[f32]| p.iter().sum::<f32>() / p.len().max(1) as f32;
+    for y in [70.0, -70.0] {
+        let (straight, aside) = (far_oak_from(Vec3::new(0.0, y, 0.0)), far_oak_from(Vec3::new(0.7, y, 0.0)));
+        println!("from {y} m: {} places with {:.3}, a step aside {} with {:.3}", straight.len(), mean(&straight), aside.len(), mean(&aside));
+        assert!(aside.len() > 3000 && mean(&aside) > 0.005, "no oak in the picture");
+        assert!((straight.len() as f32 / aside.len() as f32 - 1.0).abs() < 0.1 && (mean(&straight) / mean(&aside) - 1.0).abs() < 0.15);
+    }
 }
 /// Reads one corner of a blade back through the shader's own `opened`. Each column of the picture is one number: green where it is right.
 #[derive(Asset, bevy::render::render_resource::AsBindGroup, TypePath, Clone)]

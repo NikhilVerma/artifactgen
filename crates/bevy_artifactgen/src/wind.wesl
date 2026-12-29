@@ -1,7 +1,8 @@
 struct Wind {
     // xy: direction, z: strength, w: time in seconds.
     now: vec4<f32>,
-    // x: time one frame ago, y: swings per second of this kind of plant, z: how far leaves spread round their soft direction, for gloss.
+    // x: time one frame ago, y: swings per second of this kind of plant, z: how far leaves spread round their soft direction, for gloss,
+    // w: on a far picture how far it casts nearer to the sun, or -1 less that where its leaves keep the soft direction.
     before: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wind: Wind;

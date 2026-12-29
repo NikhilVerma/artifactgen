@@ -8,7 +8,7 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 import bevy_artifactgen::turn::{turn, give_at, find, is_leaf, color_at, normal_at, surface_at, shape};
-import bevy_artifactgen::crown::past_shadow_maps;
+import bevy_artifactgen::crown::{past_shadow_maps, right_of};
 import bevy_artifactgen::wind::{bend, wind};
 
 import bevy_artifactgen::leaf::{light_crown, rougher};
@@ -17,6 +17,8 @@ import bevy_artifactgen::leaf::{light_crown, rougher};
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::ssao::utils::ssao_multibounce;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(VISIBILITY_RANGE_DITHER)
+import bevy_artifactgen::range::fading;
 
 struct Out {
     // Both passes must land on the very same depth.
@@ -42,26 +44,33 @@ fn vertex(v: Vertex) -> Out {
     out.eye = vec4<f32>(c.eye, 0.0);
     out.instance_index = v.instance_index;
 @if(VISIBILITY_RANGE_DITHER)
-    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(v.instance_index, world_from_local[3]);
+    out.visibility_range_dither = fading(v.instance_index, world_from_local[3]);
     return out;
 }
 
-// The picture knows only the soft direction of the crown. Lit by that, a whole side of the crown shines at once, 40 % too bright at noon. Real
-// leaves lie every which way. So each place of the size of a leaf gets a direction of its own, spread as leaves are that lie evenly all round.
-// It stays with the tree. `pixel`: metres.
-fn one_leaf(p: vec3<f32>, soft: vec3<f32>, eye: vec3<f32>, pixel: f32) -> vec3<f32> {
-    // Never under one and a half pixels, or it would shimmer in the distance.
-    let size = 0.12 * exp2(ceil(max(log2(1.5 * pixel / 0.12), 0.0)));
-    // The soft direction jumps from leaf to leaf. It keeps the cells from showing as cubes.
-    let c = vec3<u32>(vec3<i32>(floor(p / size + 0.7 * soft)));
+// One number for each place of 12 cm, doubled `size` times. The soft direction jumps from leaf to leaf, and keeps the cells from showing as cubes.
+fn chance(p: vec3<f32>, soft: vec3<f32>, size: f32) -> u32 {
+    let c = vec3<u32>(vec3<i32>(floor(p / (0.12 * exp2(size)) + 0.7 * soft)));
     var h = (c.x * 1597334677u) ^ (c.y * 3812015801u) ^ (c.z * 2798796415u);
     h = (h ^ (h >> 15u)) * 2246822519u;
     h = (h ^ (h >> 13u)) * 3266489917u;
-    h = h ^ (h >> 16u);
+    return h ^ (h >> 16u);
+}
+// The picture knows only the soft direction of the crown. Lit by that, a whole side of the crown shines at once, 40 % too bright at noon. Real
+// leaves lie every which way. So each place of the size of a leaf gets a direction of its own, spread as leaves are that lie evenly all round.
+// It stays the same from frame to frame. `pixel`: metres.
+fn one_leaf(p: vec3<f32>, soft: vec3<f32>, eye: vec3<f32>, pixel: f32) -> vec3<f32> {
+    // Never under one and a half pixels, or it would shimmer in the distance.
+    let doubled = log2(1.5 * pixel / 0.12);
+    let size = max(ceil(doubled), 0.0);
+    var h = chance(p, soft, size);
+    // Doubled all at once, the whole crown would flash. So some places take the next size sooner, spread over the last third of the way to it.
+    let sooner = max(ceil(doubled + 0.5 * f32(h >> 20u) / 4096.0), 0.0);
+    if sooner > size { h = chance(p, soft, sooner); }
     // One sees more of a leaf that faces the eye.
     let across = f32(h & 0x3ffu) / 1024.0;
     let turn = f32((h >> 10u) & 0x3ffu) / 1024.0 * 6.2831853;
-    let right = normalize(vec3<f32>(eye.z, 0.0, -eye.x));
+    let right = right_of(eye);
     return sqrt(across) * (cos(turn) * right + sin(turn) * cross(eye, right)) + sqrt(1.0 - across) * eye;
 }
 
@@ -103,8 +112,9 @@ fn fragment(in: Out) -> FragmentOutput {
 }
     var out: FragmentOutput;
     var card = pbr.N;
-    if leaf {
-        let right = normalize(vec3<f32>(in.eye.z, 0.0, -in.eye.x));
+    // Not for every kind, see `Turning::every_way`.
+    if leaf && wind.before.w >= 0.0 {
+        let right = right_of(in.eye.xyz);
         card = normalize(turned * one_leaf(right * in.card.x + cross(in.eye.xyz, right) * in.card.y + in.eye.xyz * surface.z, facing.xyz, in.eye.xyz, pixel));
     }
     let past = past_shadow_maps(pbr, card, metallic_roughness_texture, base_color_sampler, shape, m);

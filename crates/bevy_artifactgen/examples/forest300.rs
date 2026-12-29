@@ -9,6 +9,7 @@
 //! The camera draws depth first and takes one sample a pixel. `no_prepass` and `four_samples` undo that. `cut_once` calls
 //! `ThingHandles::cut_once`. `reach=300` lets the sun's shadow maps end at 300 m, not at Bevy's 150.
 //! `low` puts the sun 14 degrees high. `one` plants a single tree, 30 m away. `wide` plants 3000 of them, 60 to 360 m away.
+//! `soft` lights far trees by the soft direction of the crown alone, as without `Turning::every_way`.
 //! It also says what the processor does for one frame, apart from waiting: `game` is Bevy's main schedule, `render` its render schedule.
 //! `card` is what the graphics card still needs once the frame is handed over. It is the one to compare when the processor is busy.
 use bevy::{app::ScheduleRunnerPlugin, camera::{RenderTarget, ShadowLodOrigin}, core_pipeline::prepass::DepthPrepass, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat}, renderer::RenderDevice}};
@@ -85,6 +86,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<A
         let e = spawn_thing(&mut cmd, &kinds[1], Transform::from_xyz(0.0, 0.0, -22.0), quality);
         cmd.entity(all).add_child(e);
     }
+    if asked("soft") { for (_, m) in far.iter_mut() { let w = &mut m.extension.wind.before.w; if *w >= 0.0 { *w = -1.0 - *w } } }
     for i in 0..if asked("wide") { 3000u32 } else { 0 } {
         let (x, z) = ((i % 60) as f32, (i / 60) as f32);
         let e = spawn_thing(&mut cmd, &kinds[(i % 3) as usize], Transform::from_xyz((x - 29.5) * 6.0, 0.0, -52.0 - z * 6.0).with_rotation(Quat::from_rotation_y(i as f32)), quality);

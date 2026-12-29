@@ -6,7 +6,7 @@ import bevy_artifactgen::wind::bend;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(VISIBILITY_RANGE_DITHER)
-import bevy_pbr::render::mesh_bindings::mesh;
+import bevy_artifactgen::range::fading;
 @if(CUT_AND_FADE)
 import bevy_pbr::{prepass::io::VertexOutput, render::pbr_prepass_functions::prepass_sample_color_and_alpha_discard};
 
@@ -32,13 +32,6 @@ struct Placed {
     @location(8) color: vec4<f32>,
     @if(VISIBILITY_RANGE_DITHER)
     @location(9) @interpolate(flat) visibility_range_dither: i32,
-}
-
-@if(VISIBILITY_RANGE_DITHER)
-// How far this plant fades. Bevy takes one without distances for gone.
-fn fading(instance_index: u32, at: vec4<f32>) -> i32 {
-    if (mesh[instance_index].flags & 0xffffu) == 0xffffu { return 0; }
-    return mesh_functions::get_visibility_range_dither_level(instance_index, at);
 }
 
 @vertex

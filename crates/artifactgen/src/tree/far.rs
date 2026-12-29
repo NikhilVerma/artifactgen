@@ -158,9 +158,12 @@ pub struct Turning {
     pub give: f32,
     /// Draw it from this many metres on, instead of the levels.
     pub from: f32,
-    /// Where the picture casts the sun's shadow, move it nearer to the sun by this share of `wide`. The picture is a skin, and real leaves also
-    /// stand in front of it.
+    /// Where the picture casts the sun's shadow on real leaves, move it nearer to the sun by this share of `wide`, 0 to 1. The picture is a skin,
+    /// and real leaves also stand in front of it. Not where the picture itself shows.
     pub nearer: f32,
+    /// Light each place of the size of a leaf by a direction of its own, as leaves lie every which way. The picture knows only the soft direction of
+    /// the crown.
+    pub every_way: bool,
 }
 impl Turning {
     /// Share of a view left empty on each side, so neighbours do not run into each other in the distance.
@@ -208,7 +211,7 @@ impl Turning {
         let mut tex = PbrTextures { albedo, normal: Tex::new(n as u32, n as u32, TexKind::Normal, map(1)), orm: half(TexKind::Linear, map(2)) };
         // The normals need all three numbers, so this is not `PbrTextures::compress`.
         for t in [&mut tex.albedo, &mut tex.normal, &mut tex.orm] { t.compress(TexFormat::Bc7) }
-        Turning { tex, centre, wide, tall, give, from, nearer: 0.0 }
+        Turning { tex, centre, wide, tall, give, from, nearer: 0.0, every_way: false }
     }
 }
 

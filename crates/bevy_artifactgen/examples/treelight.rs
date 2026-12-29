@@ -3,14 +3,15 @@
 //! Lights: noon, low, cloud, colour (orange from one side, blue from the other, no sun), suns (two of them), or a SKY.hdr.
 //! Views: fern, near, canopy, middle, thirty (one oak 30 m away, sun from the side), far, floor and leaves (shadows on the ground), row, walk0 to walk9 (68 to 50 m from a tree),
 //! leafin0 and leafout0 (a leaf from a metre away, the low sun behind it or behind you, the number is centimetres to the side).
-//! Words: `noao` without the engine's occlusion. `seed=5` grows other trees, `pine`, `beech` or `birch` puts one where the near oak and the one 30 m away stand.
+//! Words: `noao` without the engine's occlusion. `seed=5` grows other trees, `pine`, `beech` or `birch` puts one where the near oak and the one 30 m away stand, with `all` in place of every oak.
 //! `time` takes no picture and prints milliseconds a frame, each frame waited for.
 //! `big` draws at double size and without FXAA: shrink the picture by half for smooth edges.
 //! `hd` draws 1920 by 1080, `lens=0.785` takes a game's usual lens (the angle from top to bottom) for every view.
 //! `dull` takes the gloss off leaves, near and far. `faces` gives every leaf the direction of its own face, not the soft one of the crown.
 //! `ground` lights the lower half of the sky map like the ground of this scene: by its real suns and sky. The painted one gets about a
 //! third of the noon sun.
-//! `sunonly` takes the sky's light away and leaves the sun, `front` stops light through leaves, but not through those of far cards.
+//! `soft` lights far trees by the soft direction of the crown alone, as without `Turning::every_way`.
+//! `sunonly` takes the sky's light away and leaves the sun.
 //! `nofloor` takes the light from the lower half of the sky map away.
 //! `quality=100` keeps the finest mesh and its own shadows at every distance.
 //! `pair=12` shows level 1 of every tree at any distance, and level 2 casts its shadow. No far card then.
@@ -80,13 +81,17 @@ fn main() {
 #[allow(clippy::too_many_arguments)]
 fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>) {
     let bare = plan.says("bare") || plan.says("truth");
-    let trees = [TreeKind::Oak, if plan.says("beech") { TreeKind::Beech } else if plan.says("birch") { TreeKind::Birch } else { TreeKind::Pine }].map(|k| {
+    let other = if plan.says("beech") { TreeKind::Beech } else if plan.says("birch") { TreeKind::Birch } else { TreeKind::Pine };
+    let trees = [if plan.says("all") { other } else { TreeKind::Oak }, other].map(|k| {
         let mut t = Thing::Tree(TreeParams::fit(k, 11.0, plan.number("seed=", 2.0) as u32)).bake();
         if k == TreeKind::Oak { let _ = LEAF.set(sunny_leaf(&t)); }
         // The far picture holds the same shade as the mesh.
         if bare && let Some(far) = &mut t.turning {
             far.tex.orm.unpack();
             for m in &mut far.tex.orm.mips { m.chunks_exact_mut(4).for_each(|t| t[0] = 255) }
+            // The share from below, see `Turning::tex`.
+            far.tex.normal.unpack();
+            for m in &mut far.tex.normal.mips { m.chunks_exact_mut(4).for_each(|t| t[3] = 255) }
         }
         upload_thing(&t, &mut meshes, &mut leaves, &mut far, &mut images)
     });
@@ -97,7 +102,6 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     // To take the gloss of leaves apart. Before the sky value goes, which marks our meshes.
     for (_, m) in leaves.iter_mut() {
         if plan.says("dull") { m.base.reflectance = 0.0 }
-        if plan.says("front") { m.base.diffuse_transmission = 0.0 }
         if m.extension.wind.before.z > 0.0 { println!("leaves spread {:.3} round their soft direction", m.extension.wind.before.z) }
         m.base.perceptual_roughness *= plan.number("rough=", 1.0);
     }
@@ -110,11 +114,13 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     // The canopy shade that comes with the mesh. There is no wind here, which sits beside it.
     if bare { for (_, m) in meshes.iter_mut() { m.remove_attribute(Mesh::ATTRIBUTE_UV_1); } }
     for (_, m) in far.iter_mut() {
+        let w = &mut m.extension.wind.before.w;
+        if plan.says("soft") && *w >= 0.0 { *w = -1.0 - *w }
         if plan.says("dull") { m.base.reflectance = 0.0 }
         m.base.perceptual_roughness *= plan.number("rough=", 1.0);
     }
     // Once `dull` missed the far cards, and glossy cards were measured against dull leaves for days.
-    let glossy = leaves.iter().map(|m| m.1.base.reflectance).chain(far.iter().map(|m| m.1.base.reflectance)).filter(|r| *r > 0.0).count();
+    let glossy = leaves.iter().map(|m| m.1.base.reflectance).chain(far.iter().map(|m| m.1.base.reflectance)).filter(|r| *r != 0.0).count();
     if plan.says("dull") { assert!(!leaves.is_empty() && !far.is_empty() && glossy == 0, "dull left {glossy} materials with gloss"); }
     let turned = |x: f32, z: f32| Transform::from_xyz(x, 0.0, z).with_rotation(Quat::from_rotation_y(x * 1.7 + z));
     for (kind, x, z) in [(["pine", "beech", "birch"].iter().any(|k| plan.says(k)) as usize, 6.5, -13.0), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)] { spawn_thing(&mut cmd, &trees[kind], turned(x, z), plan.number("quality=", 1.0)); }
@@ -196,8 +202,8 @@ fn one_pair(plan: Res<Plan>, mut done: Local<bool>, mut cmd: Commands, trees: Qu
         for k in kids.iter() { cmd.entity(k).despawn(); }
         println!("pair {shown}{caster}: {:?} levels in the parts of a tree", parts.iter().map(|p| p.len()).collect::<Vec<_>>());
         cmd.entity(tree).with_children(|c| for p in &parts {
-            c.spawn((p[shown.min(p.len() - 1)].clone(), NotShadowCaster));
-            c.spawn((p[caster.min(p.len() - 1)].clone(), RenderLayers::layer(SHADOW_ONLY)));
+            c.spawn((p.get(shown).expect("no such level").clone(), NotShadowCaster));
+            c.spawn((p.get(caster).expect("no such level").clone(), RenderLayers::layer(SHADOW_ONLY)));
         });
     }
 }
