@@ -72,6 +72,11 @@ impl MaterialExtension for Sway {
     /// pixel once. Without this it also lights every hole of every card in front, only to throw the result away.
     fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         light_once(d, key.mesh_key, key.bind_group_data);
+        if fade_in_sun(d, key.mesh_key) && let Some(f) = &mut d.fragment {
+            f.shader = d.vertex.shader.clone();
+            f.shader_defs.push("CUT_AND_FADE".into());
+            f.entry_point = Some("cut_and_fade".into());
+        }
         // Bevy gives solid plants no fragment stage in the depth prepass. There they would leave the depth of all of them while they
         // fade between two levels, and the holes of the fade would show black.
         if d.fragment.is_none() && d.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into()) && d.vertex.shader_defs.contains(&"VISIBILITY_RANGE_DITHER".into()) {
@@ -79,6 +84,16 @@ impl MaterialExtension for Sway {
         }
         Ok(())
     }
+}
+/// Bevy fades between levels on the screen, but in shadow maps both would cast in full. The sun's pass knows how far away the camera is, so
+/// there our shaders fade too. Lamps don't.
+fn fade_in_sun(d: &mut RenderPipelineDescriptor, key: MeshPipelineKey) -> bool {
+    let sun = key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) && !key.contains(MeshPipelineKey::VISIBILITY_RANGE_DITHER);
+    if sun {
+        d.vertex.shader_defs.push("VISIBILITY_RANGE_DITHER".into());
+        if let Some(f) = &mut d.fragment { f.shader_defs.push("VISIBILITY_RANGE_DITHER".into()) }
+    }
+    sun
 }
 fn light_once(d: &mut RenderPipelineDescriptor, key: MeshPipelineKey, cut: CutOnce) {
     let main = !d.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into());
@@ -127,6 +142,7 @@ impl MaterialExtension for Turn {
     }
     fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         light_once(d, key.mesh_key, key.bind_group_data);
+        fade_in_sun(d, key.mesh_key);
         if key.mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) && let Some(f) = &mut d.fragment {
             f.shader_defs.push("SUN_SHADOW".into());
         }

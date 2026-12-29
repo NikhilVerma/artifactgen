@@ -5,6 +5,10 @@ import bevy_pbr::{
 import bevy_artifactgen::wind::bend;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(VISIBILITY_RANGE_DITHER)
+import bevy_pbr::mesh_bindings::mesh;
+@if(CUT_AND_FADE)
+import bevy_pbr::{prepass::io::VertexOutput, render::pbr_prepass_functions::prepass_alpha_discard};
 
 // Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes.
 struct Placed {
@@ -28,6 +32,13 @@ struct Placed {
     @location(8) color: vec4<f32>,
     @if(VISIBILITY_RANGE_DITHER)
     @location(9) @interpolate(flat) visibility_range_dither: i32,
+}
+
+@if(VISIBILITY_RANGE_DITHER)
+// How far this plant fades. Bevy takes one without distances for gone.
+fn fading(instance_index: u32, at: vec4<f32>) -> i32 {
+    if (mesh[instance_index].flags & 0xffffu) == 0xffffu { return 0; }
+    return mesh_functions::get_visibility_range_dither_level(instance_index, at);
 }
 
 @vertex
@@ -62,7 +73,7 @@ fn vertex(v: Vertex) -> Placed {
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = v.instance_index;
 @if(VISIBILITY_RANGE_DITHER)
-    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(v.instance_index, world_from_local[3]);
+    out.visibility_range_dither = fading(v.instance_index, world_from_local[3]);
     return out;
 }
 
@@ -70,4 +81,11 @@ fn vertex(v: Vertex) -> Placed {
 @fragment
 fn fade(in: Placed) {
     visibility_range_dither(in.position, in.visibility_range_dither);
+}
+@if(CUT_AND_FADE)
+// Leaves in the sun's pass. Bevy's own fragment stage there does not fade.
+@fragment
+fn cut_and_fade(in: VertexOutput) {
+    visibility_range_dither(in.position, in.visibility_range_dither);
+    prepass_alpha_discard(in);
 }

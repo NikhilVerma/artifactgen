@@ -334,7 +334,9 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
     // The finest leaves cast as long as they show.
     let first = h.parts.iter().filter_map(|p| p.2.first().filter(|l| l.0.is_some()).map(|l| if p.2.len() == 1 { f32::MAX } else { l.2 * q })).fold(0.0, f32::max);
     let from_card = card.map(|c| (h.leaves_cast_to * q).max(first).min(c));
-    let still = |a: f32, b: f32| VisibilityRange { start_margin: a..a, end_margin: b..b, use_aabb: false };
+    // The leaves hand their shadow over to the card little by little: 6 m for an oak of 11 m.
+    let hand_over = from_card.map_or(0.0..0.0, |x| if x * 0.9 >= first && card.is_some_and(|c| x * 1.1 <= c) { x * 0.9..x * 1.1 } else { x..x });
+    let still = |a: f32, b: f32| VisibilityRange { start_margin: a..a, end_margin: if Some(b) == from_card { hand_over.clone() } else { b..b }, use_aabb: false };
     cmd.spawn((at, Visibility::default()))
         .with_children(|c| {
             for (place, _, levels) in &h.parts {
@@ -357,11 +359,11 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
                     if a > 0.0 || who > 0 { c.spawn((Mesh3d(m.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place), still(a, b), RenderLayers::layer(SHADOW_ONLY))); }
                 }
             }
-            if let (Some((mesh, mat, _)), Some(card), Some(cast)) = (&h.far, card, from_card) {
+            if let (Some((mesh, mat, _)), Some(card), Some(())) = (&h.far, card, from_card.map(|_| ())) {
                 c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: edge(card), end_margin: 1e5..1e5 + 1.0, use_aabb: false }, NotShadowCaster));
                 // Over the real leaves of a near level its shadow lights the top of the crown in one patch and leaves the middle dark. So it casts
                 // only from where leaves are too small on the screen to pay for their own.
-                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), still(cast, 1e5), RenderLayers::layer(SHADOW_ONLY)));
+                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: hand_over.clone(), end_margin: 1e5..1e5, use_aabb: false }, RenderLayers::layer(SHADOW_ONLY)));
             }
         })
         .id()
