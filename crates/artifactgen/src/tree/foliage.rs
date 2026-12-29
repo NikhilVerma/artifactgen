@@ -103,7 +103,7 @@ fn line(out: &mut Vec<Leaf>, a: Vec2, b: Vec2, half: f32, color: Vec3) {
     out.push(Leaf { at: a, dir: (b - a).normalize_or(Vec2::Y), len: a.distance(b), half, color, lean: Vec2::ZERO, seed: 0, line: true, wood: false });
 }
 /// How much smaller things are on a far twig, so that they keep their true size on its larger card.
-fn far_scale(k: Leafage) -> f32 { if k == Leafage::Pine { 0.54 } else { 0.62 } }
+fn far_scale(k: Leafage) -> f32 { if k == Leafage::Pine { 0.54 } else { 0.49 } }
 /// A whole twig with many small tufts or rosettes, spread evenly with a ragged rim.
 fn far_twig(k: Leafage, i: usize, r: &mut Rng, out: &mut Vec<Leaf>) {
     let pine = k == Leafage::Pine;
@@ -111,7 +111,7 @@ fn far_twig(k: Leafage, i: usize, r: &mut Rng, out: &mut Vec<Leaf>) {
     let (young, old, _) = k.colors();
     let twig = hex(0x54432f);
     let small = far_scale(k);
-    let shoots = if pine { 9 } else { 13 };
+    let shoots = if pine { 9 } else { 15 };
     let (low, high) = if pine { (Vec2::new(-0.42, 0.30), Vec2::new(0.42, 0.93)) } else { (Vec2::new(-0.40, 0.11), Vec2::new(0.40, 0.89)) };
     // Each new bud takes the emptiest of a few places.
     let mut tips: Vec<Vec2> = vec![];
@@ -166,17 +166,18 @@ fn far_twig(k: Leafage, i: usize, r: &mut Rng, out: &mut Vec<Leaf>) {
             }
         } else {
             let flush = if i == NEAR && j % 5 == 2 { hex(0x968143) } else { young.lerp(old, (age + r.range(-0.3, 0.3)).clamp(0.0, 1.0)) };
-            let n = 4 + r.int(3);
+            let n = 7 + r.int(3);
             for q in 0..n {
                 let a = 4.6 * ((q as f32 + r.f()) / n as f32 - 0.5);
                 let dir = axis.rotate(Vec2::from_angle(a));
-                let size = small * r.range(0.62, 1.18);
+                // The cards differ in size too. On a tree of 12 m that makes leaves of 5 to 12 cm.
+                let size = small * r.range(0.74, 1.10);
                 let (len, half) = (size * 0.084, size * r.range(0.020, 0.028));
                 let at = tip + dir * r.range(0.004, 0.020);
                 if !edge(at, dir, len + half * 0.5) { continue }
                 wood(out, tip, at, 0.0006, twig);
                 blades.push(Leaf { at, dir, len, half, color: flush * r.range(0.82, 1.20),
-                    lean: Vec2::new(r.normal(), r.normal()) * 0.32, seed: r.u32(), line: false, wood: false });
+                    lean: Vec2::new(r.normal(), r.normal()) * 0.50, seed: r.u32(), line: false, wood: false });
             }
         }
     }
@@ -247,14 +248,15 @@ fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
                 let flush = if i == 0 && side == 1.0 { hex(0x968143) } else {
                     young.lerp(old, (age + r.range(-0.22, 0.22)).clamp(0.0, 1.0))
                 };
-                let n = 6 + r.int(3);
+                let n = 16 + r.int(3);
                 for j in 0..n {
                     let a = side * 0.65 + 3.8 * ((j as f32 + r.f()) / n as f32 - 0.5);
                     let dir = Vec2::new(a.sin(), a.cos());
-                    let base = fork.lerp(tip, r.range(0.72, 1.0));
+                    let base = fork.lerp(tip, r.range(0.50, 1.0));
                     let at = base + dir * r.range(0.012, 0.026);
                     wood(&mut out, base, at, 0.00075, twig);
-                    let size = r.range(0.60, 1.20) * 0.80;
+                    // A leaf of a common oak is 7 to 14 cm long. The card shows the picture about 1.9 times larger.
+                    let size = r.range(0.72, 1.14) * 0.53;
                     let half = size * r.range(0.025, 0.037);
                     let mut len = size * 0.105;
                     // Allow for the leaf's width even when it turns almost sideways.
@@ -266,7 +268,7 @@ fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
                         if dir[axis] < 0.0 { len = len.min(lower[axis] / dir[axis]) }
                     }
                     blades.push(Leaf { at, dir, len, half, color: flush * r.range(0.85, 1.17),
-                        lean: Vec2::new(r.normal(), r.normal()) * 0.32, seed: r.u32(), line: false, wood: false });
+                        lean: Vec2::new(r.normal(), r.normal()) * 0.50, seed: r.u32(), line: false, wood: false });
                 }
             }
             out.extend(blades);

@@ -49,6 +49,25 @@ fn card(m: &mut MeshData, at: Vec3, along: Vec3, n: Vec3, size: Vec2, k: usize, 
         m.idx.extend([a, a + 1, a + 3, a, a + 3, a + 2]);
     }
 }
+/// A card folded along its middle like an open book. Seen edge on, one half still shows its face, so it never becomes a line. Four triangles.
+#[allow(clippy::too_many_arguments)]
+fn folded(m: &mut MeshData, at: Vec3, along: Vec3, n: Vec3, size: Vec2, k: usize, bend: f32, soft: Vec3, give: [f32; 2], sky: f32) {
+    let along = along.normalize_or(Vec3::Y);
+    let side = along.cross(n).normalize_or(basis(along).0);
+    let n = side.cross(along);
+    let first = m.pos.len() as u32;
+    let (sin, cos) = 0.52f32.sin_cos();
+    for v in [0.0f32, 1.0] {
+        for u in [-1.0f32, 0.0, 1.0] {
+            let p = at + along * size.y * v + (side * u * cos - n * u.abs() * sin) * size.x * 0.5 - n * bend * size.y * v * v;
+            let face = (n + along * bend * v * 2.0 + side * u * sin).normalize();
+            let nn = (face + soft).normalize_or(face);
+            let t = (side - nn * side.dot(nn)).normalize_or(basis(nn).0);
+            m.push(p, nn, foliage::slot(k, u, v), t.extend(if nn.cross(t).dot(along) > 0.0 { -1.0 } else { 1.0 }), Vec2::new(lerp(give[0], give[1], v).clamp(0.0, 0.99), sky));
+        }
+    }
+    for a in [first, first + 1] { m.idx.extend([a, a + 1, a + 4, a, a + 4, a + 3]) }
+}
 /// A tube through points with a radius each. `round` whole repeats of the bark go round it.
 struct Tube<'a> {
     pts: &'a [(Vec3, f32)],

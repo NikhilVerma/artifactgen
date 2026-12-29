@@ -84,6 +84,8 @@ impl Foot {
         let forks = oak && vary > 0.0 && rng.chance(0.8);
         let bends = 1 + rng.int(2);
         let places: Vec<f32> = at.iter().map(|a| a.0).collect();
+        // Above a setting of 1 an oak's roots grow only in step with it, or two that melt together run out without end.
+        let much = if oak { roots.min(1.0) } else { roots };
         for (i, (angle, _)) in at.into_iter().enumerate() {
             let weak = i == n - 1;
             let big = if i == 0 { rng.range(1.3, 1.5) } else if weak { rng.range(0.35, 0.5) } else if i == 1 && two { rng.range(1.0, 1.25) } else { rng.range(0.65, 0.95) };
@@ -101,7 +103,7 @@ impl Foot {
             // On a pine it turns to the side with more room. Two roots that turn to each other melt into one flap.
             let room = |way: f32| places.iter().map(|b| ((b - angle) * way).rem_euclid(TAU)).filter(|d| *d > 1e-4).fold(TAU, f32::min);
             let bend = if oak { bend } else if room(1.0) > room(-1.0) { bend.abs() } else { -bend.abs() };
-            let long = own(0.875, size) * roots * (1.75 + 1.6 * roots) * (1.0 + if fork == 0.0 { foot.tongue.0 } else { 0.0 });
+            let long = own(0.875, size) * roots * (1.75 + 1.6 * much) * (1.0 + if fork == 0.0 { foot.tongue.0 } else { 0.0 });
             foot.roots.push(Root { angle, width, height: FADE * own(1.25, (if oak { 0.95 + 0.65 * k } else { 1.15 + 0.5 * k }) * rng.range(0.9, 1.12)), reach: foot.core + long, dive: 1.0 / (SINK * (foot.core + long - 1.0)).max(0.01), fork, bend });
         }
         foot
@@ -241,10 +243,16 @@ impl Foot {
     }
     /// Arc length over the backs of the roots. Share the same table
     /// between levels, including levels with fewer foot rings.
+    /// Keep the whole flare in the unique piece. Unusually tall roots
+    /// still fit by spreading the same rows over a longer surface.
+    pub(super) fn bark_end(&self, oak: bool) -> f32 {
+        let end = self.base * self.top;
+        if oak { end } else { end.max(2.5) }
+    }
     pub(super) fn bark_lengths(&self) -> [f32; 65] {
         let mut lengths = [0.; 65];
         let mut last = [Vec2::ZERO; 112];
-        let step = 2.5 / 64.;
+        let step = self.bark_end(true) / 64.;
         for j in 0..=64 {
             let y = j as f32 * step / self.base;
             let ring = (y < self.top && !self.roots.is_empty()).then(|| self.ring(y));
@@ -260,7 +268,13 @@ impl Foot {
                 // Follow the steep flanks without letting one narrow
                 // notch shorten the grain everywhere around the stem.
                 through.sort_unstable_by(f32::total_cmp);
-                lengths[j] = lengths[j-1] + through[106];
+                // Large flares would spend too many rows on the toes.
+                // Favour the middle of the flare with no change of pitch
+                // at either end. The bake and all levels share this curve.
+                let t = (j as f32 - 0.5) / 64.;
+                let middle = smoothstep(0.10, 0.25, t) * (1. - smoothstep(0.55, 0.70, t));
+                let weight = 1. + 0.32 * middle * smoothstep(0.36, 0.52, self.base);
+                lengths[j] = lengths[j-1] + through[106] * weight;
             }
         }
         lengths

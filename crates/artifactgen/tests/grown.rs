@@ -1102,7 +1102,7 @@ fn grown_foot_mesh_tracks_the_bark() {
         }).sum();
         assert!(bytes < 10 * 1024 * 1024);
         // Matching the average on both sides must not smooth the entire
-        // face of the last row into a horizontal line at 2.5 m.
+        // face of the last row into a horizontal line at the join.
         let variation = |row: usize| {
             let w = n as usize;
             let pixels = &t.bark.tex.normal.mips[0][row * 4 * w..(row + 1) * 4 * w];
@@ -1126,7 +1126,7 @@ fn grown_foot_mesh_tracks_the_bark() {
                 assert!((v - target).abs() < 0.01);
             } else {
                 // The flared oak spends extra rows over its steep roots.
-                assert!(v >= target - 0.01);
+                assert!(v >= 8. + rows * y / (t.foot.top * t.trunk) - 0.01);
             }
         }
     }
@@ -1148,7 +1148,9 @@ fn feet() -> impl Iterator<Item = (TreeKind, TreeAsset)> {
 fn tree_feet_end_deep_and_stay_whole() {
     for (kind, t) in feet() {
         for (level, l) in t.lods.iter().enumerate() {
-            let (pos, tris) = welded(&l.wood);
+            // The stem with its roots. A limb starts open inside the stem, and low limbs of an oak do so beside the foot.
+            let end = leader_end(&l.wood);
+            let (pos, tris) = welded(&MeshData { idx: l.wood.idx[..end].to_vec(), ..l.wood.clone() });
             let mut edges = std::collections::BTreeMap::new();
             for t in &tris {
                 for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -1195,7 +1197,9 @@ fn tree_feet_keep_their_bark_even() {
         let m = &t.lods[0].wood;
         // Metres of wood for one repeat of bark, round the stem and along it, on everything above the soil.
         let (mut round, mut along) = (vec![], vec![]);
-        for tri in m.idx.chunks_exact(3) {
+        // Low limbs on an old oak can emerge below the top of the
+        // flare. Only the leader carries the root surface and its UVs.
+        for tri in m.idx[..leader_end(m)].chunks_exact(3) {
             let [a, b, c] = [0, 1, 2].map(|k| tri[k] as usize);
             let (p, q, r) = (m.pos[a], m.pos[b], m.pos[c]);
             let y = (p.y + q.y + r.y) / 3.;
@@ -1243,14 +1247,16 @@ fn tree_feet_have_no_waist() {
         }
     }
     // Tiny and huge settings end, and stay close to a plain stem or stay finite.
-    for (kind, roots) in TreeKind::ALL.into_iter().flat_map(|k| [0., 1e-20, 1e-6, 0.01, 1.5, 50.].map(|r| (k, r))) {
-        let foot = generate_tree(&TreeParams { roots, texture_size: 64, leaves: 0., ..TreeParams::fit(kind, 3., 1) }).foot;
+    // The strong settings try 60 trees: a few seeds run out much further than the first.
+    let cases = [0., 1e-20, 1e-6, 0.01, 1.5, 50.].into_iter().flat_map(|r| (1..=if r > 1. { 60 } else { 1 }).map(move |seed| (r, seed)));
+    for (kind, (roots, seed)) in TreeKind::ALL.into_iter().flat_map(|k| cases.clone().map(move |c| (k, c))) {
+        let foot = generate_tree(&TreeParams { roots, texture_size: 64, leaves: 0., ..TreeParams::fit(kind, 3., seed) }).foot;
         let wide = (0..360).map(|i| foot.outline(i as f32 / 57.3, 0.)).fold(0., f32::max);
         // Under the soil too, a tiny setting is as good as none.
         let under = (0..360).map(|i| foot.outline(i as f32 / 57.3, -foot.depth)).fold(0., f32::max);
-        assert!(roots > 1e-6 || under < 1.02, "{kind:?}, roots {roots}: {under} wide under the soil");
-        assert!(foot.depth >= 0.364 * under, "{kind:?}, roots {roots}: {under} wide at only {} deep", foot.depth);
-        assert!(foot.depth.is_finite() && wide < 1.05 + 5. * roots.min(3.) / 0.6, "{kind:?}, roots {roots}: {wide} wide, {} deep", foot.depth);
+        assert!(roots > 1e-6 || under < 1.02, "{kind:?} {seed}, roots {roots}: {under} wide under the soil");
+        assert!(foot.depth >= 0.364 * under, "{kind:?} {seed}, roots {roots}: {under} wide at only {} deep", foot.depth);
+        assert!(foot.depth.is_finite() && wide < 1.05 + 5. * roots.min(3.) / 0.6, "{kind:?} {seed}, roots {roots}: {wide} wide, {} deep", foot.depth);
     }
 }
 #[test]

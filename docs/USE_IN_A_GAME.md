@@ -465,7 +465,7 @@ Split choices use integer identifiers. Floating-point growth and thresholds can 
 
 **Limits of far trees.** Scale trees evenly. A fence inside a far crown cuts it along a flat plane. Lamps also see that plane, only the sun sees the real depth. In Bevy, leaves and wood always draw forward, also on a deferred camera. Past the shadow maps a tree shades only itself: no shadow on the ground, none from its neighbours, and none from a sun below the ground. It is a little too dark behind gaps in the leaves, because the depth pictures have no gaps.
 
-**Few textures.** WebGPU promises 16 textures in one shader, and some devices give no more. With SSAO, temporal antialiasing, contact shadows, a sky and blue noise on, Bevy's camera takes 9. Leaves, grass, trees and laid surfaces then make 15, a settled rock 16. So our textures sit in Bevy's own slots: leave `depth_map`, and on rocks `emissive_texture`, as they are. Bevy's features `dfg_lut` (its ray tracer turns it on), `area_light_luts` and `pbr_transmission_textures` take 1, 1 and 3 more. `tests/graphics_card.rs` checks this on a device with 16.
+**Few textures.** WebGPU promises 16 textures in one shader, and some devices give no more. With SSAO, temporal antialiasing, contact shadows, a sky and blue noise on, Bevy's camera takes 9. Leaves, grass, trees and laid surfaces then make 15, a settled rock 16. So our textures sit in Bevy's own slots: leave `depth_map`, and on rocks `emissive_texture`, as they are. Bevy's features `dfg_lut` (its ray tracer turns it on), `area_light_luts` and `pbr_transmission_textures` take 1, 1 and 3 more. `tests/graphics_card.rs` checks this on a device with 16. **The mixed ground of a meadow, `MeadowHandles::turf`, needs 17 with a sky and SSAO together**, so a device with 16 refuses it. With only one of the two it needs 15. Blades on a plain ground make 15 with both: where the meadow is full, use `plain_ground`.
 
 **One graphics card per program.** Whether packed textures work is asked once, when `CoverPlugin` has finished. Call `upload_thing` after that, as in a `Startup` system. Earlier calls get plain textures, four times the size.
 
@@ -627,6 +627,8 @@ Please do not spend time finding these again.
 - **Big cliffs can show their tile at middle distance.** The wide layer hides the repeat from 10 m and from 300 m. At about 50 m a careful eye still finds it.
 - **Thatch edges have a few small dents** where two rows overlap.
 - **The leaf maps of pine and oak end at 32 x 32 pixels on purpose.** Sixteen pictures share them, and in smaller copies the neighbours run into each other. Upload `Tex::mips` as it is and let your engine make no smaller ones.
+- **Small oaks look old.** An oak of 3 to 8 m has the broad dome and the wide foot of an old tree. A real young oak is slim, with a clear leader up to its top. An age for oaks, as pines have it, is planned.
+- **Leaves of a tall oak are larger than real ones.** Up to 12 m a leaf is about 9 cm long close by, as in nature. A crown has at most 9,000 cards, so on a 20 m oak they grow to about 14 cm. The furthest level draws fewer and larger leaves on every tree.
 - **Open: we have not checked the cut-out of pine and oak leaves after BC7.** Their smaller copies are drawn with an exact edge at one half, and compression may shift a few pixels across it.
 - **Far trees in exported files are three crossed cards.** From closer than their switch distance you see the cards. Bevy uses `Turning` instead.
 

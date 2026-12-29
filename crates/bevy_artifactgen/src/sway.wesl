@@ -13,7 +13,7 @@ import bevy_pbr::render::{
 import bevy_artifactgen::crown::past_shadow_maps;
 import bevy_artifactgen::wind::{bend, wind};
 
-import bevy_artifactgen::leaf::{light_leaf, rougher, unpushed};
+import bevy_artifactgen::leaf::{light_crown, rougher, unpushed};
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -90,7 +90,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     sky *= in.uv_b;
     let past = past_shadow_maps(pbr, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
     var out: FragmentOutput;
-    let lit = light_leaf(pbr, sky, leaf);
+    let lit = light_crown(pbr, sky, leaf);
     let color = vec4<f32>(max(lit.rgb + past, vec3<f32>(0.0)), lit.a);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
