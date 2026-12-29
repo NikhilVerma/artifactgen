@@ -85,10 +85,12 @@ impl FarTree {
         let n = size.next_power_of_two().clamp(128, 4096) as usize;
         let half = n / 2;
         let (lo, hi) = parts.iter().filter(|p| !p.0.pos.is_empty()).map(|p| p.0.bounds()).fold((Vec3::MAX, Vec3::MIN), |(a, b), c| (a.min(c.0), b.max(c.1)));
-        let wide = [lo.x, hi.x, lo.z, hi.z].iter().fold(0f32, |a, v| a.max(v.abs())) * 1.03;
         let (y0, y1) = (lo.y, hi.y + (hi.y - lo.y) * 0.01);
         // Right, up and towards the eye.
         let views: Vec<(Vec3, Vec3, Vec3)> = (0..3).map(|k| { let a = k as f32 * std::f32::consts::PI / 3.0; let x = Vec3::new(a.cos(), 0.0, a.sin()); (x, Vec3::Y, x.cross(Vec3::Y)) }).chain([(Vec3::X, Vec3::NEG_Z, Vec3::Y)]).collect();
+        // As wide as the widest view, so a lopsided crown is not cut at a slant.
+        let reach = parts.iter().flat_map(|p| &p.0.pos).flat_map(|q| views[..3].iter().map(|v| q.dot(v.0).abs())).fold(0f32, f32::max);
+        let wide = [lo.x, hi.x, lo.z, hi.z].iter().fold(reach, |a, v| a.max(v.abs())) * 1.03;
         // The one from above lies apart: seen from the side it would draw a line through the crown.
         let pictures: Vec<Vec<Dot>> = views.par_iter().enumerate().map(|(k, v)| {
             let (cy, sy) = if k == 3 { (0.0, wide) } else { ((y0 + y1) * 0.5, (y1 - y0) * 0.5) };

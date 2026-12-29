@@ -877,6 +877,137 @@ fn a_turning_pine_shows_the_level_it_replaces() {
     }
 }
 
+/// Old pines have a flat, broad top on a long bare trunk, young ones a point. In between nothing jumps.
+#[test]
+fn pines_grow_old_step_by_step() {
+    let grow = |height: f32, seed: u32, age: Option<f32>| { let p = TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Pine, height, seed) }; generate_tree(&match age { Some(a) => p.aged(a), None => p }) };
+    let mut top = vec![];
+    for age in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let (mut wide, mut low) = (0.0, 0.0);
+        for seed in 1..=6 {
+            let t = grow(16., seed, Some(age));
+            clean(&t.lods[0].wood, "wood");
+            clean(&t.lods[0].leaves, "needles");
+            let m = &t.lods[0].leaves;
+            let high = m.bounds().1.y;
+            assert!((14.5..18.5).contains(&high), "seed {seed} at age {age} is {high} m tall");
+            let reach: Vec<f32> = m.pos.iter().filter(|p| p.y > high * 0.85).map(|p| p.x.hypot(p.z)).collect();
+            wide += reach.iter().sum::<f32>() / reach.len() as f32 / 6.;
+            low += m.bounds().0.y / 6.;
+        }
+        top.push((wide, low));
+    }
+    assert!(top[4].0 > top[0].0 * 1.6, "the top of an old pine is not broad: {top:?}");
+    assert!(top[4].1 > top[0].1 + 0.5, "the trunk of an old pine is not bare: {top:?}");
+    assert!(top.windows(2).all(|w| (w[1].0 - w[0].0).abs() < 1.2), "the crown jumps with age: {top:?}");
+    // The height tells the age unless one asks for another.
+    assert!(grow(7., 3, None).lods[0].wood.pos == grow(7., 3, Some(0.)).lods[0].wood.pos);
+    assert!(grow(15., 3, None).lods[0].wood.pos == grow(15., 3, Some(1.)).lods[0].wood.pos);
+}
+
+/// A pine that is a little older is the same pine. Its limbs grow or shrink; they never move to other places.
+#[test]
+fn a_birthday_changes_little() {
+    let small = |p: TreeParams| generate_tree(&TreeParams { texture_size: 64, ..p });
+    // Where wood and needles are, in cubes of a thirtieth of the height.
+    let cubes = |m: &MeshData, h: f32| m.pos.iter().map(|p| (*p / h * 30.0).floor().as_ivec3().to_array()).collect::<std::collections::HashSet<_>>();
+    for seed in 1..=6 {
+        let fit = |h: f32| TreeParams::fit(TreeKind::Pine, h, seed);
+        let mut pairs = vec![("11 m".to_string(), fit(10.99), fit(11.01))];
+        for age in [0.25, 0.4, 0.5, 0.75] { pairs.push((format!("age {age}"), fit(16.0).aged(age - 0.001), fit(16.0).aged(age + 0.001))) }
+        for (what, a, b) in pairs {
+            let (ha, hb) = (a.height, b.height);
+            let (a, b) = (small(a), small(b));
+            for (part, x, y) in [("wood", &a.lods[1].wood, &b.lods[1].wood), ("needles", &a.lods[1].leaves, &b.lods[1].leaves)] {
+                let (x, y) = (cubes(x, ha), cubes(y, hb));
+                let same = x.intersection(&y).count() as f32 / x.union(&y).count() as f32;
+                assert!(same > 0.70, "seed {seed}, {what}: only {same:.2} of the {part} stay in place");
+            }
+        }
+    }
+}
+
+/// Far away one card stands for two. It still sits on the twig that carries it.
+#[test]
+fn far_needles_sit_on_their_twig() {
+    for (h, seed) in [(3.0, 2), (9.0, 4), (16.0, 2)] {
+        let t = generate_tree(&TreeParams { texture_size: 64, ..TreeParams::fit(TreeKind::Pine, h, seed) });
+        let wood = &t.lods[0].wood.pos;
+        for level in [1, 2] {
+            for c in t.lods[level].leaves.pos.chunks_exact(4) {
+                let bud = ((c[0] + c[1]) * 0.5).lerp((c[2] + c[3]) * 0.5, 0.31);
+                let off = wood.iter().map(|w| w.distance_squared(bud)).fold(f32::MAX, f32::min).sqrt();
+                assert!(off < h * 0.02, "{h} m, level {level}: a spray floats {off:.3} m beside its twig");
+            }
+        }
+    }
+}
+
+/// Dead pines and saved trees keep the size they had.
+#[test]
+fn old_settings_keep_their_meaning() {
+    for h in [3.0, 9.0, 12.0, 25.0] {
+        let p = TreeParams::fit(TreeKind::Pine, h, 6).dead();
+        assert_eq!((p.spread, p.girth, p.age), (0.46, 0.030, None), "a dead pine of {h} m");
+        assert_eq!(p.clone().aged(0.2), p, "a dead pine does not age");
+    }
+    let own = TreeParams { spread: 0.5, ..TreeParams::fit(TreeKind::Pine, 12.0, 6) };
+    assert_eq!((own.clone().dead().spread, own.clone().dead().girth), (own.spread, own.girth), "numbers of your own stay");
+    // Saved before pines had an age: all numbers stay, the age comes from the height.
+    let mut old = serde_json::to_value(TreeParams { spread: 0.46, girth: 0.030, ..TreeParams::fit(TreeKind::Pine, 16.0, 2) }).unwrap();
+    old.as_object_mut().unwrap().remove("age");
+    let p: TreeParams = serde_json::from_value(old).unwrap();
+    assert_eq!((p.spread, p.girth, p.age), (0.46, 0.030, None));
+    // An age alone does not touch the other numbers. What is missing comes from the default tree, an oak.
+    let p: TreeParams = serde_json::from_str(r#"{"kind":"Pine","age":0.5}"#).unwrap();
+    let oak = TreeParams::default();
+    assert_eq!((p.spread, p.girth, p.age), (oak.spread, oak.girth, Some(0.5)));
+}
+
+/// Every size that `validate` allows grows into a tree, without an endless wait. All others are refused.
+#[test]
+fn any_size_gives_a_tree() {
+    for kind in TreeKind::ALL {
+        for (height, spread) in [(0.01, 0.5), (0.5, 0.5), (150.0, 0.5), (10_000.0, 2.0), (12.0, 2.0)] {
+            let p = TreeParams { height, spread, texture_size: 64, leaves: 0.2, ..TreeParams::fit(kind, 12.0, 3) };
+            assert_eq!(p.validate(), Ok(()));
+            let t = generate_tree(&p);
+            for m in [&t.lods[0].wood, &t.lods[0].leaves] { clean(m, "a tree of a strange size") }
+        }
+    }
+    for kind in TreeKind::ALL {
+        for (height, spread) in [(1e-44, 0.5), (0.0, 0.5), (-3.0, 0.5), (1e14, 0.5), (f32::NAN, f32::NAN), (12.0, 1e9)] {
+            assert!(TreeParams { height, spread, ..TreeParams::fit(kind, 12.0, 3) }.validate().is_err(), "{height} m high and {spread} wide");
+        }
+    }
+    // Odd but allowed: a stem as thick as can be, an age that does not fit the height, a crown far too narrow.
+    for (height, girth, age, spread) in [(1.0, 0.25, 1.0, 2.0), (40.0, 0.004, 0.0, 0.05), (3.0, 0.03, 1.0, 0.6), (16.0, 0.25, 0.5, 0.02)] {
+        let t = generate_tree(&TreeParams { height, girth, spread, age: Some(age), texture_size: 64, ..TreeParams::fit(TreeKind::Pine, 12.0, 3) });
+        for l in &t.lods[..2] { for m in [&l.wood, &l.leaves] { clean(m, "a pine of odd shape") } }
+    }
+    // An age that is no number counts as none.
+    let p = TreeParams { texture_size: 64, ..TreeParams::fit(TreeKind::Pine, 12.0, 3) };
+    let [odd, none] = [Some(f32::NAN), None].map(|age| generate_tree(&TreeParams { age, ..p.clone() }));
+    assert!(odd.lods[0].wood.pos == none.lods[0].wood.pos);
+    // The needles of a seedling are not larger than itself.
+    let t = generate_tree(&TreeParams { texture_size: 64, ..TreeParams::fit(TreeKind::Pine, 0.5, 3) });
+    assert!(t.lods[0].leaves.bounds().1.y < 0.8, "a seedling of half a metre is {} m tall", t.lods[0].leaves.bounds().1.y);
+}
+
+/// A crown that hangs over to one side fits on its crossed pictures from every side.
+#[test]
+fn crossed_pictures_hold_a_lopsided_crown() {
+    let t = generate_tree(&TreeParams { texture_size: 128, ..TreeParams::fit(TreeKind::Pine, 9.0, 2) });
+    let mut leaves = t.lods[0].leaves.clone();
+    for p in &mut leaves.pos { *p += Vec3::new(3.0, 0.0, 3.0) * (p.y / 9.0) }
+    let far = FarTree::draw(&[(&leaves, t.leaves.as_ref().unwrap())], 256, &|_| 0.0);
+    for c in far.mesh.pos.chunks_exact(4) {
+        let (side, half) = ((c[1] - c[0]).normalize(), c[1].distance(c[0]) * 0.5);
+        let reach = leaves.pos.iter().map(|p| p.dot(side).abs()).fold(0.0, f32::max);
+        assert!(reach <= half, "the crown reaches {reach:.2} m, its picture only {half:.2} m");
+    }
+}
+
 /// A far card is large. A picture made for close by would show one tuft or leaf blown up on it.
 #[test]
 fn far_cards_show_whole_twigs() {
@@ -895,6 +1026,7 @@ fn far_cards_show_whole_twigs() {
                 (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]).length() * 0.5 * share[slot]
             }).sum()
         }).collect();
+        println!("{:?}: {green:?} square metres of green", t.params.kind);
         assert!((0.7..1.15).contains(&(green[1] / green[0])), "{:?} has {green:?} square metres of green", t.params.kind);
     }
 }
