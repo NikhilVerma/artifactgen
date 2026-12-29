@@ -21,6 +21,9 @@
 //! - `windy`  with `walk`: in the wind, and each frame is a step, as in a game
 //! - `rolling`  with `time`: on the rolling ground with its trees, not on level ground
 //! - `time`  frame times: with nothing, ground, blades, and all. With `walk=40:600`: the times on a walk, and its slowest frames
+//! - `again`  with `time` and `walk`: there, back and there once more, so what is slow only the first time shows. Says what came in slow frames,
+//!   and when the mesh memory on the card grows
+//! - `room=0`  no room for flowers at the start, see `FlowerRoom`
 use bevy::{app::ScheduleRunnerPlugin, camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget, ShadowLodOrigin}, core_pipeline::{Skybox, prepass::DepthPrepass, tonemapping::Tonemapping}, light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster}, prelude::*, render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat, TextureUsages}, renderer::RenderDevice, view::screenshot::{Screenshot, save_to_disk}}};
 use bevy_artifactgen::artifactgen::{MeshData, cover::{CoverAsset, CoverParams, Ground, GroundParams, Species, ecology::Layer, generate_cover, generate_ground, meadow::*}};
 use bevy_artifactgen::*;
@@ -119,6 +122,8 @@ fn thick(p: Vec2) -> f32 {
 struct Plan { out: String, shots: Vec<(String, Transform, String)>, at: usize, frame: usize, target: Handle<Image>, last: Instant, took: Vec<f32>, set: usize }
 /// Microseconds the last frame waited for the card.
 static WAITED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Which frame the walk is at.
+static STEP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 #[derive(Component)]
 struct Sun;
 /// Triangles of each mesh. Once it is on the card, nobody can count them any more.
@@ -138,6 +143,13 @@ fn main() {
         gpu.poll(PollType::wait_indefinitely()).expect("the graphics card stopped answering");
         WAITED.store(start.elapsed().as_micros() as u32, std::sync::atomic::Ordering::Relaxed);
     }).in_set(RenderSystems::Cleanup));
+    if let Some(mb) = word("room").and_then(|w| w.parse().ok()) { app.insert_resource(FlowerRoom(mb)); }
+    if asked("again") {
+        app.sub_app_mut(RenderApp).add_systems(Render, (|a: Res<bevy::render::mesh::allocator::MeshAllocator>, p: Res<bevy::render::render_resource::PipelineCache>, mut was: Local<(u64, usize, usize)>| {
+            let now = (a.slabs_size(), a.slab_count(), p.pipelines().count());
+            if now != *was { println!("card: walk frame {}, meshes {:.1} MB in {} buffers, {} shaders, {} meshes moved, last wait {:.1} ms", STEP.load(std::sync::atomic::Ordering::Relaxed) as i32 - 150, now.0 as f64 / 1048576.0, now.1, now.2, a.meshes_displaced_by_slab_growth().count(), WAITED.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1e3); *was = now; }
+        }).in_set(RenderSystems::Cleanup));
+    }
     app.run();
 }
 fn view(see: &str, z: f32) -> Transform {
@@ -356,7 +368,7 @@ fn shoot(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Trans
     }
 }
 /// Times on a walk. For the slowest frames it says how many meshes were made and how many things came to stand in them.
-fn stroll(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Transform), (With<Walker>, Without<Sun>)>, sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>, mut images: ResMut<Assets<Image>>, mut made: MessageReader<AssetEvent<Mesh>>, stood: Query<(), Added<Mesh3d>>, mut all: Local<Vec<(f32, usize, usize, usize, f32)>>, mut exit: MessageWriter<AppExit>) {
+fn stroll(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Transform), (With<Walker>, Without<Sun>)>, sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>, mut images: ResMut<Assets<Image>>, mut made: MessageReader<AssetEvent<Mesh>>, stood: Query<(&GlobalTransform, Option<&bevy::camera::primitives::Aabb>), Added<Mesh3d>>, mut came: Local<Vec<String>>, mut all: Local<Vec<(f32, usize, usize, usize, f32)>>, mut exit: MessageWriter<AppExit>) {
     let (e, mut t) = cam.into_inner();
     let see = word("see").unwrap_or("30".into());
     if p.frame == 0 { light("day", &mut cmd, e, &mut sun.into_inner(), &mut images) }
@@ -364,13 +376,18 @@ fn stroll(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Tran
     let dt = (now - p.last).as_secs_f32() * 1e3;
     p.last = now;
     p.frame += 1;
+    STEP.store(p.frame as u32, std::sync::atomic::Ordering::Relaxed);
     let new = made.read().filter(|m| matches!(m, AssetEvent::Added { .. })).count();
     let (m, n) = word("walk").and_then(|w| w.split_once(':').map(|w| (w.0.parse::<f32>().unwrap(), w.1.parse::<usize>().unwrap()))).unwrap();
     const SETTLE: usize = 150;
     let i = p.frame.saturating_sub(SETTLE);
-    *t = view(&see, -m * i as f32 / n as f32);
+    let passes = if asked("again") { 3 } else { 1 };
+    // There, back, and there.
+    let way = |i: usize| { let x = i as f32 / n as f32; if (1.0..2.0).contains(&x) { 2.0 - x } else if x >= 2.0 { x - 2.0 } else { x } };
+    *t = view(&see, -m * way(i));
+    came.push(if passes == 1 { String::new() } else { stood.iter().map(|(at, size)| format!("{:.0},{:.0}:{:.0}", at.translation().x, at.translation().z, size.map_or(0.0, |b| 2.0 * b.half_extents.x))).collect::<Vec<_>>().join(" ") });
     if i > 1 { all.push((dt, i, new, stood.iter().count(), WAITED.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1e3)) }
-    if i < n { return }
+    if i < n * passes { return }
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
     let at = |q: f32| all[((all.len() - 1) as f32 * q) as usize].0;
     println!("walk: {:.2} ms in the middle, 95 % below {:.2}, 99 % below {:.2}, slowest {:.2}", at(0.5), at(0.95), at(0.99), at(1.0));
@@ -380,7 +397,13 @@ fn stroll(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Tran
         let mean = |f: fn(&(f32, usize, usize, usize, f32)) -> f32| of.iter().map(|a| f(a)).sum::<f32>() / of.len().max(1) as f32;
         println!("walk: {} frames {what}: {:.2} ms, {:.2} of them waiting for the card", of.len(), mean(|a| a.0), mean(|a| a.4));
     }
-    for (dt, i, new, stood, wait) in all.iter().rev().take(6) { println!("slow: {dt:.2} ms at frame {i}, {wait:.2} waiting for the card, {new} meshes made, {stood} things new") }
+    for (dt, i, new, stood, wait) in all.iter().rev().take(6 * passes) {
+        println!("slow: {dt:.2} ms at frame {i}, {wait:.2} waiting for the card, {new} meshes made, {stood} things new");
+        if passes > 1 {
+            println!("  pass {}, {:.2} m", (i - 1) / n + 1, m * way(*i));
+            for k in 0..3 { if let Some(c) = came.get(i + SETTLE - 1 - k).filter(|c| !c.is_empty()) { println!("  {k} frames before: {}", c.chars().take(400).collect::<String>()) } }
+        }
+    }
     exit.write(AppExit::Success);
 }
 /// Turn about, twice: the ground alone; blades narrowed to nothing, which costs all but pixels; blades.

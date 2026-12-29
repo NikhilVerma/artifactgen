@@ -562,7 +562,9 @@ What blades and their shadows add to a plain ground. Each number is the mean of 
 | `per_100m2: 150_000` | 3.4 ms | more of the same |
 | `fade: (106.0, 200.0)`, blades to 200 m instead of 400 | 0.7 ms | far hills like green plastic, and a line where the grass stops |
 
-On a walk over hills, with four samples, shadows and trees, half of the frames take less than 22.1 ms with flowers and 18.3 without, and 99 of 100 less than 26.6 and 21.3. The slowest are mostly those that lay new grass or flowers. With flowers one frame in 600 took 41 ms in one run and 75 ms in the other, at the same place, while the card worked; we do not know why yet (`-- x time rolling walk=40:600`).
+On a walk over hills, with four samples, shadows and trees, half of the frames take less than 22.1 ms with flowers and 18.3 without, and 99 of 100 less than 26.6 and 21.3. The slowest are mostly those that lay new grass or flowers. Try it: `-- x time rolling walk=40:600`.
+
+**Room for flowers.** Bevy keeps meshes of one kind in one buffer on the card. When a new one no longer fits, the buffer grows by half and all of it is copied: one frame of 40 to 140 ms. So `MeadowPlugin` takes room for the flowers of a fast walk through the thickest drifts within 160 m when the meadow first stands, and gives it back at once. The buffer keeps it. In the example the memory after the walk is the same as before, only it is taken at the start. `FlowerRoom(128.0)` is the most it takes, in megabytes; 0 takes none. It never takes more than an eighth of the largest buffer the card allows, and nothing without flowers in drifts or on WebGL 2. Meshes of your own can still make a buffer grow: raise `min_slab_size` in Bevy's `MeshAllocatorSettings` if you load many while one plays.
 
 Start with rocks at `texture_size: 1024` and a small planted area. Clover, Fern, Heather and FeatherMoss cost the most triangles.
 
