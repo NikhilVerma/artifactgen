@@ -164,3 +164,49 @@ fn how_much_of_a_lit_texel_is_lit() {
         }
     }
 }
+
+/// What makes a leaf bright where nothing shades it: how squarely it meets the sun, on which side we see it, and its colour. The far picture
+/// against the leaves it stands for, seen from the same four sides.
+#[test]
+#[ignore = "prints numbers, proves nothing"]
+fn the_picture_against_its_leaves_without_shade() {
+    let view = |i: u32, j: u32| {
+        let [a, b] = [i, j].map(|v| v as f32 / (TURNS - 1) as f32 * 2.0 - 1.0);
+        let (x, z) = ((a + b) * 0.5, (a - b) * 0.5);
+        let eye = Vec3::new(x, 1.0 - x.abs() - z.abs(), z).normalize();
+        let right = Vec3::new(eye.z, 0.0, -eye.x).normalize();
+        (right, eye.cross(right), eye)
+    };
+    for kind in [TreeKind::Oak, TreeKind::Pine, TreeKind::Beech, TreeKind::Birch] {
+        let t = Thing::Tree(TreeParams { texture_size: 1024, ..TreeParams::fit(kind, 11.0, 2) }).bake();
+        let mut far = t.turning.clone().unwrap();
+        for m in [&mut far.tex.albedo, &mut far.tex.normal, &mut far.tex.orm] { m.unpack() }
+        let part = t.parts.iter().find(|p| p.leafy && p.name != "far").unwrap();
+        let through = if kind == TreeKind::Pine { 0.1 } else { 0.65 };
+        for height in [58.0f32, 14.0] {
+            let suns: Vec<Vec3> = (0..8).map(|k| { let ((s, c), a) = (height.to_radians().sin_cos(), k as f32 * 0.785); Vec3::new(c * a.cos(), s, c * a.sin()) }).collect();
+            // Number, cosine, share of its light that the seen side sends, green, and all of them together.
+            let mut rows = [[0.0f64; 5]; 4];
+            let mut add = |row: usize, n: Vec3, eye: Vec3, green: f32| for sun in &suns {
+                let side = if n.dot(*sun) * n.dot(eye) > 0.0 { 1.0 - through } else { through };
+                for (s, v) in rows[row].iter_mut().zip([1.0, n.dot(*sun).abs(), side, green, n.dot(*sun).abs() * side * green]) { *s += v as f64 }
+            };
+            for (i, j) in [(0u32, 3u32), (7, 4), (3, 0), (4, 7)] {
+                let v = view(i, j);
+                let n = far.tex.orm.size as usize;
+                let cell = n / TURNS as usize;
+                let (rest, bump, cover) = (&far.tex.orm.mips[0], &far.tex.normal.mips[1], &far.tex.albedo.mips[1]);
+                for y in 0..cell { for x in 0..cell {
+                    let at = ((j as usize * cell + y) * n + i as usize * cell + x) * 4;
+                    if cover[at + 3] < 128 || rest[at + 3] < 13 { continue }
+                    let m = Vec3::from_array([0, 1, 2].map(|k| bump[at + k] as f32 / 255.0 * 2.0 - 1.0)).normalize_or(Vec3::Z);
+                    add(0, v.0 * m.x + v.1 * m.y + v.2 * m.z, v.2, (cover[at + 1] as f32 / 255.0).powf(2.2));
+                } }
+                for l in 0..3 { for (_, _, card, g) in first_leaves(&part.levels[l].mesh, &t.tex[part.levels[l].tex].albedo, v.2).iter().filter(|f| f.0 > f32::MIN) { add(l + 1, *card, v.2, *g) } }
+            }
+            for (r, what) in rows.iter().zip(["far picture", "level 0", "level 1", "level 2"]) {
+                println!("{kind:?}, sun {height} degrees high, {what:11}: cosine {:.3}, side {:.3}, green {:.4}, together {:.2} thousandths", r[1] / r[0], r[2] / r[0], r[3] / r[0], 1000.0 * r[4] / r[0]);
+            }
+        }
+    }
+}
