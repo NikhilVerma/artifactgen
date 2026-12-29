@@ -2,9 +2,12 @@ import bevy_pbr::{
     prepass::{bindings as prepass_bindings, io::{Vertex, decompress_vertex}},
     render::{mesh_functions, view_transformations::position_world_to_clip},
 };
-import bevy_artifactgen::wind::bend;
+import bevy_artifactgen::wind::{bend, one_caster};
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
+
+@if(SUN_SHADOW)
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> shape: vec4<f32>;
 
 // Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes.
 struct Placed {
@@ -63,6 +66,9 @@ fn vertex(v: Vertex) -> Placed {
     out.instance_index = v.instance_index;
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(v.instance_index, world_from_local[3]);
+@if(VISIBILITY_RANGE_DITHER && SUN_SHADOW)
+    // Trees only. Other plants cast through meshes of their own.
+    if shape.y > 0.0 { out.visibility_range_dither = one_caster(out.visibility_range_dither); }
     return out;
 }
 

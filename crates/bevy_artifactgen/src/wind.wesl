@@ -43,3 +43,9 @@ fn bend_at(p: vec3<f32>, part: f32, back: f32, swings: f32) -> vec3<f32> {
     // A stem keeps its length, so a leaning tip also drops.
     return p + vec3<f32>(d.x, -0.2 * dot(d, d), d.y) * give;
 }
+
+// Bevy fades one level of detail into the next: 0 to 16 on the way out, -16 to 0 on the way in. In the sun's shadow map two half trees would
+// both shade both, and the crown would dip dark. So there the one casts up to the middle and the other from there on.
+fn one_caster(fade: i32) -> i32 {
+    return select(16, 0, fade >= -8 && fade < 8);
+}

@@ -4,7 +4,7 @@ import bevy_pbr::{
     render::{mesh_functions, view_transformations::position_world_to_clip},
 };
 import bevy_artifactgen::turn::{turn, give_at, find, is_leaf, normal_at, surface_at, shape};
-import bevy_artifactgen::wind::bend;
+import bevy_artifactgen::wind::{bend, one_caster};
 
 @if(MOTION_VECTOR_PREPASS)
 import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
@@ -52,6 +52,8 @@ fn vertex(v: Vertex) -> Out {
     out.previous_world_position = vec4<f32>(bend(mesh_functions::mesh_position_local_to_world(mesh_functions::get_previous_world_from_local(v.instance_index), vec4<f32>(c.at + vec3<f32>(0.0, shape.x, 0.0), 1.0)).xyz, give_at(c.at.y), 1.0), 1.0);
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(v.instance_index, world_from_local[3]);
+@if(VISIBILITY_RANGE_DITHER && SUN_SHADOW)
+    out.visibility_range_dither = one_caster(out.visibility_range_dither);
     return out;
 }
 
@@ -70,8 +72,8 @@ fn fragment(in: Out) -> Drawn {
 @if(MOTION_VECTOR_PREPASS)
     out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
 @if(SUN_SHADOW)
-    // The shadow starts at the leaf, not at the card. A little deeper, as these leaves stand in for others that lie slightly elsewhere.
-    out.depth = clamp(position_world_to_clip(in.world_position.xyz + turned * (in.eye.xyz * (surface_at(spot).z - 0.015 * shape.y))).z, 0.0, 1.0);
+    // The shadow starts at the leaf, not at the card.
+    out.depth = clamp(position_world_to_clip(in.world_position.xyz + turned * (in.eye.xyz * surface_at(spot).z)).z, 0.0, 1.0);
     return out;
 }
 @else
