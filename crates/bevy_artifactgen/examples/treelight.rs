@@ -13,6 +13,7 @@
 //! `quality=100` keeps the finest mesh and its own shadows at every distance.
 //! `lawn` puts grass where the ferns stand.
 //! `rough=1.5` makes leaves that much rougher.
+//! `map=4096` sets the size of the sun's shadow maps, `bias=0.5` how many of their texels Bevy looks away from the leaf (1.8 otherwise).
 //! `reach=300` lets the sun's shadow maps end at 300 m, not 60. `bare` takes the sky value out of every mesh and far picture.
 //! `raw` writes linear light as 32-bit floats. `truth` does too, and replaces the sky by 240 small suns that all cast shadows: slow,
 //! but Bevy's own lighting then gives the right occlusion on both sides of a leaf. It holds no light that bounces between leaves.
@@ -56,11 +57,12 @@ fn main() {
     let plan = Plan { out: get(0, "out/treelight"), tag: get(1, "new"), shots, words: a.iter().skip(4).cloned().collect() };
     std::fs::create_dir_all(&plan.out).unwrap();
     let timed = plan.says("time");
+    let map = plan.number("map=", 2048.0) as usize;
     let mut app = App::new();
     app
         .add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>())
         .add_plugins((bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO), CoverPlugin))
-        .insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 })
+        .insert_resource(bevy::light::DirectionalLightShadowMap { size: map })
         .insert_resource(Wind { strength: 0.0, ..default() })
         // Or Bevy adds a little light of its own to every picture.
         .insert_resource(bevy::light::GlobalAmbientLight::NONE)
@@ -117,7 +119,7 @@ fn setup(mut cmd: Commands, plan: Res<Plan>, mut tour: ResMut<Tour>, mut meshes:
     // Far trees must stay clear of the last fifth, where our own shade begins. The reference is Bevy's light alone.
     let reach = plan.number("reach=", if plan.says("truth") { 400.0 } else { 60.0 });
     for i in 0..suns {
-        cmd.spawn((Sun(i), DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() }, CascadeShadowConfigBuilder { maximum_distance: reach, first_cascade_far_bound: 7.0, ..default() }.build(), Transform::default()));
+        cmd.spawn((Sun(i), DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, shadow_normal_bias: plan.number("bias=", DirectionalLight::DEFAULT_SHADOW_NORMAL_BIAS), ..default() }, CascadeShadowConfigBuilder { maximum_distance: reach, first_cascade_far_bound: 7.0, ..default() }.build(), Transform::default()));
     }
     let big = if plan.says("big") { 2 } else { 1 };
     tour.target = images.add(Image::new_target_texture(SIZE.0 * big, SIZE.1 * big, if plan.linear() { TextureFormat::Rgba16Float } else { TextureFormat::Rgba8UnormSrgb }, None));
