@@ -4,6 +4,11 @@ The same settings and seed give the same asset on the same version. A new versio
 
 ## Unreleased
 
+- **Trees are lit more like real ones.** Each leaf knows its share of the light from above and from below. Sunlight through a leaf goes by the leaf's own direction, and leaves look for their shadow from where they are. An oak against a low sun glows almost twice as much as before
+  - **`MeshData` has a new field, `below`.** If you write out every field, add `below: vec![]`. Meshes and jobs saved with `serde` by an older version can't be read any more: bake them again, and update a page and its worker together
+  - The alpha of a far picture's normals (`Turning::tex`) now holds the share from below. Older pictures still work
+  - `ThingHandles::leaves_cast_to` says up to how many metres a tree's leaves cast its shadow before its far card does. 0 turns it off
+
 - **Bark changes for every seed of live pine and oak, including trees without leaves.** Young pines start with thin, peeling skin. Plates open as the wood ages and thickens, while the thinner upper stem keeps its papery bark. A wider oak grows more ridges and deeper furrows. Its detailed bark reaches the top of the root flare. Bark follows the trunk onto the first 42 cm of each main limb and repeats by distance along the wood. Green patches favour the damp, shaded side. On a live oak `TreeParams::age` sets the age of the bark only; `None` takes it from the thickness of the stem. Regenerate the wood mesh and bark maps together.
 
 - `TreeParams::validate` now rejects heights above 10,000 metres, crown widths above twice the height (`spread > 2`) and trunk widths above a quarter of the height (`girth > 0.25`). This prevents extreme sizes from producing infinite leaf coordinates. Call `validate` before passing external input to `generate_tree`, which panics on invalid dimensions.
