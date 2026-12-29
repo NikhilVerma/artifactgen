@@ -1231,6 +1231,16 @@ pub fn generate_tree(p: &TreeParams) -> TreeAsset {
     generate_tree_inner(p, true)
 }
 
+/// How many sprays the crown would like. The card count stops growing at 9000 before the species
+/// multiplier. Beyond that point only the area of each card grows.
+fn demand(p: &TreeParams) -> f32 {
+    let h = p.height;
+    h * h * h * p.spread * p.spread * if p.kind == TreeKind::Pine { 15.0 } else { 7.5 }
+}
+/// How much larger than usual the cards of a tall oak are. Its pictures show leaves that much smaller.
+pub(super) fn oak_scale(p: &TreeParams) -> f32 {
+    if p.kind == TreeKind::Oak { (demand(p) / 9000.).cbrt().clamp(1., 2.1) } else { 1. }
+}
 fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     p.validate().expect("invalid tree parameters");
     let clock = Clock::start();
@@ -1530,10 +1540,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     }).collect();
     let mid = young.iter().map(|i| nodes[*i].p).sum::<Vec3>() / young.len().max(1) as f32;
     let rim = young.iter().map(|i| nodes[*i].p.distance(mid)).fold(0.1, f32::max);
-    // The card count stops growing at 9000 before the species
-    // multiplier. Beyond that point only the area of each card grows.
-    let demand = h * h * h * p.spread * p.spread * if p.kind == TreeKind::Pine { 15.0 } else { 7.5 };
-    let oak_scale = if p.kind == TreeKind::Oak { (demand / 9000.).cbrt().clamp(1., 2.1) } else { 1. };
+    let demand = demand(p);
+    let oak_scale = oak_scale(p);
     let leaves = |level: usize| {
         let mut m = MeshData::default();
         if !full || young.is_empty() { return m }
