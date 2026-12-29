@@ -84,12 +84,13 @@ fn fragment(in: Out) -> Drawn {
     out.normal = vec4<f32>(normalize(turned * normal_at(spot).xyz) * 0.5 + 0.5, 1.0);
 @if(MOTION_VECTOR_PREPASS)
     out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
-@if(SUN_SHADOW)
+@if(SUN_SHADOW) {
     // The shadow starts at the leaf, not at the card.
     let deep = surface_at(spot).z;
     let y = in.world_position.y + (turned * in.eye.xyz).y * deep - m[3].y;
     let more = max(scattered(spot.uv) * wind.before.w, -0.5 * max(y, 0.0) / max(in.eye.y, 0.05));
     out.depth = clamp(position_world_to_clip(in.world_position.xyz + turned * (in.eye.xyz * (deep + more))).z, 0.0, 1.0);
+}
     return out;
 }
 @else
