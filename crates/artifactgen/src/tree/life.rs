@@ -1,6 +1,6 @@
 //! How an oak gets old. It grows step by step from its seed and stops at its age, so a young oak is the old one earlier in its life.
 //! A leader goes up and sets limbs, and all of them grow towards the light. Buds at the top die, and the leader gives way to its limbs. Strong limbs push weak ones out. The few that are left reach far, sink, and carry a dome of leaves each.
-use super::{grow::{Node, fill}, *};
+use super::{grow::{Node, between, fill, stem_of, thick_oak}, *};
 use crate::skin::TreeKind;
 use rayon::prelude::*;
 use std::f32::consts::TAU;
@@ -30,11 +30,11 @@ pub(super) fn figure(height: f32, age: Option<f32>) -> (f32, f32) {
 }
 fn age_at(t: f32) -> f32 { ((t - 0.25) / 0.75).clamp(0.0, 1.0) }
 struct Wood { p: Vec3, up: usize, limb: usize, mark: Mark }
-/// What a piece of wood is, besides its place. `own` is how much of it is there and `bear` how much it counts as an end that bears leaves, both from 0 to 1. `shoot` is how well a short shoot can stand on it. `limb` and `at` say which limb it belongs to and how many years along it, `stem` how much it is part of the stem.
+/// What a piece of wood is, besides its place. `own` is how much of it is there and `bear` how much it counts as an end that bears leaves, both from 0 to 1. `shoot` is how well a short shoot can stand on it. `limb` and `at` say which limb it belongs to and how many years along it, or which clump if it is on no limb, `stem` how much it is part of the stem.
 #[derive(Clone, Copy)]
 struct Mark { name: u32, own: f32, bear: f32, shoot: f32, limb: usize, at: f32, stem: f32 }
 /// All that ever happened to a tree, from its seed to its old age. Every age reads the same history up to its year.
-struct History { me: u32, gnarl: f32, lost: usize, next: usize, limbs: Vec<Limb> }
+struct History { me: u32, gnarl: f32, lost: usize, next: usize, limbs: Vec<Limb>, unborn: Vec<Part> }
 /// The grown limbs of a tree at one age. `limb` says whose node each one is.
 struct Laid { nodes: Vec<Node>, marks: Vec<Mark>, stem: usize }
 /// The name of part `k` of something named `id`. It stays the same while the tree ages.
@@ -226,7 +226,7 @@ fn history(p: &TreeParams) -> History {
         let mut cut = weak.clone();
         for i in 1..limbs.len() { if cut[limbs[i].from.unwrap().0] { cut[i] = true; limbs[i].died.get_or_insert(step); } }
     }
-    History { me, gnarl, lost, next, limbs }
+    History { me, gnarl, lost, next, limbs, unborn: vec![] }
 }
 /// How far each limb gave way to others, by the years along it.
 type Told = Vec<Vec<(f32, Vec3)>>;
@@ -250,7 +250,8 @@ fn lay(p: &TreeParams, history: &History, age: f32, full: f32, gave: &Gave) -> L
     let limbs: Vec<Limb> = history.limbs.iter().take_while(|l| l.born <= last).map(|l| Limb { segs: l.segs.iter().copied().filter(|s| s.1 <= last).collect(), died: l.died.filter(|d| *d <= last), ..*l }).collect();
     let now = t_end * STEPS as f32;
     let since = |step: usize, over: f32| ((now - (step as f32 - 1.0)) / over).clamp(0.0, 1.0);
-    let left: Vec<f32> = limbs.iter().map(|l| {
+    let left: Vec<f32> = limbs.iter().enumerate().map(|(i, l)| {
+        if history.unborn.contains(&Part::Limb(i)) { return 0.0 }
         let small = if l.order > 2 { ((unit(hash_u32(l.id ^ 0x3b)) * 0.7 + 0.3 - full) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
         small * l.died.map_or(1.0, |d| 1.0 - since(d, 3.0))
     }).collect();
@@ -308,7 +309,9 @@ fn lay(p: &TreeParams, history: &History, age: f32, full: f32, gave: &Gave) -> L
                 nodes[last].mark.own *= x;
                 nodes[last].mark.at = lerp(nodes[last - 1].mark.at, nodes[last].mark.at, x);
             }
-            foot.iter_mut().flatten().for_each(|f| f.0 = f.0.min(last));
+            // A dying limb above its end comes down with it.
+            let tip = nodes[last].p;
+            foot.iter_mut().flatten().for_each(|f| if f.1.y > tip.y { *f = (last, tip) } else { f.0 = f.0.min(last) });
             seat.iter_mut().flatten().for_each(|s| (s.0, s.1) = (s.0.min(last), s.1.min(last)));
         }
         let l = &limbs[i];
@@ -455,22 +458,49 @@ fn lay(p: &TreeParams, history: &History, age: f32, full: f32, gave: &Gave) -> L
     let marks: Vec<Mark> = order.iter().map(|&i| Mark { stem: firm[i] * ((cut - nodes[i].p.y / top) / 0.06).clamp(0.0, 1.0), ..nodes[i].mark }).collect();
     Laid { nodes: out, marks, stem: path.len() }
 }
-/// The wood of a live oak of this age, the stem first, each node after the one it grows from. And for every node a name, which it keeps through the years, and how many leaves it has, from 0 to 1.
-pub(super) fn oak(p: &TreeParams, age: f32) -> (Vec<Node>, Vec<u32>, Vec<f32>) {
+/// The wood of a live oak of this age, the stem first, each node after the one it grows from. And for every node a name, which it keeps through the years, and how many leaves it has, from 0 to 1. Last, how hard the limbs of its old age pull at the foot, and which way.
+pub(super) fn oak(p: &TreeParams, age: f32) -> (Vec<Node>, Vec<u32>, Vec<f32>, Vec<(Vec3, f32)>) {
     debug_assert!(p.kind == TreeKind::Oak);
-    // From middle age on the small wood is not grown one by one. Clumps of leaves hang on the limbs instead.
-    let full = ((age - 0.16) / 0.34).clamp(0.0, 1.0);
-    let history = history(p);
-    let full_at = |age: f32| ((age - 0.16) / 0.34).clamp(0.0, 1.0);
-    let ask = |k: f32| { let g = Gave::Ask(Default::default()); lay(p, &history, k / KEYS, full_at(k / KEYS), &g); let Gave::Ask(t) = g else { unreachable!() }; t.into_inner() };
+    let mut history = history(p);
+    let old = { let (spread, girth) = figure(13.5, Some(1.0)); TreeParams { spread, girth, ..p.clone() } };
+    let ask = |history: &History, p: &TreeParams, k: f32| { let g = Gave::Ask(Default::default()); let l = lay(p, history, k / KEYS, full(k / KEYS), &g); let Gave::Ask(t) = g else { unreachable!() }; (l, t.into_inner()) };
+    let half = TreeParams { spread: broad(0.5), ..p.clone() };
     let low = (age * KEYS).floor().min(KEYS - 1.0);
-    // The three do not need each other.
-    let (a, (b, z)) = rayon::join(|| ask(low), || rayon::join(|| ask(low + 1.0), || if low + 1.0 < KEYS && full > 0.0 { Some(ask(KEYS)) } else { None }));
-    let Laid { mut nodes, mut marks, mut stem } = lay(p, &history, age, full, &Gave::Know(&a, &b, age * KEYS - low));
-    if full > 0.0 {
-        let old = lay(&TreeParams { spread: broad(1.0), ..p.clone() }, &history, 1.0, 1.0, &{ let z = z.as_ref().unwrap_or(&b); Gave::Know(z, z, 0.0) });
-        stem = clouds(&mut nodes, &mut marks, stem, p, age, full, &old, &history.limbs);
-    }
+    // They do not need each other.
+    let all = |history: &History| rayon::join(|| rayon::join(|| ask(history, &old, KEYS).0, || ask(history, &half, KEYS * 0.5).0), || rayon::join(|| ask(history, p, low).1, || ask(history, p, low + 1.0).1));
+    let (mut z, mut ab) = all(&history);
+    // Where two big parts of the old tree go through each other, the weaker one was never born, at no age.
+    let whole = dress(&old, &history, 1.0, Laid { nodes: z.0.nodes.clone(), marks: z.0.marks.clone(), stem: z.0.stem }, &z.0, &z.1);
+    let wood = thick_oak(whole.0, &old);
+    // The roots follow its limbs, so they have one place and one share at every age.
+    let pulls = pulls(&wood, &whole.1);
+    history.unborn = crossed(&old, &wood, &whole.1);
+    if !history.unborn.is_empty() { (z, ab) = all(&history) }
+    let today = lay(p, &history, age, full(age), &Gave::Know(&ab.0, &ab.1, age * KEYS - low));
+    let (nodes, marks) = dress(p, &history, age, today, &z.0, &z.1);
+    let leaf = leaves(&nodes, &marks, full(age)).0;
+    (nodes, marks.iter().map(|m| m.name).collect(), leaf, pulls)
+}
+/// How hard each limb on the stem pulls at the foot, and which way: with its thickness and its reach. The lean of the stem pulls too.
+fn pulls(n: &[Node], marks: &[Mark]) -> Vec<(Vec3, f32)> {
+    let stem = stem_of(n);
+    let flat = |v: Vec3| v * Vec3::new(1.0, 0.0, 1.0);
+    let mut out: Vec<(Vec3, f32)> = (stem..n.len()).filter(|&i| n[i].up < stem && marks[i].limb != NONE).map(|i| {
+        let foot = n[n[i].up].p;
+        let away = (i..n.len()).filter(|&k| marks[k].limb == marks[i].limb).map(|k| flat(n[k].p - foot)).max_by(|a, b| a.length().total_cmp(&b.length())).unwrap();
+        (away, away.length() * n[i].r.powi(2))
+    }).collect();
+    let lean = flat(n[stem / 2].p);
+    out.push((lean, lean.length() * n[0].r.powi(2)));
+    out
+}
+/// From middle age on the small wood is not grown one by one. Clumps of leaves hang on the limbs instead. This is how far that has got.
+fn full(age: f32) -> f32 { ((age - 0.16) / 0.34).clamp(0.0, 1.0) }
+/// Hangs the clumps and the shoots on the limbs of a tree at this age. `old` and `mid` have the limbs of the same tree in its old age and in middle age.
+fn dress(p: &TreeParams, history: &History, age: f32, today: Laid, old: &Laid, mid: &Laid) -> (Vec<Node>, Vec<Mark>) {
+    let Laid { mut nodes, mut marks, mut stem } = today;
+    let full = full(age);
+    if full > 0.0 { stem = clouds(&mut nodes, &mut marks, stem, p, age, full, old, mid, history) }
     let trunk = axis(&nodes[..stem], p.height);
     // Limbs grow short leafy shoots with the years, the big ones on their inner parts, well up in the crown and away from the stem.
     let inner: Vec<f32> = nodes.iter().zip(&marks).map(|(n, m)| {
@@ -478,20 +508,46 @@ pub(super) fn oak(p: &TreeParams, age: f32) -> (Vec<Node>, Vec<u32>, Vec<f32>) {
         smoothstep(0.30, 0.38, n.p.y / p.height) * smoothstep(0.10, 0.14, aside(&trunk, n.p) / p.height)
     }).collect();
     shoots(&mut nodes, &mut marks, &inner, &trunk, p.height, full);
-    let leaf = leaves(&nodes, &marks).0;
-    (nodes, marks.iter().map(|m| m.name).collect(), leaf)
+    (nodes, marks)
 }
+/// The weaker of each two parts that go through each other where one sees it: both thicker than 1 percent of the height, sharing more than a third of the thinner one, and more than 0.2 of the height from their fork along the wood.
+fn crossed(p: &TreeParams, n: &[Node], marks: &[Mark]) -> Vec<Part> {
+    let h = p.height;
+    let mut long = vec![0f32; n.len()];
+    for i in 1..n.len() { long[i] = long[n[i].up] + n[i].p.distance(n[n[i].up].p) }
+    let big: Vec<usize> = (1..n.len()).filter(|&i| n[i].r > h * 0.005).collect();
+    let part = |i: usize| if marks[i].limb == NONE { Part::Clump(marks[i].at as usize) } else { Part::Limb(marks[i].limb) };
+    // How thick a part is where it starts.
+    let foot = |mut i: usize| { while i > 0 && part(n[i].up) == part(i) { i = n[i].up } n[i].r };
+    let mut out = vec![];
+    for (k, &a) in big.iter().enumerate() { for &b in &big[..k] {
+        let wide = n[a].r + n[b].r;
+        if n[a].p.distance(n[b].p) > wide + n[a].p.distance(n[n[a].up].p) + n[b].p.distance(n[n[b].up].p) { continue }
+        if wide - between((n[n[a].up].p, n[a].p), (n[n[b].up].p, n[b].p)) <= n[a].r.min(n[b].r) * 2.0 / 3.0 { continue }
+        let (mut i, mut j) = (a, b);
+        while i != j { if i > j { i = n[i].up } else { j = n[j].up } }
+        if long[a] + long[b] - 2.0 * long[i] <= (h * 0.2).max(wide * 4.0 + h * 0.04) { continue }
+        let weak = part(if foot(a) < foot(b) { a } else { b });
+        if weak != Part::Limb(0) && !out.contains(&weak) { out.push(weak) }
+    } }
+    out
+}
+/// A part of the tree that can be left out with all it carries.
+#[derive(Clone, Copy, PartialEq)]
+enum Part { Limb(usize), Clump(usize) }
 /// Wood that belongs to no grown limb.
 const NONE: usize = usize::MAX;
 /// How many leaves each piece of wood has, how many ends it carries, and how far it is from there outwards to the nearest leaves. Wood with up to two ends has all its leaves, with five it has none. Nothing here is yes or no, so no leaf jumps as the tree ages.
-fn leaves(nodes: &[Node], marks: &[Mark]) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+fn leaves(nodes: &[Node], marks: &[Mark], full: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     let n = nodes.len();
+    // A young tree keeps them a little longer.
+    let most = lerp(5.0, 4.5, full);
     let far = 0.15 * nodes.iter().map(|n| n.p.y).fold(0.0, f32::max);
     let (mut leaf, mut load, mut bare) = (vec![0f32; n], vec![0f32; n], vec![far; n]);
     for i in (0..n).rev() {
         // A short shoot does not take the leaves from the wood it stands on.
         load[i] = load[i].max(marks[i].bear);
-        leaf[i] = marks[i].own * ((4.5 - load[i]) / 2.5).clamp(0.0, 1.0);
+        leaf[i] = marks[i].own * ((most - load[i]) / (most - 2.0)).clamp(0.0, 1.0);
         // Just a few leaves do not hide it.
         bare[i] *= 1.0 - smoothstep(0.15, 0.45, leaf[i]);
         if i == 0 { break }
@@ -503,7 +559,7 @@ fn leaves(nodes: &[Node], marks: &[Mark]) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
 }
 /// A limb with only one cloud at its end stays thin, and would look like a wire. A thick one looks like a beam near the stem. Short leafy shoots grow on such wood.
 fn shoots(nodes: &mut Vec<Node>, marks: &mut Vec<Mark>, inner: &[f32], trunk: &[Vec3], h: f32, full: f32) {
-    let (leaf, load, bare) = leaves(nodes, marks);
+    let (leaf, load, bare) = leaves(nodes, marks, full);
     for i in 1..load.len() {
         let wire = 1.0 - smoothstep(12.0, 24.0, load[i]);
         // None low at the stem.
@@ -647,7 +703,8 @@ fn way(nodes: &mut Vec<Node>, from: usize, start: Vec3, to: Vec3, step: f32, id:
 /// The clouds are chosen once, for the old tree. A younger one has the same ones: they move with its dome, and each comes and goes twig by twig.
 /// Wood that grew out of the dome is cut back. Returns how many nodes the stem has after that.
 #[allow(clippy::too_many_arguments)]
-fn clouds(nodes: &mut Vec<Node>, marks: &mut Vec<Mark>, stem: usize, p: &TreeParams, age: f32, full: f32, grown: &Laid, limbs: &[Limb]) -> usize {
+fn clouds(nodes: &mut Vec<Node>, marks: &mut Vec<Mark>, stem: usize, p: &TreeParams, age: f32, full: f32, grown: &Laid, mid: &Laid, history: &History) -> usize {
+    let limbs = &history.limbs;
     let h = p.height;
     let step = h * 0.028;
     let rng = &mut Rng::new(p.seed as u64 ^ 0x7ee5);
@@ -757,7 +814,7 @@ fn clouds(nodes: &mut Vec<Node>, marks: &mut Vec<Mark>, stem: usize, p: &TreePar
         if let Some((_, j)) = best { many[j] += 1 }
         on.push(best.map(|b| b.1));
     }
-    // The inner ones choose their place on the limbs of the old tree. A younger tree has the same limb, and there they hang as many years along it.
+    // The inner ones choose their place on the limbs once, where it suits the old tree and the one of middle age together. At every age they hang on the same limb, as many years along it.
     let hook: Vec<Option<(f32, (usize, f32))>> = {
         let g = &grown.nodes;
         let trunk = axis(&g[..grown.stem], h);
@@ -767,8 +824,31 @@ fn clouds(nodes: &mut Vec<Node>, marks: &mut Vec<Mark>, stem: usize, p: &TreePar
             let inside = if i <= grown.stem { 1.0 } else { ((old.rim(q.normalize_or(Vec3::Y)).length() * h * 0.86 - q.length()) / (h * 0.02)).clamp(0.0, 1.0) };
             m.own.max(m.shoot) * m.bear * inside
         }).collect();
+        // The same places on the tree of middle age: where each one is, which way its wood goes, how far it is off the stem and how well it fits.
+        let halfway = shape(smoothstep(0.4, 0.95, 0.5), broad(0.5));
+        let centre = halfway.middle * h;
+        let line = axis(&mid.nodes[..mid.stem], h);
+        let mut parts: Vec<Vec<usize>> = vec![vec![]; limbs.len()];
+        for (i, m) in mid.marks.iter().enumerate() { parts[m.limb].push(i) }
+        for w in &mut parts { w.sort_by(|a, b| mid.marks[*a].at.total_cmp(&mid.marks[*b].at)) }
+        let then: Vec<(Vec3, Vec3, f32, f32)> = grown.marks.iter().map(|m| {
+            let (mut limb, mut years) = (m.limb, m.at);
+            while parts[limb].is_empty() { let (u, s) = limbs[limb].from.unwrap(); (limb, years) = (u, s as f32 + 1.0) }
+            let w = &parts[limb];
+            let i = w[w.partition_point(|&i| mid.marks[i].at < years - 1e-3).min(w.len() - 1)];
+            let p = mid.nodes[i].p;
+            let q = p - centre;
+            let inside = ((halfway.rim(q.normalize_or(Vec3::Y)).length() * h * 0.86 - q.length()) / (h * 0.02)).clamp(0.0, 1.0);
+            (p, (p - if i > 0 { mid.nodes[mid.nodes[i].up].p } else { Vec3::ZERO }).normalize_or(Vec3::Y), if i < mid.stem { 0.0 } else { aside(&line, p) }, inside)
+        }).collect();
         all.iter().zip(&on).map(|((cloud, c), on)| {
             if on.is_some() { return None }
+            let foot2 = cloud.place(&halfway) * h - Vec3::Y * cloud.r * 0.35 * h;
+            let (near2, deep2) = (aside(&line, foot2), foot2.distance(centre));
+            let cost2 = |i: usize| {
+                let (p, ahead, side, fit) = then[i];
+                p.distance(foot2) * (1.0 + 3.0 * (0.75 - ahead.dot((foot2 - p).normalize_or(Vec3::Y))).max(0.0)) + 1.2 * (p.distance(centre) - deep2 + cloud.r * h).max(0.0) + (side - near2 - h * 0.03).max(0.0) * 8.0 + h * 0.35 * (1.0 - fit)
+            };
             let foot = (*c - Vec3::Y * cloud.r * 0.35) * h;
             let (near, deep) = (aside(&trunk, foot), foot.distance(middle));
             let cost = |i: usize| {
@@ -778,7 +858,7 @@ fn clouds(nodes: &mut Vec<Node>, marks: &mut Vec<Mark>, stem: usize, p: &TreePar
                 let back = if i + 3 >= grown.stem && i < grown.stem { -h * 0.04 } else if i < grown.stem { h * 0.05 } else { (aside(&trunk, g[i].p) - near - h * 0.03).max(0.0) * 8.0 };
                 far * (1.0 + 3.0 * (0.75 - ahead.dot(way.normalize_or(Vec3::Y))).max(0.0)) + 1.2 * (g[i].p.distance(middle) - deep + cloud.r * h).max(0.0) + back + h * 0.35 * (1.0 - fit[i])
             };
-            (1..g.len()).filter(|&i| g[i].p.y > h * 0.15).min_by(|a, b| cost(*a).total_cmp(&cost(*b))).map(|i| (cost(i) / h, (grown.marks[i].limb, grown.marks[i].at)))
+            (1..g.len()).filter(|&i| g[i].p.y > h * 0.15).map(|i| (cost(i) + cost2(i), i)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(cost, i)| (cost * 0.5 / h, (grown.marks[i].limb, grown.marks[i].at)))
         }).collect()
     };
     // One that is far from any wood would hang on a long wire. It takes the next cloud instead, and if that is far too, it does not grow.
@@ -807,6 +887,8 @@ fn clouds(nodes: &mut Vec<Node>, marks: &mut Vec<Mark>, stem: usize, p: &TreePar
     let mut hangs: Vec<(f32, usize)> = vec![(0.0, 0); all.len()];
     let trunk = axis(&nodes[..stem], p.height);
     for (i, (cloud, _)) in all.iter().enumerate() {
+        if history.unborn.contains(&Part::Clump(i)) { continue }
+        let clump = i as f32;
         let (c, r) = (cloud.place(&dome) * h, cloud.r * h);
         let foot = c - Vec3::Y * r * 0.35;
         let near = aside(&trunk, foot);
@@ -829,13 +911,13 @@ fn clouds(nodes: &mut Vec<Node>, marks: &mut Vec<Mark>, stem: usize, p: &TreePar
         let before = nodes.len();
         way(nodes, at, start, foot, step, cloud.id);
         let there = here;
-        marks.extend((before..nodes.len()).map(|i| { let k = nodes.len() - i; Mark { name: name(cloud.id, 5000 + k), own: if k <= 2 { there } else { 0.0 }, bear: there, shoot: if k % 2 == 0 { there } else { 0.0 }, limb: NONE, at: 0.0, stem: 0.0 } }));
+        marks.extend((before..nodes.len()).map(|i| { let k = nodes.len() - i; Mark { name: name(cloud.id, 5000 + k), own: if k <= 2 { there } else { 0.0 }, bear: there, shoot: if k % 2 == 0 { there } else { 0.0 }, limb: NONE, at: clump, stem: 0.0 } }));
         let end = nodes.len() - 1;
         let first = nodes.len();
         for (k, t) in twigs[1..].iter().enumerate() {
             let own = ((twigs.len() - 1) as f32 * here - k as f32).min(1.0);
             if own <= 0.0 { break }
-            marks.push(Mark { name: name(cloud.id, k), own, bear: own, shoot: 0.0, limb: NONE, at: 0.0, stem: 0.0 });
+            marks.push(Mark { name: name(cloud.id, k), own, bear: own, shoot: 0.0, limb: NONE, at: clump, stem: 0.0 });
             nodes.push(Node { p: foot + t.p, up: if t.up == 0 { end } else { first + t.up - 1 }, r: 0.0, torn: false, dead: 0.0 });
         }
         hangs[i] = (here, end);

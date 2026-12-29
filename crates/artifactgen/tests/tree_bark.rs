@@ -107,13 +107,13 @@ fn matching_edges_through_mips() {
             ..params(k, 12.)
         });
         let b = &t.bark;
-        // Each tuple identifies a column (0 = full width) and boundary.
+        // Column 0 is full width. A negative column runs along U on the pine.
         let groups: &[&[(i32, i32)]] = if k == TreeKind::Pine {
             &[
-                &[(0, 125), (1, 127), (1, 145), (2, 127)],
-                &[(1, 135), (1, 137)],
-                &[(2, 145), (1, 147), (2, 155)],
-                &[(1, 155), (2, 147)],
+                &[(0, 125), (-1, 1), (-1, 67), (-1, 69)],
+                &[(-1, 33), (-1, 35)],
+                &[(-1, 189), (-1, 191), (-1, 255)],
+                &[(-1, 221), (-1, 223)],
             ]
         } else {
             &[&[(0, 125), (1, 127), (2, 155)], &[(1, 155), (2, 127)]]
@@ -124,6 +124,9 @@ fn matching_edges_through_mips() {
                     for i in 0..=64 {
                         let get = |(col, y): (i32, i32), i: i32| {
                             let u = i as f32 / 64.;
+                            if col < 0 {
+                                return sample(map, level, Vec2::new(y as f32 / 256., (1. + 28. * u) / 156.));
+                            }
                             let x = if col == 0 {
                                 u
                             } else {
