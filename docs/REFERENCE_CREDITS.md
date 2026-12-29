@@ -1,6 +1,6 @@
 # Thank you to the photographers
 
-We learn how real things look from photos. These 279 are by 181 people. We look at them, measure them and compare our own work with them.
+We learn how real things look from photos. These 289 are by 191 people. We look at them, measure them and compare our own work with them.
 
 - The photos are not in this project and in no release. No asset holds any part of them.
 - Each photo belongs to its author and keeps its own licence. Follow the link for the terms.
@@ -37,6 +37,8 @@ We learn how real things look from photos. These 279 are by 181 people. We look 
 | [Steinfeld (Pfalz) Spielböhl 003 2018 08 01.jpg](https://commons.wikimedia.org/wiki/File:Steinfeld_%28Pfalz%29_Spielb%C3%B6hl_003_2018_08_01.jpg) | Friedrich Haag | CC BY-SA 4.0 |
 | [Trunk base of Grimberg natural monument Scots pine (Pinus sylvestris).jpg](https://commons.wikimedia.org/wiki/File:Trunk_base_of_Grimberg_natural_monument_Scots_pine_%28Pinus_sylvestris%29.jpg) | Pinecone23 | CC0 |
 | [Quercus robur in Christchurch Botanic Gardens 01.jpg](https://commons.wikimedia.org/wiki/File:Quercus_robur_in_Christchurch_Botanic_Gardens_01.jpg) | Krzysztof Golik | CC BY-SA 4.0 |
+| [FagusSylvaticaBark.jpg](https://commons.wikimedia.org/wiki/File:FagusSylvaticaBark.jpg) | Awinch1001 | CC BY-SA 4.0 |
+| [Bark of Birch.jpg](https://commons.wikimedia.org/wiki/File:Bark_of_Birch.jpg) | Slottsviken51 | CC BY-SA 4.0 |
 
 ## Basalt
 
