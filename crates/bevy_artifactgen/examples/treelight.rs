@@ -12,6 +12,7 @@
 //! `sunonly` takes the sky's light away and leaves the sun, `front` stops light through leaves.
 //! `nofloor` takes the light from the lower half of the sky map away.
 //! `quality=100` keeps the finest mesh and its own shadows at every distance.
+//! `pair=12` shows level 1 of every tree at any distance, and level 2 casts its shadow. No far card then.
 //! `lawn` puts grass where the ferns stand.
 //! `rough=1.5` makes leaves that much rougher.
 //! `map=4096` sets the size of the sun's shadow maps, `bias=0.5` how many of their texels Bevy looks away from the leaf (1.8 otherwise).
@@ -22,7 +23,7 @@
 //! `open` with `truth`: the same suns without shadows. truth / open is the share of the sky that arrives. Bevy shades suns and skies
 //! by slightly different formulas, so lay that share over `raw noao bare`, which is Bevy's sky light with nothing in its way.
 use bevy::anti_alias::fxaa::Fxaa;
-use bevy::camera::{Exposure, Hdr, RenderTarget, ShadowLodOrigin};
+use bevy::camera::{Exposure, Hdr, RenderTarget, ShadowLodOrigin, visibility::RenderLayers};
 use bevy::core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping};
 use bevy::light::{CascadeShadowConfigBuilder, EnvironmentMapLight, GeneratedEnvironmentMapLight, NotShadowCaster, Skybox};
 use bevy::pbr::ScreenSpaceAmbientOcclusion;
@@ -71,7 +72,7 @@ fn main() {
         .insert_resource(plan)
         .init_resource::<Tour>()
         .add_systems(Startup, setup)
-        .add_systems(Update, drive);
+        .add_systems(Update, (one_pair, drive).chain());
     if timed { app.sub_app_mut(RenderApp).add_systems(Render, (|d: Res<RenderDevice>| { let _ = d.poll(PollType::wait_indefinitely()); }).in_set(RenderSystems::Cleanup)); }
     app.run();
 }
@@ -167,6 +168,29 @@ fn view(name: &str) -> (Transform, f32) {
         _ => (Vec3::new(0.0, 1.7, 1.0), Vec3::new(5.4, 5.4, -13.0), 0.85),
     };
     (Transform::from_translation(from).looking_at(to, Vec3::Y), fov)
+}
+/// `pair=12`: throws every other level of the trees away, whatever the distance.
+fn one_pair(plan: Res<Plan>, mut done: Local<bool>, mut cmd: Commands, trees: Query<(Entity, &Children)>, leaf: Query<(&Mesh3d, &MeshMaterial3d<CoverMaterial>, &Transform, &bevy::camera::visibility::VisibilityRange, Has<RenderLayers>)>, card: Query<(), With<MeshMaterial3d<FarMaterial>>>) {
+    let pair = plan.number("pair=", -1.0);
+    if *done || pair < 0.0 || trees.is_empty() { return }
+    *done = true;
+    let (shown, caster) = (pair as usize / 10, pair as usize % 10);
+    for (tree, kids) in &trees {
+        if !kids.iter().any(|k| card.contains(k)) { continue }
+        // Each part starts with the level that shows from 0 m on.
+        let mut parts: Vec<Vec<_>> = vec![];
+        for k in kids.iter() {
+            let Ok((mesh, mat, at, range, casts)) = leaf.get(k) else { continue };
+            if range.start_margin.end == 0.0 && !casts { parts.push(vec![]) }
+            if let Some(p) = parts.last_mut() { p.push((mesh.clone(), mat.clone(), *at)) }
+        }
+        for k in kids.iter() { cmd.entity(k).despawn(); }
+        println!("pair {shown}{caster}: {:?} levels in the parts of a tree", parts.iter().map(|p| p.len()).collect::<Vec<_>>());
+        cmd.entity(tree).with_children(|c| for p in &parts {
+            c.spawn((p[shown.min(p.len() - 1)].clone(), NotShadowCaster));
+            c.spawn((p[caster.min(p.len() - 1)].clone(), RenderLayers::layer(SHADOW_ONLY)));
+        });
+    }
 }
 /// The turn of the painted sky that brings its sun nearest to this side.
 fn sky(height: f32, cloud: f32, side: Vec3) -> Sky {

@@ -335,8 +335,9 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
     let first = h.parts.iter().filter_map(|p| p.2.first().filter(|l| l.0.is_some()).map(|l| if p.2.len() == 1 { f32::MAX } else { l.2 * q })).fold(0.0, f32::max);
     let from_card = card.map(|c| (h.leaves_cast_to * q).max(first).min(c));
     // The leaves hand their shadow over to the card little by little: 6 m for an oak of 11 m.
-    let hand_over = from_card.map_or(0.0..0.0, |x| if x * 0.9 >= first && card.is_some_and(|c| x * 1.1 <= c) { x * 0.9..x * 1.1 } else { x..x });
-    let still = |a: f32, b: f32| VisibilityRange { start_margin: a..a, end_margin: if Some(b) == from_card { hand_over.clone() } else { b..b }, use_aabb: false };
+    let hand_over = from_card.map_or(0.0..0.0, |x| if x * 0.9 >= first && card.is_some_and(|c| x * 1.1 <= c) { x * 0.9..x * 1.1 } else { edge(x) });
+    // Elsewhere casters change over the same metres as the levels that show, so each shadow lies on its own leaves.
+    let casts = |a: f32, b: f32| VisibilityRange { start_margin: edge(a), end_margin: if Some(b) == from_card { hand_over.clone() } else { edge(b) }, use_aabb: false };
     cmd.spawn((at, Visibility::default()))
         .with_children(|c| {
             for (place, _, levels) in &h.parts {
@@ -352,11 +353,11 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
                     from = to;
                 }
                 // Bevy lets both levels cast in full while they fade, and each would shade the other's leaves. So behind the first level stand
-                // casters that only lights see, each from where the one before is gone.
+                // casters that only lights see. They fade in the sun's pass, see `fade_in_sun`.
                 let Some(end) = from_card else { continue };
                 for (who, a, b) in casters(&levels.iter().map(|l| (l.0.is_some(), l.2 * q)).collect::<Vec<_>>(), end) {
                     let (Some(m), mat, _) = &levels[who] else { continue };
-                    if a > 0.0 || who > 0 { c.spawn((Mesh3d(m.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place), still(a, b), RenderLayers::layer(SHADOW_ONLY))); }
+                    if a > 0.0 || who > 0 { c.spawn((Mesh3d(m.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place), casts(a, b), RenderLayers::layer(SHADOW_ONLY))); }
                 }
             }
             if let (Some((mesh, mat, _)), Some(card), Some(_)) = (&h.far, card, from_card) {

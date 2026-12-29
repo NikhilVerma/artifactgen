@@ -6,7 +6,7 @@ import bevy_artifactgen::wind::bend;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(VISIBILITY_RANGE_DITHER)
-import bevy_pbr::mesh_bindings::mesh;
+import bevy_pbr::render::mesh_bindings::mesh;
 @if(CUT_AND_FADE)
 import bevy_pbr::{prepass::io::VertexOutput, render::pbr_prepass_functions::prepass_sample_color_and_alpha_discard};
 

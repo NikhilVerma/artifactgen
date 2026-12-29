@@ -13,7 +13,7 @@ import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(VISIBILITY_RANGE_DITHER)
-import bevy_pbr::{mesh_bindings::mesh, render::mesh_view_bindings::{view, visibility_ranges}};
+import bevy_pbr::render::{mesh_bindings::mesh, mesh_view_bindings::{view, visibility_ranges}};
 
 struct Out {
     // Both passes must land on the very same depth.
