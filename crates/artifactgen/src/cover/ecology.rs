@@ -221,6 +221,65 @@ pub fn dress(site: &Site, layers: &[Layer], spots: &[(Vec3, Vec3)]) -> Vec<Plant
     }
     out
 }
+/// Strews the single leaves or needles of a heap over `spots`, each flat on its own spot, until `most` triangles are spent.
+/// All of it is one mesh for the cover's material. This makes a thin, even mat where whole heaps would lie as separate discs.
+pub fn strew(cover: &super::CoverAsset, level: usize, spots: &[(Vec3, Vec3)], most: usize, seed: u32) -> crate::MeshData {
+    let pieces: Vec<crate::MeshData> = cover.variants.iter().flat_map(|v| loose_pieces(&v[level.min(super::LEVELS - 1)])).collect();
+    let mut out = crate::MeshData::default();
+    let mut rng = Rng::new(seed as u64 ^ 0x57e3);
+    if pieces.is_empty() { return out }
+    for (p, n) in spots {
+        let piece = &pieces[rng.int(pieces.len())];
+        let rot = Quat::from_rotation_arc(Vec3::Y, *n) * Quat::from_rotation_y(rng.range(0.0, 6.283));
+        // Some lie on others.
+        let lift = rng.range(0.0005, 0.004);
+        if out.tris() + piece.tris() > most { break }
+        out.append(piece, |q| *p + rot * (q + Vec3::Y * lift), |d| rot * d);
+    }
+    out
+}
+/// Every piece that hangs together, moved to the middle and down to the ground.
+fn loose_pieces(m: &crate::MeshData) -> Vec<crate::MeshData> {
+    fn first(of: &mut [u32], mut i: u32) -> u32 {
+        while of[i as usize] != i {
+            of[i as usize] = of[of[i as usize] as usize];
+            i = of[i as usize];
+        }
+        i
+    }
+    let mut of: Vec<u32> = (0..m.pos.len() as u32).collect();
+    for t in m.idx.chunks_exact(3) {
+        let a = first(&mut of, t[0]);
+        for k in &t[1..] {
+            let b = first(&mut of, *k);
+            of[b as usize] = a;
+        }
+    }
+    let mut out: Vec<crate::MeshData> = vec![];
+    let mut piece = vec![u32::MAX; m.pos.len()];
+    let mut new = vec![u32::MAX; m.pos.len()];
+    for t in m.idx.chunks_exact(3) {
+        let a = first(&mut of, t[0]) as usize;
+        if piece[a] == u32::MAX {
+            piece[a] = out.len() as u32;
+            out.push(Default::default());
+        }
+        let o = &mut out[piece[a] as usize];
+        for k in t.iter().map(|k| *k as usize) {
+            if new[k] == u32::MAX { new[k] = o.push(m.pos[k], m.nrm[k], m.uv[k], m.tan[k], m.aux.get(k).copied().unwrap_or(Vec2::Y)) }
+            o.idx.push(new[k]);
+        }
+    }
+    for o in &mut out {
+        let (low, high) = o.bounds();
+        // A curled piece would stand on one corner and seem to float. So its lowest third goes down to the ground.
+        let mut heights: Vec<f32> = o.pos.iter().map(|p| p.y).collect();
+        heights.sort_unstable_by(f32::total_cmp);
+        let middle = Vec3::new((low.x + high.x) * 0.5, heights[heights.len() / 3], (low.z + high.z) * 0.5);
+        o.pos.iter_mut().for_each(|p| *p -= middle);
+    }
+    out
+}
 /// Square metres that one plant of this mix covers, for `RockAsset::spots`.
 pub fn spot_area(layers: &[Layer]) -> f32 {
     let r = layers.iter().filter(|l| l.amount > 0.0).map(|l| l.plant.species.radius()).fold(f32::MAX, f32::min);
@@ -279,4 +338,57 @@ pub fn afford(plants: Vec<Plant>, covers: &[std::sync::Arc<super::CoverAsset>], 
     let grow = share.powf(-0.30).min(1.8);
     let kept = plants.into_iter().enumerate().filter(|(i, _)| unit(hash_u32(*i as u32 ^ 0xb0d6)) < share * 0.97).map(|(_, mut p)| { p.scale *= grow; p }).collect();
     (kept, last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Single needles keep within the triangles they may cost, use them up, and stay near their spots.
+    #[test]
+    fn needles_strew_as_a_mat() {
+        let cover = super::super::generate_cover(&CoverParams { species: Species::Needles, variants: 1, texture_size: 256, ..Default::default() });
+        let spots: Vec<(Vec3, Vec3)> = (0..900).map(|i| (Vec3::new((i % 30) as f32, 0.0, (i / 30) as f32), Vec3::Y)).collect();
+        let m = strew(&cover, 3, &spots, 2300, 1);
+        assert!((2280..=2300).contains(&m.tris()), "{} triangles", m.tris());
+        assert!(m.pos.iter().all(|p| (-0.01..0.03).contains(&p.y) && (p.x - p.x.round()).hypot(p.z - p.z.round()) < 0.08));
+        assert_eq!(m.pos, strew(&cover, 3, &spots, 2300, 1).pos);
+        assert_eq!(strew(&cover, 3, &[], 2300, 1).tris(), 0);
+    }
+    /// On a bank every piece lies flat on it.
+    #[test]
+    fn strewn_pieces_lie_flat() {
+        let n = Vec3::new(0.5, 1.0, 0.0).normalize();
+        let cover = super::super::generate_cover(&CoverParams { species: Species::Needles, variants: 1, texture_size: 256, ..Default::default() });
+        let spots: Vec<(Vec3, Vec3)> = (0..50).map(|i| { let z = i as f32 * 0.1; (Vec3::new(0.0, 0.0, z), n) }).collect();
+        let m = strew(&cover, 3, &spots, 2300, 1);
+        assert!(m.tris() > 50 && m.pos.iter().all(|p| (-0.01..0.03).contains(&p.dot(n))));
+    }
+    /// A curled leaf rests on its lowest third, not on one corner, and does not vanish in the ground.
+    #[test]
+    fn loose_pieces_rest_on_the_ground() {
+        for (species, tree, level) in [(Species::LeafLitter, Some(super::super::Tree::Oak), 2), (Species::LeafLitter, Some(super::super::Tree::Beech), 2), (Species::Needles, None, 3)] {
+            let cover = super::super::generate_cover(&CoverParams { species, tree, variants: 2, texture_size: 256, ..Default::default() });
+            let pieces: Vec<crate::MeshData> = cover.variants.iter().flat_map(|v| loose_pieces(&v[level])).collect();
+            assert!(pieces.len() > 10);
+            let (mut sunk, mut top) = (0.0f32, 0.0f32);
+            for m in &pieces {
+                let n = m.pos.iter().filter(|p| p.y <= 0.0).count() * 3;
+                assert!(n >= m.pos.len() && m.pos.iter().any(|p| p.y >= 0.0), "{species:?}: {n} of {}", m.pos.len() * 3);
+                sunk = sunk.min(m.bounds().0.y);
+                top = top.max(m.bounds().1.y);
+            }
+            println!("{species:?} {tree:?}: {} pieces, deepest {:.1} mm, highest {:.1} mm", pieces.len(), sunk * 1e3, top * 1e3);
+        }
+    }
+    /// Who dresses a rock with litter, moss and plants today finds each piece where it was before the earth came. The numbers are from main fdc8533.
+    #[test]
+    fn dressed_places_stay_as_they_were() {
+        let layers = [Species::LeafLitter, Species::Fern, Species::FeatherMoss, Species::Needles, Species::Gravel].map(|species| Layer { plant: CoverParams { species, ..Default::default() }, amount: 0.6 });
+        let spots: Vec<(Vec3, Vec3)> = (0..300).map(|i| { let a = i as f32 * 0.7; (Vec3::new(a.sin() * 2.0, (i % 7) as f32 * 0.1, a.cos() * 2.0), Vec3::new(a.sin(), 0.8, a.cos()).normalize()) }).collect();
+        let plants = dress(&Site { seed: 5, gaps: 0.1, ..Default::default() }, &layers, &spots);
+        let sum = |f: &dyn Fn(&Plant) -> f32| plants.iter().map(|p| f(p) as f64).sum::<f64>();
+        let found = [plants.len() as f64, plants.iter().map(|p| p.layer * 10 + p.variant).sum::<usize>() as f64, sum(&|p| p.pos.dot(Vec3::new(1.0, 2.0, 3.0))), sum(&|p| (p.rot * Vec3::Y).dot(Vec3::new(3.0, 1.0, 2.0))), sum(&|p| (p.rot * Vec3::X).y), sum(&|p| p.scale)];
+        let main = [209.0, 4940.0, 140.778010, 178.923162, 0.907685, 192.187104];
+        assert!(found.iter().zip(main).all(|(a, b): (&f64, f64)| (a - b).abs() < 1e-3 * b.abs().max(1.0)), "{found:?}");
+    }
 }

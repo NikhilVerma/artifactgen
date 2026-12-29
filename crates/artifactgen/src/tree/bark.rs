@@ -1,6 +1,8 @@
 //! Bark grown on the leader and packed into full-width strips.
 use super::*;
+mod paper;
 use crate::skin::{Heights, Sheet, SheetParams};
+pub(super) use paper::{Scar, age, paper_lengths};
 // Physical units in mm. A ring keeps its height for its whole life.
 // u follows a piece of the circumference as the radius increases.
 const N: usize = 256;
@@ -1609,6 +1611,11 @@ fn collar(
     None
 }
 
+pub(super) fn branch_exit(m: &MeshData, a: Vec3, b: Vec3) -> Option<Vec2> {
+    let hit = collar(m, m.idx.len(), &[(a, 0.), (b, 0.)], true, None)?;
+    (hit.at.y > 0. && hit.band == 0).then(|| uv(true, 0, hit.u, hit.t))
+}
+
 // A complete strip is about a metre of wood. Put each change of strip on
 // the closest existing ring, copying just its corners for the other UVs.
 pub(super) fn limb(
@@ -1813,8 +1820,8 @@ pub(super) fn limb(
 // one pixel wide, every 2x2 reduction therefore belongs to one strip.
 // Reconcile the two edge rows at each scale, then use a shared distant
 // material before a footprint could cross columns or drop an odd row.
-fn atlas(width: usize, oak: bool, kind: TexKind, data: Vec<u8>) -> Tex {
-    let h = ROWS_IN_MAP * (width / 256);
+fn atlas(width: usize, oak: bool, kind: TexKind, data: Vec<u8>, vertical: usize) -> Tex {
+    let h = ROWS_IN_MAP * (width / 256) * vertical;
     let mut map = Tex::new(width as u32, h as u32, kind, data);
     let last = (width / 256).ilog2() as usize;
     // (band index, upper end). Each group meets at one growth ring.
@@ -1838,11 +1845,15 @@ fn atlas(width: usize, oak: bool, kind: TexKind, data: Vec<u8>) -> Tex {
         let pixels = &mut map.mips[level];
         let edge = |(band, top): (usize, bool)| {
             if band == 0 {
-                return (0, w, (ROWS_IN_MAP - FOOT + 1) * g);
+                return (0, w, (ROWS_IN_MAP - FOOT + 1) * g * vertical);
             }
             let (a, len) = upper(oak)[band - 1];
             let y = FOOT + a % COLUMN + if top { len } else { 0 };
-            ((1 + 128 * (a / COLUMN)) * g, n, (ROWS_IN_MAP - y) * g)
+            (
+                (1 + 128 * (a / COLUMN)) * g,
+                n,
+                (ROWS_IN_MAP - y) * g * vertical,
+            )
         };
         for &group in groups {
             let (start, _, y) = edge(group[0]);
@@ -2005,37 +2016,49 @@ pub(super) fn bake(
     lengths: &[f32; 65],
     leader_height: f32,
     diameter: &dyn Fn(usize, f32) -> f32,
+    thin: Option<(bool, u32, &[Scar])>,
 ) -> Sheet {
     let clock = Clock::start();
     let width = p.texture_size as usize;
-    let g = width / 256;
+    let vertical = if thin.is_some() { 2 } else { 1 };
+    let guard = width / 256;
+    let g = guard * vertical;
     let h = ROWS_IN_MAP * g;
     let crate::skin::Material::Bark(material) = &p.material else {
         unreachable!()
     };
     // The atlas size is fixed. Above the tallest modelled foot, stretch
     // the schedule rather than indexing beyond the simulated growth rows.
-    let border = (100. * foot.bark_end(oak)).clamp(40., if oak { 900. } else { 370. });
+    let border =
+        (100. * foot.bark_end(oak && thin.is_none())).clamp(40., if oak { 900. } else { 370. });
     let cm = if oak {
         [0., 105., 210., 0., 0., 0.]
     } else {
         [0., 99., 198., 576., 682., 788.]
     }
     .map(|v| v + border);
-    let growth = GrowthProfile::new(oak, material.age, &cm[..upper(oak).len() + 1], diameter);
-    let years = growth.years;
-    let mut trunk = Trunk::new(oak, p.seed, foot, growth);
-    trunk.leader_height = leader_height;
-    for year in 1..=years {
-        trunk.year(year)
-    }
+    let paper = thin.map(|(birch, years, scars)| paper::grow(birch, p.seed, foot, scars, years,*lengths));
+    let trunk = paper.is_none().then(|| {
+        let growth = GrowthProfile::new(oak, material.age, &cm[..upper(oak).len() + 1], diameter);
+        let years = growth.years;
+        let mut trunk = Trunk::new(oak, p.seed, foot, growth);
+        trunk.leader_height = leader_height;
+        for year in 1..=years {
+            trunk.year(year)
+        }
+        trunk
+    });
+    let girth = trunk
+        .as_ref()
+        .map_or_else(|| paper::surface_girth(foot), |t| t.girth);
+    let shaded = unit(hash_u32(p.seed ^ 0xd914)) * std::f32::consts::TAU;
     let mut albedo = vec![255; 4 * width * h];
     let mut normal = albedo.clone();
     let mut orm = albedo.clone();
     let mut mask = vec![0; 4 * width * h];
     let mut height = vec![0.; width * h];
     for below in [true, false] {
-        let w = if below { width } else { width / 2 - 2 * g };
+        let w = if below { width } else { width / 2 - 2 * guard };
         let rows = if below { FOOT * g } else { 2 * COLUMN * g };
         let bands = upper(oak);
         // Half-open storage bounds of each physical continuation, including
@@ -2090,19 +2113,24 @@ pub(super) fn bake(
             }
             limits.resize(samples.len(), (first, samples.len()));
         }
-        let stretch = (below && oak && !foot.roots.is_empty()).then(|| {
+        let stretch = (below && oak && paper.is_none() && !foot.roots.is_empty()).then(|| {
             (0..(border * 0.34) as usize)
                 .map(|row| ring_stretch(foot, lengths, row))
                 .collect::<Vec<_>>()
         });
-        let mut skin = trunk.raster(
-            years,
-            w,
-            &samples,
-            &dy,
-            &limits,
-            stretch.as_deref().map(|s| (s, p.seed)),
-        );
+        let mut skin = if let Some(paper) = &paper {
+            paper.surface(w, &samples, &dy, below)
+        } else {
+            let trunk = trunk.as_ref().unwrap();
+            trunk.raster(
+                trunk.growth.years,
+                w,
+                &samples,
+                &dy,
+                &limits,
+                stretch.as_deref().map(|s| (s, p.seed)),
+            )
+        };
         for (y, source, edge, span) in splices {
             for x in 0..w {
                 let q = skin[source * w + x];
@@ -2119,7 +2147,7 @@ pub(super) fn bake(
                 a.rough = lerp(a.rough, q.rough, t);
             }
         }
-        let dx = trunk.girth / w as f32;
+        let dx = girth / w as f32;
         let stride = if below { width } else { width / 2 };
         let range = if below {
             COLUMN * g * width..h * width
@@ -2143,7 +2171,7 @@ pub(super) fn bake(
                 let step = dy[y];
                 let (lo, hi) = limits[y];
                 for col in 0..stride {
-                    let x = if below { col } else { (col + w - g) % w };
+                    let x = if below { col } else { (col + w - guard) % w };
                     let i = y * w + x;
                     let mut a = skin[i];
                     let at = |u: i32, v: usize| {
@@ -2234,7 +2262,7 @@ pub(super) fn bake(
                     // Algae spread over damp patches, including the tops of
                     // the plates. Depth affects the lighting, never the mask.
                     let u = x as f32 / w as f32;
-                    let shade = (u * std::f32::consts::TAU - trunk.shaded).cos();
+                    let shade = (u * std::f32::consts::TAU - shaded).cos();
                     let wet = p.growth.moss.clamp(0., 1.);
                     let h = samples[y];
                     let moss = if h < 204. && wet > 0. {
@@ -2258,11 +2286,18 @@ pub(super) fn bake(
                     } else {
                         0.
                     };
-                    let c = a.colour * Vec3::new(0.96, 0.91, 0.86);
+                    let c = if paper.is_some() {
+                        a.colour
+                    } else {
+                        a.colour * Vec3::new(0.96, 0.91, 0.86)
+                    };
                     // Even dense growth follows the light and dark of the
                     // plate, but has its own pigment over the orange cork.
                     let value = c.dot(Vec3::new(0.213, 0.715, 0.072));
-                    let algae = value.min(c.y * 1.07) * Vec3::new(0.61, 0.89, 0.52);
+                    // Leave the quiet film alone. Only thick colonies turn olive.
+                    let pigment = Vec3::new(0.61, 0.89, 0.52)
+                        .lerp(Vec3::new(0.68, 0.78, 0.31), smoothstep(0.25, 1., wet));
+                    let algae = value.min(c.y * 1.07) * pigment;
                     let j = col * 4;
                     rgb[j..j + 3]
                         .copy_from_slice(&(c.lerp(algae, moss) * tint).to_array().map(to_srgb8));
@@ -2282,7 +2317,7 @@ pub(super) fn bake(
                 }
             });
     }
-    let tex = |k, data| atlas(width, oak, k, data);
+    let tex = |k, data| atlas(width, oak, k, data, vertical);
     Sheet {
         params: p.clone(),
         tex: PbrTextures {
