@@ -1388,12 +1388,8 @@ fn atlas(width: usize, oak: bool, kind: TexKind, data: Vec<u8>) -> Tex {
                         let u = (x as f32 + 0.5) * n as f32 / w as f32 - 0.5;
                         let i = (u.floor() as i32).rem_euclid(n as i32) as usize;
                         std::array::from_fn(|c| {
-                            lerp(
-                                line[i][c] as f32,
-                                line[(i + 1) % n][c] as f32,
-                                u - u.floor(),
-                            )
-                            .round() as u8
+                            let near = [n - 1, 0, 1, 2].map(|k| line[(i + k) % n][c] as f32);
+                            curve(near, u - u.floor()).round() as u8
                         })
                     };
                     if kind == TexKind::Normal && len != n {
@@ -1472,6 +1468,14 @@ fn atlas(width: usize, oak: bool, kind: TexKind, data: Vec<u8>) -> Tex {
         }
     }
     map
+}
+
+/// A curve through four points, read between the two middle ones. A straight
+/// blend cuts the slopes beside a crack, and then the two sides of a join
+/// differ. It never leaves the range of the two middle points.
+fn curve([p, q, r, s]: [f32; 4], t: f32) -> f32 {
+    let bend = 2. * p - 5. * q + 4. * r - s + t * (3. * (q - r) + s - p);
+    (q + 0.5 * t * (r - p + t * bend)).clamp(q.min(r), q.max(r))
 }
 
 /// The way `src` leans away from `axis`. Where both agree only rounding noise
@@ -1905,6 +1909,16 @@ pub(super) fn carve(
     }
 }
 
+#[test]
+fn a_curve_at_a_hard_crack_stays_between_its_neighbours() {
+    let steps = [0., 40., 128., 255.];
+    for i in 0..256 {
+        let near: [f32; 4] = std::array::from_fn(|k| steps[i >> (2 * k) & 3]);
+        let (low, high) = (near[1].min(near[2]), near[1].max(near[2]));
+        assert!((curve(near, 0.) - near[1]).abs() < 0.01 && (curve(near, 1.) - near[2]).abs() < 0.01);
+        assert!((0..=20).all(|t| (low..=high).contains(&curve(near, t as f32 / 20.))), "{near:?}");
+    }
+}
 #[test]
 fn a_normal_equal_to_its_join_still_turns_aside() {
     // Every direction near the surface that a map can store, against itself.
