@@ -45,6 +45,16 @@ const FINE: usize = 240;
 /// The steepest slope a foot must stand on without a root end in the air: 20 degrees.
 const SLOPE: f32 = 0.364;
 
+/// How far out a foot may reach at a strong setting. Two roots that melt together would run out without end.
+/// It fades in between a setting of 1 and 1.25. From three quarters of the way on, the foot comes ever closer to the limit but never gets there. A longer reach always stays the longer one, so nothing is cut flat and no waist appears.
+fn ceiling(roots: f32, out: f32) -> f32 {
+    let limit = 1.05 + 5.0 * roots / 0.6;
+    let from = 0.75 * limit;
+    if roots <= 1.0 || out <= from { return out }
+    let room = limit - from;
+    lerp(out, from + room * (1.0 - (-(out - from) / room).exp()), smoothstep(1.0, 1.25, roots))
+}
+
 impl Foot {
     /// `pulls` holds the big limbs: the angle each one leans to and how hard it pulls. `roots` is the public setting.
     pub(super) fn grow(kind: TreeKind, roots: f32, base: f32, pulls: &[(f32, f32)], seed: u32) -> Foot {
@@ -209,6 +219,7 @@ impl Foot {
             }
             out = (lo + hi) * 0.5;
         }
+        let out = ceiling(self.flare, out);
         // Under the soil it turns down over a short knee.
         let out = out + (out - 1.0) * (SINK * under + 0.12 * (1.0 - (-under / 0.12).exp()));
         lerp(out, 1.0, smoothstep(self.top - 1.0, self.top, y))
@@ -446,6 +457,24 @@ pub(super) fn refine(m: &mut MeshData, face: &Surface, rings: &[(Vec3, f32)], si
 mod tests {
     use super::*;
     /// Without its variation the foot is the old one, which judges liked: five or so equal swellings, evenly round.
+    #[test]
+    fn the_ceiling_comes_in_softly() {
+        for i in 0..=100 {
+            let roots = 1.0 + i as f32 * 0.01;
+            let (limit, mut last) = (1.05 + 5.0 * roots / 0.6, 0.0);
+            for j in 0..=600 {
+                let out = 1.0 + j as f32 * 0.05;
+                let now = ceiling(roots, out);
+                assert!(now > last || now == last && out > 2.0 * limit, "setting {roots}: {out} becomes {now}, not more than {last}");
+                assert!(now <= out && (roots < 1.25 || now <= limit), "setting {roots}: {out} becomes {now}");
+                // A hundredth more of the setting moves no foot by more than a twentieth.
+                assert!((now - ceiling(roots + 0.01, out)).abs() < 0.05 * out, "setting {roots}: a foot of {now} jumps to {}", ceiling(roots + 0.01, out));
+                last = now;
+            }
+        }
+        assert_eq!(ceiling(1.0, 40.0), 40.0);
+        assert_eq!(ceiling(0.6, 40.0), 40.0);
+    }
     #[test]
     fn an_even_foot_is_the_old_foot() {
         for (oak, seed) in [(true, 1), (true, 2), (false, 1), (false, 2)] {
