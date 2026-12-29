@@ -177,7 +177,7 @@ fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<CoverMaterial>
     let d = wind.direction.normalize_or(Vec2::X);
     let t = time.elapsed_secs_wrapped();
     for w in mats.iter_mut().map(|m| &mut m.1.extension.wind).chain(far.iter_mut().map(|m| &mut m.1.extension.wind)) {
-        *w = WindUniform { now: Vec4::new(d.x, d.y, wind.strength, t), before: Vec4::new(t - time.delta_secs(), w.before.y, w.before.z, 0.0) };
+        *w = WindUniform { now: Vec4::new(d.x, d.y, wind.strength, t), before: Vec4::new(t - time.delta_secs(), w.before.y, w.before.z, w.before.w) };
     }
 }
 /// Every light must see the shadow stand-ins, or near plants would cast no shadow.

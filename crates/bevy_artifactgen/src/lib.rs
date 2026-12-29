@@ -361,8 +361,8 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
     // The finest leaves cast as long as they show.
     let first = h.parts.iter().filter_map(|p| p.2.first().filter(|l| l.0.is_some()).map(|l| if p.2.len() == 1 { f32::MAX } else { l.2 * q })).fold(0.0, f32::max);
     let from_card = card.map(|c| (h.leaves_cast_to * q).max(first).min(c));
-    // The leaves hand their shadow over to the card little by little: 9 m for an oak of 11 m.
-    let hand_over = from_card.map_or(0.0..0.0, |x| if x * 0.85 >= first && card.is_some_and(|c| x * 1.15 <= c) { x * 0.85..x * 1.15 } else { edge(x) });
+    // The leaves hand their shadow over to the card little by little: 6 m for an oak of 11 m.
+    let hand_over = from_card.map_or(0.0..0.0, |x| if x * 0.9 >= first && card.is_some_and(|c| x * 1.1 <= c) { x * 0.9..x * 1.1 } else { edge(x) });
     // Elsewhere casters change over the same metres as the levels that show, so each shadow lies on its own leaves.
     let casts = |a: f32, b: f32| VisibilityRange { start_margin: edge(a), end_margin: if Some(b) == from_card { hand_over.clone() } else { edge(b) }, use_aabb: false };
     cmd.spawn((at, Visibility::default()))

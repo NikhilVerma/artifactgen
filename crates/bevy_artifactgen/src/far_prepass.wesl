@@ -6,7 +6,7 @@ import bevy_pbr::{
 @if(SUN_SHADOW)
 import bevy_artifactgen::crown::VIEWS;
 import bevy_artifactgen::turn::{turn, give_at, find, is_leaf, normal_at, surface_at, shape};
-import bevy_artifactgen::wind::bend;
+import bevy_artifactgen::wind::{bend, wind};
 
 @if(MOTION_VECTOR_PREPASS)
 import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
@@ -110,7 +110,7 @@ fn fragment(in: Out) -> Drawn {
     let deep = surface_at(spot).z;
     let y = in.world_position.y + (turned * in.eye.xyz).y * deep - m[3].y;
     // An eighth of half the width: 0.8 m for an oak of 11 m. There the patches of its crown at noon are as strong as under real leaves.
-    let more = max(scattered(spot.uv) * 0.125 * shape.y * in.eye.w, -0.5 * max(y, 0.0) / max(in.eye.y, 0.05));
+    let more = max((scattered(spot.uv) * 0.125 + wind.before.w) * shape.y * in.eye.w, -0.5 * max(y, 0.0) / max(in.eye.y, 0.05));
     out.depth = clamp(position_world_to_clip(in.world_position.xyz + turned * (in.eye.xyz * (deep + more))).z, 0.0, 1.0);
 }
     return out;
