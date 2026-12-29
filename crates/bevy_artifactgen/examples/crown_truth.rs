@@ -3,6 +3,7 @@
 //! cargo run --release -p bevy_artifactgen --example crown_truth -- OUT.f32 noon|cloud|low [paths a pixel] [green=0.177 red=.. blue=.. through=0.66]
 //! [seed=2] [pine] [size=400x250] [rows=0..250]. `pine` puts a pine where the near oak stands.
 //! `thirty` takes that view of `treelight`, one oak 30 m away, and counts its leaves in place of the near tree's.
+//! `level=1` takes that tree on its second mesh level: the engine shows an 11 m oak so from 17.6 m on.
 //! `canopy` looks up from under the near tree, as `treelight` does.
 //! `gloss` adds the sheen of leaves and wood, with the engine's own numbers: 4 % seen from the front (GGX and Schlick), roughness and normals
 //! from the textures. What it does not mirror goes on as before.
@@ -165,11 +166,13 @@ fn main() {
     let mut stand = vec![(a.iter().any(|w| w == "pine") as usize, 6.5f32, -13.0f32), (1, -9.0, -34.0), (0, 1.0, -36.0), (1, 9.5, -33.0)];
     stand.extend((0..14usize).map(|i| (i % 2, i as f32 * 8.0 - 52.0 + (i * 5 % 3) as f32, -112.0 - (i * 7 % 5) as f32 * 4.0)));
     let thirty = a.iter().any(|w| w == "thirty");
+    let level = number("level=").unwrap_or(0.0) as usize;
     if thirty { stand.insert(0, (0, 60.0, -36.0)) }
     for (n, (kind, x, z)) in stand.into_iter().enumerate() {
         let turn = bevy::math::Quat::from_rotation_y(x * 1.7 + z);
         for p in baked[kind].parts.iter().filter(|p| p.name != "far") {
-            let l = &p.levels[0];
+            // The nearest tree on the level that the engine shows at this distance.
+            let l = &p.levels[if n == 0 { level.min(p.levels.len() - 1) } else { 0 }];
             for t in l.mesh.idx.chunks_exact(3) {
                 let at = |i: u32| { let v: artifactgen::glam::Vec3 = l.mesh.pos[i as usize] + p.at; turn * Vec3::new(v.x, v.y, v.z) + Vec3::new(x, 0.0, z) };
                 let uv = |i: u32| { let u = l.mesh.uv[i as usize]; [u.x, u.y] };
