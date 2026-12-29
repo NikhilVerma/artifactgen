@@ -242,13 +242,30 @@ fn bough(nodes: &mut Vec<Node>, from: usize, first: Vec3, goal: Vec3, step: f32,
     }
     path
 }
-/// Leave out rings until `keep` are left, always the one that bends the limb least. So a far limb keeps its kinks.
+/// Wood grows round a kink, it does not fold there: put a short arc in place of each sharp corner.
+fn rounded(pts: &[(Vec3, f32)]) -> Vec<(Vec3, f32)> {
+    let mut out = vec![pts[0]];
+    for w in pts.windows(3) {
+        let [(a, ra), (b, r), (c, rc)] = [w[0], w[1], w[2]];
+        let (to, on) = (b - a, c - b);
+        // Under 12 degrees nobody sees a corner.
+        if to.normalize_or(Vec3::Y).dot(on.normalize_or(Vec3::Y)) > 0.978 { out.push(w[1]); continue }
+        let cut = |long: f32| (1.6 * r / long.max(1e-6)).min(0.48);
+        let (s, t) = (cut(to.length()), cut(on.length()));
+        let (from, end) = ((b - to * s, lerp(r, ra, s)), (b + on * t, lerp(r, rc, t)));
+        out.extend([0.0, 0.33, 0.67, 1.0].map(|q| (from.0.lerp(b, q).lerp(b.lerp(end.0, q), q), lerp(from.1, end.1, q))));
+    }
+    out.push(*pts.last().unwrap());
+    out
+}
+/// Leave out rings until `keep` are left, always the one that is missed least: it bends the limb little, and the limb is thin there. So a far limb keeps its kinks, and straight pieces pay for the round ones.
 fn fewer(pts: &mut Vec<(Vec3, f32)>, keep: usize) {
     while pts.len() > keep.max(2) {
         let bend = |i: usize| {
-            let (a, b) = (pts[i - 1].0, pts[i + 1].0 - pts[i - 1].0);
-            let t = ((pts[i].0 - a).dot(b) / b.length_squared().max(1e-12)).clamp(0.0, 1.0);
-            pts[i].0.distance(a + b * t)
+            let (a, b, c) = (pts[i - 1].0, pts[i].0, pts[i + 1].0);
+            let t = ((b - a).dot(c - a) / (c - a).length_squared().max(1e-12)).clamp(0.0, 1.0);
+            let turn = (b - a).normalize_or(Vec3::Y).dot((c - b).normalize_or(Vec3::Y)).clamp(-1.0, 1.0).acos();
+            b.distance(a.lerp(c, t)) + 0.35 * turn * pts[i].1
         };
         let least = (1..pts.len() - 1).min_by(|a, b| bend(*a).total_cmp(&bend(*b))).unwrap();
         pts.remove(least);
@@ -368,7 +385,7 @@ fn live_oak(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
     let start = rng.f() * std::f32::consts::TAU;
     let broken = if rng.chance(0.67) { 2 + rng.int(count - 4) } else { count };
     let mut hole = None;
-    // The inner half of the low limbs, which one sees from below and from the side.
+    // The inner part of the limbs, which one sees from below and from the side.
     let mut beam: Vec<usize> = vec![];
     for k in 0..count {
         let t = k as f32 / (count - 1) as f32;
@@ -382,7 +399,7 @@ fn live_oak(p: &TreeParams, rng: &mut Rng) -> Vec<Node> {
         let gone = k == broken;
         let goal = if gone { nodes[from].p + way * h * 0.13 } else { middle + dome(way) * reach };
         let path = crooked(&mut nodes, from, goal, step, rng);
-        if !gone && t < 0.55 { beam.extend(&path[1.min(path.len())..path.len() / 2]) }
+        if !gone { beam.extend(&path[1.min(path.len())..path.len() * 2 / 3]) }
         if gone {
             // A storm took this limb. A short dead stump, as thick as the limb was, and a dent in the dome stay.
             let thick = h * p.girth * 0.5 / (h * 0.00055).max(0.0035);
@@ -1182,12 +1199,16 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                     pts.push((foot + (axis + curve * t) * (length * t), lerp(thick, end, t) * swell));
                 }
             }
-            if level > 0 && !(grown && k == 0) {
+            // The limbs of a live oak bend in arcs, with as many rings as before.
+            if oak && !p.dead && k > 0 && pts.len() > 2 {
+                let n = pts.len();
+                pts = rounded(&pts);
+                fewer(&mut pts, (n - 1).div_ceil([1, 2, 4][level]) + 1);
+            } else if level > 0 && !(grown && k == 0) {
                 // Fewer rings where a limb runs straight.
                 let every = [1, 2, 4][level];
                 let n = pts.len();
-                if oak && !p.dead { fewer(&mut pts, (n - 1).div_ceil(every) + 1) }
-                else { pts = pts.into_iter().enumerate().filter(|(i, _)| i % every == 0 || i + 1 == n).map(|p| p.1).collect() }
+                pts = pts.into_iter().enumerate().filter(|(i, _)| i % every == 0 || i + 1 == n).map(|p| p.1).collect();
             }
             if radius >= thin && pts.last().unwrap().1 < thin { let keep = pts.iter().position(|p| p.1 < thin).unwrap().max(1) + 1; pts.truncate(keep) }
             let mut distances=vec![];
@@ -1540,6 +1561,28 @@ mod tests {
                 assert!(h > 5.0 || lean < 0.30, "seed {seed}, {h} m: the stem leans {lean:.2}");
             }
         }
+    }
+    #[test]
+    fn the_kinks_of_an_oak_limb_are_round() {
+        let (mut sharp, mut before) = (0, 0);
+        for seed in 1..=400 {
+            let mut nodes = vec![Node { p: Vec3::ZERO, up: usize::MAX, r: 0.0, torn: false, dead: 0.0 }];
+            crooked(&mut nodes, 0, Vec3::new(5.0, 0.4, 0.5), 0.34, &mut Rng::new(seed));
+            let n = nodes.len();
+            let old: Vec<(Vec3, f32)> = nodes.iter().enumerate().map(|(i, q)| (q.p, lerp(0.20, 0.08, i as f32 / n as f32))).collect();
+            let mut pts = rounded(&old);
+            fewer(&mut pts, n);
+            assert_eq!((pts.len(), pts[0].0, pts[n - 1].0), (n, old[0].0, old[n - 1].0));
+            let corners = |v: &[(Vec3, f32)]| v.windows(3).filter(|w| (w[1].0 - w[0].0).angle_between(w[2].0 - w[1].0).to_degrees() > 30.0).count();
+            sharp += corners(&pts);
+            before += corners(&old);
+            // Side shoots start at the old places, which must stay inside the wood.
+            for (q, r) in &old {
+                let near = pts.windows(2).map(|w| { let d = w[1].0 - w[0].0; q.distance(w[0].0 + d * ((*q - w[0].0).dot(d) / d.length_squared()).clamp(0.0, 1.0)) }).fold(f32::MAX, f32::min);
+                assert!(near < r * 0.7, "seed {seed}: the limb moved {near:.3} m away, it is {r:.3} m thick");
+            }
+        }
+        assert!(before > 400 && sharp * 20 < before, "{sharp} sharp corners of {before}");
     }
     #[test]
     fn no_piece_of_an_oak_limb_is_a_pipe() {
