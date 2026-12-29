@@ -4,7 +4,7 @@ import bevy_pbr::{
     render::{mesh_functions, view_transformations::position_world_to_clip},
 };
 import bevy_artifactgen::turn::{turn, give_at, find, is_leaf, normal_at, surface_at, shape};
-import bevy_artifactgen::wind::{bend, one_caster};
+import bevy_artifactgen::wind::bend;
 
 @if(MOTION_VECTOR_PREPASS)
 import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
@@ -52,8 +52,6 @@ fn vertex(v: Vertex) -> Out {
     out.previous_world_position = vec4<f32>(bend(mesh_functions::mesh_position_local_to_world(mesh_functions::get_previous_world_from_local(v.instance_index), vec4<f32>(c.at + vec3<f32>(0.0, shape.x, 0.0), 1.0)).xyz, give_at(c.at.y), 1.0), 1.0);
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(v.instance_index, world_from_local[3]);
-@if(VISIBILITY_RANGE_DITHER && SUN_SHADOW)
-    out.visibility_range_dither = one_caster(out.visibility_range_dither);
     return out;
 }
 

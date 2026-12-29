@@ -309,13 +309,22 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
                     if let Some(m) = mesh && to > from {
                         let mut e = c.spawn((Mesh3d(m.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place)));
                         if levels.len() > 1 { e.insert(VisibilityRange { start_margin: edge(from), end_margin: if i + 1 == levels.len() && h.far.is_none() { to..to + 1.0 } else { edge(to) }, use_aabb: false }); }
+                        // Behind the first level a lighter one casts the shadow, seen by lights only. Bevy lets both levels cast in full while they
+                        // fade, and each would shade the other's leaves. So this one begins where the level before is gone and ends where the
+                        // far card comes in.
+                        if i > 0 && h.far.is_some() {
+                            e.insert(NotShadowCaster);
+                            let (light, mat) = levels.get(i + 1).and_then(|l| l.0.as_ref().map(|m| (m, &l.1))).unwrap_or((m, mat));
+                            let end = edge(to).start;
+                            c.spawn((Mesh3d(light.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(*place), VisibilityRange { start_margin: from..from, end_margin: end..end, use_aabb: false }, RenderLayers::layer(SHADOW_ONLY)));
+                        }
                     }
                     from = to;
                 }
             }
             if let Some((mesh, mat, from)) = &h.far {
-                // Each level casts its own shadow, and this one card casts it only where it is the tree. A card holds the leaves of the finest
-                // level: over the leaves of another one its shadow lit the top of the crown in one patch and left the middle dark.
+                // This card casts a shadow only where it is the tree. Over the real leaves of a nearer level its shadow lit the top of the crown in
+                // one patch and left the middle dark.
                 c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), VisibilityRange { start_margin: edge(from * q), end_margin: 1e5..1e5 + 1.0, use_aabb: false }));
             }
         })

@@ -72,7 +72,6 @@ impl MaterialExtension for Sway {
     /// pixel once. Without this it also lights every hole of every card in front, only to throw the result away.
     fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         light_once(d, key.mesh_key, key.bind_group_data);
-        in_sun_shadow(d, key.mesh_key);
         // Bevy gives solid plants no fragment stage in the depth prepass. There they would leave the depth of all of them while they
         // fade between two levels, and the holes of the fade would show black.
         if d.fragment.is_none() && d.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into()) && d.vertex.shader_defs.contains(&"VISIBILITY_RANGE_DITHER".into()) {
@@ -80,12 +79,6 @@ impl MaterialExtension for Sway {
         }
         Ok(())
     }
-}
-/// Tells our depth shaders that they draw a sun's shadow map.
-fn in_sun_shadow(d: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
-    if !key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) { return }
-    d.vertex.shader_defs.push("SUN_SHADOW".into());
-    if let Some(f) = &mut d.fragment { f.shader_defs.push("SUN_SHADOW".into()) }
 }
 fn light_once(d: &mut RenderPipelineDescriptor, key: MeshPipelineKey, cut: CutOnce) {
     let main = !d.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into());
@@ -134,7 +127,9 @@ impl MaterialExtension for Turn {
     }
     fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         light_once(d, key.mesh_key, key.bind_group_data);
-        in_sun_shadow(d, key.mesh_key);
+        if key.mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) && let Some(f) = &mut d.fragment {
+            f.shader_defs.push("SUN_SHADOW".into());
+        }
         Ok(())
     }
 }
