@@ -4,6 +4,9 @@ The same settings and seed give the same asset on the same version. A new versio
 
 ## Unreleased
 
+- **Earth and litter at the foot of a tree.** `TreeAsset::foot.mound(&Earth::fit(kind, &foot, seed))` measures how earth gathers there: thick in the hollows, over the root ends so they dive in, and nearly bare on some flanks. `Mound::lay` gives a strip for your own ground's material, with 672 triangles near and 96 far. `Mound::rise` gives its height for grass and stones. `Mound::spots` says where leaves and needles come to rest
+  - `cover::ecology::strew` lays single leaves or needles over such places as one mesh, within the triangles you allow
+  - **Loose things in `ecology::dress` look different for the same seed**: fallen leaves, needles, twigs, cones and gravel now lie flat on what holds them, and no longer lean to the light
 - **Bark changes for every seed of live pine and oak, including trees without leaves.** Young pines start with thin, peeling skin. Plates open as the wood ages and thickens, while the thinner upper stem keeps its papery bark. A wider oak grows more ridges and deeper furrows. Its detailed bark reaches the top of the root flare. Bark follows the trunk onto the first 42 cm of each main limb and repeats by distance along the wood. Green patches favour the damp, shaded side. On a live oak `TreeParams::age` sets the age of the bark only; `None` takes it from the thickness of the stem. Regenerate the wood mesh and bark maps together.
 
 - `TreeParams::validate` now rejects heights above 10,000 metres, crown widths above twice the height (`spread > 2`) and trunk widths above a quarter of the height (`girth > 0.25`). This prevents extreme sizes from producing infinite leaf coordinates. Call `validate` before passing external input to `generate_tree`, which panics on invalid dimensions.

@@ -90,7 +90,7 @@ impl Foot {
         let size = earth.reach / 0.6;
         let mut rng = Rng::new(earth.seed as u64 ^ 0xea47);
         tips(wood, 9).into_iter().filter_map(|i| {
-            let long = rng.range(0.15, 0.25) * size;
+            let long = rng.range(0.18, 0.28) * size;
             // How far this end stands out from the hollows beside it.
             let low = |s: usize| (0..ROUND / 7).map(|k| wood[(i + s * k) % ROUND]).fold(f32::MAX, f32::min);
             let out = wood[i] - low(1).max(low(ROUND - 1));
@@ -99,7 +99,7 @@ impl Foot {
             // Follow the back of the root inwards and up.
             let mut end = (0.0, 0.0);
             for k in 1..=24 {
-                let y = earth.height * 0.58 * k as f32 / 24.0;
+                let y = earth.height * 0.66 * k as f32 / 24.0;
                 let back = wood[i] - self.outline(a, y / self.base) * self.base;
                 if back > long.min(out) { break }
                 end = (back, y);
@@ -163,9 +163,13 @@ impl Mound {
         for _ in 0..count.saturating_mul(500) {
             if out.len() == count { break }
             let p = Vec2::new(rng.range(-half, half), rng.range(-half, half));
-            if !rng.chance(1.5 * (self.rise(p, Vec2::ZERO) / most).powf(1.3) + 0.012) { continue }
+            let much = 1.5 * (self.rise(p, Vec2::ZERO) / most).powf(1.3) + 0.012;
+            let luck = rng.f();
+            if luck > much { continue }
             let high = self.top(&ground, p);
-            if p.length() < self.foot.outline(p.x.atan2(p.y), (high / base).max(-self.foot.depth)) * base { continue }
+            let off = p.length() - self.foot.outline(p.x.atan2(p.y), (high / base).max(-self.foot.depth)) * base;
+            // What slides down the bark stays right beside it.
+            if off < 0.0 || luck > much * (0.45 + 0.55 * (-off / (0.2 * self.reach)).exp()) { continue }
             let tilt = |v: Vec2| (self.top(&ground, p - v * step) - self.top(&ground, p + v * step)) / (2.0 * step);
             out.push((Vec3::new(p.x, high, p.y), Vec3::new(tilt(Vec2::X), 1.0, tilt(Vec2::Y)).normalize()));
         }

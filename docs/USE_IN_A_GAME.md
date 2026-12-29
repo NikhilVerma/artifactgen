@@ -460,6 +460,31 @@ Split choices use integer identifiers. Floating-point growth and thresholds can 
 
 **One graphics card per program.** Whether packed textures work is asked once, when `CoverPlugin` has finished. Call `upload_thing` after that, as in a `Startup` system. Earlier calls get plain textures, four times the size.
 
+### Earth and litter at the foot of a tree
+
+Real roots dive into the ground. Lay earth against the foot, and the hard line between wood and ground is gone:
+
+```rust
+use artifactgen::{cover::{ecology::strew, *}, tree::*};
+
+let mound = tree.foot.mound(&Earth::fit(tree.params.kind, &tree.foot, seed));
+// The height of your ground at x and z, seen from the tree, and the texture place of your ground there.
+let height = |p: Vec2| my_ground.height(tree_at + p) - my_ground.height(tree_at);
+let uv = |p: Vec2| (tree_at + p) / metres_per_tile;
+let [near, far] = mound.lay(height, uv);   // draw with the material of your ground
+
+let leaves = generate_cover(&CoverParams { species: Species::LeafLitter, tree: Some(Tree::Oak), ..Default::default() });
+let litter = strew(&leaves, 2, &mound.spots(height, 900, seed), 2300, seed);   // draw with the material of `leaves`
+```
+
+- `near` has 672 triangles, `far` has 96. Further off, draw none. `strew` stops at the number of triangles you give it, here 2,300.
+- `uv` must be the same place as on your ground, or a seam shows. Your ground needs tangents if it has a normal map.
+- Under a pine use `Species::Needles` at level 3. Real needles are thinner than a pixel from 3 m on, so give them `height: 1.5, width: 2.4`.
+- Grass, stones and feet stand on the earth with `mound.rise(place, slope)`, in metres above your ground. It only reads a small table, so call it for every blade. Measure the mound once per tree and keep it.
+- The earth is only something to look at. It has no collider.
+- What it costs: 40 trees (20 oaks, 20 pines, 12 m) at 1920 x 1080 with shadows took 21.2 ms a frame on an Apple M3 Pro. Earth added 0.2 ms, earth and litter together 0.9 ms. Making all of it takes about 22 ms a tree, so do it while the game loads.
+- `cargo run --release -p bevy_artifactgen --example foot` shows all of this on a slope, with grass.
+
 ### Fitting roots and snapped limbs
 
 For a round, upright pole on flat ground, use `root_flare`. For an existing trunk, pass its mesh alone, with positions in metres and Y up. Use the same coordinates for terrain heights.
