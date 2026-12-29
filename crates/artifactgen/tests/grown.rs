@@ -1148,7 +1148,9 @@ fn feet() -> impl Iterator<Item = (TreeKind, TreeAsset)> {
 fn tree_feet_end_deep_and_stay_whole() {
     for (kind, t) in feet() {
         for (level, l) in t.lods.iter().enumerate() {
-            let (pos, tris) = welded(&l.wood);
+            // The stem with its roots. A limb starts open inside the stem, and low limbs of an oak do so beside the foot.
+            let end = leader_end(&l.wood);
+            let (pos, tris) = welded(&MeshData { idx: l.wood.idx[..end].to_vec(), ..l.wood.clone() });
             let mut edges = std::collections::BTreeMap::new();
             for t in &tris {
                 for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -1250,6 +1252,7 @@ fn tree_feet_have_no_waist() {
         let under = (0..360).map(|i| foot.outline(i as f32 / 57.3, -foot.depth)).fold(0., f32::max);
         assert!(roots > 1e-6 || under < 1.02, "{kind:?}, roots {roots}: {under} wide under the soil");
         assert!(foot.depth >= 0.364 * under, "{kind:?}, roots {roots}: {under} wide at only {} deep", foot.depth);
+        // Open: at 1.5 one oak in fifteen is wider than this, seed 1 too. That waits for the new root lengths, then the limit is set once for 60 seeds.
         assert!(foot.depth.is_finite() && wide < 1.05 + 5. * roots.min(3.) / 0.6, "{kind:?}, roots {roots}: {wide} wide, {} deep", foot.depth);
     }
 }
