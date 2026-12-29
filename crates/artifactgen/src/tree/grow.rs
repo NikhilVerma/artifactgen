@@ -801,7 +801,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
         }
         m
     };
-    let bark_sheet = || if grown { bark::bake(&bark_params,&foot,oak,p.tint) } else { generate_sheet(&bark_params) };
+    let bark_sheet = || if grown { bark::bake(&bark_params,&foot,oak,p.tint,&lengths) } else { generate_sheet(&bark_params) };
     let (bark, tex) = rayon::join(bark_sheet, || full.then(|| paint(leafage, p.seed, p.texture_size.min(4096), p.tint)));
     let lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l, &bark), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
     // Show only the buried wood a 20 degree slope can expose.

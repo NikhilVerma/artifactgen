@@ -307,6 +307,42 @@ fn actual_export_and_block_sizes() {
 }
 
 #[test]
+fn fine_detail_fades_before_the_first_bark_join() {
+    for kind in [TreeKind::Oak, TreeKind::Pine] {
+        let t = generate_tree(&TreeParams {
+            bark_size: Some(2048),
+            ..params(kind, 12.)
+        });
+        for map in [&t.bark.tex.normal, &t.bark.tex.albedo] {
+            // Horizontal second differences measure fine grain without
+            // counting a broad change of colour across a ridge. Skip the
+            // two rows whose filtered midpoint is shared with the stem.
+            let detail = |offset: usize| {
+                let edge = 31 * 8;
+                let stride = map.size as usize * 4;
+                let rows = &map.mips[0][(edge + offset) * stride..(edge + offset + 14) * stride];
+                let mut sum = 0u32;
+                for row in rows.chunks_exact(stride) {
+                    for p in row.windows(12).step_by(4) {
+                        for i in 0..3 {
+                            sum += (p[i] as i32 - 2 * p[i + 4] as i32 + p[i + 8] as i32)
+                                .unsigned_abs();
+                        }
+                    }
+                }
+                sum as f32
+            };
+            // At 2048 this part of the foot has about 194 rows per metre.
+            let (near, mid, full) = (detail(2), detail(43), detail(83));
+            assert!(
+                near > 0.1 * full && near < mid && mid < 0.9 * full,
+                "{kind:?} grain at 5, 26 and 46 cm below join: {near}, {mid}, {full}"
+            );
+        }
+    }
+}
+
+#[test]
 fn surface_density_at_chest_height() {
     for kind in [TreeKind::Pine, TreeKind::Oak] {
         let t = generate_tree(&TreeParams {
