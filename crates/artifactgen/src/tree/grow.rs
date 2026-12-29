@@ -1515,11 +1515,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             let wind = [g, g + 0.02 * s];
             if p.kind == TreeKind::Oak {
                 // A small group of ageing leaves belongs to one twig, not every spray.
-                let slot = if hash_u32(names[i] ^ p.seed) % 90 == 0 && r.chance(0.42) { 0 } else { 1 + r.int(if level == 0 { NEAR } else { SLOTS - NEAR } - 1) };
-                let slot = if level == 0 { slot } else if oak_scale > 1. {
-                    // Reserve the last three sprays for the largest cards.
-                    NEAR + (level - 1) * 3 + r.int(3)
-                } else { NEAR + slot };
+                let golden = hash_u32(names[i] ^ p.seed) % 90 == 0 && r.chance(0.42);
+                let slot = oak_slot(level, golden, &mut r, oak_scale);
                 if level == 0 { folded(&mut m, at, along, front, span * s, slot, bend, soft, wind, sky) } else { card(&mut m, at, along, front, span * s, slot, bend, 1, soft, wind, sky) }
             } else if p.kind == TreeKind::Pine && level == 0 {
                 // Cross two planes through each bud for the price of one bent card.
