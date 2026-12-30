@@ -96,7 +96,18 @@ The rules that matter:
 3. **Use `spawn_rock` and `spawn_cover`.** They set up levels of detail. Spawning `variants[v][0]` yourself draws every plant at full detail and will be slow. To add your own components to each part, use `cover_parts`; add `NotShadowCaster` when it tells you to.
 4. **If your main camera draws to an image, add Bevy's `ShadowLodOrigin` to it.** Without it, Bevy 0.20.1 picks the level of detail for sun shadows from another camera, and rocks lose their shadow.
 5. **Keep cameras off render layer 31** (`SHADOW_ONLY`). Near plants cast shadows through light stand-ins on that layer. `CoverPlugin` adds the layer to every sun, point and spot light. If near plants have no shadow, a light lost that layer.
-6. **The same settings and seed give the same asset** on the same version.
+6. **The same settings and seed give the same asset** on the same version and the same kind of computer. Between Mac, Windows and Linux corners may differ by a hair.
+
+### The same asset on every computer
+
+Each system works out sines and powers in its own way, and the last digit can differ. We grew the bare wood of 270 trees with such differences put in, on one Mac. No tree got other limbs, and nearly all stayed within 1 mm. The worst place moved 6 cm, on a 20 m oak. On a few oaks a single spray of leaves came or went, and once two thin twigs did.
+
+Nine whole trees kept their triangle counts, and so did one wall and one rock. The wall and its fallen blocks stayed within 0.001 mm; its loose chips had two corners fewer. **Pieces of a broken rock end up elsewhere**, because small differences grow while they tumble: 2 to 8 cm apart for a rock 1.2 m wide in eight pieces.
+
+We have not compared the colours and pictures of any asset, nor plants, cliffs and other rocks and walls.
+
+- **Several players:** bake on one computer and send the mesh to the others. Let one computer work out how rocks fall, too.
+- **Saved games:** save positions, never the numbers of corners or leaves.
 
 ## 4. Settings
 

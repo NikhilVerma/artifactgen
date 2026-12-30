@@ -20,8 +20,8 @@ jobs:
       # The tests inside examples do not run by themselves.
       - run: cargo test --release --locked -p artifactgen --examples
       - run: cargo test --release --locked -p bevy_artifactgen
-      # A green test hides what it prints. These six numbers show whether two systems grow the same oaks.
-      - run: cargo test --release --locked -p artifactgen --test grown -- --exact six_oaks_have_a_print --nocapture
+      # A green test hides what it prints. These numbers show whether two systems make the same trees, wall and rocks.
+      - run: cargo test --release --locked -p artifactgen --test grown -- --exact assets_have_a_print --nocapture
       - run: cargo build --release --locked -p playground
   web:
     runs-on: ubuntu-latest

@@ -103,8 +103,10 @@ impl Snow {
         impl PartialOrd for Step { fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
         impl Ord for Step { fn cmp(&self, o: &Self) -> std::cmp::Ordering { o.0.total_cmp(&self.0).then(o.1.cmp(&self.1)) } }
         let mut heap = BinaryHeap::new();
-        for ((a, b), (n, mid)) in &sides {
-            if *n != 1 { continue }
+        // In a fixed order: where four sides of the rim meet, the last digit of the sum depends on it, and a hash map has another order in every run.
+        let mut rim: Vec<_> = sides.iter().filter(|s| s.1.0 == 1).collect();
+        rim.sort_unstable_by_key(|s| *s.0);
+        for ((a, b), (_, mid)) in rim {
             let (p, r) = (pos[*a as usize], pos[*b as usize]);
             let along = (r - p).normalize_or_zero();
             let out = p - mid;
