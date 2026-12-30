@@ -226,7 +226,7 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
         density: density_map,
         above: images.add(above),
         shape: images.add(shape),
-        turf: TurfUniform { b: Vec4::new(uneven, 0.0, TILE, 0.0), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((m.params.site.seed & 0xffff) as f32) },
+        turf: TurfUniform { b: Vec4::new(uneven, matter[1], TILE, 0.0), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((m.params.site.seed & 0xffff) as f32) },
     }
 }
 /// Single plants on the graphics card: `kinds[i][variant]`.
@@ -384,8 +384,8 @@ impl MeadowHandles {
     /// Your ground with the meadow on it, for paths and bare spots: soil shows where the density is low, each tile lies where it stands, and
     /// the broad patches show. It only mixes materials; Bevy lights and shadows them. Where the meadow is full, `plain_ground` is cheaper.
     pub fn turf(&self, ground: StandardMaterial) -> TurfMaterial {
-        // Light that comes through the leaves needs its part of Bevy's shader switched on.
-        let ground = StandardMaterial { diffuse_transmission: ground.diffuse_transmission.max(1e-3), ..ground };
+        // Only the forward pass draws with our shader. Left to itself, Bevy may pick the deferred one and lay your bare ground alone.
+        let ground = StandardMaterial { opaque_render_method: bevy::material::OpaqueRendererMethod::Forward, ..ground };
         TurfMaterial { base: ground, extension: Turf { values: self.turf, density: Some(self.density.clone()), above: Some(self.above.clone()), shape: Some(self.shape.clone()) } }
     }
 }

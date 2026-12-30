@@ -801,6 +801,50 @@ fn the_field_answers_every_light_alike() {
     println!("the field gives back {:.4}, a leaf leaves over {leaf:.4}", high / white);
     assert!((high / white).cmplt(leaf).all(), "{} is more than a leaf leaves over, {leaf}", high / white);
 }
+/// Mean light of a meadow's bare ground, seen from 40 m up and 75 to 150 m away. `ours`: `h.turf` over red soil. Otherwise `plain_ground`, where the
+/// card itself picks the small pictures that stand for a whole field.
+fn far_ground(ours: bool, sun: Option<Vec3>, sky: f32) -> Vec3 {
+    use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
+    static M: std::sync::OnceLock<Meadow> = std::sync::OnceLock::new();
+    let m = M.get_or_init(|| {
+        let layers = [Layer { amount: 1.0, plant: CoverParams { species: Species::Meadow, texture_size: 256, variants: 2, ..default() } }];
+        let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
+        // One tile and no patches, or the two grounds would differ in more than their light.
+        meadow(&MeadowParams { variants: 1, uneven: 0.0, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() }))
+    });
+    let mut app = app(16);
+    app.insert_resource(bevy::light::GlobalAmbientLight { brightness: sky, ..default() });
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut turfs: ResMut<Assets<TurfMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let sheet = Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0).build().with_generated_tangents().unwrap()));
+        if ours {
+            let h = upload_meadow(m, &Density::full(), &mut meshes, &mut leaves, &mut images);
+            cmd.spawn((sheet, MeshMaterial3d(turfs.add(h.turf(StandardMaterial { base_color: Color::srgb(1.0, 0.0, 0.0), perceptual_roughness: 1.0, ..default() })))));
+        } else {
+            let ground = plain_ground(m, 0, &mut images);
+            cmd.spawn((sheet, MeshMaterial3d(plain.add(StandardMaterial { uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(200.0)), ..ground }))));
+        }
+        let mut picture = Image::new_target_texture(400, 200, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Msaa::Off, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(PerspectiveProjection { fov: 0.3, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 40.0, 0.0).looking_at(Vec3::new(0.0, 0.0, -90.0), Vec3::Y)));
+        if let Some(from) = sun { cmd.spawn((DirectionalLight { illuminance: 8000.0, ..default() }, Transform::from_translation(from).looking_at(Vec3::ZERO, Vec3::Y))); }
+        cmd.insert_resource(Target(picture));
+    });
+    let p = photo(app).expect("the device refused").0;
+    p.iter().map(|c| Vec3::from_array(c.map(|x| Color::srgb_u8(x, 0, 0).to_linear().red))).sum::<Vec3>() / p.len() as f32
+}
+/// Far off our ground is a closed field, not single leaves drawn large. One leaf is glossy and a field is not. And the shade between leaves is part
+/// of the layer's colour already, so taken off once more it costs a quarter of the sky's light. Either fault is a quarter off or more here.
+#[test]
+#[ignore = "needs a graphics card"]
+fn far_ground_is_lit_as_a_field_and_not_as_leaves() {
+    for (what, sun, sky) in [("sky alone", None, 2000.0), ("sun ahead", Some(Vec3::new(0.0, 1.0, -2.0)), 0.0), ("sun behind", Some(Vec3::new(0.0, 1.0, 2.0)), 0.0), ("high sun", Some(Vec3::new(1.0, 3.0, 0.5)), 0.0)] {
+        let (ours, plain) = (far_ground(true, sun, sky), far_ground(false, sun, sky));
+        println!("{what}: {ours:.4}, and {plain:.4} without our shader: {:.3}", ours / plain);
+        assert!(plain.min_element() > 0.002 && plain.max_element() < 0.9, "{what}: nothing to compare, {plain}");
+        assert!((ours / plain - 1.0).abs().max_element() < 0.05, "{what}: {ours} and not {plain}");
+    }
+}
 /// A meadow from 1.5 m, to ask if a lamp without any light changes the picture. Near a lamp leaves are lit another way, so both ways must agree.
 #[derive(Clone, Default)]
 struct Still {
