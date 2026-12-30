@@ -1142,6 +1142,53 @@ fn soften(nodes: &mut [Node], next: &dyn Fn(usize) -> Option<usize>, soft: f32) 
         if let Some(k) = next(i) { nodes[i].p = old[i] * (1.0 - soft) + (old[nodes[i].up] + old[k]) * (soft * 0.5) }
     }
 }
+/// Broken and dead wood of a live tree does not follow what it carries.
+fn snags(nodes: &mut [Node], tip: f32) {
+    for node in nodes {
+        if node.torn { node.r = tip * 1.85 }
+        if node.dead > 0.0 { node.r = tip * node.dead }
+    }
+}
+/// The stem and all limbs. Each follows the way on for as long as there is one; every other child starts a limb.
+fn limbs_of(kids: &[Vec<usize>], next: &dyn Fn(usize) -> Option<usize>) -> Vec<Vec<usize>> {
+    let mut limbs: Vec<Vec<usize>> = vec![];
+    let mut start: Vec<(usize, Option<usize>)> = vec![(0, None)];
+    while let Some((i, from)) = start.pop() {
+        let mut l: Vec<usize> = from.into_iter().collect();
+        let mut at = i;
+        loop {
+            l.push(at);
+            let Some(best) = next(at) else { break };
+            start.extend(kids[at].iter().filter(|k| **k != best).map(|k| (*k, Some(at))));
+            at = best;
+        }
+        if l.len() > 1 { limbs.push(l) }
+    }
+    limbs
+}
+/// Which way each limb on the stem pulls at the foot, and how hard: with its thickness and its reach. The lean of the stem pulls too.
+fn pulls_of(nodes: &[Node], limbs: &[Vec<usize>], base: f32) -> Vec<(Vec3, f32)> {
+    let mut pulls: Vec<(Vec3, f32)> = limbs[1..].iter().filter(|l| limbs[0].contains(&l[0])).map(|l| {
+        let away = l.iter().map(|i| nodes[*i].p - nodes[l[0]].p).max_by(|a, b| a.x.hypot(a.z).total_cmp(&b.x.hypot(b.z))).unwrap();
+        (away, away.x.hypot(away.z) * nodes[l[1]].r.powi(2))
+    }).collect();
+    let lean = nodes[limbs[0][limbs[0].len() / 2]].p;
+    pulls.push((lean, lean.x.hypot(lean.z) * base * base));
+    pulls
+}
+/// How the limbs of an old pine pull. As on the oak it has the width and the stem of its old age, whatever this tree has today, so no age, width or stem one sets can turn the roots. Its `gnarl` counts, like its seed: it is the character of a tree and does not change while it grows.
+fn old_pine_pulls(p: &TreeParams) -> Vec<(Vec3, f32)> {
+    let p = &p.clone().aged(1.0);
+    let mut nodes = live_pine(p, 1.0).0;
+    let mut kids: Vec<Vec<usize>> = vec![vec![]; nodes.len()];
+    (1..nodes.len()).for_each(|i| kids[nodes[i].up].push(i));
+    let load = twigs(&nodes);
+    thicken(&mut nodes, &load, p, 1.0);
+    snags(&mut nodes, twig(p));
+    let next = |at: usize| way_on(at, 0, &kids, &load);
+    for _ in 0..2 { soften(&mut nodes, &next, 0.5) }
+    pulls_of(&nodes, &limbs_of(&kids, &next), p.height * p.girth * 0.5)
+}
 /// How many sprays the crown gets.
 fn sprays_wanted(p: &TreeParams, age: f32) -> f32 {
     // Old pines let the light through.
@@ -1181,10 +1228,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     thicken(&mut nodes, &load, p, age);
     let stem = if oak { stem_of(&nodes) } else { 0 };
     if !p.dead {
-        for node in &mut nodes {
-            if node.torn { node.r = tip * 1.85 }
-            if node.dead > 0.0 { node.r = tip * node.dead }
-        }
+        snags(&mut nodes, tip);
     }
     if p.dead {
         // Storms take the thin wood first, and now and then a limb.
@@ -1202,20 +1246,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     // Steps make corners; growing wood does not.
     // An oak is the exception: its limbs keep their kinks.
     for _ in 0..if oak { 1 } else { 2 } { soften(&mut nodes, &next, if oak { OAK_SOFT } else { 0.5 }) }
-    // Follow the thickest child for as long as there is one; every other child starts a limb.
-    let mut limbs: Vec<Vec<usize>> = vec![];
-    let mut start: Vec<(usize, Option<usize>)> = vec![(0, None)];
-    while let Some((i, from)) = start.pop() {
-        let mut l: Vec<usize> = from.into_iter().collect();
-        let mut at = i;
-        loop {
-            l.push(at);
-            let Some(best) = next(at) else { break };
-            start.extend(kids[at].iter().filter(|k| **k != best).map(|k| (*k, Some(at))));
-            at = best;
-        }
-        if l.len() > 1 { limbs.push(l) }
-    }
+    let limbs = limbs_of(&kids, &next);
     let h = p.height;
     let sway = (h * 0.030).min(0.75);
     // Everything at one place moves alike, so limbs never leave the trunk.
@@ -1242,15 +1273,10 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     // The stem's own frame: every level starts its bark at the same side.
     let side = basis(Vec3::Y).0;
     let foot = {
-        // A limb pulls with its thickness and its reach. The lean of the stem pulls too.
+        // On a live pine or oak the limbs of its old age decide. Otherwise the roots would turn each time another limb gets the heaviest.
         let turn = |v: Vec3| v.dot(Vec3::Y.cross(side)).atan2(v.dot(side));
-        let mut pulls: Vec<(f32, f32)> = limbs[1..].iter().filter(|l| limbs[0].contains(&l[0])).map(|l| {
-            let away = l.iter().map(|i| nodes[*i].p - nodes[l[0]].p).max_by(|a, b| a.x.hypot(a.z).total_cmp(&b.x.hypot(b.z))).unwrap();
-            (turn(away), away.x.hypot(away.z) * nodes[l[1]].r.powi(2))
-        }).collect();
-        let lean = nodes[limbs[0][limbs[0].len() / 2]].p;
-        pulls.push((turn(lean), lean.x.hypot(lean.z) * base * base));
-        if !old_pulls.is_empty() { pulls = old_pulls.iter().map(|(v, w)| (turn(*v), *w)).collect() }
+        if old_pulls.is_empty() { old_pulls = if alive && p.roots > 0.0 && (age, p.spread, p.girth) != (1.0, figure(1.0).0, figure(1.0).1) { old_pine_pulls(p) } else { pulls_of(&nodes, &limbs, base) } }
+        let pulls: Vec<(f32, f32)> = old_pulls.iter().map(|(v, w)| (turn(*v), *w)).collect();
         Foot::grow(p.kind, p.roots, base, &pulls, p.seed)
     };
     let whorl = if live_pine {
