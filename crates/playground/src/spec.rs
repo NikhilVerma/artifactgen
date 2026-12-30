@@ -66,6 +66,15 @@ impl Default for Cam {
         Cam { yaw: 20.0, pitch: 14.0, dist: 3.6, target: [0.0, 0.35, 0.0], lens: 50.0, fstop: 8.0, on: None }
     }
 }
+/// A meadow to the horizon, grown from the scene's plants.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub enum Field {
+    #[default]
+    None,
+    /// Soil shows on a path.
+    Path,
+    Full,
+}
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Spec {
@@ -99,6 +108,7 @@ pub struct Spec {
     pub ground: GroundParams,
     pub site: Site,
     pub cover: Vec<Layer>,
+    pub field: Field,
     pub light: Light,
     pub cam: Cam,
     /// Something built or grown, in the middle of the scene.
@@ -114,6 +124,6 @@ pub struct Spec {
 }
 impl Default for Spec {
     fn default() -> Self {
-        Spec { show_rock: true, rock: RockParams::default(), hits: vec![], moment: -1.0, clay: false, dress: false, sink: 0.05, debris: 0, rubble: 0, settle: false, foot: 0.35, top: 0.15, grain: true, tufts: true, packed: false, lod: -1, ground: GroundParams::default(), site: Site::default(), cover: vec![], light: Light::default(), cam: Cam::default(), thing: None, among: vec![], copies: 0, off: vec![], to: None }
+        Spec { show_rock: true, rock: RockParams::default(), hits: vec![], moment: -1.0, clay: false, dress: false, sink: 0.05, debris: 0, rubble: 0, settle: false, foot: 0.35, top: 0.15, grain: true, tufts: true, packed: false, lod: -1, ground: GroundParams::default(), site: Site::default(), cover: vec![], field: Field::None, light: Light::default(), cam: Cam::default(), thing: None, among: vec![], copies: 0, off: vec![], to: None }
     }
 }

@@ -11,6 +11,8 @@ pub enum Job {
     Cover(CoverParams),
     Grain(RockKind),
     Thing(crate::thing::Thing),
+    /// A meadow, from the settings that bake its plants and its soil.
+    Meadow(meadow::MeadowParams, Vec<ecology::Layer>, GroundParams),
 }
 pub enum Done {
     Rock(Result<RockAsset, String>),
@@ -18,6 +20,8 @@ pub enum Done {
     Cover(CoverAsset),
     Grain(Detail),
     Thing(crate::thing::Baked),
+    /// With its plants, in the order of the layers.
+    Meadow(meadow::Meadow, Vec<std::sync::Arc<CoverAsset>>),
 }
 type Grain = (PbrTextures, f32);
 fn pack<T: Serialize>(kind: u8, v: &T) -> Vec<u8> {
@@ -35,6 +39,11 @@ impl Job {
             Job::Cover(p) => pack(3, &generate_cover(p)),
             Job::Grain(k) => { let d = generate_detail(*k, 1, 1024); pack(4, &(d.tex, d.metres)) }
             Job::Thing(t) => pack(5, &t.bake()),
+            Job::Meadow(p, layers, soil) => {
+                let covers: Vec<_> = layers.iter().map(|l| std::sync::Arc::new(generate_cover(&l.plant))).collect();
+                let m = meadow::meadow(p, layers, &covers, &generate_ground(soil));
+                pack(6, &(m, covers.iter().map(|c| &**c).collect::<Vec<_>>()))
+            }
         }
     }
 }
@@ -51,6 +60,7 @@ impl Done {
             3 => Done::Cover(get(b)?),
             4 => { let (tex, metres): Grain = get(b)?; Done::Grain(Detail { tex, metres }) }
             5 => Done::Thing(get(b)?),
+            6 => { let (m, covers): (_, Vec<CoverAsset>) = get(b)?; Done::Meadow(m, covers.into_iter().map(std::sync::Arc::new).collect()) }
             _ => return Err("unknown kind of bake".into()),
         })
     }

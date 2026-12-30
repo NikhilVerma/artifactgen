@@ -83,6 +83,7 @@ impl Waiting {
             let name = match j {
                 Job::Rock(p) => format!("{} {:?}", if draft { "rough" } else { "full" }, p.kind).to_lowercase(),
                 Job::Ground(_) => "soil".into(),
+                Job::Meadow(..) => "a meadow, which takes about 20 s".into(),
                 Job::Cover(p) => format!("{:?}", p.species),
                 Job::Grain(_) => "grain".into(),
                 Job::Thing(t) => format!("{t:?}").split(|c: char| !c.is_alphanumeric()).next().unwrap_or("thing").to_lowercase(),
