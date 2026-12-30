@@ -60,6 +60,8 @@ pub fn lighten(s: &Spec) -> Spec {
     s.site.radius = s.site.radius.min(1.6);
     for c in &mut s.cover {
         (c.plant.varied, c.plant.variants) = (false, c.plant.variants.min(4));
+        // In a wide meadow only the plants at one's feet use them.
+        if s.field != crate::spec::Field::None { c.plant.texture_size = c.plant.texture_size.min(512) }
     }
     for t in s.thing.iter_mut().chain(&mut s.among) {
         *t.texture_size() = (*t.texture_size()).min(1024);

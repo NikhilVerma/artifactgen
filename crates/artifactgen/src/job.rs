@@ -65,3 +65,24 @@ impl Done {
         })
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// `cargo test -p artifactgen --features job job::`
+    #[test]
+    fn a_meadow_comes_back_whole() {
+        let l = |species, amount| ecology::Layer { amount, plant: CoverParams { species, texture_size: 64, variants: 2, flowers: 1.0, ..Default::default() } };
+        let (layers, soil) = (vec![l(Species::Meadow, 0.9), l(Species::Daisy, 1.0)], GroundParams { texture_size: 128, mesh_cells: 32, ..Default::default() });
+        let p = meadow::MeadowParams { variants: 1, per_100m2: 40_000.0, ..Default::default() };
+        let asked = serde_json::to_string(&Job::Meadow(p.clone(), layers.clone(), soil.clone())).unwrap();
+        let Done::Meadow(got, covers) = Done::read(&serde_json::from_str::<Job>(&asked).unwrap().run()).unwrap() else { panic!("not a meadow") };
+        let own: Vec<_> = layers.iter().map(|l| std::sync::Arc::new(generate_cover(&l.plant))).collect();
+        let m = meadow::meadow(&p, &layers, &own, &generate_ground(&soil));
+        assert_eq!(covers.len(), 2);
+        for (a, b) in covers.iter().zip(&own) { assert_eq!(a.tex.albedo.mips, b.tex.albedo.mips) }
+        assert!(!got.is_empty() && got.has_drifts());
+        assert_eq!((got.params, got.species, got.ground, got.bloom), (m.params, m.species, m.ground, m.bloom));
+        assert_eq!(got.above[0].orm.mips, m.above[0].orm.mips);
+        for (a, b) in got.tiles[0].levels.iter().zip(&m.tiles[0].levels) { assert_eq!((a.0, &a.1.pos, &a.1.idx), (b.0, &b.1.pos, &b.1.idx)) }
+    }
+}
