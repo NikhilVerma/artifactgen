@@ -191,6 +191,20 @@ impl Mound {
         }
         (!hole.get()).then_some(out)
     }
+    /// As [Self::lay], with the normal map from [crate::cover::generate_ground].
+    /// Its positive green follows increasing texture V, including on mirrored UVs.
+    pub fn lay_on_soil(&self, ground: impl Fn(Vec2) -> f32, uv: impl Fn(Vec2) -> Vec2) -> Option<[MeshData; 2]> {
+        let mut levels = self.lay(ground, uv)?;
+        for mesh in &mut levels {
+            for t in &mut mesh.tan {
+                t.w = -t.w;
+            }
+        }
+        Some(levels)
+    }
+
+    /// For sheets with positive green towards decreasing V. Use [Self::lay_on_soil] for raw soil.
+    ///
     /// The earth as a mesh, the near level first. Beyond that nobody sees it. Draw it with the material of your ground.
     ///
     /// `ground` is the height of your ground at x and z, seen from the tree. `uv` is the texture place of your ground there, so the pattern runs on without a seam.
@@ -507,7 +521,32 @@ mod tests {
             assert!(under[0] > 0.10, "{kind:?} {seed}: {under:?}");
         }
     }
-    /// Its tangents point like those of Bevy's level plane, where the pattern runs with x and z.
+    #[test]
+    fn raw_soil_ramp_runs_across_the_mound() {
+        use crate::cover::{GroundParams, generate_ground};
+        let ground = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 8, ..Default::default() });
+        let mound = foot(TreeKind::Oak, 0.3, 0.6, 1).mound(&Earth::default());
+        // Relief rises along V. Decode negative green through the supplied frame.
+        let check = |mesh: &MeshData, sign: f32| {
+            for (&n, t) in mesh.nrm.iter().zip(&mesh.tan) {
+                let b = n.cross(t.truncate()) * t.w;
+                let tilted = (n - b * 0.4).normalize();
+                let down = Vec3::Z * sign;
+                let along = (down - n * down.dot(n)).normalize_or_zero();
+                if along.length_squared() > 0.5 && n.y > 0.7 {
+                    assert!(tilted.dot(along) < -0.2, "wrong slope at {n} with {t}");
+                }
+            }
+        };
+        check(&ground.mesh, 1.);
+        for sign in [1., -1.] {
+            for m in mound.lay_on_soil(flat, |p| Vec2::new(p.x, sign * p.y)).unwrap() {
+                check(&m, sign);
+            }
+        }
+    }
+
+    /// Sheet tangents match Bevy's level plane for UVs along X and Z.
     #[test]
     fn earth_is_lit_like_the_ground() {
         let f = foot(TreeKind::Oak, 0.3, 0.6, 1);
