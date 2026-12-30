@@ -552,6 +552,36 @@ fn an_oak_keeps_its_outline_from_level_to_level() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 #[test]
+fn sheet_ramp_on_dead_wood() {
+    for kind in [TreeKind::Oak, TreeKind::Pine, TreeKind::Birch, TreeKind::Beech] {
+        let p = TreeParams { texture_size: 256, ..TreeParams::fit(kind, 8., 1).dead() };
+        let tree = generate_tree(&p);
+        for (level, lod) in tree.lods.iter().enumerate() {
+            let m = &lod.wood;
+            let mut seen = [0; 2];
+            for tri in m.idx.chunks_exact(3) {
+                let [a, b, c] = [0, 1, 2].map(|i| tri[i] as usize);
+                let (u, v) = (m.uv[b] - m.uv[a], m.uv[c] - m.uv[a]);
+                let (p, q) = (m.pos[b] - m.pos[a], m.pos[c] - m.pos[a]);
+                let det = u.perp_dot(v);
+                if det.abs() < 1e-10 { continue }
+                let down = ((q * u.x - p * v.x) * det.signum()).normalize_or_zero();
+                let t = m.tan[a];
+                let green = m.nrm[a].cross(t.truncate()) * t.w;
+                // Read a height ramp rising along V on the upright leader
+                // and on its refined roots, away from torn ends and caps.
+                let y = m.pos[a].y;
+                if !(0.01..1.8).contains(&y) || down.y > -0.5 || green.dot(down).abs() < 0.9 { continue }
+                let bump = (m.nrm[a] + green * 0.4).normalize();
+                assert!(bump.dot(green) * green.dot(down) < 0., "{kind:?} level {level}, corner {a}, y {y}");
+                seen[(y > 0.55) as usize] += 1;
+            }
+            assert!(seen.iter().all(|&n| n > 0), "{kind:?} level {level}, counts {seen:?}");
+        }
+    }
+}
+
+#[test]
 fn trees_get_light_enough_for_the_distance() {
     for kind in TreeKind::ALL {
         for dead in [false, true] {

@@ -1500,6 +1500,13 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 *tip = tip.lerp(pts.last().unwrap().0, 0.94);
             }
             let low = if k == 0 { shape(&mut m, &face, &pts, sides as usize, side, &give) } else { 0 };
+            if !grown {
+                // A dead tree uses an up-green sheet. Shape has set the
+                // foot frame and refine will inherit it. Include the outer
+                // torn ring but leave the hollow and tip alone.
+                let rings = pts.len() + usize::from(end);
+                for t in &mut m.tan[start..start + rings * (sides as usize + 1)] { t.w = -t.w }
+            }
             if k == 0 && !grown {
                 // V is the real length of the bark, counted from the plain stem down. So all levels agree.
                 let row = sides as usize + 1;
