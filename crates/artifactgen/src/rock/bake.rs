@@ -119,7 +119,8 @@ pub(super) fn generate_small(p: &RockParams, least: u32, stop: &AtomicBool) -> R
     let mut last: Option<MeshData> = None;
     let mut stretch = Vec3::ONE;
     let mut at = Vec3::ZERO;
-    // Find our part among the loose ones once, and name a point on it.
+    // Find our part among the loose ones once, and remember how it looks.
+    let known: (Vec<Vec3>, Vec<Vec3>);
     let mut which = surface::Which::Nth(0);
     let mut tex = p.texture_size;
     let mut grid = p.mesh_resolution;
@@ -136,7 +137,9 @@ pub(super) fn generate_small(p: &RockParams, least: u32, stop: &AtomicBool) -> R
         f.part_from(&part.pos, &others);
         let (lo, hi) = part.bounds();
         let mid = part.pos.iter().sum::<Vec3>() / part.pos.len() as f32;
-        which = surface::Which::Near(*part.pos.iter().min_by(|a, b| a.distance_squared(mid).total_cmp(&b.distance_squared(mid))).unwrap());
+        let mid = *part.pos.iter().min_by(|a, b| a.distance_squared(mid).total_cmp(&b.distance_squared(mid))).unwrap();
+        known = (part.pos, others);
+        which = surface::Which::Known(surface::Known { mid, ours: &known.0, others: &known.1 });
         // A crumb needs a finer grid than the rock, and its far levels come from the near one.
         let wide = (hi - lo).max_element().max(1e-3);
         fine = (24.0 / wide) as u32;
@@ -172,6 +175,13 @@ pub(super) fn generate_small(p: &RockParams, least: u32, stop: &AtomicBool) -> R
             }
             _ => surface::extract_part(&f, res.max(20), which).0,
         };
+        // This grid misses our part. The grid that found it shows it, and a level before can stand in for a coarser one.
+        if mesh.idx.is_empty() && chopped {
+            match stand_in(&f, last.as_ref(), which) {
+                Some(m) => mesh = m,
+                None => break,
+            }
+        }
         if mesh.idx.is_empty() {
             return Err(RockError::WornAway);
         }
@@ -602,6 +612,19 @@ fn family_maps_keep_their_uvs() {
             // Each level fills only its own tile of the shared texture.
             let (lo, hi) = m.uv.iter().fold((Vec2::MAX, Vec2::MIN), |b, u| (b.0.min(*u), b.1.max(*u)));
             uvs_are_true(m, *uv, (hi - lo).max_element(), &format!("stone {i}, level {l}"));
+        }
+    }
+}
+
+/// For a level whose grid misses the part: the grid that found it, or the level before with fewer corners. None if that one is small enough
+/// to be the last.
+pub(super) fn stand_in(f: &RockField, last: Option<&MeshData>, which: surface::Which) -> Option<MeshData> {
+    match last {
+        None => Some(surface::extract_part(f, PART_RES, which).0),
+        Some(m) if m.tris() < 360 => None,
+        Some(m) => {
+            let (pos, idx) = decimate(&m.pos, &m.idx, (m.tris() / 4).max(200));
+            Some(smooth_shaded(pos, idx))
         }
     }
 }

@@ -7,11 +7,64 @@ use std::collections::HashMap;
 
 const S: usize = 8;
 
-/// Which loose part to take: by size, or the one that comes nearest to a point.
+/// Which loose part to take: by size, or the one we know from another grid.
 #[derive(Clone, Copy)]
-pub enum Which {
+pub enum Which<'a> {
     Nth(usize),
-    Near(Vec3),
+    Known(Known<'a>),
+}
+/// A part as one grid showed it, next to all the other parts there.
+#[derive(Clone, Copy)]
+pub struct Known<'a> {
+    /// The point of its surface nearest to its middle.
+    pub mid: Vec3,
+    pub ours: &'a [Vec3],
+    pub others: &'a [Vec3],
+}
+/// Points sorted into cells, to find the nearest one within `r`.
+struct Cells {
+    r: f32,
+    at: std::collections::HashMap<glam::IVec3, Vec<Vec3>>,
+}
+impl Cells {
+    fn new(points: impl Iterator<Item = Vec3>, r: f32) -> Cells {
+        let mut at: std::collections::HashMap<glam::IVec3, Vec<Vec3>> = Default::default();
+        points.for_each(|p| at.entry((p / r).floor().as_ivec3()).or_default().push(p));
+        Cells { r, at }
+    }
+    /// The squared distance to the nearest point, or `f32::MAX` when none lies within `r`.
+    fn near(&self, p: Vec3) -> f32 {
+        let k = (p / self.r).floor().as_ivec3();
+        let d = (0..27).filter_map(|i| self.at.get(&(k + glam::IVec3::new(i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1)))).flatten().map(|q| q.distance_squared(p)).fold(f32::MAX, f32::min);
+        if d <= self.r * self.r { d } else { f32::MAX }
+    }
+}
+/// Up to 400 of them, spread evenly. More than half must agree.
+fn most(n: usize, yes: impl Fn(usize) -> bool) -> bool {
+    let asked = n.min(400);
+    (0..asked).filter(|k| yes(k * n / asked)).count() * 2 > asked
+}
+impl Known<'_> {
+    /// Finds the part again among the parts of another grid with cells of `h`. None if that grid misses it, or shows only a bit of it.
+    fn find(&self, pos: &[Vec3], all: &[Vec<u32>], h: f32) -> Option<usize> {
+        let r = h * 3.0;
+        let (ours, others) = (Cells::new(self.ours.iter().copied(), r), Cells::new(self.others.iter().copied(), r));
+        let is_ours = |i: usize| {
+            let part = &all[i];
+            // Most of its surface lies on ours, and nearer to ours than to any other. So two parts never claim the same one.
+            most(part.len(), |k| { let p = pos[part[k] as usize]; let d = ours.near(p); d < f32::MAX && d < others.near(p) })
+                // And it covers most of ours. Else a thick spot would stand for a whole thin slab.
+                && { let own = Cells::new(part.iter().map(|v| pos[*v as usize]), r); most(self.ours.len(), |k| own.near(self.ours[k]) < f32::MAX) }
+        };
+        let far = |i: &Vec<u32>| i.iter().map(|v| pos[*v as usize].distance_squared(self.mid)).fold(f32::MAX, f32::min);
+        let d: Vec<f32> = all.iter().map(far).collect();
+        let first = (0..all.len()).min_by(|a, b| d[*a].total_cmp(&d[*b]))?;
+        if d[first] <= r * r && is_ours(first) {
+            return Some(first);
+        }
+        // The middle may lie deep in a crack that this grid closes. They come largest first.
+        (0..all.len()).find(|i| is_ours(*i))
+    }
 }
 pub fn extract(f: &RockField, res: u32) -> (MeshData, f32) {
     extract_part(f, res, Which::Nth(0))
@@ -25,15 +78,8 @@ pub fn extract_part(f: &RockField, res: u32, near: Which) -> (MeshData, f32) {
     let (mut pos, idx, h) = raw(f, res);
     let mut all = split(&pos, &idx);
     let pick = match near {
-        // Coarser levels must show the same part as the finest one.
-        Which::Near(q) if !all.is_empty() => {
-            let far = |i: &Vec<u32>| i.iter().map(|v| pos[*v as usize].distance_squared(q)).fold(f32::MAX, f32::min);
-            let d: Vec<f32> = all.iter().map(far).collect();
-            let i = (0..all.len()).min_by(|a, b| d[*a].total_cmp(&d[*b])).unwrap();
-            // Too small for this grid: then the nearest thing is somebody else.
-            if d[i] > (h * 3.0).powi(2) { all.len() } else { i }
-        }
-        Which::Near(_) => 0,
+        // Coarser levels must show the same part as the finest one. Too small for this grid: then all there is belongs to others.
+        Which::Known(k) => k.find(&pos, &all, h).unwrap_or(all.len()),
         Which::Nth(i) => i,
     };
     if pick >= all.len() {
@@ -253,4 +299,52 @@ fn compact(pos: &[Vec3], idx: &[u32]) -> (Vec<Vec3>, Vec<u32>) {
         })
         .collect();
     (out, idx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat sheet of points, `wide` across, at this height.
+    fn sheet(wide: f32, y: f32, step: f32) -> Vec<Vec3> {
+        let n = (wide / step) as i32 / 2;
+        (-n..=n).flat_map(|i| (-n..=n).map(move |k| Vec3::new(i as f32 * step, y, k as f32 * step))).collect()
+    }
+    fn slab(wide: f32, middle: f32, thick: f32, step: f32) -> Vec<Vec3> {
+        [sheet(wide, middle - thick * 0.5, step), sheet(wide, middle + thick * 0.5, step)].concat()
+    }
+    /// Parts of a grid as `find` gets them. Every corner counts once.
+    fn grid(parts: &[Vec<Vec3>]) -> (Vec<Vec3>, Vec<Vec<u32>>) {
+        let mut n = 0;
+        (parts.concat(), parts.iter().map(|p| { n += p.len() as u32; (n - p.len() as u32..n).collect() }).collect())
+    }
+    const COARSE: f32 = 0.02667;
+
+    /// The coarse grid shows only the thick spot of a thin slab, or misses a wide rim. That is not the block: a finer grid has to show it.
+    #[test]
+    fn a_thick_spot_does_not_stand_for_the_slab() {
+        let ours = [slab(1.0, 0.018, 0.012, 0.018), slab(0.1, 0.018, 0.08, 0.018)].concat();
+        for (wide, thick) in [(0.1, 0.08), (0.4, 0.04)] {
+            let (pos, all) = grid(&[slab(wide, 0.018, thick, COARSE)]);
+            assert_eq!(Known { mid: Vec3::new(0.0, 0.058, 0.0), ours: &ours, others: &[] }.find(&pos, &all, COARSE), None, "{wide} wide");
+        }
+        // A slab that lost only its edge is still the slab.
+        let (pos, all) = grid(&[slab(0.9, 0.018, 0.012, COARSE)]);
+        assert_eq!(Known { mid: Vec3::new(0.0, 0.058, 0.0), ours: &ours, others: &[] }.find(&pos, &all, COARSE), Some(0));
+    }
+    /// The middle lies in a crack that the coarse grid closes.
+    #[test]
+    fn a_closed_crack_does_not_cost_the_block() {
+        let ours = [slab(0.5, 0.0, 0.4, 0.018), vec![Vec3::ZERO]].concat();
+        let (pos, all) = grid(&[slab(0.5, 0.0, 0.4, COARSE)]);
+        assert_eq!(Known { mid: Vec3::ZERO, ours: &ours, others: &[] }.find(&pos, &all, COARSE), Some(0));
+    }
+    /// The coarse grid shows only the wider neighbour, less than three cells away. It belongs to the neighbour alone.
+    #[test]
+    fn two_blocks_never_claim_one_mesh() {
+        let (thin, wide) = (slab(1.0, 0.018, 0.012, 0.018), slab(1.2, 0.1, 0.04, 0.018));
+        let (pos, all) = grid(&[slab(1.2, 0.1, 0.04, COARSE)]);
+        assert_eq!(Known { mid: Vec3::new(0.0, 0.024, 0.0), ours: &thin, others: &wide }.find(&pos, &all, COARSE), None);
+        assert_eq!(Known { mid: Vec3::new(0.0, 0.08, 0.0), ours: &wide, others: &thin }.find(&pos, &all, COARSE), Some(0));
+    }
 }

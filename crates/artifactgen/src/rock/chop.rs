@@ -503,3 +503,82 @@ impl Piece {
         generate(&self.params)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::bake::{PART_RES, generate, stand_in};
+    use super::super::{presets, surface};
+    use super::*;
+
+    /// One block of this rock, half a metre wide, has its middle in a deep crack. Coarse grids close the crack, and the bake took the
+    /// block for one too small to show.
+    #[test]
+    fn no_block_of_a_broken_rock_gets_lost() {
+        let p = presets().into_iter().find(|p| p.0 == "Granite tor").unwrap().1;
+        let p = RockParams { seed: 52, size: 1.26, shape: Vec3::new(1.0, 0.7, 0.7), texture_size: 64, mesh_resolution: 70, lods: 3, ..p };
+        let s = p.shatter(12, 3).unwrap();
+        // On the whole rock, so another block of the same size doesn't pass.
+        let bounds = |at: Vec3, c: &mut dyn Iterator<Item = Vec3>| c.fold((Vec3::MAX, Vec3::MIN), |(a, b), c| (a.min(at + c), b.max(at + c)));
+        let mut met = 0;
+        for (i, b) in std::iter::once(&s.rest).chain(&s.pieces).enumerate() {
+            let known = bounds(b.at, &mut b.corners.iter().copied());
+            met += (known.1 - known.0).abs_diff_eq(Vec3::new(0.534, 0.511, 0.353), 0.01) as usize;
+            let made = generate(&b.params).unwrap_or_else(|e| panic!("block {i} of {}: {e}", s.pieces.len() + 1));
+            for (l, m) in made.lods.iter().enumerate() {
+                let own = bounds(made.at, &mut m.mesh.pos.iter().copied());
+                let off = (own.0 - known.0).abs().max((own.1 - known.1).abs()).max_element();
+                eprintln!("block {i}, level {l}: its box is {:.1} cm off", off * 100.0);
+                assert!(off < [0.03, 0.06, 0.06][l], "block {i}, level {l}: {own:?}, the fall has {known:?}");
+            }
+        }
+        assert_eq!(met, 1, "the block that got lost is not among them");
+    }
+    /// A slab sawn 15 mm thick slips through coarse grids, wherever it lies between their corners.
+    #[test]
+    fn a_thin_slab_keeps_its_shape_on_every_level() {
+        let p = presets().into_iter().find(|p| p.0 == "Limestone").unwrap().1;
+        let p = RockParams { texture_size: 64, mesh_resolution: 70, sim_resolution: 80, lods: 3, ..p };
+        let mut missed = 0;
+        for off in [0.0, 0.004, 0.008, 0.012] {
+            let at = Vec3::new(off, p.extent().y * 0.5, 0.0);
+            let thin = |s: Struck| { let wide = |b: &Piece| { let x = b.corners.iter().map(|c| c.x); x.clone().fold(f32::MIN, f32::max) - x.fold(f32::MAX, f32::min) }; std::iter::once(s.rest).chain(s.pieces).filter(|b| b.heft > 1e-3).min_by(|a, b| wide(a).total_cmp(&wide(b))).unwrap() };
+            let half = p.halve(at, Vec3::X, false, 1).unwrap();
+            let right = std::iter::once(half.rest).chain(half.pieces).max_by(|a, b| (a.at.x + a.middle.x).total_cmp(&(b.at.x + b.middle.x))).unwrap();
+            let slab = thin(right.params.halve(at + Vec3::X * 0.015, Vec3::X, false, 2).unwrap());
+            let (lo, hi) = slab.corners.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), c| (a.min(*c), b.max(*c)));
+            assert!(hi.x - lo.x < 0.04, "not a thin slab: {}", hi - lo);
+
+            let (mut f, _, k) = simulate_framed(&slab.params).unwrap();
+            let mut all = surface::pieces(&f, PART_RES);
+            let ours = all.swap_remove(slab.params.part as usize).pos;
+            let others: Vec<Vec3> = all.iter().flat_map(|m| m.pos.iter().copied()).collect();
+            f.part_from(&ours, &others);
+            // As the bake asks: by the point nearest to the middle, and on the grids it really builds. Below `fine` it only joins corners.
+            let mid = ours.iter().sum::<Vec3>() / ours.len() as f32;
+            let mid = *ours.iter().min_by(|a, b| a.distance_squared(mid).total_cmp(&b.distance_squared(mid))).unwrap();
+            let which = surface::Which::Known(surface::Known { mid, ours: &ours, others: &others });
+            let (a, b) = ours.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
+            let fine = (24.0 / (b - a).max_element()) as u32;
+            assert!(fine <= 17, "this slab is too small, the bake builds no third grid for it: {fine}");
+            let gaps: Vec<usize> = [70, 35, 20].into_iter().enumerate().filter(|(_, r)| surface::extract_part(&f, *r, which).0.idx.is_empty()).map(|g| g.0).collect();
+            eprintln!("slab at {off}: grids that miss it: {gaps:?}, fine {fine}");
+            missed += gaps.len();
+            let first = stand_in(&f, None, which).unwrap();
+            let next = stand_in(&f, Some(&first), which).unwrap();
+            assert!(next.tris() > 0 && next.tris() < first.tris() / 2, "{} triangles, then {}", first.tris(), next.tris());
+
+            let made = generate(&slab.params).unwrap();
+            // Also the levels whose own grid misses the slab.
+            assert_eq!(made.lods.len(), 3, "grids {gaps:?} miss the slab");
+            for (l, m) in made.lods.iter().enumerate() {
+                let own = m.mesh.bounds();
+                let off = ((own.1 - own.0) - (hi - lo)).abs().max_element();
+                // A grid may lose one of its cells on each side.
+                let cell = surface::extract_part(&f, [70, 35, 20][l], which).1 * k.max_element();
+                eprintln!("slab, level {l}: its box is {:.1} cm off, two cells are {:.1}", off * 100.0, cell * 200.0);
+                assert!(off < 2.0 * cell, "level {l}: {} m, the fall has {}", own.1 - own.0, hi - lo);
+            }
+        }
+        assert!(missed > 0, "every grid saw the slab, so nothing here had to stand in");
+    }
+}
