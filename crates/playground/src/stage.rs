@@ -346,23 +346,19 @@ fn soil_sheet(size: f32) -> Mesh {
 }
 /// How far the sun's shadow maps reach, in metres. Bevy ends them without a fade. Over a wide meadow one sees that line from a hill, so there
 /// they reach further. They get coarser by that from 2.5 m on, and there are no more than four of them, so rocks and trees keep the sharp ones.
-/// A meadow's far shadows also cost time. So they grow with the height of the eye, and one who stands in the grass doesn't pay for them.
+/// In our wide meadow 120 m cost 1.0 ms a frame more than 40 for an eye in the grass, and 0.8 from 15 m up (M3 Pro, 1920 x 1080).
 const REACH: f32 = 40.0;
 const WIDE_REACH: f32 = 120.0;
 fn shadows_to(metres: f32) -> CascadeShadowConfig {
     let metres = std::env::var("SHADOWS").ok().and_then(|m| m.parse().ok()).unwrap_or(metres);
     CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, maximum_distance: metres, first_cascade_far_bound: 2.5, overlap_proportion: 0.2 }.build()
 }
-/// From an eye 2 m up they begin to grow, and from 6 m on they reach all the way. In between without a jump, so nothing shows while one flies.
-fn wide_reach(eye: f32) -> f32 {
-    REACH + (WIDE_REACH - REACH) * ((eye - 2.0) / 4.0).clamp(0.0, 1.0)
-}
 /// Goes by the ground on screen, as `without` does.
-fn reach(turf: Query<(), With<MeshMaterial3d<TurfMaterial>>>, eye: Single<&Transform, With<MainCam>>, mut sun: Single<&mut CascadeShadowConfig, With<Sun>>, mut last: Local<Option<f32>>) {
-    let to = if turf.is_empty() { REACH } else { wide_reach(eye.translation.y) };
-    if *last == Some(to) { return }
-    *last = Some(to);
-    **sun = shadows_to(to);
+fn reach(turf: Query<(), With<MeshMaterial3d<TurfMaterial>>>, mut sun: Single<&mut CascadeShadowConfig, With<Sun>>, mut last: Local<bool>) {
+    let wide = !turf.is_empty();
+    if wide == *last { return }
+    *last = wide;
+    **sun = shadows_to(if wide { WIDE_REACH } else { REACH });
 }
 
 fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge>, mut cur: Option<ResMut<Current>>, mut exit: MessageWriter<AppExit>, info: Res<Info>, busy: Query<(), With<bevy::render::view::screenshot::Capturing>>) {
@@ -1076,36 +1072,22 @@ fn camera(cur: Option<Res<Current>>, cam: Single<(Entity, &mut Transform, &mut P
 mod tests {
     use super::*;
     #[test]
-    fn only_a_wide_meadow_from_above_has_far_shadows() {
+    fn only_a_wide_meadow_has_far_shadows() {
         let mut app = App::new();
         app.add_systems(Update, reach);
         let sun = app.world_mut().spawn((Sun, shadows_to(REACH))).id();
-        let eye = app.world_mut().spawn((MainCam, Transform::from_xyz(0.0, 8.0, 0.0))).id();
-        let far = |app: &mut App, up: f32| {
-            app.world_mut().get_mut::<Transform>(eye).unwrap().translation.y = up;
-            app.update();
-            *app.world().get::<CascadeShadowConfig>(sun).unwrap().bounds.last().unwrap()
-        };
-        assert_eq!(far(&mut app, 8.0).round(), REACH);
+        let far = |app: &mut App| { app.update(); *app.world().get::<CascadeShadowConfig>(sun).unwrap().bounds.last().unwrap() };
+        assert_eq!(far(&mut app).round(), REACH);
         let ground = app.world_mut().spawn(MeshMaterial3d::<TurfMaterial>(Handle::default())).id();
-        assert_eq!(far(&mut app, 1.7).round(), REACH);
-        assert_eq!(far(&mut app, 8.0).round(), WIDE_REACH);
-        // Flying up at 3 m a second, 60 pictures a second: they grow by a metre a picture at most, and never shrink.
-        let mut was = far(&mut app, 1.0);
-        for i in 0..140 {
-            let now = far(&mut app, 1.0 + i as f32 * 0.05);
-            assert!((-1e-3..=1.01).contains(&(now - was)), "from {was} to {now} m");
-            was = now;
-        }
-        assert_eq!(was.round(), WIDE_REACH);
+        assert_eq!(far(&mut app).round(), WIDE_REACH);
         app.world_mut().despawn(ground);
-        assert_eq!(far(&mut app, 8.0).round(), REACH);
+        assert_eq!(far(&mut app).round(), REACH);
     }
     /// The path in the wide meadow is lit like the same soil elsewhere.
     #[test]
     fn soil_under_a_wide_meadow_is_lit_like_soil() {
         use bevy::mesh::VertexAttributeValues::{Float32x2, Float32x3, Float32x4};
-        // Which way green points, against the way V runs.
+        // Does green point where V grows?
         let green = |m: &Mesh| -> f32 {
             let (Some(Float32x3(p)), Some(Float32x3(n)), Some(Float32x4(t)), Some(Float32x2(uv))) = (m.attribute(Mesh::ATTRIBUTE_POSITION), m.attribute(Mesh::ATTRIBUTE_NORMAL), m.attribute(Mesh::ATTRIBUTE_TANGENT), m.attribute(Mesh::ATTRIBUTE_UV_0)) else { panic!("something is missing") };
             let (a, b) = (0, (1..uv.len()).find(|i| (uv[*i][0] - uv[0][0]).abs() < 1e-4 && (uv[*i][1] - uv[0][1]).abs() > 1e-3).unwrap());

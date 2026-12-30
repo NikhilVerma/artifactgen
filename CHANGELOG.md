@@ -7,7 +7,7 @@ The same settings and seed give the same asset in the same build and environment
 - **Moss added with `overgrow`** now catches light from the right side on rocks and other meshes where green follows increasing V. Run `overgrow` again on the original host for moss already painted onto those surfaces.
 - **Ground normals.** The meadow and foot examples now match the mesh tangents to the material. Use `Mound::lay_on_soil` with `generate_ground` so the soil catches the same light across the join on both levels.
 - **Meadow, near by:** the change-over from blades to real plants is 8 cm long instead of 33. Whoever stood still saw plants a good metre away as dots
-- **Playground:** the path in the wide meadow is lit from the right side. The sun's far shadows, 120 m, now grow with the height of the camera, between 2 and 6 m; in the grass they end at 40 m as elsewhere
+- **Playground:** the path in the wide meadow is lit from the right side.
 - **Trees are lit more like real ones.** Each leaf knows its share of the light from above and from below. Sunlight on a leaf goes by the leaf's own direction, on both sides, and the leaves of near trees and meadows look for their shadow from where they are. An oak against a low sun glows almost twice as much as before
   - **`MeshData` has a new field, `below`.** If you write out every field, add `below: vec![]`. Meshes and jobs saved with `serde` by an older version can't be read any more: bake them again, and update a page and its worker together
   - The alpha of a far picture's normals (`Turning::tex`) now holds the share from below. Older pictures still work. Keep that alpha when you make smaller copies or pack them. Take the new shaders and the new `upload_thing` together
