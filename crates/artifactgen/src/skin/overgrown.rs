@@ -25,8 +25,8 @@ impl Default for Overgrown {
 }
 /// The bare cliff: its final triangles in metres, Y up, and its maps before they are packed. Bake it without moss of its own.
 ///
-/// Every place on the mesh needs a spot of its own in the picture: UVs from 0 to 1, no repeats, no two faces on one spot. Panels that
-/// meet have to come as one mesh, or water, moss and plants stop at the joint.
+/// UVs from 0 to 1, no repeats, no two faces on one spot. Faces flattened to a line or point in the picture are skipped.
+/// Panels that meet have to come as one mesh, or water, moss and plants stop at the joint.
 pub struct Host<'a> {
     pub mesh: &'a MeshData,
     pub tex: PbrTextures,
@@ -40,7 +40,7 @@ pub enum GrowError {
     Mesh,
     /// A UV lies outside 0 to 1. A picture that repeats would show the same moss everywhere.
     Repeats,
-    /// The UVs of a face lie on one point or one line, so it has no place in the picture and moss could not be painted on it.
+    /// No face has area both on the mesh and in the picture.
     Collapsed,
     /// This share of the used picture belongs to more than one face, 0..1.
     Overlaps(f32),
@@ -54,7 +54,7 @@ impl std::fmt::Display for GrowError {
         match self {
             GrowError::Mesh => write!(f, "the mesh is broken: every corner needs a position and a UV that are numbers, and every triangle three corners that exist"),
             GrowError::Repeats => write!(f, "UVs have to stay between 0 and 1: moss grows into the picture, so the picture cannot repeat"),
-            GrowError::Collapsed => write!(f, "the UVs of a face lie on one point or one line: unwrap the mesh, so that every face has its own spot in the picture"),
+            GrowError::Collapsed => write!(f, "no face has room for moss: unwrap the mesh so its faces cover an area in the picture"),
             GrowError::Overlaps(s) => write!(f, "{:.1} % of the picture is used by more than one face: unwrap the mesh so that each has its own spot", s * 100.0),
             GrowError::Large => write!(f, "more than {LIMIT} triangles: use a lighter mesh, or grow parts of the cliff that do not touch"),
             GrowError::Maps => write!(f, "grow over the maps before they are packed or compressed: RGBA with 8 bits, all three of one size"),
@@ -62,8 +62,49 @@ impl std::fmt::Display for GrowError {
     }
 }
 impl std::error::Error for GrowError {}
+// A thread left by an atlas cut still shelters its neighbours, but has no place for moss or roots.
+fn paintable(m: &MeshData, t: &[u32]) -> bool {
+    let p = [0, 1, 2].map(|k| m.pos[t[k] as usize]);
+    if !grows((p[1] - p[0]).cross(p[2] - p[0])) { return false }
+    let u = [0, 1, 2].map(|k| m.uv[t[k] as usize]);
+    let long = (u[1] - u[0]).length().max((u[2] - u[1]).length()).max((u[0] - u[2]).length());
+    (u[1] - u[0]).perp_dot(u[2] - u[0]).abs() > long * 3e-7
+}
+// Atlas cuts can fold a little of one island back onto itself. Count those
+// samples separately only within one growth spacing on the same island.
+fn overlaps(m: &MeshData, usable: &[bool], piece: &[u32]) -> (f32, f32) {
+    const GRID: usize = 1024;
+    let mut seen = vec![u32::MAX; GRID * GRID];
+    let (mut used, mut twice, mut distant) = (0u32, 0u32, 0u32);
+    let uv = |i: usize| [0, 1, 2].map(|k| m.uv[m.idx[3 * i + k] as usize] * GRID as f32 - 0.5);
+    let at = |i: usize, w: Vec3| {
+        let p = [0, 1, 2].map(|k| m.pos[m.idx[3 * i + k] as usize]);
+        p[0] * w.x + p[1] * w.y + p[2] * w.z
+    };
+    for (i, &ok) in usable.iter().enumerate() {
+        if !ok { continue }
+        let t = uv(i);
+        let (lo, hi) = (t[0].min(t[1]).min(t[2]).ceil().max(Vec2::ZERO), t[0].max(t[1]).max(t[2]).floor().min(Vec2::splat(GRID as f32 - 1.0)));
+        for y in lo.y as i64..=hi.y as i64 { for x in lo.x as i64..=hi.x as i64 {
+            let p = Vec2::new(x as f32, y as f32);
+            let Some(w) = weights(t, p).filter(|w| w.min_element() > 0.02) else { continue };
+            let first = &mut seen[y as usize * GRID + x as usize];
+            if *first == u32::MAX {
+                *first = i as u32;
+                used += 1;
+            } else {
+                let j = *first as usize;
+                twice += 1;
+                if piece[i] != piece[j] || at(i, w).distance(at(j, weights(uv(j), p).unwrap())) > SPACING {
+                    distant += 1;
+                }
+            }
+        } }
+    }
+    (twice as f32 / used.max(1) as f32, distant as f32 / used.max(1) as f32)
+}
 impl Host<'_> {
-    fn check(&self) -> Result<(), GrowError> {
+    fn check(&self) -> Result<(Vec<bool>, Vec<u32>), GrowError> {
         let m = self.mesh;
         let n = m.pos.len();
         if m.tris() > LIMIT { return Err(GrowError::Large) }
@@ -72,28 +113,12 @@ impl Host<'_> {
         let t = &self.tex;
         let whole = |t: &Tex| t.format == TexFormat::Rgba8 && t.mips.first().is_some_and(|m| m.len() == t.size as usize * t.height as usize * 4 && !m.is_empty());
         if ![&t.albedo, &t.normal, &t.orm].iter().all(|o| whole(o) && o.size == t.albedo.size && o.height == t.albedo.height) || !self.mask.is_none_or(whole) { return Err(GrowError::Maps) }
-        for t in m.idx.chunks_exact(3) {
-            let (p, u) = ([0, 1, 2].map(|k| m.pos[t[k] as usize]), [0, 1, 2].map(|k| m.uv[t[k] as usize]));
-            // Faces on which nothing grows need no place.
-            if !grows((p[1] - p[0]).cross(p[2] - p[0])) { continue }
-            // Thinner than UVs can be told apart.
-            let long = (u[1] - u[0]).length().max((u[2] - u[1]).length()).max((u[0] - u[2]).length());
-            if (u[1] - u[0]).perp_dot(u[2] - u[0]).abs() <= long * 3e-7 { return Err(GrowError::Collapsed) }
-        }
-        // Points on a grid that lie well inside two faces. It misses overlaps thinner than a thousandth of the picture.
-        const GRID: usize = 1024;
-        let (mut seen, mut used, mut twice) = (vec![false; GRID * GRID], 0u32, 0u32);
-        for t in m.idx.chunks_exact(3) {
-            let t = [0, 1, 2].map(|k| m.uv[t[k] as usize] * GRID as f32 - 0.5);
-            let (lo, hi) = (t[0].min(t[1]).min(t[2]).ceil().max(Vec2::ZERO), t[0].max(t[1]).max(t[2]).floor().min(Vec2::splat(GRID as f32 - 1.0)));
-            for y in lo.y as i64..=hi.y as i64 { for x in lo.x as i64..=hi.x as i64 {
-                if !weights(t, Vec2::new(x as f32, y as f32)).is_some_and(|w| w.min_element() > 0.02) { continue }
-                let s = &mut seen[y as usize * GRID + x as usize];
-                if *s { twice += 1 } else { (*s, used) = (true, used + 1) }
-            } }
-        }
-        let share = twice as f32 / used.max(1) as f32;
-        if share > 0.005 { Err(GrowError::Overlaps(share.min(1.0))) } else { Ok(()) }
+        let usable: Vec<_> = m.idx.chunks_exact(3).map(|t| paintable(m, t)).collect();
+        if !usable.contains(&true) { return Err(GrowError::Collapsed) }
+        let piece = pieces(m, &usable);
+        let (all, distant) = overlaps(m, &usable, &piece);
+        if distant > 0.005 || all > 0.05 { return Err(GrowError::Overlaps(all.min(1.0))) }
+        Ok((usable, piece))
     }
 }
 /// What one point of the surface offers. All 0..1 but `slope` and `ledge`.
@@ -240,7 +265,10 @@ fn read(t: &Tex, uv: Vec2, k: usize) -> f32 {
 }
 impl GrowthField {
     pub fn new(mesh: &MeshData, mask: Option<&Tex>, seed: u32) -> GrowthField {
-        let (points, normals, bits, spacing) = split(mesh, LIMIT);
+        Self::build(mesh, mask, seed, &[])
+    }
+    fn build(mesh: &MeshData, mask: Option<&Tex>, seed: u32, usable: &[bool]) -> GrowthField {
+        let (points, normals, bits, spacing) = split(mesh, LIMIT, usable);
         let bvh = Bvh::new(&mesh.pos, &mesh.idx);
         let mut f = GrowthField { spacing, places: vec![Habitat::default(); points.len()], points, normals, bits, bvh };
         let mut grip = vec![0f32; f.points.len()];
@@ -402,27 +430,32 @@ fn grows(cross: Vec3) -> bool {
     cross.length_squared() >= 1e-16
 }
 /// Cuts a mesh until no edge is longer than the spacing. Corners in one place share a point, unless the faces there look apart.
-fn split(mesh: &MeshData, limit: usize) -> (Vec<Vec3>, Vec<Vec3>, Vec<Bit>, f32) {
+fn split(mesh: &MeshData, limit: usize, usable: &[bool]) -> (Vec<Vec3>, Vec<Vec3>, Vec<Bit>, f32) {
     let mut ids: HashMap<[i32; 3], u32> = HashMap::new();
     let weld: Vec<u32> = mesh.pos.iter().map(|p| { let n = ids.len() as u32; *ids.entry((*p * 20_000.0).round().as_ivec3().to_array()).or_insert(n) }).collect();
     let tris: Vec<[usize; 3]> = mesh.idx.chunks_exact(3).map(|t| [0, 1, 2].map(|k| t[k] as usize)).collect();
-    let face = |t: &[usize; 3]| (mesh.pos[t[1]] - mesh.pos[t[0]]).cross(mesh.pos[t[2]] - mesh.pos[t[0]]);
+    // Keep the original face numbers for UV lookups. An empty filter means a geometry-only field.
+    let face = |i: usize| {
+        if usable.get(i) == Some(&false) { return Vec3::ZERO }
+        let t = tris[i];
+        (mesh.pos[t[1]] - mesh.pos[t[0]]).cross(mesh.pos[t[2]] - mesh.pos[t[0]])
+    };
     let mut round: Vec<Vec<u32>> = vec![vec![]; ids.len()];
     for (i, t) in tris.iter().enumerate() { for v in t { round[weld[*v] as usize].push(i as u32) } }
     let (mut points, mut normals, mut bits) = (vec![], vec![], vec![]);
     let mut nodes: HashMap<(u32, [i32; 3]), u32> = HashMap::new();
     for (i, t) in tris.iter().enumerate() {
-        let f = face(t);
+        let f = face(i);
         if !grows(f) { continue }
         let one = f.normalize();
         let own = t.map(|v| {
             let w = weld[v];
-            let m = round[w as usize].iter().map(|j| face(&tris[*j as usize])).filter(|g| g.normalize_or_zero().dot(one) > 0.2).sum::<Vec3>().normalize_or(one);
+            let m = round[w as usize].iter().map(|j| face(*j as usize)).filter(|g| g.normalize_or_zero().dot(one) > 0.2).sum::<Vec3>().normalize_or(one);
             *nodes.entry((w, (m * 500.0).round().as_ivec3().to_array())).or_insert_with(|| { points.push(mesh.pos[v]); normals.push(m); points.len() as u32 - 1 })
         });
         bits.push(Bit { nodes: own, of: i as u32, at: [Vec3::X, Vec3::Y, Vec3::Z] });
     }
-    let whole: f32 = tris.iter().map(|t| face(t).length() * 0.5).sum();
+    let whole: f32 = (0..tris.len()).map(|i| face(i).length() * 0.5).sum();
     let mut far = SPACING.max((whole / MOST as f32).sqrt() * 1.6);
     let limit = limit.max(bits.len());
     loop {
@@ -496,10 +529,10 @@ pub fn overgrow(host: Host, p: &Overgrown) -> Result<Grown, GrowError> {
     if amount == 0.0 || host.mesh.idx.is_empty() {
         return Ok(Grown { tex: host.tex, moss: None, kinds: vec![], stands: vec![], field: None });
     }
-    host.check()?;
-    let field = GrowthField::new(host.mesh, host.mask, p.seed);
+    let (usable, piece) = host.check()?;
+    let field = GrowthField::build(host.mesh, host.mask, p.seed, &usable);
     let (kinds, mut stands) = settle(&field, host.mesh, amount, p);
-    let (tex, cover) = paint(&field, &host, &stands, amount, p.seed);
+    let (tex, cover) = paint(&field, &host, &stands, amount, p.seed, &piece);
     // Kinds without a place are gone, so the others move up.
     let mut name = [0u32; KINDS];
     let kinds = kinds.into_iter().enumerate().filter_map(|(i, k)| stands.iter().any(|s| s.kind == i as u32).then_some((i, k?))).enumerate().map(|(to, (i, k))| { name[i] = to as u32; k }).collect();
@@ -523,12 +556,12 @@ fn raster(f: &GrowthField, mesh: &MeshData, w: usize, h: usize) -> Vec<u32> {
 /// Pixels that moss runs on past the rim of a piece of the picture.
 const RIM: usize = 12;
 /// For each triangle, which connected piece of the picture it lies in.
-fn pieces(m: &MeshData) -> Vec<u32> {
+fn pieces(m: &MeshData, usable: &[bool]) -> Vec<u32> {
     let mut ids: HashMap<([i32; 3], [i32; 2]), u32> = HashMap::new();
     let name: Vec<u32> = m.pos.iter().zip(&m.uv).map(|(p, u)| { let n = ids.len() as u32; *ids.entry(((*p * 20_000.0).round().as_ivec3().to_array(), (*u * 65_536.0).round().as_ivec2().to_array())).or_insert(n) }).collect();
     let mut up: Vec<u32> = (0..ids.len() as u32).collect();
     fn top(up: &mut [u32], mut i: u32) -> u32 { while up[i as usize] != i { up[i as usize] = up[up[i as usize] as usize]; i = up[i as usize] } i }
-    for t in m.idx.chunks_exact(3) { for k in 1..3 { let (a, b) = (top(&mut up, name[t[0] as usize]), top(&mut up, name[t[k] as usize])); up[a.max(b) as usize] = a.min(b) } }
+    for (t, &use_face) in m.idx.chunks_exact(3).zip(usable) { if !use_face { continue } for k in 1..3 { let (a, b) = (top(&mut up, name[t[0] as usize]), top(&mut up, name[t[k] as usize])); up[a.max(b) as usize] = a.min(b) } }
     m.idx.chunks_exact(3).map(|t| top(&mut up, name[t[0] as usize])).collect()
 }
 fn weights(t: [Vec2; 3], p: Vec2) -> Option<Vec3> {
@@ -537,7 +570,7 @@ fn weights(t: [Vec2; 3], p: Vec2) -> Option<Vec3> {
     let (a, b) = ((t[1] - p).perp_dot(t[2] - p) / d, (t[2] - p).perp_dot(t[0] - p) / d);
     Some(Vec3::new(a, b, 1.0 - a - b))
 }
-fn paint(f: &GrowthField, host: &Host, stands: &[Stand], amount: f32, seed: u32) -> (PbrTextures, Tex) {
+fn paint(f: &GrowthField, host: &Host, stands: &[Stand], amount: f32, seed: u32, piece: &[u32]) -> (PbrTextures, Tex) {
     let tex = &host.tex;
     let (w, h) = (tex.albedo.size as usize, tex.albedo.height as usize);
     let mut own = raster(f, host.mesh, w, h);
@@ -592,15 +625,14 @@ fn paint(f: &GrowthField, host: &Host, stands: &[Stand], amount: f32, seed: u32)
             // The same green as moss on rocks and walls. A tip is young growth.
             crate::moss::pigment(&solid, q, 0.5 + 0.5 * solid.noise(q, 0.02, 213), lerp(0.60, 0.42, inner) + 0.75 * shoot, m, smoothstep(0.4, 0.9, l.crack)))
     }).collect();
-    finish(f, host, &own, &grown, amount)
+    finish(f, host, &own, &grown, amount, piece)
 }
 
 // Combine cushion heights with the grain of the host.
-fn finish(f: &GrowthField, host: &Host, own: &[u32], grown: &[([f32; 4], Vec3)], amount: f32) -> (PbrTextures, Tex) {
+fn finish(f: &GrowthField, host: &Host, own: &[u32], grown: &[([f32; 4], Vec3)], amount: f32, piece: &[u32]) -> (PbrTextures, Tex) {
     let tex = &host.tex;
     let (w, h) = (tex.albedo.size as usize, tex.albedo.height as usize);
     let size = Vec2::new(w as f32, h as f32);
-    let piece = pieces(host.mesh);
     let piece = |o: usize| f.bits.get(own[o] as usize).map(|b| piece[b.of as usize]);
     let (mut al, mut no, mut or, mut co) = (tex.albedo.mips[0].clone(), tex.normal.mips[0].clone(), tex.orm.mips[0].clone(), vec![0u8; w * h * 4]);
     al.par_chunks_mut(4).zip(no.par_chunks_mut(4)).zip(or.par_chunks_mut(4)).zip(co.par_chunks_mut(4)).enumerate().for_each(|(o, (((al, no), or), co))| {
@@ -963,7 +995,7 @@ mod tests {
                     let y = if down < 0. { i / 8 } else { 7 - i / 8 };
                     ([1., (i % 8 + 2 * y) as f32 * 0.001, 0., 0.], Vec3::ZERO)
                 }).collect();
-                let (out, _) = finish(&field, &host, &own, &grown, 1.);
+                let (out, _) = finish(&field, &host, &own, &grown, 1., &pieces(host.mesh, &vec![true; host.mesh.tris()]));
                 let pixel = &out.normal.mips[0][4 * 18..];
                 let n = Vec3::from([0, 1, 2].map(|i| pixel[i] as f32 / 127.5 - 1.));
                 let t = mesh.tan[0];
@@ -990,12 +1022,12 @@ mod tests {
         for i in 0..=10 { for y in [0.0, 6.0, 6.5] { m.push(Vec3::new(i as f32 * if y > 0.0 { 0.3 } else { 0.02 }, y, 0.0), Vec3::Z, Vec2::new(i as f32 * 0.1, y / 6.5), Vec3::X.extend(1.0), Vec2::ONE); } }
         for i in 0..10u32 { for k in 0..2 { let a = i * 3 + k; m.idx.extend([a, a + 3, a + 1, a + 1, a + 3, a + 4]) } }
         let area = |points: &[Vec3], bits: &[Bit]| bits.iter().map(|b| { let q = b.nodes.map(|k| points[k as usize]); (q[1] - q[0]).cross(q[2] - q[0]).length() * 0.5 }).sum::<f32>();
-        let (points, _, bits, free) = split(&m, LIMIT);
+        let (points, _, bits, free) = split(&m, LIMIT, &[]);
         assert_eq!(free, SPACING);
         let whole = area(&points, &bits);
         assert!(bits.len() > 1000, "only {} pieces", bits.len());
         for limit in [30, 300, 1000] {
-            let (points, normals, bits, far) = split(&m, limit);
+            let (points, normals, bits, far) = split(&m, limit, &[]);
             assert!(bits.len() <= limit.max(m.tris()), "{} pieces, allowed {limit}", bits.len());
             assert!(far > SPACING && points.len() == normals.len());
             for t in 0..m.tris() as u32 { assert!(bits.iter().any(|b| b.of == t), "triangle {t} is gone") }

@@ -244,14 +244,52 @@ fn a_collapsed_picture_is_refused() {
     for (what, flat) in [("a point", Vec2::ZERO), ("a line", Vec2::X), ("a slanting line", Vec2::new(0.6, 0.4))] {
         let mut m = shelves();
         m.uv.iter_mut().for_each(|u| *u = Vec2::splat(0.3) + flat * u.x * 0.4);
-        assert!(overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(1.0)).is_err(), "{what} went through");
+        assert!(matches!(overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(1.0)), Err(GrowError::Collapsed)), "{what}");
     }
-    // One lost face in a good mesh as well.
-    let mut m = shelves();
-    let (a, b) = (m.idx[0] as usize, m.idx[1] as usize);
-    m.uv[b] = m.uv[a];
-    assert!(overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(1.0)).is_err(), "one collapsed face went through");
 }
+
+#[test]
+fn one_collapsed_face_gets_no_plants_and_leaves_the_rest_to_grow() {
+    let mut m = shelves();
+    let a = m.pos.len() as u32;
+    for p in [Vec3::ZERO, Vec3::Z, Vec3::X] {
+        m.push(p + Vec3::X * 50.0, Vec3::Y, Vec2::splat(0.5), Vec3::X.extend(1.0), Vec2::ONE);
+    }
+    m.idx.splice(..0, [a, a + 1, a + 2]);
+    let g = overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(1.0)).unwrap();
+    let f = g.field.unwrap();
+    assert!(!f.points.is_empty() && f.points.iter().all(|p| p.x < 50.0));
+}
+
+#[test]
+fn limestone_with_a_thread_face_grows_moss() {
+    use artifactgen::rock::{RockParams, generate, presets};
+    let p = RockParams { size: 1.2, texture_size: 2048, lods: 1, moss: 0.0, lichen: 0.0,
+        ..presets().into_iter().find(|p| p.0 == "Limestone").unwrap().1 };
+    let rock = generate(&p).unwrap().lods.remove(0);
+    let g = overgrow(Host { mesh: &rock.mesh, tex: rock.tex, mask: None },
+        &Overgrown { amount: 0.9, seed: 3, ..Default::default() }).unwrap();
+    assert!(g.moss.unwrap().mips[0].chunks_exact(4).any(|p| p[0] > 0));
+}
+
+#[test]
+fn a_small_fold_can_share_moss_only_with_its_neighbour() {
+    // A metre square, then a lip that folds back over 2% of its picture.
+    let lip = |back: f32, depth: f32| {
+        let mut m = MeshData::default();
+        for (x, z) in [(0., 0.), (0.9, 0.), (1., 0.), (1. - back, depth)] {
+            for y in [0., 1.] {
+                m.push(Vec3::new(x, y, z), Vec3::Z, Vec2::new(x, y), Vec3::X.extend(1.), Vec2::ONE);
+            }
+        }
+        m.idx.extend([0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5, 4, 6, 5, 5, 6, 7]);
+        overgrow(Host { mesh: &m, tex: maps(128), mask: None }, &much(0.1))
+    };
+    assert!(lip(0.02, 0.02).is_ok());
+    assert!(matches!(lip(0.02, 0.5), Err(GrowError::Overlaps(_))));
+    assert!(matches!(lip(0.1, 0.02), Err(GrowError::Overlaps(_))));
+}
+
 /// A panel of strips 0.08 mm high, all on one spot of the picture. Thin faces carry plants like any others.
 #[test]
 fn thin_faces_need_a_place_too() {
