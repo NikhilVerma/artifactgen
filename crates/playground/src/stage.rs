@@ -139,6 +139,23 @@ pub struct Forge {
     stop: Arc<AtomicBool>,
 }
 impl Forge {
+    fn new() -> Forge {
+        let (tx, rx) = mpsc::channel();
+        Forge { tx, rx: Mutex::new(rx), busy: false, rough: false, drafting: false, built: None, drafted: None, lost: None, seen: String::new(), since: bevy::platform::time::Instant::now(), last: Made::default(), last_draft: Made::default(), stop: Arc::default() }
+    }
+    /// Takes in the settings of now. False if they did not work and nothing has changed since.
+    fn tries(&mut self, k: &str) -> bool {
+        if self.seen != k {
+            // Only one bake at a time keeps the computer quick.
+            self.stop.store(true, Ordering::Relaxed);
+            self.stop = Arc::default();
+            self.seen = k.into();
+            self.since = bevy::platform::time::Instant::now();
+            // Whoever comes back to settings that did not work gets a new try.
+            self.lost = None;
+        }
+        self.lost.as_deref() != Some(k)
+    }
     pub fn made(&self) -> &Made {
         &self.last
     }
@@ -260,7 +277,6 @@ fn contact() -> ContactShadows {
 }
 impl Plugin for StagePlugin {
     fn build(&self, app: &mut App) {
-        let (tx, rx) = mpsc::channel();
         let calm = app.world().contains_resource::<Shots>();
         let film = app.world().get_resource::<Shots>().is_some_and(|s| s.film > 0);
         if film {
@@ -279,7 +295,7 @@ impl Plugin for StagePlugin {
             .insert_resource(Wind { strength: std::env::var("WIND").ok().and_then(|w| w.parse().ok()).unwrap_or(if calm && !film { 0.0 } else { 0.35 }), ..default() })
             .insert_resource(DefaultOpaqueRendererMethod::forward())
             .insert_resource(Few(cfg!(target_arch = "wasm32")))
-            .insert_resource(Forge { tx, rx: Mutex::new(rx), busy: false, rough: false, drafting: false, built: None, drafted: None, lost: None, seen: String::new(), since: bevy::platform::time::Instant::now(), last: Made::default(), last_draft: Made::default(), stop: Arc::default() })
+            .insert_resource(Forge::new())
             .insert_resource(DirectionalLightShadowMap { size: 4096 })
             .insert_resource(GlobalAmbientLight::NONE)
             .init_resource::<Info>()
@@ -409,14 +425,7 @@ fn build(cur: Option<Res<Current>>, mut forge: ResMut<Forge>, shots: Option<Res<
         }
         return;
     }
-    if forge.lost.as_ref() == Some(&k) { return }
-    if forge.seen != k {
-        // Only one bake at a time keeps the computer quick.
-        forge.stop.store(true, Ordering::Relaxed);
-        forge.stop = Arc::default();
-        forge.seen = k.clone();
-        forge.since = bevy::platform::time::Instant::now();
-    }
+    if !forge.tries(&k) { return }
     let s = &wanted(&cur.0);
     let has = |a: &Made| !s.show_rock || if s.hits.is_empty() { a.rock.as_ref().is_some_and(|r| r.0 == s.rock) } else { a.broken.as_ref().is_some_and(|b| b.hits == s.hits && b.rock == s.rock) };
     let (rock, ground) = (has(&forge.last), forge.last.ground.as_ref().is_some_and(|g| g.0 == s.ground));
@@ -659,11 +668,11 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         if made.draft { forge.drafting = false } else { forge.busy = false }
         // A draft that fails is no loss yet: the real one comes next.
         if made.draft { return }
-        forge.lost = Some(k.clone());
         if k == key(&cur.0) {
-            info.0 = format!("This scene did not work: {why}. The one before it stays");
+            forge.lost = Some(k);
+            info.0 = format!("This scene did not work: {why}. {}", if forge.rough { "You see a rough preview" } else { "The one before it stays" });
             #[cfg(target_arch = "wasm32")]
-            crate::web::lost(why);
+            crate::web::lost(why, forge.rough);
         }
         return;
     }
@@ -1053,6 +1062,15 @@ mod tests {
         let full = make(&s, &[draft], false, &AtomicBool::default());
         assert!(full.field.is_some() && full.coat.iter().any(|c| !c.is_empty()), "nothing grows on the rock");
         assert!(stands(&full));
+    }
+    #[test]
+    fn a_scene_that_failed_gets_a_new_try_when_one_comes_back_to_it() {
+        let mut f = Forge::new();
+        assert!(f.tries("oak"));
+        f.lost = Some("oak".into());
+        assert!(!f.tries("oak") && !f.tries("oak"), "it must not bake again and again");
+        assert!(f.tries("lawn"));
+        assert!(f.tries("oak"), "it hangs");
     }
     /// The settings change at once, the picture only when the next scene is baked. SSAO must follow the picture.
     #[test]

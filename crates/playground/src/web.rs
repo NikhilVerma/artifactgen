@@ -22,9 +22,9 @@ unsafe extern "C" {
     /// Tells the page what is on screen: "draft" or "full".
     #[wasm_bindgen(js_namespace = ["window", "page"], js_name = shown)]
     pub fn shown(what: &str);
-    /// Tells the page that a scene did not work, and why. It offers to load itself again.
+    /// Tells the page that a scene did not work, why, and whether only a rough preview is on screen. It offers to load itself again.
     #[wasm_bindgen(js_namespace = ["window", "page"], js_name = lost)]
-    pub fn lost(why: &str);
+    pub fn lost(why: &str, rough: bool);
 }
 static BAKED: Mutex<Vec<(u32, Result<Vec<u8>, String>)>> = Mutex::new(vec![]);
 static SKIES: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(vec![]);

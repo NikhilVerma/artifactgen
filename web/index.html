@@ -23,9 +23,7 @@
   .ring.small { width: 14px; height: 14px; border-width: 2px; flex: none }
   @keyframes turn { to { transform: rotate(1turn) } }
   #work { position: fixed; right: 14px; bottom: 14px; display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-radius: 10px; background: #1d2219e6; font-size: 14px; max-width: min(70vw, 460px) }
-  #work[hidden], #lost[hidden] { display: none }
-  #lost { position: fixed; right: 14px; bottom: 60px; padding: 12px 16px; border-radius: 10px; background: #3a211ae6; font-size: 14px; max-width: min(70vw, 420px) }
-  button { font: inherit; padding: 4px 14px; border: 0; border-radius: 8px; background: #a5cf6b; color: #161a14; cursor: pointer }
+  #work[hidden] { display: none }
   a { color: #a5cf6b }
   @media (prefers-reduced-motion: reduce) { .ring { animation-duration: 4s } }
 </style>
@@ -37,6 +35,5 @@
   <p id="hint">Nothing here is a scan. Your computer makes every leaf and stone right now, so the first scene can take a minute. The <a href="https://github.com/NikhilVerma/artifactgen">desktop version</a> is much faster.</p>
 </div>
 <div id="work" hidden><div class="ring small"></div><span id="doing"></span></div>
-<div id="lost" role="alert" hidden><div id="why"></div><button onclick="location.reload()">Load the page again</button></div>
 <script type="module" src="page.js"></script>
 </html>

@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const stop = (title, text) => { $('title').textContent = title; $('say').textContent = text; $('ring').remove(); $('hint').textContent = ''; $('cover').classList.remove('gone'); };
 
 const queue = [], running = new Map();
-let app, seen = false, bakerModule, idle = [], started = 0;
+let app, seen = false, bakerModule, idle = [], alarm;
 const most = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
 
 function tell() {
@@ -14,22 +14,27 @@ function tell() {
 }
 async function worker() {
   if (idle.length) return idle.pop();
-  started++;
-  const w = new Worker('worker.js', { type: 'module' });
-  w.postMessage({ module: await bakerModule });
+  // First the module: then nobody misses what the worker says about its start.
+  const module = await bakerModule, w = new Worker('worker.js', { type: 'module' });
+  w.postMessage({ module });
   return w;
 }
 function end(w, id, broken) {
   running.delete(id);
   // A crashed baker may hold broken memory. Take a new one.
-  if (broken) { w.terminate(); started--; } else idle.push(w);
+  if (broken) w.terminate(); else idle.push(w);
   next(); tell();
 }
 async function next() {
   while (queue.length && running.size < most) {
     const job = queue.shift();
     running.set(job.id, job);
-    const w = job.worker = await worker();
+    let w;
+    try { w = job.worker = await worker(); } catch (e) {
+      running.delete(job.id); tell();
+      if (!job.dropped) app.bake_failed(job.id, `the baker did not start: ${e.message || e}`);
+      continue;
+    }
     if (job.dropped) { end(w, job.id); continue; }
     w.onmessage = e => { if (e.data.bytes) app.baked(job.id, e.data.bytes); else app.bake_failed(job.id, e.data.error); end(w, job.id, !e.data.bytes); };
     w.onerror = e => { app.bake_failed(job.id, e.message || 'the worker stopped'); end(w, job.id, true); };
@@ -59,15 +64,23 @@ window.page = {
   shown(what) {
     document.body.dataset.shown = what;
     if (!seen) { seen = true; $('cover').classList.add('gone'); }
-    $('lost').hidden = true;
+    alarm?.remove(); alarm = null;
     tell();
   },
   // A tab from before an update may meet new workers, or a phone may run out of memory. Both are cured by a fresh page.
-  lost(why) {
+  // The note is made here, because a browser may still hold an older index.html.
+  lost(why, rough) {
     console.error(why);
     if (!seen && $('ring')) stop('This scene did not work', 'Loading the page again may help.');
-    $('why').textContent = seen ? 'This scene did not work, so the one before it stays. Loading the page again may help.' : why;
-    $('lost').hidden = false;
+    alarm?.remove();
+    alarm = document.createElement('div');
+    alarm.id = 'lost'; alarm.role = 'alert';
+    alarm.style = 'position: fixed; right: 14px; bottom: 60px; padding: 12px 16px; border-radius: 10px; background: #3a211a; color: #e9ede2; font-size: 14px; max-width: min(70vw, 420px)';
+    alarm.append(!seen ? why : rough ? 'This scene did not finish. You see a rough preview. Loading the page again may help.' : 'This scene did not work, so the one before it stays. Loading the page again may help.');
+    const b = document.createElement('button');
+    b.textContent = 'Load the page again'; b.onclick = () => location.reload();
+    b.style = 'display: block; margin-top: 8px; font: inherit; padding: 4px 14px; border: 0; border-radius: 8px; background: #a5cf6b; color: #161a14; cursor: pointer';
+    alarm.append(b); document.body.append(alarm);
   },
 };
 // The right button moves the camera.
