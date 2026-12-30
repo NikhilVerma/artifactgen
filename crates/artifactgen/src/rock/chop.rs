@@ -321,9 +321,8 @@ fn within(m: &MeshData, old: &MeshData, f: &RockField) -> bool {
 impl Struck {
     /// Lets everything fall: first the rest of the rock, then each piece. `push` is how the blow throws the pieces, in
     /// metres a second. `rot` and `shift` place the whole rock's frame in your world; `ground` is the height there.
-    /// Pieces bounce off the ground, the rock that is left, and each other. They may roll for up to six seconds. What still
-    /// creeps in a heap then slows down to a stop over the last one and a half. Only a piece that nothing carries yet falls
-    /// on, for up to three seconds more.
+    /// Pieces bounce off the ground, the rock that is left, and each other.
+    /// The fall ends once the heap is supported and quiet, or after nine seconds.
     pub fn fall(&self, push: Vec3, rot: Quat, shift: Vec3, ground: impl Fn(f32, f32) -> f32 + Sync, seed: u32) -> (Fall, Vec<Fall>) {
         // The rest only moves when nothing holds it: does its middle stand over what touches the ground?
         let world = |v: Vec3| rot * v + shift;
@@ -363,10 +362,6 @@ struct Body {
     /// It bounces off the rock it came from.
     off_rock: bool,
     calm: u32,
-    /// The last step in which the ground or the rock bore it, straight or through other pieces.
-    held: i32,
-    /// How much of its motion is left while it comes to rest: 1 is all, 0 lies still.
-    left: f32,
     path: Fall,
 }
 const WAYS: usize = 42;
@@ -386,7 +381,7 @@ impl Body {
         let inv = 1.0 / Vec3::new(e.y + e.z, e.x + e.z, e.x + e.y).max(Vec3::splat(reach * reach * 0.03));
         let wrap = std::array::from_fn(|i| corners.iter().map(|c| c.dot(way(i))).fold(f32::MIN, f32::max));
         let x = rot * (p.at + p.middle) + shift;
-        Body { x, q: rot, v, w, mass: p.heft.max(1e-6), middle: p.middle, corners, wrap, inv, reach, off_rock, calm: 0, held: -1000, left: 1.0, path: vec![(x - rot * p.middle, rot)] }
+        Body { x, q: rot, v, w, mass: p.heft.max(1e-6), middle: p.middle, corners, wrap, inv, reach, off_rock, calm: 0, path: vec![(x - rot * p.middle, rot)] }
     }
     fn turn(&self, l: Vec3) -> Vec3 {
         self.q * ((self.q.inverse() * l) * self.inv)
@@ -403,16 +398,16 @@ impl Body {
         self.v + self.w.cross(r)
     }
     /// How deep a point sits in the wrap, and the way out.
-    fn inside(&self, p: Vec3, dirs: &[Vec3; WAYS]) -> Option<(f32, Vec3)> {
+    fn inside(&self, p: Vec3, margin: f32, dirs: &[Vec3; WAYS]) -> Option<(f32, Vec3)> {
         let l = p - self.x;
-        if l.length_squared() > self.reach * self.reach {
+        if l.length_squared() > (self.reach + margin).powi(2) {
             return None;
         }
         let l = self.q.inverse() * l;
         let mut best = (f32::MAX, 0);
         for i in 0..WAYS {
             let d = self.wrap[i] - dirs[i].dot(l);
-            if d <= 0.0 {
+            if d < -margin {
                 return None;
             }
             if d < best.0 {
@@ -422,152 +417,8 @@ impl Body {
         Some((best.0, self.q * dirs[best.1]))
     }
 }
-/// The knock that stops two things from closing in on each other, with friction.
-fn knock(vc: Vec3, n: Vec3, give: impl Fn(Vec3) -> f32) -> Option<Vec3> {
-    let vn = vc.dot(n);
-    if vn >= 0.0 {
-        return None;
-    }
-    let back = if vn < -0.4 { 0.22 } else { 0.0 };
-    let j = -(1.0 + back) * vn / give(n);
-    let slide = vc - n * vn;
-    let t = slide.normalize_or_zero();
-    let jt = if t == Vec3::ZERO { 0.0 } else { (slide.length() / give(t)).min(0.65 * j) };
-    Some(n * j - t * jt)
-}
-fn tumble(mut b: Vec<Body>, rot0: Quat, shift: Vec3, ground: &(impl Fn(f32, f32) -> f32 + Sync), rock: &Struck) -> Vec<Fall> {
-    use rayon::prelude::*;
-    let dirs: [Vec3; WAYS] = std::array::from_fn(way);
-    let n = b.len();
-    // Pieces fit into each other at the start, and hollow ones always seem to overlap a little. Only what goes deeper counts.
-    let mut slack = vec![0f32; n * n];
-    for i in 0..n {
-        for j in 0..n {
-            if i != j {
-                slack[i * n + j] = b[i].corners.iter().filter_map(|c| b[j].inside(b[i].x + b[i].q * *c, &dirs)).map(|h| h.0).fold(0.0, f32::max);
-            }
-        }
-    }
-    let dt = 1.0 / 240.0;
-    // Seconds in which the fall fades out, once it does. Until then every piece goes at full speed.
-    let mut fade = 0.0;
-    for step in 1..=240 * 9 {
-        // The ground and the rock that stays: each piece for itself.
-        b.par_iter_mut().for_each(|b| {
-            if b.calm > 50 && fade == 0.0 || b.left <= 0.0 {
-                b.held = step;
-                return;
-            }
-            // A piece that comes to rest has slower and slower time of its own.
-            let pace = b.left * b.left;
-            let dt = dt * pace;
-            b.v.y -= 9.81 * dt;
-            b.x += b.v * dt;
-            b.q = (Quat::from_scaled_axis(b.w * dt) * b.q).normalize();
-            let (mut deepest, mut shove) = (0f32, Vec3::ZERO);
-            for i in 0..b.corners.len() {
-                let r = b.q * b.corners[i];
-                let at = b.x + r;
-                let mut hit = (ground(at.x, at.z) - at.y, Vec3::Y);
-                if b.off_rock {
-                    // The rock is a distance field, so a corner knows at once how deep it is and which way is out.
-                    let l = (rot0.inverse() * (at - shift)) / rock.k + rock.foot;
-                    if l.abs().max_element() < 1.2 {
-                        let d = -rock.field.coarse(l) * rock.k.min_element();
-                        // Give it room at the start: it still sits in its own hole.
-                        let room = 0.012 * rock.rock.size * (1.0 - step as f32 / 120.0).max(0.0);
-                        if d - room > hit.0 {
-                            hit = (d - room, rot0 * (rock.field.coarse_normal(l) / rock.k).normalize_or(Vec3::Y));
-                        }
-                    }
-                }
-                if hit.0 <= 0.0 {
-                    continue;
-                }
-                if hit.1.y > 0.2 {
-                    b.held = step;
-                }
-                if hit.0 > deepest {
-                    deepest = hit.0;
-                    shove = hit.1 * hit.0;
-                }
-                if let Some(p) = knock(b.speed(r), hit.1, |d| b.give(r, d)) {
-                    b.knock(r, p);
-                }
-            }
-            b.x += shove.clamp_length_max(b.reach * 0.2) * 0.4 * pace;
-            if deepest > 0.0 {
-                // Soil gives a little and takes the last of the roll.
-                b.w *= 1.0 - 2.5 * dt;
-                b.v *= 1.0 - 0.6 * dt;
-            }
-        });
-        // Then piece against piece.
-        for i in 0..n {
-            for j in 0..n {
-                if i == j || (b[i].calm > 50 && b[j].calm > 50 && fade == 0.0) || (b[i].left <= 0.0 && b[j].left <= 0.0) || b[i].x.distance(b[j].x) > b[i].reach + b[j].reach {
-                    continue;
-                }
-                let mut worst: Option<(f32, Vec3, Vec3)> = None;
-                for k in 0..b[i].corners.len() {
-                    let at = b[i].x + b[i].q * b[i].corners[k];
-                    let Some((d, way)) = b[j].inside(at, &dirs) else { continue };
-                    let d = d - slack[i * n + j] - 0.001;
-                    if d > 0.0 && worst.is_none_or(|w| d > w.0) {
-                        worst = Some((d, way, at));
-                    }
-                }
-                let Some((d, way, at)) = worst else { continue };
-                // The lower one passes on when it was last borne itself. So two that fall together never bear each other.
-                if way.y > 0.2 {
-                    b[i].held = b[i].held.max(b[j].held);
-                } else if way.y < -0.2 {
-                    b[j].held = b[j].held.max(b[i].held);
-                }
-                let (ri, rj) = (at - b[i].x, at - b[j].x);
-                if let Some(p) = knock(b[i].speed(ri) - b[j].speed(rj), way, |d| b[i].give(ri, d) + b[j].give(rj, d)) {
-                    b[i].knock(ri, p);
-                    b[j].knock(rj, -p);
-                    if b[i].v.length().max(b[j].v.length()) > 0.15 {
-                        (b[i].calm, b[j].calm) = (0, 0);
-                    }
-                }
-                let part = b[j].mass / (b[i].mass + b[j].mass);
-                let out = way * d.min(0.02 * rock.rock.size) * 0.3;
-                let (pi, pj) = (b[i].left * b[i].left, b[j].left * b[j].left);
-                b[i].x += out * part * pi;
-                b[j].x -= out * (1.0 - part) * pj;
-            }
-        }
-        for b in &mut b {
-            b.w = b.w.clamp_length_max(25.0);
-            b.calm = if b.v.length() < 0.07 && b.w.length() * b.reach < 0.07 { b.calm + 1 } else if b.calm > 50 { b.calm } else { 0 };
-            if fade > 0.0 {
-                let borne = (step - b.held) as f32 * b.left * b.left <= 24.0;
-                let slow = b.v.length().max(b.w.length() * b.reach) < 0.3 || step > 240 * 15 / 2;
-                if !borne {
-                    b.left = 1.0;
-                } else if b.left < 1.0 || slow {
-                    b.left = (b.left - 1.0 / (240.0 * fade)).max(0.0);
-                }
-                if b.left <= 0.0 {
-                    (b.v, b.w) = (Vec3::ZERO, Vec3::ZERO);
-                }
-            }
-            if step % 4 == 0 {
-                b.path.push((b.x - b.q * b.middle, b.q));
-            }
-        }
-        if step % 4 == 0 && b.iter().all(|b| b.left <= 0.0) {
-            break;
-        }
-        // Calm pieces need only a moment. A heap in which some creep on gets the last second and a half of its six.
-        if fade == 0.0 {
-            fade = if b.iter().all(|b| b.calm > 50) { 0.5 } else if step == 240 * 9 / 2 { 1.5 } else { 0.0 };
-        }
-    }
-    b.into_iter().map(|b| b.path).collect()
-}
+mod contacts;
+use contacts::tumble;
 impl Piece {
     /// Bakes this piece. It stands on its own foot; put it at `at` to see it where it came from.
     /// Its textures shrink with it, so a texel stays about as large as on the whole rock.
