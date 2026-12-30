@@ -188,13 +188,31 @@ fn spread_support(points: &[Point], supported: &mut [bool]) {
     }
 }
 
+fn advance(b: &mut [Body], points: &[Point], supported: &mut [bool], step: usize) {
+    spread_support(points, supported);
+    for (i, body) in b.iter_mut().enumerate() {
+        body.w = body.w.clamp_length_max(25.);
+        body.x += body.v * DT;
+        body.q = (Quat::from_scaled_axis(body.w * DT) * body.q).normalize();
+        // A supported stone can rock back and forth by a fraction of a
+        // millimetre. Reject blows here and check actual travel below.
+        let speed = body.v.length().max(body.w.length() * body.reach);
+        body.calm = if supported[i] && speed < 0.07 { body.calm + 1 } else { 0 };
+        if step % 4 == 0 {
+            body.path.push((body.x - body.q * body.middle, body.q));
+        }
+    }
+}
+
 fn asleep(body: &Body) -> bool {
     if body.calm <= 50 {
         return false;
     }
-    // Include rotation over the last twelve displayed frames (0.2 s).
-    let (x, q) = body.path[body.path.len() - 13];
-    body.corners.iter().all(|v| (body.x + body.q * *v).distance_squared(x + q * (*v + body.middle)) < 0.0009f32.powi(2))
+    // Check every displayed pose over 0.2 s, including rotation. A swing
+    // that returns to its starting point must still fit inside 0.9 mm.
+    body.path.iter().rev().skip(1).take(12).all(|&(x, q)| {
+        body.corners.iter().all(|v| (body.x + body.q * *v).distance_squared(x + q * (*v + body.middle)) < 0.0009f32.powi(2))
+    })
 }
 
 pub(super) fn tumble(
@@ -270,16 +288,7 @@ pub(super) fn tumble(
                 p.solve(&mut b);
             }
         }
-        spread_support(&solver.points, &mut supported);
-        for (i, body) in b.iter_mut().enumerate() {
-            body.w = body.w.clamp_length_max(25.);
-            body.x += body.v * DT;
-            body.q = (Quat::from_scaled_axis(body.w * DT) * body.q).normalize();
-            body.calm = if supported[i] && body.v.length().max(body.w.length() * body.reach) < 0.03 { body.calm + 1 } else { 0 };
-            if step % 4 == 0 {
-                body.path.push((body.x - body.q * body.middle, body.q));
-            }
-        }
+        advance(&mut b, &solver.points, &mut supported, step);
         // Sleep the whole pile together. A later impact can still disturb
         // any individual piece until every one has support and is quiet.
         if step % 4 == 0 && b.iter().all(asleep) {
@@ -295,6 +304,22 @@ pub(super) fn tumble(
 mod tests {
     use super::*;
     use crate::rock::{RockParams, presets};
+
+    #[test]
+    fn supported_granite_stops_rocking() {
+        let rock = RockParams {
+            texture_size: 64,
+            mesh_resolution: 40,
+            sim_resolution: 80,
+            lods: 1,
+            ..presets().into_iter().find(|p| p.0.contains("Granite")).unwrap().1
+        }
+        .shatter(5, 1)
+        .unwrap();
+        let (rest, falls) = rock.fall(Vec3::Z, Quat::IDENTITY, Vec3::ZERO, |_, _| 0., 2);
+        let frames = falls.iter().chain(std::iter::once(&rest)).map(Vec::len).max().unwrap();
+        assert!(frames < 541, "granite took {frames} frames");
+    }
 
     fn limestone() -> RockParams {
         RockParams {
@@ -313,7 +338,7 @@ mod tests {
         let depth = |a: &Body, b: &Body| {
             a.corners.iter().filter_map(|v| b.inside(a.x + a.q * *v, 0.001, &dirs)).map(|(d, _)| d).fold(f32::MIN, f32::max)
         };
-        let mut late = 0;
+        let mut times = Vec::new();
         for count in [3, 5] {
             let s = p.shatter(count, 1).unwrap();
             let make = || {
@@ -329,8 +354,8 @@ mod tests {
                     let (rest, falls) = s.fall(Vec3::Z, Quat::IDENTITY, Vec3::ZERO, ground, seed);
                     let case = format!("count {count}, slope {slope}, seed {seed}");
                     let frames = falls.iter().chain(std::iter::once(&rest)).map(Vec::len).max().unwrap();
-                    late += usize::from(frames > 241);
-                    assert!(frames <= 271, "{case} took {frames} frames");
+                    times.push(frames - 1);
+                    assert!(frames < 541, "{case} took {frames} frames");
                     let mut end = make();
                     for (b, f) in end.iter_mut().zip(std::iter::once(&rest).chain(&falls)) {
                         let (at, q) = *f.last().unwrap();
@@ -378,26 +403,57 @@ mod tests {
                 }
             }
         }
-        // One roll downhill in the 48 throws takes just over four seconds.
-        assert!(late <= 1, "{late} throws took more than four seconds");
+        // Paths contain the initial pose, then 60 samples per second.
+        times.sort_unstable();
+        let mid = times.len() / 2;
+        let median = (times[mid - 1] + times[mid]) as f32 / 120.;
+        assert!(median < 2., "median fall took {median} s");
     }
+
+    fn block(half: f32, y: f32, v: Vec3) -> Body {
+        let mut piece = super::super::Piece {
+            params: limestone(),
+            at: Vec3::Y * y,
+            middle: Vec3::ZERO,
+            share: 1.,
+            heft: half.powi(3),
+            out: false,
+            corners: vec![],
+        };
+        piece.corners = (0..8)
+            .map(|i| {
+                let sign = |bit: i32| if i & bit == 0 { -half } else { half };
+                Vec3::new(sign(1), sign(2), sign(4))
+            })
+            .collect();
+        Body::new(&piece, v, Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO, false)
+    }
+
+    #[test]
+    fn still_is_not_supported() {
+        // The last contact with the floor disappeared this step. Even at
+        // zero relative speed the two stones alone cannot support each other.
+        let mut stack = [block(0.25, 0.25, Vec3::ZERO), block(0.25, 0.75, Vec3::ZERO)];
+        let mut solver = Solver::default();
+        for (i, j, y) in [(1, Some(0), 0.5), (0, None, 0.)] {
+            solver.hits.push(Hit { key: 0, at: Vec3::Y * y, normal: Vec3::Y, depth: 0. });
+            solver.patch(&stack, i, j);
+            solver.points.last_mut().unwrap().impulse = Vec3::Y;
+        }
+        let mut supported = [false; 2];
+        for step in 1..=52 {
+            advance(&mut stack, &solver.points, &mut supported, step);
+        }
+        assert!(stack.iter().all(asleep));
+        solver.points.pop();
+        advance(&mut stack, &solver.points, &mut supported, 53);
+        assert!(stack.iter().all(|b| !asleep(b)));
+    }
+
     #[test]
     fn a_chip_falls_when_its_base_slides_out() {
         let p = limestone();
         let rock = p.shatter(3, 1).unwrap();
-        let block = |half: f32, y: f32, v: Vec3| {
-            let mut piece = rock.rest.clone();
-            piece.at = Vec3::Y * y;
-            piece.middle = Vec3::ZERO;
-            piece.heft = half.powi(3);
-            piece.corners = (0..8)
-                .map(|i| {
-                    let sign = |bit: i32| if i & bit == 0 { -half } else { half };
-                    Vec3::new(sign(1), sign(2), sign(4))
-                })
-                .collect();
-            Body::new(&piece, v, Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO, false)
-        };
         let slab = block(0.25, 0.25, Vec3::ZERO);
         let chip = block(0.06, 0.56, Vec3::ZERO);
         let corners = chip.corners.clone();
