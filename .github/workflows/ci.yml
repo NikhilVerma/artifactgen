@@ -17,6 +17,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
       - run: cargo test --release --locked -p artifactgen -p artifactgen-cli
+      # What browser workers send back. The rest of the library has run already, so this is one more build and one short test.
+      - if: runner.os == 'Linux'
+        run: "cargo test --release --locked -p artifactgen --features job --lib -- job::"
       # The tests inside examples do not run by themselves.
       - run: cargo test --release --locked -p artifactgen --examples
       - run: cargo test --release --locked -p bevy_artifactgen
