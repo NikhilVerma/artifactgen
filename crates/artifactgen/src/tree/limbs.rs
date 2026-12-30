@@ -452,7 +452,8 @@ impl<'a, G: Fn(f32, f32) -> f32> Skirt<'a, G> {
                 let (ua, ub) = (m.uv[r] - m.uv[l] + Vec2::X * turned, m.uv[u] - m.uv[o]);
                 let x = (m.pos[r] - m.pos[l]) * ub.y - (m.pos[u] - m.pos[o]) * ua.y;
                 let x = if x.dot(m.pos[r] - m.pos[l]) > 0.0 { x } else { m.pos[r] - m.pos[l] };
-                m.tan[a] = (x - n * n.dot(x)).normalize_or(basis(n).0).extend(1.0);
+                // The sheet runs down the roots, green back up the slope.
+                m.tan[a] = (x - n * n.dot(x)).normalize_or(basis(n).0).extend(-1.0);
             }
         }
         // Close both rings inside the bark and beneath the soil, with separate cap normals.
@@ -511,11 +512,12 @@ pub fn broken_limb_parts(width: f32, length: f32, seed: u32) -> (MeshData, std::
         })
         .collect();
     let mut m = MeshData::default();
+    let sides = 14;
     let start = tube(
         &mut m,
         &Tube {
             pts: &pts,
-            sides: 14,
+            sides,
             tile: Vec2::ONE,
             round: (TAU * r).round().max(1.0),
             swell: &|_, _| 1.0,
@@ -543,6 +545,8 @@ pub fn broken_limb_parts(width: f32, length: f32, seed: u32) -> (MeshData, std::
             m.idx[i + k] = m.push(m.pos[v], n, m.uv[v], tangent.extend(m.tan[v].w), m.aux[v]);
         }
     }
+    // The break now has separate vertices. Orient only the sheet bark.
+    for t in &mut m.tan[..pts.len() * (sides as usize + 1)] { t.w = -t.w }
     let end = m.idx.len();
     (m, start..end)
 }

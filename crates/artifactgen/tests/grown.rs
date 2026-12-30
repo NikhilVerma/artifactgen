@@ -243,6 +243,100 @@ fn table() -> MeshData {
     }
     m
 }
+/// A sheet gets higher to the right and down. Read a real diagonal slope
+/// from its height field and check both components of the packed normal.
+fn sheet_ramp(mesh: &MeshData, indices: &[u32], sheet: &Sheet) {
+    let h = &sheet.height;
+    let mut bump = None;
+    'rows: for y in 1..h.height - 1 {
+        for x in 1..h.width - 1 {
+            let dx = h.metres(x + 1, y) - h.metres(x - 1, y);
+            let dy = h.metres(x, y + 1) - h.metres(x, y - 1);
+            if dx * h.width as f32 > 0.02 * sheet.params.metres.x && dy * h.height as f32 > 0.02 * sheet.params.metres.y {
+                let at = ((y * h.width + x) * 4) as usize;
+                let p = &sheet.tex.normal.mips[0][at..];
+                bump = Some(Vec3::from([0, 1, 2].map(|i| p[i] as f32 / 127.5 - 1.)));
+                break 'rows;
+            }
+        }
+    }
+    let bump = bump.expect("no diagonal slope");
+    assert!(bump.x < 0. && bump.y > 0.);
+    let mut checked = 0;
+    for tri in indices.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|k| tri[k] as usize);
+        let (u, v) = (mesh.uv[b] - mesh.uv[a], mesh.uv[c] - mesh.uv[a]);
+        let (p, q) = (mesh.pos[b] - mesh.pos[a], mesh.pos[c] - mesh.pos[a]);
+        let det = u.perp_dot(v);
+        if det.abs() < 1e-10 { continue }
+        let along = ((p * v.y - q * u.y) * det.signum()).normalize_or_zero();
+        let down = ((q * u.x - p * v.x) * det.signum()).normalize_or_zero();
+        // Interpolate at the centre, as on a thin five-sided ivy stem.
+        let n = (mesh.nrm[a] + mesh.nrm[b] + mesh.nrm[c]).normalize_or_zero();
+        let t = mesh.tan[a] + mesh.tan[b] + mesh.tan[c];
+        let tangent = t.truncate().normalize_or_zero();
+        let green = n.cross(tangent) * t.w.signum();
+        // Avoid caps, folded UVs and grazing triangles. Select by alignment
+        // alone, independent of which way green points.
+        if along.dot(tangent) < 0.9 || down.dot(green).abs() < 0.9 { continue }
+        let light = tangent * bump.x + green * bump.y + n * bump.z;
+        assert!(light.dot(tangent) < 0.);
+        let up = -green * down.dot(green).signum();
+        let red = (n + up).normalize();
+        let blue = (n - up).normalize();
+        assert!(light.dot(red) > light.dot(blue), "triangle {tri:?}, green along V {}", green.dot(down));
+        checked += 1;
+    }
+    assert!(checked >= 8, "only {checked} sides");
+}
+
+fn bark_ramp() -> Sheet {
+    generate_sheet(&SheetParams { material: Material::Bark(Bark::default()), metres: Vec2::ONE, texture_size: 256, ..Default::default() })
+}
+
+#[test]
+fn sheet_ramp_on_snow() {
+    let s = Snow::default();
+    let sheet = snow_sheet(1, 256);
+    for m in [s.settle(&table()), s.drift(&table(), 0., 0.8)] {
+        sheet_ramp(&m, &m.idx, &sheet);
+    }
+}
+
+#[test]
+fn sheet_ramp_on_icicles() {
+    let m = icicles(&[Vec3::Y, Vec3::new(1., 1.1, 0.2)], 0.3, 0.8, 1);
+    sheet_ramp(&m, &m.idx, &ice_sheet(1, 256));
+}
+
+#[test]
+fn sheet_ramp_on_ivy() {
+    let m = Ivy { metres: 12., triangles: 5000, ..Default::default() }.climb(&table(), Vec3::new(0.4, 0.1, 0.), 256).stems;
+    // The centre of a bud has its own frame.
+    let mut sides = vec![];
+    for tri in m.idx.chunks_exact(3) {
+        if tri.iter().all(|&i| m.aux[i as usize].y == 1.) { sides.extend_from_slice(tri) }
+    }
+    sheet_ramp(&m, &sides, &bark_ramp());
+}
+
+#[test]
+fn sheet_ramp_on_root_flare() {
+    let m = root_flare(0.8, 1.4, 3);
+    let end = m.idx.iter().position(|&i| i as usize >= side(&m)).unwrap();
+    assert!(m.tan[side(&m)..].iter().all(|t| t.w == 1.));
+    sheet_ramp(&m, &m.idx[..end], &bark_ramp());
+}
+
+#[test]
+fn sheet_ramp_on_snapped_limb() {
+    let (m, wood) = broken_limb_parts(0.2, 0.9, 3);
+    sheet_ramp(&m, &m.idx[..wood.start], &bark_ramp());
+    // Only the tip of each inward triangle has the opposite sign.
+    let negative = m.idx[wood.clone()].iter().filter(|&&i| m.tan[i as usize].w == -1.).count();
+    assert_eq!(negative * 9, wood.len() * 8);
+}
+
 #[test]
 fn snow_lies_on_top_only() {
     let s = Snow { depth: 0.1, ..Default::default() };
