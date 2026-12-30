@@ -11,7 +11,7 @@ use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
 use bevy::camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget};
 use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
 use bevy::core_pipeline::tonemapping::Tonemapping;
-use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, EnvironmentMapLight, GeneratedEnvironmentMapLight, ShadowFilteringMethod, Skybox};
+use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap, EnvironmentMapLight, GeneratedEnvironmentMapLight, ShadowFilteringMethod, Skybox};
 use bevy::pbr::{DefaultOpaqueRendererMethod, ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
 use bevy::post_process::bloom::Bloom;
 use bevy::post_process::dof::{DepthOfField, DepthOfFieldMode};
@@ -301,7 +301,7 @@ impl Plugin for StagePlugin {
             .init_resource::<Info>()
             .init_resource::<Falling>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (drive_shots, build, light, receive, drop_pieces, camera, without).chain());
+            .add_systems(Update, (drive_shots, build, light, receive, drop_pieces, camera, without, reach).chain());
     }
 }
 
@@ -333,9 +333,25 @@ fn setup(mut cmd: Commands, shots: Option<ResMut<Shots>>, mut images: ResMut<Ass
     cmd.spawn((
         Sun,
         DirectionalLight { shadow_maps_enabled: true, contact_shadows_enabled: true, #[cfg(not(target_arch = "wasm32"))] soft_shadow_size: Some(0.6), shadow_depth_bias: 0.01, shadow_normal_bias: 0.6, ..default() },
-        CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, maximum_distance: std::env::var("SHADOWS").ok().and_then(|m| m.parse().ok()).unwrap_or(40.0), first_cascade_far_bound: 2.5, overlap_proportion: 0.2 }.build(),
+        shadows_to(REACH),
         Transform::default(),
     ));
+}
+
+/// How far the sun's shadow maps reach, in metres. Bevy ends them without a fade. Over a wide meadow one sees that line from a hill, so there
+/// they reach further. They get coarser by that from 2.5 m on, and there are no more than four of them, so rocks and trees keep the sharp ones.
+const REACH: f32 = 40.0;
+const WIDE_REACH: f32 = 120.0;
+fn shadows_to(metres: f32) -> CascadeShadowConfig {
+    let metres = std::env::var("SHADOWS").ok().and_then(|m| m.parse().ok()).unwrap_or(metres);
+    CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, maximum_distance: metres, first_cascade_far_bound: 2.5, overlap_proportion: 0.2 }.build()
+}
+/// Goes by the ground on screen, as `without` does.
+fn reach(turf: Query<(), With<MeshMaterial3d<TurfMaterial>>>, mut sun: Single<&mut CascadeShadowConfig, With<Sun>>, mut last: Local<bool>) {
+    let wide = !turf.is_empty();
+    if wide == *last { return }
+    *last = wide;
+    **sun = shadows_to(if wide { WIDE_REACH } else { REACH });
 }
 
 fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge>, mut cur: Option<ResMut<Current>>, mut exit: MessageWriter<AppExit>, info: Res<Info>, busy: Query<(), With<bevy::render::view::screenshot::Capturing>>) {
@@ -1049,6 +1065,18 @@ fn camera(cur: Option<Res<Current>>, cam: Single<(Entity, &mut Transform, &mut P
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_wide_meadow_has_far_shadows() {
+        let mut app = App::new();
+        app.add_systems(Update, reach);
+        let sun = app.world_mut().spawn((Sun, shadows_to(REACH))).id();
+        let far = |app: &mut App| { app.update(); *app.world().get::<CascadeShadowConfig>(sun).unwrap().bounds.last().unwrap() };
+        assert_eq!(far(&mut app).round(), REACH);
+        let ground = app.world_mut().spawn(MeshMaterial3d::<TurfMaterial>(Handle::default())).id();
+        assert_eq!(far(&mut app).round(), WIDE_REACH);
+        app.world_mut().despawn(ground);
+        assert_eq!(far(&mut app).round(), REACH);
+    }
     /// A meadow's first draft has no plants yet, so none may grow on the rock either.
     #[test]
     fn a_dressed_rock_in_a_meadow_waits_for_its_plants() {

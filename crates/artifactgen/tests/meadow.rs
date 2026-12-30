@@ -307,12 +307,40 @@ fn far_blades_do_not_stand_in_rows() {
             old.extend(stand(&b, Vec3::new(x as f32 + 0.5, 0.0, z as f32 + 0.5) * TILE, d));
         } }
         println!("{d} m: {:.2} denser in rows, {:.2} with the same blades in each tile; {} and {} triangles", rows(&new), rows(&old), new.len(), old.len());
-        assert!((new.len() as f32 / old.len() as f32 - 1.0).abs() < 0.05, "another number of blades");
+        // Blades, not triangles: a leaf has more of those than a blade of grass.
+        let blades = |b: &Blades| b.rank.iter().map(|r| r.x).filter(|r| m.laws.width(d, *r) > 0.0).map(f32::to_bits).collect::<std::collections::HashSet<_>>().len();
+        for (x, z) in [(0, 0), (5, 2), (-3, 11)] {
+            let (tile, _) = m.at(x, z);
+            assert_eq!(blades(&m.piece(x, z, 1, d)), blades(&m.tiles[tile].levels.iter().rfind(|l| l.0 <= d).unwrap().1), "another number of blades");
+        }
         // At 60 m all tiles still show nearly all that they can choose from, and with 0.18 nobody sees rows there, from 8 or 15 m up. With 0.33
         // one does.
         assert!(rows(&new) < 0.22, "rows at {d} m");
         if d >= 90.0 { assert!(rows(&old) > 0.25, "this test does not see rows") }
     }
+}
+/// Pieces of all sizes hold the same blades with the same ranks at each place, on both sides of the origin, and as the card gets them: with
+/// half numbers no two ranks of a tile become one.
+#[test]
+fn pieces_of_all_sizes_agree() {
+    let m = &made().meadow;
+    let half = |r: f32| if r <= 0.0 { 0.0 } else { let step = (r.log2().floor().max(-14.0) - 10.0).exp2(); (r / step).round() * step };
+    for d in [20.0, 60.0, 150.0] { for (x, z, n) in [(-4, -4, 4), (-8, 0, 4), (-8, -8, 8), (0, -8, 8), (-16, -16, 16), (0, 0, 16)] {
+        let all = m.piece(x, z, n, d);
+        let middle = |x: i32, z: i32, n: i32| Vec3::new(x as f32 + n as f32 * 0.5, 0.0, z as f32 + n as f32 * 0.5) * TILE;
+        let mut at = 0;
+        for i in 0..n { for j in 0..n {
+            let one = m.piece(x + i, z + j, 1, d);
+            for k in 0..one.pos.len() {
+                assert_eq!(half(all.rank[at + k].x), half(one.rank[k].x));
+                assert!((all.pos[at + k] + middle(x, z, n)).distance(one.pos[k] + middle(x + i, z + j, 1)) < 1e-4);
+            }
+            at += one.pos.len();
+            let count = |f: &dyn Fn(f32) -> f32| one.rank.iter().map(|r| f(r.x).to_bits()).collect::<std::collections::HashSet<_>>().len();
+            assert_eq!(count(&|r| r), count(&half));
+        } }
+        assert!(at > 0 && at == all.pos.len());
+    } }
 }
 /// Up to `OWN` metres a piece shows just what the tiles show, shadows too.
 #[test]

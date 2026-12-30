@@ -95,11 +95,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Broad patches: drier or lusher leaves, so only the colour differs.
     var leaf = above.rgb * broad_tint(broad(p.xz, d, u32(turf.mean.w)).x, turf.b.x * smoothstep(1.0, 4.0, d));
     // Far blades carry the white and yellow of the flowers (`bloom_at` in `blades.wesl`). Where they thin out the ground takes it over, or one
-    // would see a line. That far off it is the mean of all drifts. From 8 to 15 m up one sees it on about a fifth of the picture, for the
-    // rest is ground between the blades. So the ground, which is all of the picture, gets a fifth.
+    // would see a line. That far off it is the mean of all drifts. The two numbers are chosen by eye and by the mean colour of the field before
+    // the line, from 8 and 15 m up. Three tenths: the rest one sees there is ground between the blades. And plain white over green turns grey,
+    // so six tenths of the lightening keep the hue of the leaves.
     let look = max(normalize(view.world_position - p).y, 0.05);
-    let bloom = 0.2 * smoothstep(turf.bloom.z, turf.bloom.w, d) * min(vec2(0.096, 0.8) * turf.bloom.xy * min(1.0 / look, 10.0), vec2(0.35, 0.5));
-    leaf = mix(mix(leaf, vec3(0.8, 0.79, 0.75), bloom.x), vec3(0.85, 0.57, 0.02), bloom.y);
+    let bloom = 0.3 * smoothstep(turf.bloom.z, turf.bloom.w, d) * min(vec2(0.096, 0.8) * turf.bloom.xy * min(1.0 / look, 10.0), vec2(0.35, 0.5));
+    let fresh = 0.79 * leaf / max(dot(leaf, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
+    leaf = mix(mix(leaf, mix(vec3(0.8, 0.79, 0.75), fresh, 0.6), bloom.x), vec3(0.85, 0.57, 0.02), bloom.y);
     let soil = pbr.material.base_color.rgb;
     let up = normalize(pbr.world_normal);
     // Plants stand upright on a slope, and what lies low leans with it.
