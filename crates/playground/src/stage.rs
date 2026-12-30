@@ -200,6 +200,11 @@ pub fn smoke(mut s: ResMut<Smoke>, forge: Res<Forge>, cur: Res<Current>, info: R
     if !forge.ready(&cur.0) || robot.is_some_and(|r| !r.at.is_empty()) {
         return;
     }
+    if let Some(e) = &forge.last.fault {
+        error!("{}: NO ROCK: {e}", s.out);
+        exit.write(AppExit::error());
+        return;
+    }
     s.frames += 1;
     if s.frames == 60 {
         s.from = bevy::platform::time::Instant::now();
@@ -490,6 +495,11 @@ fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge
         return;
     }
     if forge.busy || forge.built.as_deref() != Some(&key(&spec)) {
+        return;
+    }
+    if let Some(e) = &forge.last.fault {
+        error!("{}: NO ROCK: {e}", s.list[s.at].0);
+        exit.write(AppExit::error());
         return;
     }
     // Samples count from here on.
@@ -1313,6 +1323,27 @@ mod tests {
         app.insert_resource(Shots::new(vec![], String::new(), false, false));
         ask(&mut app);
         assert!(app.should_exit().is_some_and(|e| e.is_error()));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn no_rock_fails_the_picture_before_capture() {
+        for window in [false, true] {
+            let mut app = App::new();
+            let spec = Spec::default();
+            let mut forge = Forge::new();
+            forge.built = Some(key(&spec));
+            forge.last.fault = Some(RockError::WornAway);
+            app.add_message::<AppExit>().insert_resource(forge).init_resource::<Info>();
+            if window {
+                app.insert_resource(Current(spec)).insert_resource(Smoke::new("window.png".into())).add_systems(Update, smoke);
+            } else {
+                app.insert_resource(Renewing(true)).insert_resource(Shots::new(vec![("one".into(), spec)], String::new(), false, false)).add_systems(Update, drive_shots);
+                app.update(); // choose the scene
+            }
+            app.update();
+            assert!(app.should_exit().is_some_and(|e| e.is_error()));
+            assert_eq!(app.world_mut().query::<&Screenshot>().iter(app.world()).count(), 0);
+        }
     }
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
