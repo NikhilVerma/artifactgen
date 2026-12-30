@@ -1,0 +1,274 @@
+//! The picture is measured in metres on the card. Larger pictures
+//! carry more branchlets, with the same blades on every branchlet.
+use super::*;
+
+/// The bark of a thin twig, real wood and pictures alike: a dark, dull brown with a trace of purple that reflects 7 percent.
+/// Judged from two photos in references/photos/birch_crown, old_bare_wide.jpg (cloud) and middle_bare_meadow.jpg, against the pale bark there.
+pub(in crate::tree) const TWIG: u32 = 0x534748;
+
+pub(in crate::tree) fn size(slot: usize) -> f32 {
+    match slot {
+        0..4 => 1.,
+        4..6 => 2.15,
+        _ => 3.16,
+    }
+}
+
+/// `tone` is how dark the leaves of this spray are, 0 to 1. Without one the dice choose.
+pub(super) fn spray(slot: usize, r: &mut Rng, tone: Option<f32>) -> Vec<Leaf> {
+    let mut out = Vec::new();
+    let mut blades = Vec::new();
+    let twig = hex(0x49362a);
+    let scale = size(slot);
+    let span = Leafage::Birch.span();
+    let factor = 1.26 * scale;
+    let dice = r.f();
+    let young = hex(0x829646).lerp(hex(0x506c2f), tone.unwrap_or(dice));
+    let sway = r.range(-0.055, 0.055);
+    let stem = |v: f32| Vec2::new(sway * (v * 4.).sin(), v) * span;
+    let steps = (7. * scale) as usize;
+    for i in 0..steps {
+        let f = 0.91 / steps as f32;
+        wood(
+            &mut out,
+            stem(i as f32 * f),
+            stem((i + 1) as f32 * f),
+            0.0018 * (1. - i as f32 * f * 0.68),
+            twig,
+        );
+    }
+    let count = (6. * scale) as usize;
+    for i in 0..count {
+        let sign = if i % 2 == 0 { 1. } else { -1. };
+        let v = (i as f32 + r.range(0.05, 0.86)) / count as f32;
+        let start = stem(v * 0.76);
+        let tip = Vec2::new(
+            sign * r.range(0.13, 0.5 - 0.33 / scale),
+            (v * 0.76 + r.range(0.18, 0.44)).min(0.99 - 0.19 / scale),
+        ) * span;
+        let mut at = start;
+        let n = (3.5 * scale + r.f()) as usize;
+        let bend = r.range(0.04, 0.15);
+        for j in 0..n {
+            let t = (j + 1) as f32 / n as f32;
+            let mut q = start.lerp(tip, t);
+            q.x +=
+                sign * span.x * (bend * (std::f32::consts::PI * t).sin() + r.range(-0.022, 0.022));
+            wood(&mut out, at, q, lerp(0.0013, 0.00056, t) / scale, twig);
+            at = q;
+            let side = if j % 2 == 0 { sign } else { -sign };
+            let a = r.range(0.27, 1.49) * side;
+            let mut dir = Vec2::new(a.sin(), a.cos());
+            let len = r.range(0.055, 0.069) / factor;
+            let half = len * r.range(0.235, 0.37);
+            if (q.x + dir.x * (len + 0.009 / factor)).abs() + half > span.x * 0.495 {
+                dir.x = -q.x.signum() * dir.x.abs();
+            }
+            let root = q + dir * (0.009 / factor);
+            wood(&mut out, q, root, 0.00057 / scale, twig);
+            blades.push(Leaf {
+                at: root,
+                dir,
+                len,
+                half,
+                color: young * r.range(0.79, 1.21),
+                lean: Vec2::new(r.normal(), r.normal()) * 0.29,
+                seed: r.u32(),
+                line: false,
+                wood: false,
+            });
+        }
+    }
+    out.extend(blades);
+    out
+}
+
+#[test]
+fn birch_sprays_keep_blade_length() {
+    for seed in 0..32 {
+        for k in 0..8 {
+            let spray = spray(k, &mut Rng::new(seed), None);
+            let blades = spray.iter().filter(|l| !l.line).collect::<Vec<_>>();
+            assert!(blades.len() >= 18);
+            for blade in blades {
+                for jitter in [0.92, 1.08] {
+                    let length = blade.len * size(k) * 1.26 * jitter;
+                    assert!((0.05..=0.075).contains(&length));
+                }
+                let tip = blade.at + blade.dir * blade.len;
+                let span = Leafage::Birch.span();
+                assert!(tip.x.abs() <= span.x * 0.5 && tip.y <= span.y, "{tip}");
+            }
+        }
+    }
+}
+
+/// A line of a winter picture, in shares of its width, y down: both ends, half its width, and its colour.
+type Line = (Vec2, Vec2, f32, Vec3);
+
+/// The near sprig of a bare birch. Behind each line stands the smallest picture that still shows it.
+pub(in crate::tree) fn sprig(seed: u32, id: usize) -> Vec<(Line, usize)> {
+    let sway = birch_sway(seed, id);
+    let mut r = Rng::new((seed as u64) << 32 ^ id as u64 ^ 0xe0);
+    let color = hex(TWIG) * r.range(0.88, 1.06);
+    let stem = |j: usize| {
+        let v = j as f32 * 0.91 / 10.;
+        Vec2::new(0.5 + 0.94 * sway * (4. * v).sin(), 0.985 - v * 0.97)
+    };
+    let mut out: Vec<(Line, usize)> = (0..10).map(|j| ((stem(j), stem(j + 1), 0.007 - j as f32 * 0.00045, color), 0)).collect();
+    for (rank, j) in [4, 6, 2, 8, 5, 3, 7, 1, 9].into_iter().enumerate() {
+        let side = if rank % 2 == 0 { 1. } else { -1. };
+        let base = stem(j);
+        let tip = Vec2::new(0.5 + side * r.range(0.20, 0.39), (base.y - r.range(0.15, 0.33)).max(0.055));
+        let mid = base.lerp(tip, 0.49) + Vec2::new(side * 0.062, r.range(-0.01, 0.058));
+        let end = mid + Vec2::new(-side * 0.036, -0.117);
+        let from = 10 * (rank + 1);
+        out.extend([((base, mid, 0.005, color), from), ((mid, tip, 0.004, color), from), ((mid, end, 0.003, color), from.max(64))]);
+    }
+    out
+}
+
+// A coverage threshold on averaged lines keeps intersections and loses
+// the twig between them. Thin by whole forks before drawing each mip.
+pub(super) fn winter_mips(tex: &mut PbrTextures, seed: u32, tint: Vec3, fans: &Fans) {
+    let span = Leafage::Birch.span();
+    let on = |p: Vec2| Vec2::new(0.5 + p.x / span.x * 0.94, 0.985 - p.y / span.y * 0.97);
+    let fans: Vec<Vec<Line>> = fans.iter().map(|f| f.iter().map(|&(a, b, r, c)| (on(a), on(b), r / span.x * 0.94, c)).collect()).collect();
+    let mut cell = tex.albedo.size as usize / SIDE;
+    for (pixels, normal) in tex.albedo.mips.iter_mut().zip(&mut tex.normal.mips) {
+        if cell < 4 {
+            break;
+        }
+        for id in 0..4 {
+            let lines: Vec<Line> = sprig(seed, id).into_iter().filter(|l| cell >= l.1).map(|l| l.0).collect();
+            draw(pixels, normal, cell, id, &lines, tint)
+        }
+        for (k, lines) in fans.iter().enumerate() {
+            // The thickest come first, so a small picture stops early and nothing hangs loose.
+            // It has to: no line gets thinner than a pixel and a half, so all of them together would look too dense.
+            let count = (lines.len() as f32 * (cell as f32 / 128.).min(1.).powf(0.65)).ceil() as usize;
+            draw(pixels, normal, cell, 4 + k, &lines[..count.max(lines.len().min(3))], tint)
+        }
+        cell /= 2;
+    }
+}
+/// Draws round twigs into one picture, `cell` pixels wide. No line gets thinner than a pixel and a half.
+/// The normal turns across each twig from one side to the other, so a flat card takes the light like round wood.
+fn draw(pixels: &mut [u8], normal: &mut [u8], cell: usize, slot: usize, lines: &[Line], tint: Vec3) {
+    let n = cell as f32;
+    let place = |x: usize, y: usize| 4 * ((slot / SIDE * cell + y) * cell * SIDE + slot % SIDE * cell + x);
+    let empty = (hex(TWIG) * tint).to_array().map(to_srgb8);
+    for y in 0..cell {
+        for x in 0..cell {
+            let i = place(x, y);
+            pixels[i..i + 4].copy_from_slice(&[empty[0], empty[1], empty[2], 0]);
+            normal[i..i + 4].copy_from_slice(&[128, 128, 255, 255]);
+        }
+    }
+    for &(a, b, r, c) in lines {
+        let (a, b) = (a * n, b * n);
+        let ab = b - a;
+        let half = (r * n).max(0.73);
+        let lo = (a.min(b) - half - 1.).max(Vec2::ZERO).as_uvec2();
+        let hi = (a.max(b) + half + 1.).min(Vec2::splat(n - 1.)).max(Vec2::ZERO).as_uvec2();
+        let c = (c * tint).to_array().map(to_srgb8);
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - a;
+                let t = (p.dot(ab) / ab.length_squared().max(1e-9)).clamp(0., 1.);
+                let off = p - ab * t;
+                let cover = to_u8(half + 0.5 - off.length());
+                let i = place(x as usize, y as usize);
+                if cover > pixels[i + 3] {
+                    // The very rim is thinner than a pixel, so its normal does not lie quite flat.
+                    let side = (off / half).clamp_length_max(1.) * 0.9;
+                    // Both y point down here: that of the picture, and the bitangent of the card.
+                    let round = Vec3::new(side.x, side.y, (1. - side.length_squared()).sqrt()) * 0.5 + 0.5;
+                    pixels[i..i + 3].copy_from_slice(&c);
+                    pixels[i + 3] = cover;
+                    normal[i..i + 3].copy_from_slice(&round.to_array().map(to_u8));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn winter_forks_stay_connected_to_the_base() {
+    for seed in [1, 2, 3, 23] {
+        let blank = |kind| Tex::new(512, 512, kind, vec![0; 512 * 512 * 4]);
+        let mut map = PbrTextures { albedo: blank(TexKind::Color), normal: blank(TexKind::Normal), orm: blank(TexKind::Linear) };
+        winter_mips(&mut map, seed, Vec3::ONE, &vec![]);
+        // No picture is lighter than the twig itself, on any size, not even at its edges.
+        let most = hex(TWIG) * 1.08;
+        for mip in &map.albedo.mips[..5] {
+            for p in mip.chunks_exact(4) { assert!((0..3).all(|c| hex(p[c] as u32).z <= most[c]), "a texel of {p:?}") }
+        }
+        for (level, mip) in map.albedo.mips.iter().enumerate() {
+            let cell: usize = 128 >> level;
+            if cell < 4 {
+                break;
+            }
+            for id in 0..4 {
+                let mut on: Vec<_> = (0..cell * cell)
+                    .map(|k| mip[4 * ((k / cell * 4 + id) * cell + k % cell) + 3] >= 128)
+                    .collect();
+                let mut todo = vec![on.iter().rposition(|&v| v).unwrap()];
+                assert!(todo[0] / cell >= cell * 9 / 10);
+                while let Some(i) = todo.pop() {
+                    if !on[i] {
+                        continue;
+                    }
+                    on[i] = false;
+                    let (x, y) = (i % cell, i / cell);
+                    for b in y.saturating_sub(1)..=(y + 1).min(cell - 1) {
+                        for a in x.saturating_sub(1)..=(x + 1).min(cell - 1) {
+                            if on[b * cell + a] {
+                                todo.push(b * cell + a)
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    !on.contains(&true),
+                    "loose piece in seed {seed}, slot {id}, mip {level}"
+                );
+            }
+        }
+    }
+}
+/// One diagonal twig on a card, seen from all round its own length, also at a slant and from behind: both sides lean outwards, as on round wood.
+/// Without the turn to the eye the whole twig would lean to one side.
+#[test]
+fn a_slanting_twig_is_round_from_every_side() {
+    let blank = |kind| Tex::new(512, 512, kind, vec![0; 512 * 512 * 4]);
+    let span = Leafage::Birch.span();
+    for tilt in [-1f32, 1.] {
+        let ends = [Vec2::new(-0.07 * tilt, 0.08), Vec2::new(0.07 * tilt, 0.26)];
+        let mut map = PbrTextures { albedo: blank(TexKind::Color), normal: blank(TexKind::Normal), orm: blank(TexKind::Linear) };
+        winter_mips(&mut map, 1, Vec3::ONE, &vec![vec![(ends[0], ends[1], 0.012, hex(TWIG))]]);
+        let mut m = MeshData::default();
+        super::super::card(&mut m, Vec3::ZERO, Vec3::Y, Vec3::Z, span, 4, 0., 1, Vec3::ZERO, [0.; 2], 1.);
+        // Flat, as the cards of a bare birch are.
+        for (n, t) in m.nrm.iter_mut().zip(&mut m.tan) { (*n, *t) = (Vec3::Z, Vec3::X.extend(-1.)) }
+        let along = (ends[1] - ends[0]).normalize().extend(0.);
+        let mid = ((ends[0] + ends[1]) * 0.5).extend(0.);
+        m.pos.iter_mut().for_each(|p| *p -= mid);
+        for turn in [0f32, 0.5, 0.9, -0.9, 2.3, 3.14, 3.9] {
+            let eye = Vec3::Z * turn.cos() + along.cross(Vec3::Z) * turn.sin();
+            const N: usize = 300;
+            let d = super::super::far::look(&[(&m, &map)], (along.cross(eye), along, eye), Vec2::ZERO, Vec2::splat(0.15), N);
+            let mut rim = [(0f32, 0); 2];
+            for i in N..N * (N - 1) {
+                let on = |i: usize| d[i].0[3] > 0;
+                if i % N == 0 || i % N == N - 1 || !on(i) { continue }
+                let lean = d[i].1[0] as f32 / 127.5 - 1.;
+                if !on(i + 1) && on(i - 1) { rim[0] = (rim[0].0 + lean, rim[0].1 + 1) }
+                if !on(i - 1) && on(i + 1) { rim[1] = (rim[1].0 - lean, rim[1].1 + 1) }
+            }
+            let rim = rim.map(|(v, n)| { assert!(n > 50, "no twig in the picture"); v / n as f32 });
+            println!("slanting twig {tilt}, turned by {turn}: its sides lean {rim:.2?} outwards");
+            assert!(rim.iter().all(|v| *v > 0.3) && (rim[0] - rim[1]).abs() < 0.3, "{tilt}, {turn}: {rim:.2?}");
+        }
+    }
+}

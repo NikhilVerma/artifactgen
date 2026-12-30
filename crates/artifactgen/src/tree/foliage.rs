@@ -1,4 +1,13 @@
 //! Paints sprigs, leaves, reeds and beard moss into one cut-out texture. A tree has too many leaves to model each.
+mod birch;
+pub(super) use birch::{TWIG, size as birch_size};
+#[cfg(test)]
+pub(super) use birch::sprig as birch_sprig;
+pub(super) fn birch_sway(seed: u32, id: usize) -> f32 {
+    let mut r = Rng::new((seed as u64) << 8 ^ id as u64 ^ 0x1eaf);
+    r.f(); // The first draw sets the colour of this spray.
+    r.range(-0.055, 0.055)
+}
 use super::{TreeParams, grow::oak_scale};
 use crate::mesh::*;
 use crate::rock::bake::bleed;
@@ -506,11 +515,32 @@ pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures
     paint_tree(k, seed, size, tint, 1.)
 }
 pub(super) fn paint_tree(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f32) -> PbrTextures {
+    paint_sprays(k,seed,size,tint,growth,None)
+}
+/// The strokes of each picture: both ends, half the width, and the colour.
+pub(super) type Fans = Vec<Vec<(Vec2,Vec2,f32,Vec3)>>;
+pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f32, branches: Option<(bool,&Fans)>) -> PbrTextures {
     let n = size.next_power_of_two().clamp(256, 4096) as usize;
     let cell = n / SIDE;
     let span = k.span();
     let through = k.colors().2;
-    let things: Vec<Vec<Leaf>> = (0..SLOTS).map(|i| arrange(k, i, &mut Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf), growth)).collect();
+    let things: Vec<Vec<Leaf>> = (0..SLOTS).map(|i| {
+        let mut rng = Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf);
+        if let Some((bare,fans)) = branches {
+            let start = if bare {4} else {8};
+            if i < start {
+                if bare { return Vec::new() }
+                // The four near sprays each have a tone of their own. The far ones take the mean, or the tree would change its green on the way.
+                let mean = (0..4).map(|i| Rng::new((seed as u64) << 8 ^ i ^ 0x1eaf).f()).sum::<f32>() / 4.;
+                return birch::spray(i,&mut rng,(i >= 4).then_some(mean))
+            }
+            let mut strokes=Vec::new();
+            if let Some(lines)=fans.get(i-start) {
+                for &(a,b,r,c) in lines {wood(&mut strokes,a,b,r,c)}
+            }
+            strokes
+        } else { arrange(k,i,&mut rng,growth) }
+    }).collect();
     let texel = (span.x / 0.94 / cell as f32).max(span.y / 0.97 / cell as f32);
     let dots: Vec<([u8; 4], [u8; 4], [u8; 4], u16)> = (0..n * n).into_par_iter().map(|o| {
         let (x, y) = (o % n, o / n);
@@ -612,6 +642,11 @@ pub(super) fn paint_tree(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f
     if matches!(k, Leafage::Pine | Leafage::Oak) { spray_mips(&mut tex, k, &things, &owner, tint) } else { keep_cover(&mut tex.albedo) }
     for (p, d) in tex.albedo.mips[0].chunks_exact_mut(4).zip(coverage) {
         p[3] = d;
+    }
+    if matches!(branches, Some((true, _))) {
+        birch::winter_mips(&mut tex, seed, tint, branches.unwrap().1);
+        // No light goes through a twig.
+        for p in tex.orm.mips.iter_mut().flat_map(|m| m.chunks_exact_mut(4)) { p[3] = 0; }
     }
     tex
 }
