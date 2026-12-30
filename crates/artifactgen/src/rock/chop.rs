@@ -101,8 +101,10 @@ impl Cell {
 pub struct Piece {
     pub params: RockParams,
     pub at: Vec3,
-    /// Share of the whole rock's volume.
+    /// Its share of the volume of the rock that was hit. All shares of one blow add up to 1, but for grit.
     pub share: f32,
+    /// Its volume against half the box of the rock. How far it flies and what counts as grit go by this.
+    heft: f32,
     /// Its middle and some corners, measured from its foot.
     middle: Vec3,
     corners: Vec<Vec3>,
@@ -260,15 +262,17 @@ fn settle(before: &RockParams, rock: RockParams, wish: Vec<RockParams>) -> Resul
     let (f, _, k) = simulate_framed(before)?;
     let old = super::surface::pieces(&f, super::bake::PART_RES).into_iter().nth(before.part as usize).ok_or(RockError::WornAway)?;
     let full = { let e = before.extent(); e.x * e.y * e.z * 0.5 };
+    let all = volume(&old, k).max(f32::MIN_POSITIVE);
     let look = |p: &RockParams, out: bool| -> Result<Vec<Piece>, RockError> {
         let (f, foot, _) = simulate_framed(p)?;
         Ok(super::surface::pieces(&f, super::bake::PART_RES)
             .into_iter()
             .enumerate()
             .filter_map(|(i, m)| {
-                let share = volume(&m, k) / full;
+                let own = volume(&m, k);
+                let (share, heft) = (own / all, own / full);
                 // Smaller than this is grit.
-                if share < 3e-5 || !within(&m, &old, &f) {
+                if heft < 3e-5 || !within(&m, &old, &f) {
                     return None;
                 }
                 let (lo, hi) = m.bounds();
@@ -276,7 +280,7 @@ fn settle(before: &RockParams, rock: RockParams, wish: Vec<RockParams>) -> Resul
                 let middle = (m.pos.iter().sum::<Vec3>() / m.pos.len() as f32 - own) * k;
                 // The outermost point in each direction: enough corners to roll on.
                 let corners = (0..90).map(|i| { let y = 1.0 - (i as f32 + 0.5) / 45.0; let a = i as f32 * 2.399_963; let d = Vec3::new((1.0 - y * y).sqrt() * a.cos(), y, (1.0 - y * y).sqrt() * a.sin()); (*m.pos.iter().max_by(|a, b| a.dot(d).total_cmp(&b.dot(d))).unwrap() - own) * k }).collect();
-                Some(Piece { params: RockParams { part: i as u32, ..p.clone() }, at: (own - foot) * k, share, middle, corners, out })
+                Some(Piece { params: RockParams { part: i as u32, ..p.clone() }, at: (own - foot) * k, share, heft, middle, corners, out })
             })
             .collect())
     };
@@ -317,7 +321,9 @@ fn within(m: &MeshData, old: &MeshData, f: &RockField) -> bool {
 impl Struck {
     /// Lets everything fall: first the rest of the rock, then each piece. `push` is how the blow throws the pieces, in
     /// metres a second. `rot` and `shift` place the whole rock's frame in your world; `ground` is the height there.
-    /// Pieces bounce off the ground, the rock that is left, and each other. They may roll for up to six seconds.
+    /// Pieces bounce off the ground, the rock that is left, and each other. They may roll for up to six seconds. What still
+    /// creeps in a heap then slows down to a stop over the last one and a half. Only a piece that nothing carries yet falls
+    /// on, for up to three seconds more.
     pub fn fall(&self, push: Vec3, rot: Quat, shift: Vec3, ground: impl Fn(f32, f32) -> f32 + Sync, seed: u32) -> (Fall, Vec<Fall>) {
         // The rest only moves when nothing holds it: does its middle stand over what touches the ground?
         let world = |v: Vec3| rot * v + shift;
@@ -332,7 +338,7 @@ impl Struck {
         for (i, p) in self.pieces.iter().enumerate() {
             let mut rng = Rng::new((seed ^ (i as u32 * 7919)) as u64);
             // Light pieces fly, heavy ones only slide off.
-            let v = if p.out { push * (0.0008 / p.share.max(1e-5)).powf(0.25).clamp(0.25, 1.4) * rng.range(0.6, 1.2) + rng.dir() * push.length() * 0.25 } else { Vec3::ZERO };
+            let v = if p.out { push * (0.0008 / p.heft.max(1e-5)).powf(0.25).clamp(0.25, 1.4) * rng.range(0.6, 1.2) + rng.dir() * push.length() * 0.25 } else { Vec3::ZERO };
             let spin = if p.out { rng.dir() * push.length() * 3.0 } else { Vec3::ZERO };
             bodies.push(Body::new(p, v, spin, rot, shift, p.out && holds));
         }
@@ -357,6 +363,10 @@ struct Body {
     /// It bounces off the rock it came from.
     off_rock: bool,
     calm: u32,
+    /// The last step in which the ground or the rock bore it, straight or through other pieces.
+    held: i32,
+    /// How much of its motion is left while it comes to rest: 1 is all, 0 lies still.
+    left: f32,
     path: Fall,
 }
 const WAYS: usize = 42;
@@ -376,7 +386,7 @@ impl Body {
         let inv = 1.0 / Vec3::new(e.y + e.z, e.x + e.z, e.x + e.y).max(Vec3::splat(reach * reach * 0.03));
         let wrap = std::array::from_fn(|i| corners.iter().map(|c| c.dot(way(i))).fold(f32::MIN, f32::max));
         let x = rot * (p.at + p.middle) + shift;
-        Body { x, q: rot, v, w, mass: p.share.max(1e-6), middle: p.middle, corners, wrap, inv, reach, off_rock, calm: 0, path: vec![(x - rot * p.middle, rot)] }
+        Body { x, q: rot, v, w, mass: p.heft.max(1e-6), middle: p.middle, corners, wrap, inv, reach, off_rock, calm: 0, held: -1000, left: 1.0, path: vec![(x - rot * p.middle, rot)] }
     }
     fn turn(&self, l: Vec3) -> Vec3 {
         self.q * ((self.q.inverse() * l) * self.inv)
@@ -439,12 +449,18 @@ fn tumble(mut b: Vec<Body>, rot0: Quat, shift: Vec3, ground: &(impl Fn(f32, f32)
         }
     }
     let dt = 1.0 / 240.0;
-    for step in 1..=240 * 6 {
+    // Seconds in which the fall fades out, once it does. Until then every piece goes at full speed.
+    let mut fade = 0.0;
+    for step in 1..=240 * 9 {
         // The ground and the rock that stays: each piece for itself.
         b.par_iter_mut().for_each(|b| {
-            if b.calm > 50 {
+            if b.calm > 50 && fade == 0.0 || b.left <= 0.0 {
+                b.held = step;
                 return;
             }
+            // A piece that comes to rest has slower and slower time of its own.
+            let pace = b.left * b.left;
+            let dt = dt * pace;
             b.v.y -= 9.81 * dt;
             b.x += b.v * dt;
             b.q = (Quat::from_scaled_axis(b.w * dt) * b.q).normalize();
@@ -468,6 +484,9 @@ fn tumble(mut b: Vec<Body>, rot0: Quat, shift: Vec3, ground: &(impl Fn(f32, f32)
                 if hit.0 <= 0.0 {
                     continue;
                 }
+                if hit.1.y > 0.2 {
+                    b.held = step;
+                }
                 if hit.0 > deepest {
                     deepest = hit.0;
                     shove = hit.1 * hit.0;
@@ -476,7 +495,7 @@ fn tumble(mut b: Vec<Body>, rot0: Quat, shift: Vec3, ground: &(impl Fn(f32, f32)
                     b.knock(r, p);
                 }
             }
-            b.x += shove.clamp_length_max(b.reach * 0.2) * 0.4;
+            b.x += shove.clamp_length_max(b.reach * 0.2) * 0.4 * pace;
             if deepest > 0.0 {
                 // Soil gives a little and takes the last of the roll.
                 b.w *= 1.0 - 2.5 * dt;
@@ -486,7 +505,7 @@ fn tumble(mut b: Vec<Body>, rot0: Quat, shift: Vec3, ground: &(impl Fn(f32, f32)
         // Then piece against piece.
         for i in 0..n {
             for j in 0..n {
-                if i == j || (b[i].calm > 50 && b[j].calm > 50) || b[i].x.distance(b[j].x) > b[i].reach + b[j].reach {
+                if i == j || (b[i].calm > 50 && b[j].calm > 50 && fade == 0.0) || (b[i].left <= 0.0 && b[j].left <= 0.0) || b[i].x.distance(b[j].x) > b[i].reach + b[j].reach {
                     continue;
                 }
                 let mut worst: Option<(f32, Vec3, Vec3)> = None;
@@ -499,6 +518,12 @@ fn tumble(mut b: Vec<Body>, rot0: Quat, shift: Vec3, ground: &(impl Fn(f32, f32)
                     }
                 }
                 let Some((d, way, at)) = worst else { continue };
+                // The lower one passes on when it was last borne itself. So two that fall together never bear each other.
+                if way.y > 0.2 {
+                    b[i].held = b[i].held.max(b[j].held);
+                } else if way.y < -0.2 {
+                    b[j].held = b[j].held.max(b[i].held);
+                }
                 let (ri, rj) = (at - b[i].x, at - b[j].x);
                 if let Some(p) = knock(b[i].speed(ri) - b[j].speed(rj), way, |d| b[i].give(ri, d) + b[j].give(rj, d)) {
                     b[i].knock(ri, p);
@@ -509,19 +534,36 @@ fn tumble(mut b: Vec<Body>, rot0: Quat, shift: Vec3, ground: &(impl Fn(f32, f32)
                 }
                 let part = b[j].mass / (b[i].mass + b[j].mass);
                 let out = way * d.min(0.02 * rock.rock.size) * 0.3;
-                b[i].x += out * part;
-                b[j].x -= out * (1.0 - part);
+                let (pi, pj) = (b[i].left * b[i].left, b[j].left * b[j].left);
+                b[i].x += out * part * pi;
+                b[j].x -= out * (1.0 - part) * pj;
             }
         }
         for b in &mut b {
             b.w = b.w.clamp_length_max(25.0);
             b.calm = if b.v.length() < 0.07 && b.w.length() * b.reach < 0.07 { b.calm + 1 } else if b.calm > 50 { b.calm } else { 0 };
+            if fade > 0.0 {
+                let borne = (step - b.held) as f32 * b.left * b.left <= 24.0;
+                let slow = b.v.length().max(b.w.length() * b.reach) < 0.3 || step > 240 * 15 / 2;
+                if !borne {
+                    b.left = 1.0;
+                } else if b.left < 1.0 || slow {
+                    b.left = (b.left - 1.0 / (240.0 * fade)).max(0.0);
+                }
+                if b.left <= 0.0 {
+                    (b.v, b.w) = (Vec3::ZERO, Vec3::ZERO);
+                }
+            }
             if step % 4 == 0 {
                 b.path.push((b.x - b.q * b.middle, b.q));
             }
         }
-        if b.iter().all(|b| b.calm > 50) {
+        if step % 4 == 0 && b.iter().all(|b| b.left <= 0.0) {
             break;
+        }
+        // Calm pieces need only a moment. A heap in which some creep on gets the last second and a half of its six.
+        if fade == 0.0 {
+            fade = if b.iter().all(|b| b.calm > 50) { 0.5 } else if step == 240 * 9 / 2 { 1.5 } else { 0.0 };
         }
     }
     b.into_iter().map(|b| b.path).collect()
