@@ -332,9 +332,29 @@ fn sheet_ramp_on_root_flare() {
 fn sheet_ramp_on_snapped_limb() {
     let (m, wood) = broken_limb_parts(0.2, 0.9, 3);
     sheet_ramp(&m, &m.idx[..wood.start], &bark_ramp());
-    // Only the tip of each inward triangle has the opposite sign.
-    let negative = m.idx[wood.clone()].iter().filter(|&&i| m.tan[i as usize].w == -1.).count();
-    assert_eq!(negative * 9, wood.len() * 8);
+}
+
+#[test]
+fn sheet_ramp_on_outer_splinters() {
+    for seed in [1, 3, 23] {
+        let (m, wood) = broken_limb_parts(0.2, 0.9, seed);
+        // Two outer triangles and one inward triangle per splinter.
+        let outer = &m.idx[wood.start..wood.start + wood.len() * 2 / 3];
+        assert!(!outer.is_empty());
+        for tri in outer.chunks_exact(3) {
+            // The equal-U edge runs from the last bark ring to the break.
+            let [a, b, c] = [0, 1, 2].map(|i| tri[i] as usize);
+            let base = if m.uv[a].x == m.uv[c].x { a } else { b };
+            assert_eq!(m.uv[base].x, m.uv[c].x);
+            assert!(m.uv[base].y > m.uv[c].y);
+            let up = m.pos[c] - m.pos[base];
+            for i in [a, b, c] {
+                let t = m.tan[i];
+                let green = m.nrm[i].cross(t.truncate()) * t.w;
+                assert!(green.dot(up) > 0., "seed {seed}, corner {i}");
+            }
+        }
+    }
 }
 
 #[test]

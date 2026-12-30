@@ -535,6 +535,7 @@ pub fn broken_limb_parts(width: f32, length: f32, seed: u32) -> (MeshData, std::
     }
     // Adjacent splinters can differ by several radii. Their sharp facets cannot share
     // radial bark normals, especially on the short side of the diagonal.
+    let outer_end = start + 6 * sides as usize;
     for i in (start..m.idx.len()).step_by(3) {
         let ids = [0, 1, 2].map(|k| m.idx[i + k] as usize);
         let [a, b, c] = ids.map(|v| m.pos[v]);
@@ -542,7 +543,9 @@ pub fn broken_limb_parts(width: f32, length: f32, seed: u32) -> (MeshData, std::
         for (k, v) in ids.into_iter().enumerate() {
             let t = m.tan[v].truncate();
             let tangent = (t - n * t.dot(n)).normalize_or(basis(n).0);
-            m.idx[i + k] = m.push(m.pos[v], n, m.uv[v], tangent.extend(m.tan[v].w), m.aux[v]);
+            // The outside continues towards smaller V. The hollow has its own frame.
+            let sign = if i < outer_end { -m.tan[v].w } else { m.tan[v].w };
+            m.idx[i + k] = m.push(m.pos[v], n, m.uv[v], tangent.extend(sign), m.aux[v]);
         }
     }
     // The break now has separate vertices. Orient only the sheet bark.
