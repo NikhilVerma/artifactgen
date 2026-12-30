@@ -540,12 +540,21 @@ pub fn broken_limb_parts(width: f32, length: f32, seed: u32) -> (MeshData, std::
         let ids = [0, 1, 2].map(|k| m.idx[i + k] as usize);
         let [a, b, c] = ids.map(|v| m.pos[v]);
         let n = (b - a).cross(c - a).normalize();
+        // A steep torn face can turn past the ring tangent. Follow its own
+        // increasing U instead. The sheet's green points towards decreasing V.
+        let outer = (i < outer_end).then(|| {
+            let [u, v, w] = ids.map(|v| m.uv[v]);
+            let (ab, ac) = (v - u, w - u);
+            let sign = ab.perp_dot(ac).signum();
+            let along = ((b - a) * ac.y - (c - a) * ab.y) * sign;
+            along.normalize_or(basis(n).0).extend(-sign)
+        });
         for (k, v) in ids.into_iter().enumerate() {
-            let t = m.tan[v].truncate();
-            let tangent = (t - n * t.dot(n)).normalize_or(basis(n).0);
-            // The outside continues towards smaller V. The hollow has its own frame.
-            let sign = if i < outer_end { -m.tan[v].w } else { m.tan[v].w };
-            m.idx[i + k] = m.push(m.pos[v], n, m.uv[v], tangent.extend(sign), m.aux[v]);
+            let tangent = outer.unwrap_or_else(|| {
+                let t = m.tan[v].truncate();
+                (t - n * t.dot(n)).normalize_or(basis(n).0).extend(m.tan[v].w)
+            });
+            m.idx[i + k] = m.push(m.pos[v], n, m.uv[v], tangent, m.aux[v]);
         }
     }
     // The break now has separate vertices. Orient only the sheet bark.

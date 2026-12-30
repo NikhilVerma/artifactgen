@@ -336,7 +336,7 @@ fn sheet_ramp_on_snapped_limb() {
 
 #[test]
 fn sheet_ramp_on_outer_splinters() {
-    for seed in [1, 3, 23] {
+    for seed in 0..64 {
         let (m, wood) = broken_limb_parts(0.2, 0.9, seed);
         // Two outer triangles and one inward triangle per splinter.
         let outer = &m.idx[wood.start..wood.start + wood.len() * 2 / 3];
