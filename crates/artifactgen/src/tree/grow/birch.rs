@@ -632,7 +632,7 @@ pub(super) fn curtain(
     }
     let fans = match winter {
         Some(plan) => winter::hang(plan, nodes, stem, limbs, load, gone, &buds[..(count as f32 / near.max(1.)) as usize], mid, give, &mut levels),
-        None => fans(nodes, stem, &mut levels, give),
+        None => fans(nodes, stem, &mut levels, give, None),
     };
     (levels, fans, drawn.lines())
 }
@@ -927,11 +927,14 @@ fn a_few_leaves_stay_on_every_level() {
 
 // Trace a small number of outer buds back to the leader. Each distant
 // picture contains complete paths from one socket, never loose sticks.
-fn fans(
+// `bare` is the bark of a beech in winter. It has more pictures and more
+// twigs on each.
+pub(super) fn fans(
     nodes: &[Node],
     stem: usize,
     levels: &mut [MeshData; 3],
     give: &dyn Fn(Vec3) -> f32,
+    bare: Option<Vec3>,
 ) -> Fans {
     let mut socket = vec![0; nodes.len()];
     for (i, site) in socket.iter_mut().enumerate().take(stem) {
@@ -948,24 +951,42 @@ fn fans(
     let tips: Vec<_> = (stem..nodes.len()).map(|i| (i, nodes[i].p)).collect();
     let horizontal = |p: Vec3| Vec3::new(p.x, 0., p.z);
     let mut ends = Vec::new();
-    for d in (0..72).map(|k| heading(k as f32 * std::f32::consts::TAU / 72.)) {
+    // Once the horizontal outline is secure, spend the remaining
+    // winter pictures on the shoulders of the crown and the low tips.
+    let directions = (0..72).map(|k| heading(k as f32 * std::f32::consts::TAU / 72.));
+    let slopes = directions
+        .clone()
+        .step_by(3)
+        .flat_map(|v| [v + Vec3::Y * 0.65, v - Vec3::Y * 0.42])
+        .filter(|_| bare.is_some());
+    for d in directions.chain(slopes) {
         let &(i, q) = tips
             .iter()
             .max_by(|a, b| a.1.dot(d).total_cmp(&b.1.dot(d)))
             .unwrap();
         ends.push((d, i, q));
     }
-    let first = 8;
+    let first = if bare.is_some() { 4 } else { 8 };
+    // Always keep a path to the highest point before filling out the sides.
+    let highest = tips
+        .iter()
+        .max_by(|a, b| a.1.y.total_cmp(&b.1.y))
+        .copied()
+        .unwrap();
     let mut rays = Vec::<Vec3>::new();
     let mut result = Vec::new();
     for _ in first..SLOTS {
         let gap = |(d, _, p): &(Vec3, usize, Vec3)| {
             p.dot(*d) - rays.iter().map(|v| v.dot(*d)).fold(0., f32::max)
         };
-        let &(_, i, tip) = ends
+        let side_gap = ends[..72].iter().map(gap).fold(0., f32::max);
+        let shoulders = side_gap < nodes[stem - 1].p.y * 0.006;
+        let &(_, j, end) = ends[..if shoulders { ends.len() } else { 72 }]
             .iter()
             .max_by(|a, b| gap(a).total_cmp(&gap(b)))
             .unwrap();
+        let top = rays.is_empty() && bare.is_some();
+        let (i, tip) = if top { highest } else { (j, end) };
         if rays.contains(&tip) {
             break;
         }
@@ -1002,7 +1023,7 @@ fn fans(
                 socket[j] == socket[i] && horizontal(q - base).normalize_or(axis).dot(axis) > 0.60
             })
             .collect();
-        for _ in 0..5 {
+        for _ in 0..if bare.is_some() { 16 } else { 5 } {
             let room = |q: Vec3| {
                 points
                     .iter()
@@ -1020,6 +1041,17 @@ fn fans(
             }
             trace(j, q);
             points.push(project(q));
+        }
+        if let Some(bark) = bare {
+            // A small picture stops early. So the thickest come first, and
+            // each after the one it grows from. Then nothing hangs loose.
+            strokes = nodes
+                .iter()
+                .zip(&visited)
+                .filter(|v| *v.1)
+                .map(|(n, _)| (project(nodes[n.up].p), project(n.p), n.r, bark))
+                .collect();
+            strokes.sort_by(|a, b| b.2.total_cmp(&a.2));
         }
         let lo = strokes
             .iter()
@@ -1040,20 +1072,37 @@ fn fans(
             *b = map(*b);
             *r *= ratio.x.min(ratio.y);
         }
-        let origin = base + ray * 0.5 + Vec3::Y * lo;
-        card(
-            &mut levels[2],
-            origin,
-            Vec3::Y,
-            axis.cross(Vec3::Y),
-            size,
-            first + result.len(),
-            0.,
-            1,
-            axis * 0.5,
-            [give(origin), give(origin + Vec3::Y * size.y)],
-            0.8,
-        );
+        let slot = first + result.len();
+        if bare.is_some() {
+            // Keep the cutout clear of both edges. At winter distances
+            // include the fine laterals lost when flattening to the midrib.
+            let reach = 1.019 + 0.11 / nodes[stem - 1].p.y.max(6.);
+            // The first stroke is painted a little inside the edge of the picture, so the picture starts as much further in.
+            // Otherwise a limb begins up to 9 cm beside a thin trunk.
+            let edge = (0.11 - 0.108) / 0.22;
+            let origin = base + ray * (reach * (0.5 - edge)) + Vec3::Y * lo;
+            let wind = [give(origin), give(origin + Vec3::Y * size.y)];
+            let size = Vec2::new(size.x * reach, size.y);
+            // Only for the last level. The one before draws its limbs as wood, and there each limb would stand twice.
+            for m in &mut levels[2..] {
+                winter::twig_card(m, origin, Vec3::Y, axis.cross(Vec3::Y), size, slot, wind, 0.8);
+            }
+        } else {
+            let origin = base + ray * 0.5 + Vec3::Y * lo;
+            card(
+                &mut levels[2],
+                origin,
+                Vec3::Y,
+                axis.cross(Vec3::Y),
+                size,
+                slot,
+                0.,
+                1,
+                axis * 0.5,
+                [give(origin), give(origin + Vec3::Y * size.y)],
+                0.8,
+            );
+        }
         result.push(((size.x * size.y).sqrt(), strokes));
     }
     result
@@ -1316,9 +1365,9 @@ fn a_hanging_birch_shoot_keeps_its_buds_and_side_fork_on_the_arc() {
 fn a_birch_in_leaf_keeps_its_green() {
     use rayon::prelude::*;
     let mut bad = vec![];
-    for h in [6., 12., 20.] {
+    for (kind, h) in [TreeKind::Birch, TreeKind::Beech].into_iter().flat_map(|k| [6., 12., 20.].map(|h| (k, h))) {
         let all: Vec<[[f32; 4]; 4]> = (1..=12u32).into_par_iter().map(|seed| {
-            let t = generate_tree(&TreeParams { bark_size: Some(256), texture_size: 1024, ..TreeParams::fit(TreeKind::Birch, h, seed) });
+            let t = generate_tree(&TreeParams { bark_size: Some(256), texture_size: 1024, ..TreeParams::fit(kind, h, seed) });
             // Without the bare trunk below.
             let crown = |m: &MeshData| {
                 let mut m = m.clone();
@@ -1345,18 +1394,25 @@ fn a_birch_in_leaf_keeps_its_green() {
             };
             [look(0, h * 1.6), look(1, h * 1.6), look(1, h * 4.), look(2, h * 4.)]
         }).collect();
-        let tris: Vec<usize> = generate_tree(&TreeParams { bark_size: Some(256), texture_size: 256, ..TreeParams::fit(TreeKind::Birch, h, 1) }).lods.iter().map(|l| l.wood.tris() + l.leaves.tris()).collect();
+        let tris: Vec<usize> = generate_tree(&TreeParams { bark_size: Some(256), texture_size: 256, ..TreeParams::fit(kind, h, 1) }).lods.iter().map(|l| l.wood.tris() + l.leaves.tris()).collect();
         let mean: Vec<[f32; 4]> = (0..4).map(|k| std::array::from_fn(|c| all.iter().map(|t| t[k][c]).sum::<f32>() / 12.)).collect();
         for (a, b, step) in [(0, 1, "level 0 to 1"), (2, 3, "level 1 to 2")] {
             let green = mean[b][3] / mean[a][3];
             // As a screen shows it, 0 to 255. Percent would mislead: a crown has hardly any blue, and a few white limbs double it.
             let [near, far] = [a, b].map(|k| std::array::from_fn::<i32, 3, _>(|c| to_srgb8(mean[k][c]) as i32));
-            println!("leafy {h} m, {step}, {tris:?} triangles: {green:.2} times the green one sees, colour {near:?} then {far:?}");
+            let each = all.iter().map(|t| t[b][3] / t[a][3]);
+            let (thin, full) = (each.clone().fold(f32::MAX, f32::min), each.fold(0., f32::max));
+            println!("leafy {kind:?} {h} m, {step}, {tris:?} triangles: {green:.2} times the green one sees, single trees {thin:.3} to {full:.3}, colour {near:?} then {far:?}");
+            // A mean can hide one bad tree. `far_cards_show_whole_twigs` adds up all cards of a birch, tree by tree. The cards of a beech hide each other,
+            // so that sum says too much there: 1.26 where one sees 1.09. So each single beech has its bar here, on what one sees. The bars stand
+            // just outside the worst trees of the day this was written: 0.949 and 1.113 at the first switch, 0.841 and 1.135 at the second.
+            let [low, high] = if a > 0 { [0.84, 1.14] } else { [0.94, 1.12] };
+            if kind == TreeKind::Beech && !(thin >= low && full <= high) { bad.push(format!("{kind:?} {h} m {step}: a single tree, {thin:.3} to {full:.3}")) }
             // The step one sees close by is the stricter one. At 20 m 0.90 would cost 8619 triangles at level 1, 9 percent more than before, and side by side at 40 m one sees no difference.
             // Level 2 is a little less blue there. Bevy never shows that level.
             let least = if a > 0 || h == 20. { 0.85 } else { 0.9 };
             let most = if a > 0 && h == 20. { 10 } else { 8 };
-            if !(least..1.15).contains(&green) || (0..3).any(|c| (near[c] - far[c]).abs() > most) { bad.push(format!("{h} m {step}")) }
+            if !(least..1.15).contains(&green) || (0..3).any(|c| (near[c] - far[c]).abs() > most) { bad.push(format!("{kind:?} {h} m {step}")) }
         }
     }
     assert!(bad.is_empty(), "{bad:?}");
@@ -1364,7 +1420,7 @@ fn a_birch_in_leaf_keeps_its_green() {
 
 /// Spots of the crown that touch nothing, as one sees them from eight sides: the pixels of each. Gaps of up to `GAP` pixels do not count.
 #[cfg(test)]
-fn lone_spots(wood: &MeshData, leaves: &MeshData, t: &TreeAsset, away: f32) -> Vec<usize> {
+pub(super) fn lone_spots(wood: &MeshData, leaves: &MeshData, t: &TreeAsset, away: f32) -> Vec<usize> {
     const GAP: i32 = 3;
     let h = t.params.height;
     let reach = h * 0.65;

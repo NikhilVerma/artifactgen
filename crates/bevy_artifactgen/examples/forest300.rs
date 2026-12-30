@@ -1,5 +1,6 @@
 //! Frame time with 300 trees and with none, turn about, in one run. No window: 1920 x 1080 into a picture.
 //! `cargo run --release -p bevy_artifactgen --example forest300 -- pine 1.0`
+//! The first word is `oak`, `pine`, `beech` or `birch`. `bare` takes the leaves off.
 //!
 //! Each frame waits for the graphics card. Without a window nothing else does: the processor then hands over frames faster than
 //! the card draws them, they pile up, and the next stretch pays for the pile. Two words show that:
@@ -69,19 +70,19 @@ fn wait(gpu: Res<RenderDevice>) {
     }
 }
 fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>) {
-    let kind = if asked("pine") { TreeKind::Pine } else { TreeKind::Oak };
+    let kind = [("pine", TreeKind::Pine), ("beech", TreeKind::Beech), ("birch", TreeKind::Birch)].into_iter().find(|k| asked(k.0)).map_or(TreeKind::Oak, |k| k.1);
     let quality = std::env::args().filter_map(|a| a.parse::<f32>().ok()).next().unwrap_or(1.0);
     let all = cmd.spawn((Wood, Transform::default(), Visibility::Hidden)).id();
     let kinds: Vec<_> = (0..3).map(|s| {
         let from = Instant::now();
-        let tree = Thing::Tree(TreeParams::fit(kind, 11.0, s + 1)).bake();
+        let tree = Thing::Tree(TreeParams { leaves: if asked("bare") { 0.0 } else { 1.0 }, ..TreeParams::fit(kind, 11.0, s + 1) }).bake();
         println!("baked in {:.2} s", from.elapsed().as_secs_f32());
         if let Some(t) = &tree.turning { println!("far tree: {:.1} MB of texture", [&t.tex.albedo, &t.tex.normal, &t.tex.orm].iter().map(|t| t.bytes()).sum::<usize>() as f32 / 1e6) }
         let h = upload_thing(&tree, &mut meshes, &mut leaf, &mut far, &mut images);
         if asked("cut_once") { h.cut_once(&mut leaf, &mut far) }
         h
     }).collect();
-    println!("{kind:?}, quality {quality}");
+    println!("{kind:?}{}, quality {quality}", if asked("bare") { " without leaves" } else { "" });
     if asked("one") {
         let e = spawn_thing(&mut cmd, &kinds[1], Transform::from_xyz(0.0, 0.0, -22.0), quality);
         cmd.entity(all).add_child(e);

@@ -27,6 +27,15 @@ fn twig_normal(across: Vec3, n: Vec3, tangent: Vec3, eye: Vec3) -> Vec3 {
     let side = along.cross(to_eye);
     side * if side.dot(across) < 0.0 { -s } else { s } + to_eye * (1.0 - s * s).sqrt()
 }
+/// How many pixels show a leaf, seen from three sides at half the size of the first change of level on a screen of 1080 lines. For a tree of height `h`.
+pub(super) fn green(leaves: &MeshData, tex: &PbrTextures, h: f32) -> usize {
+    (0..3).map(|k| {
+        let (sin, cos) = (k as f32 * std::f32::consts::PI / 3.).sin_cos();
+        let view = (Vec3::new(cos, 0., -sin), Vec3::Y, Vec3::new(sin, 0., cos));
+        // Twigs let no light through, leaves do.
+        picture(&[(leaves, tex)], view, Vec2::new(0., h * 0.5), Vec2::splat(h * 0.6), 512, 0., true).iter().filter(|d| d.0[3] > 0 && d.2[3] > 40).count()
+    }).sum()
+}
 /// `picture` from the front, for tests elsewhere.
 #[cfg(test)]
 pub(super) fn look(parts: &[(&MeshData, &PbrTextures)], view: (Vec3, Vec3, Vec3), mid: Vec2, reach: Vec2, n: usize) -> Vec<Dot> { picture(parts, view, mid, reach, n, 0., true) }

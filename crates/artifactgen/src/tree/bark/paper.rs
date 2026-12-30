@@ -88,6 +88,44 @@ fn noise(u: f32, y: f32, count: i32, key: u32) -> f32 {
         smoothstep(0., 1., y - j as f32),
     )
 }
+// Each colony spreads from one spot, with younger crusts close by.
+// Distances are in mm of skin so both bark strips sample the same colonies.
+fn crust_row(w: usize, y: f32, girth: f32, sheltered: f32, seed: u32) -> Vec<f32> {
+    let mut edge = vec![-1.0f32; w];
+    let dx = girth / w as f32;
+    let columns = (girth / 360.).round().max(1.) as i32;
+    let band = (y / 360.).floor() as i32;
+    for j in band - 1..=band + 1 {
+        for i in 0..columns {
+            let draw = |k| unit(hash3(i, j, k, seed ^ 0x5ce1));
+            let u = (i as f32 + draw(0)) / columns as f32;
+            let damp = 0.5 + 0.5 * (u * TAU - sheltered).cos();
+            if draw(1) > 0.11 + 0.59 * damp {
+                continue;
+            }
+            let cy = (j as f32 + draw(2)) * 360.;
+            let r = (50. + 53. * draw(3)).min(0.18 * girth);
+            for k in 0..4 {
+                let angle = TAU * draw(4 + 3 * k);
+                let d = if k == 0 { 0. } else { r * (0.8 + 0.81 * draw(5 + 3 * k)) };
+                let radius = if k == 0 { r } else { r * (0.19 + 0.39 * draw(6 + 3 * k)) };
+                let dy = (y - cy - d * angle.sin()) / (1.09 * radius);
+                if dy.abs() > 2. {
+                    continue;
+                }
+                let centre = u * w as f32 - 0.5 + d * angle.cos() / dx;
+                let span = (2. * radius / dx).ceil() as i32;
+                for n in centre.round() as i32 - span..=centre.round() as i32 + span {
+                    let x = n.rem_euclid(w as i32) as usize;
+                    let a = (n as f32 - centre) * dx / radius;
+                    edge[x] = edge[x].max(1. - (a * a + dy * dy).sqrt());
+                }
+            }
+        }
+    }
+    edge
+}
+
 #[derive(Clone, Copy)]
 struct Site {
     u: f32,
@@ -436,6 +474,8 @@ impl Stem<'_> {
                 }
             }
         }
+        // Use the same weather side as the moss on the finished stem.
+        let sheltered = unit(crate::util::hash_u32(self.seed ^ 0xd914)) * TAU;
         field.par_chunks_mut(w).enumerate().for_each(|(j, row)| {
             let y = samples[j] * 10.;
             let height = elevation(self.foot, &self.path, y);
@@ -455,6 +495,7 @@ impl Stem<'_> {
             // Lift over a healed eye, gather below a living limb.
             let mut lift = vec![0f32; w];
             let mut pressure = vec![0f32; w];
+            let crust = if self.birch { Vec::new() } else { crust_row(w, y, girth, sheltered, self.seed) };
             if !self.birch {
                 for &(e, _, _) in &rows[j] {
                     let Mark::Collar { radius: r, drop } = e.mark else {
@@ -530,18 +571,24 @@ impl Stem<'_> {
                     let pore = noise(u, y / 6.3, (girth / 7.).round() as i32, self.seed ^ 108);
                     let pit = smoothstep(0.21, 0.46, pore + 0.24 * fine);
                     let damp = 1. - smoothstep(40., 1250., height);
-                    let film = smoothstep(
-                        -0.03,
-                        0.31,
-                        broad + 0.56 * mottled + 0.09 * fine + 0.25 * damp,
-                    );
-                    let silver = hex(0x8d8c89).lerp(hex(0x636954), film * (0.18 + 0.48 * damp));
-                    let spot = noise(v + fine * 0.001, y / 22., (girth / 24.) as i32, 812);
-                    let lichen = smoothstep(0.38, 0.59, spot + 0.57 * mottled + 0.14 * fine);
-                    p.colour = hex(0x776654)
+                    // Water persists between root shoulders and on the sheltered
+                    // side. The exposure changes the film, never the lighting.
+                    let side = 0.5 + 0.5 * (u * TAU - sheltered).cos();
+                    let reach = w / 24;
+                    let hollow = 0.5 * (radius[(x + w - reach) % w] + radius[(x + reach) % w]) - radius[x];
+                    let fold = smoothstep(0.01, 0.18, hollow);
+                    let wet = (damp * (0.18 + 0.68 * side + 0.40 * fold) + 0.12 * side).min(1.);
+                    let film = wet * smoothstep(-0.15, 0.35, broad + 0.61 * mottled + 0.12 * fine + 0.33 * wet);
+                    // Trunk reflectance averages 15% over 400–700 nm (Pilarski,
+                    // Tokarz & Kocurek, 2008). Start just above that before pores and film.
+                    let silver = hex(0x72716e).lerp(hex(0x475534), film * 0.83);
+                    // Pigment follows a soft, frayed edge. The pores and folds show through.
+                    let fringe = crust[x] + 0.70 * mottled + 0.21 * fine + 0.13 * wet;
+                    let lichen = smoothstep(-0.31, 0.36, fringe) * grown;
+                    p.colour = hex(0x695e50)
                         .lerp(silver, smoothstep(3., 18., local_age))
-                        .lerp(hex(0xa1ad9f), lichen * 0.35 * grown);
-                    p.rough = 0.77 + 0.1 * mottled + 0.07 * lichen;
+                        .lerp(hex(0x798171), lichen * 0.54);
+                    p.rough = 0.78 + 0.09 * mottled + 0.045 * lichen - 0.06 * film;
                     // Creases gather only at a shoulder or socket.
                     let force = (pressure[x] + 0.79 * gathering).min(1.);
                     let h = y + 0.56 * warp + 24. * noise(u, y / 221., 9, self.seed ^ 91) - lift[x];
@@ -629,7 +676,7 @@ impl Stem<'_> {
                                 / row;
                             let gap = lerp(gap, cover, middle);
                             let lip = 1. - smoothstep(0., 1.8, (off.abs() - width - 0.6).abs());
-                            let dark = if self.birch { 0.91 } else { 0.53 };
+                            let dark = if self.birch { 0.91 } else { 0.78 };
                             let intact = smoothstep(-0.5, -0.12, rag + 0.35 * grain[x]);
                             p.colour = p.colour.lerp(
                                 hex(0x44362d).lerp(hex(0x281e1b), middle),
@@ -695,7 +742,9 @@ impl Stem<'_> {
                                 let lid = span * (1. - smoothstep(0., depth, line.abs()));
                                 let lip = span * (1. - smoothstep(0., 0.21, (line - 0.19).abs()));
                                 p.z += radius * (0.016 * lip - 0.019 * lid);
-                                p.colour *= 1. - lid * (0.29 + 0.17 * healed);
+                                let scar = span * (1. - smoothstep(depth, depth + 0.16, line.abs()));
+                                p.colour *= 1. - 0.32 * scar - 0.46 * lid;
+                                p.rough += 0.08 * scar;
                                 continue;
                             }
                             let opening = 1. - closed * (0.56 + 0.20 * lean);
@@ -872,6 +921,32 @@ pub(super) fn grow<'a>(
 mod tests {
     use super::*;
     use crate::skin::TreeKind;
+    #[test]
+    fn crusts_follow_the_damp_side_at_both_scales() {
+        let (mut dry, mut wet, mut fringe) = (0, 0, 0);
+        for seed in [1, 2, 3, 23] {
+            let sheltered = unit(crate::util::hash_u32(seed ^ 0xd914)) * TAU;
+            for j in 0..96 {
+                let y = j as f32 * 30.;
+                let near = crust_row(768, y, 2160., sheltered, seed);
+                let far = crust_row(256, y, 2160., sheltered, seed);
+                for (x, &d) in far.iter().enumerate() {
+                    // Every third texel centre coincides at these resolutions.
+                    assert!((d - near[3 * x + 1]).abs() < 0.001);
+                    if d.abs() < 0.2 {
+                        fringe += 1;
+                    }
+                    if d > 0. {
+                        let u = (x as f32 + 0.5) / 256.;
+                        if (u * TAU - sheltered).cos() > 0. { wet += 1 } else { dry += 1 }
+                    }
+                }
+            }
+        }
+        assert!(wet > dry && dry > 0);
+        assert!(fringe > (wet + dry) / 3);
+    }
+
     #[test]
     fn young_skin_and_empty_pruning_record() {
         for seed in [1, 7, 34] {

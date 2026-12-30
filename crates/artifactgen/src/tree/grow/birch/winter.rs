@@ -268,7 +268,7 @@ fn models(groups: &[Group], n: usize) -> Vec<usize> {
 /// A card with twigs on it. Its normal is that of the card and nothing else, for an engine turns it round when it shows the back.
 /// The picture itself turns it across each twig.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn twig_card(m: &mut MeshData, at: Vec3, along: Vec3, n: Vec3, size: Vec2, k: usize, give: [f32; 2], sky: f32) {
+pub(in crate::tree) fn twig_card(m: &mut MeshData, at: Vec3, along: Vec3, n: Vec3, size: Vec2, k: usize, give: [f32; 2], sky: f32) {
     let first = m.pos.len();
     card(m, at, along, n, size, k, 0., 1, Vec3::ZERO, give, sky);
     let (side, up) = ((m.pos[first + 1] - m.pos[first]).normalize_or(Vec3::X), (m.pos[first + 2] - m.pos[first]).normalize_or(Vec3::Y));
@@ -558,7 +558,7 @@ mod tests {
             let i = leaves.pos.iter().position(|p| p == &c[0]).unwrap();
             let id = (leaves.uv[i].x * 4.) as usize;
             let on = |p: Vec2| (c[0] + c[1]) * 0.5 + (c[1] - c[0]) * ((p.x - 0.5) / 0.94) + (c[2] - c[0]) * ((0.985 - p.y) / 0.97);
-            for ((a, b, r, _), _) in birch_sprig(t.params.seed, id) {
+            for ((a, b, r, _), _) in birch_sprig(t.params.seed, id, TWIG) {
                 let r = (r * 256.).max(0.73) / 256. * c[0].distance(c[1]) / 0.94;
                 tube(&mut round, &Tube { pts: &[(on(a), r), (on(b), r)], sides: 12, tile: Vec2::ONE, round: 1., swell: &|_, _| 1., give: &|_| 0., torn: None });
             }

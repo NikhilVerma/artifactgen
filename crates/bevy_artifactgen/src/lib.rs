@@ -187,9 +187,10 @@ pub const SHADOW_ONLY: usize = 31;
 /// The reach costs frame time: with 300 oaks on an Apple M3 Pro, the trees' whole light takes 1.19 ms a frame more than the old light, and 1.41 ms with leaves cast to 30 m.
 const LEAVES_CAST: f32 = 0.59;
 /// Which level of a part casts its shadow, from where to where. `levels`: is there a mesh, and up to where it shows, the first from 0 on. From
-/// `card` on the far card casts. The first level casts for itself, and behind it the next lighter mesh does. There are no gaps and never two,
-/// whatever levels a game brings.
-fn casters(levels: &[(bool, f32)], card: f32) -> Vec<(usize, f32, f32)> {
+/// `card` on the far card casts. The first level casts for itself, and behind it the next lighter mesh does. On a `bare` tree every level casts
+/// for itself: no leaves hide that the last one has only a few pictures of whole limbs, and their shadow looks like dark blobs. There are no gaps
+/// and never two, whatever levels a game brings.
+fn casters(levels: &[(bool, f32)], card: f32, bare: bool) -> Vec<(usize, f32, f32)> {
     let mut out: Vec<(usize, f32, f32)> = vec![];
     let mut from = 0.0;
     for (i, (mesh, until)) in levels.iter().enumerate() {
@@ -197,7 +198,7 @@ fn casters(levels: &[(bool, f32)], card: f32) -> Vec<(usize, f32, f32)> {
         let to = if i + 1 == levels.len() { card } else { until.min(card) };
         if to <= from { continue }
         let lighter = || (i + 1..levels.len()).chain((0..=i).rev()).find(|k| levels[*k].0);
-        let Some(who) = (if i == 0 && *mesh { Some(0) } else { lighter() }) else { return out };
+        let Some(who) = (if *mesh && (i == 0 || bare) { Some(i) } else { lighter() }) else { return out };
         match out.last_mut() {
             // The first level stays its own entity, since it shows as well.
             Some(l) if l.0 == who && who > 0 => l.2 = to,
@@ -252,6 +253,8 @@ pub struct ThingHandles {
     parts: Vec<(Vec3, bool, Vec<(Option<Handle<Mesh>>, Handle<CoverMaterial>, f32)>)>,
     /// For each part the leaves that cast behind the first level, if not the ones that show. See `WIDER`.
     wide: Vec<Option<Handle<Mesh>>>,
+    /// A tree with bare twigs. See `casters`.
+    bare: bool,
     /// A tree's far shape, and from where on it stands in for the whole tree.
     far: Option<(Handle<Mesh>, Handle<FarMaterial>, f32)>,
     /// Up to this many metres a tree's leaves cast its shadow, and from there on its far card does, which costs less and draws coarser
@@ -366,11 +369,12 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
     }).collect();
     let leaves_cast_to = far.as_ref().map_or(0.0, |f| f.2 * LEAVES_CAST);
     // The third level casts behind the first, see `casters`.
+    let bare = b.parts.iter().any(|p| p.name == "twigs");
     let wide = b.parts.iter().filter(|p| b.turning.is_none() || p.name != "far").map(|p| {
-        let l = p.levels.get(2).filter(|l| p.leafy && far.is_some() && !l.mesh.idx.is_empty())?;
+        let l = p.levels.get(2).filter(|l| p.leafy && !bare && far.is_some() && !l.mesh.idx.is_empty())?;
         Some(meshes.add(to_grown_mesh(&wider(&one_place(p, &l.mesh), WIDER), p.swings > 0.0)))
     }).collect();
-    ThingHandles { parts, wide, far, leaves_cast_to }
+    ThingHandles { parts, wide, bare, far, leaves_cast_to }
 }
 /// Over which metres one level hands over to the next at `d`: the last 7 %, but never before the change in front of it is over. Two changes at
 /// once would show two levels in full, or none.
@@ -391,7 +395,7 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
     // The finest leaves cast as long as they show.
     let first = |leafy: bool| h.parts.iter().filter(|p| p.1 || !leafy).filter_map(|p| p.2.first().filter(|l| l.0.is_some()).map(|_| ends(&p.2)[0])).reduce(f32::max);
     let from_card = card.map(|c| (h.leaves_cast_to * q).max(first(true).or(first(false)).unwrap_or(0.0)).min(c));
-    let who_casts = |levels: &[(Option<Handle<Mesh>>, Handle<CoverMaterial>, f32)], x: f32| casters(&levels.iter().map(|l| (l.0.is_some(), l.2 * q)).collect::<Vec<_>>(), x);
+    let who_casts = |levels: &[(Option<Handle<Mesh>>, Handle<CoverMaterial>, f32)], x: f32| casters(&levels.iter().map(|l| (l.0.is_some(), l.2 * q)).collect::<Vec<_>>(), x, h.bare);
     // The leaves hand their shadow over to the card little by little: over 5.2 m for an oak of 11 m, from 23.4 to 28.6 m.
     let hand_over = from_card.map_or(0.0..0.0, |x| {
         let before = last_before(x, &mut h.parts.iter().flat_map(|p| who_casts(&p.2, x)).map(|c| c.2));
@@ -456,17 +460,21 @@ mod tests {
             ("only the first casts", &[(true, 17.6), (true, 44.0)], 17.6),
         ];
         for (what, levels, card) in sets {
-            let all = casters(levels, card);
-            assert!(all.iter().all(|c| levels[c.0].0), "{what}: an empty level casts");
-            let steps = levels.iter().map(|l| l.1).chain([card, 0.0]).flat_map(|d| [d - 0.001, d, d + 0.001]).chain((0..500).map(|i| i as f32 * 0.1));
-            for d in steps.filter(|d| *d >= 0.0) {
-                let n = all.iter().filter(|c| c.1 <= d && d < c.2).count() + (d >= card) as usize;
-                assert_eq!(n, 1, "{what}: {n} casters at {d} m: {all:?}");
+            for bare in [false, true] {
+                let all = casters(levels, card, bare);
+                assert!(all.iter().all(|c| levels[c.0].0), "{what}: an empty level casts");
+                let steps = levels.iter().map(|l| l.1).chain([card, 0.0]).flat_map(|d| [d - 0.001, d, d + 0.001]).chain((0..500).map(|i| i as f32 * 0.1));
+                for d in steps.filter(|d| *d >= 0.0) {
+                    let n = all.iter().filter(|c| c.1 <= d && d < c.2).count() + (d >= card) as usize;
+                    assert_eq!(n, 1, "{what}, bare {bare}: {n} casters at {d} m: {all:?}");
+                }
             }
         }
-        assert!(casters(&[(false, 10.0), (false, 44.0)], 30.0).is_empty());
+        assert!(casters(&[(false, 10.0), (false, 44.0)], 30.0, false).is_empty());
         // An oak takes one more entity for each part.
-        assert_eq!(casters(&[(true, 17.6), (true, 44.0), (true, 99.0)], 25.96), [(0, 0.0, 17.6), (2, 17.6, 25.96)]);
+        assert_eq!(casters(&[(true, 17.6), (true, 44.0), (true, 99.0)], 25.96, false), [(0, 0.0, 17.6), (2, 17.6, 25.96)]);
+        // Without leaves the middle level casts what one sees of it.
+        assert_eq!(casters(&[(true, 17.6), (true, 44.0), (true, 99.0)], 25.96, true), [(0, 0.0, 17.6), (1, 17.6, 25.96)]);
     }
     /// Bevy's fade: is a mesh drawn at the pixel with this threshold, 0 to 15? The processor leaves it out before that.
     fn drawn(r: &VisibilityRange, d: f32, threshold: i32) -> bool {
@@ -480,7 +488,8 @@ mod tests {
     fn one_level_shows_and_one_casts_through_every_fade() {
         // A mesh of its own for each part and level, so an entity says what it is. A level: is there a mesh, and up to where.
         type Parts<'a> = &'a [(bool, &'a [(bool, f32)])];
-        let sets: [(&str, Parts, f32); 9] = [
+        let sets: [(&str, Parts, f32); 10] = [
+            ("a bare tree", &[(false, &[(true, 17.6), (true, 44.0), (true, 99.0)]), (true, &[(true, 17.6), (true, 44.0), (true, 99.0)])], 25.96),
             ("an oak", &[(false, &[(true, 17.6), (true, 44.0), (true, 99.0)]), (true, &[(true, 17.6), (true, 44.0), (true, 99.0)])], 25.96),
             ("a change just before the card", &[(true, &[(true, 10.0), (true, 25.0), (true, 50.0), (true, 70.0)])], 25.96),
             ("two changes close together", &[(true, &[(true, 10.0), (true, 10.2), (true, 43.9), (true, 70.0)])], 25.96),
@@ -497,7 +506,7 @@ mod tests {
             let mut add = |part: usize| { let m = meshes.add(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)); own.insert(m.id(), part); m };
             let h = ThingHandles {
                 parts: parts.iter().enumerate().map(|(k, p)| (bevy::math::Vec3::ZERO, p.0, p.1.iter().map(|l| (l.0.then(|| add(k)), Handle::default(), l.1)).collect())).collect(),
-                wide: parts.iter().map(|_| None).collect(), far: Some((add(99), Handle::default(), 44.0)), leaves_cast_to: to,
+                wide: parts.iter().map(|_| None).collect(), bare: what == "a bare tree", far: Some((add(99), Handle::default(), 44.0)), leaves_cast_to: to,
             };
             for quality in [1.0, 0.37] {
                 let mut queue = bevy::ecs::world::CommandQueue::default();
@@ -529,6 +538,36 @@ mod tests {
         let casts: Vec<VisibilityRange> = world.query_filtered::<&VisibilityRange, (With<RenderLayers>, Without<NotShadowCaster>)>().iter(&world).cloned().collect();
         let here = |r: &std::ops::Range<f32>| (r.start - 23.364).abs() < 0.01 && (r.end - 28.556).abs() < 0.01;
         assert_eq!((casts.iter().filter(|r| here(&r.end_margin)).count(), casts.iter().filter(|r| here(&r.start_margin)).count()), (1, 1), "leaves stop and the card starts: {:?}", casts.iter().map(|r| (r.start_margin.clone(), r.end_margin.clone())).collect::<Vec<_>>());
+    }
+    /// Behind the first level the net of twigs in the shadow stays, because the tree casts the very meshes one sees. In leaf the third level casts.
+    #[test]
+    fn a_bare_tree_casts_what_one_sees() {
+        use crate::artifactgen::{skin::TreeKind, thing::Thing, tree::TreeParams};
+        for kind in [TreeKind::Beech, TreeKind::Birch] { for leaves in [0.0, 1.0] {
+            let b = Thing::Tree(TreeParams { leaves, texture_size: 512, bark_size: Some(256), ..TreeParams::fit(kind, 11.0, 1) }).bake();
+            let names: Vec<String> = b.parts.iter().filter(|p| p.name != "far").map(|p| p.name.to_string()).collect();
+            let mut meshes = Assets::<Mesh>::default();
+            let h = upload_thing(&b, &mut meshes, &mut Assets::default(), &mut Assets::default(), &mut Assets::default());
+            assert_eq!((h.bare, h.wide.iter().all(|w| w.is_none())), (leaves == 0.0, leaves == 0.0), "{kind:?}, leaves {leaves}: {names:?}");
+            let (mut world, mut queue) = (World::new(), bevy::ecs::world::CommandQueue::default());
+            spawn_thing(&mut Commands::new(&mut queue, &world), &h, Transform::default(), 1.0);
+            queue.apply(&mut world);
+            let all: Vec<_> = world.query::<(&Mesh3d, &VisibilityRange, Has<RenderLayers>, Has<NotShadowCaster>)>().iter(&world).map(|e| (e.0.id(), e.1.clone(), !e.2, !e.3)).collect();
+            assert_eq!(names.len(), 2, "{names:?}");
+            for ((part, name), wide) in h.parts.iter().zip(&names).zip(&h.wide) {
+                let own: Vec<_> = part.2.iter().filter_map(|l| l.0.as_ref().map(|m| m.id())).collect();
+                assert_eq!(own.len(), 3, "{kind:?} {name}: a level is empty");
+                // In leaf the third level casts, and of the leaves its wider copy.
+                let third = wide.as_ref().map_or(own[2], |w| w.id());
+                let caster = if leaves == 0.0 { own[1] } else { third };
+                // The first change is over at 17.6 m, and the far card starts to cast at 23.4 m.
+                for d in (0..58).map(|i| 17.61 + i as f32 * 0.1) {
+                    let at = |shows: bool| all.iter().filter(|e| (own.contains(&e.0) || e.0 == third) && if shows { e.2 } else { e.3 } && e.1.is_visible_at_all(d)).map(|e| e.0).collect::<Vec<_>>();
+                    assert_eq!(at(true), [own[1]], "{kind:?} {name}, {d} m");
+                    assert_eq!(at(false), [caster], "{kind:?} {name}, leaves {leaves}, {d} m: the wrong mesh casts");
+                }
+            }
+        } }
     }
     #[test]
     fn a_part_to_the_side_changes_with_its_tree() {

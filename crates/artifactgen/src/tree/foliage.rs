@@ -1,4 +1,6 @@
 //! Paints sprigs, leaves, reeds and beard moss into one cut-out texture. A tree has too many leaves to model each.
+mod beech;
+pub(super) use beech::{TWIG as BEECH_TWIG, scale as beech_scale};
 mod birch;
 pub(super) use birch::{TWIG, size as birch_size};
 #[cfg(test)]
@@ -43,7 +45,7 @@ impl Leafage {
         match self {
             Self::Pine => Vec2::new(0.225, 0.30),
             Self::Oak => Vec2::new(0.47, 0.46),
-            Self::Beech => Vec2::new(0.28, 0.38),
+            Self::Beech => Vec2::new(0.58, 0.44),
             Self::Birch => Vec2::new(0.22, 0.34),
             Self::Hedge => Vec2::new(0.13, 0.17),
             Self::Ivy => Vec2::new(0.075, 0.075),
@@ -73,6 +75,7 @@ pub(super) fn slot(k: usize, u: f32, v: f32) -> Vec2 {
 /// How rough the blade of a tree's leaf is, as engines count it: the root of the roughness that a gloss formula takes. That is 0.35 for beech,
 /// after Bousquet and others (2005), read in excerpts only. For oak and birch we found no value, so they take the same.
 const BLADE: f32 = 0.592;
+#[derive(Clone)]
 struct Leaf {
     at: Vec2,
     dir: Vec2,
@@ -107,7 +110,7 @@ fn shape(k: Leafage, v: f32, side: f32, seed: u32) -> f32 {
     match k {
         Leafage::Oak => oak_width(v, side, seed, 32.),
         Leafage::Birch => bell(0.28, 0.85) * (0.94 + 0.06 * (v * 60.0).sin()),
-        Leafage::Beech => bell(0.45, 0.72),
+        Leafage::Beech => bell(0.42, lerp(0.57, 1.05, v)) * (0.963 + 0.036 * (v * 44. + unit(seed) * 6. + side).sin()),
         Leafage::Hedge => bell(0.55, 0.60),
         _ => bell(0.4, 0.8),
     }
@@ -441,8 +444,9 @@ fn arrange(k: Leafage, i: usize, r: &mut Rng, growth: f32) -> Vec<Leaf> {
             }
             out.extend(blades);
         }
-        Leafage::Beech | Leafage::Birch | Leafage::Hedge => {
-            let (len, wide, n) = match k { Leafage::Beech => (0.078, 0.024, 17), Leafage::Birch => (0.055, 0.020, 20), _ => (0.030, 0.0095, 30) };
+        Leafage::Beech => return beech::summer(i, r, if i>=NEAR+3 { beech::far_reach(growth) } else { growth }),
+        Leafage::Birch | Leafage::Hedge => {
+            let (len, wide, n) = match k { Leafage::Birch => (0.055, 0.020, 20), _ => (0.030, 0.0095, 30) };
             let mut blades = vec![];
             for s in 0..8 { wood(&mut out, spine(s as f32 / 9.0), spine((s + 1) as f32 / 9.0), lerp(0.0020, 0.0009, s as f32 / 8.0) * if k == Leafage::Hedge { 0.6 } else { 1.0 }, twig) }
             for j in 0..n {
@@ -525,12 +529,13 @@ pub(super) fn paint_tree(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f
 /// The strokes of each picture: both ends, half the width, and the colour.
 /// One picture of a limb: how many metres it shows, and its strokes.
 pub(super) type Fans = Vec<(f32, Vec<(Vec2,Vec2,f32,Vec3)>)>;
-pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f32, branches: Option<(bool,&Fans)>) -> PbrTextures {
+/// `branches` holds the limbs seen from afar. A bare tree adds the colour of its twigs, a hex number.
+pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f32, branches: Option<(Option<u32>,&Fans)>) -> PbrTextures {
     let n = size.next_power_of_two().clamp(256, 4096) as usize;
     let cell = n / SIDE;
     let span = k.span();
     let through = k.colors().2;
-    if let Some((true, fans)) = branches { return birch::winter(seed, n, tint, fans) }
+    if let Some((Some(twig), fans)) = branches { return birch::winter(seed, n, tint, twig, fans) }
     let things: Vec<Vec<Leaf>> = (0..SLOTS).map(|i| {
         let mut rng = Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf);
         if let Some((_,fans)) = branches {
@@ -554,10 +559,11 @@ pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth:
         let u = (((x % cell) as f32 + 0.5) / cell as f32 - 0.5) / 0.47;
         let v = (0.985 - ((y % cell) as f32 + 0.5) / cell as f32) / 0.97;
         let p = Vec2::new(u * span.x * 0.5, v * span.y);
-        let mut hit: Option<(Vec3, Vec3, f32)> = None;
+        let mut hit = None;
         let mut owner = NONE;
         let mut wood_alpha = 0u8;
         if u.abs() <= 1.0 && (0.0..=1.0).contains(&v) {
+            if k == Leafage::Beech && i >= NEAR+3 { hit = beech::interior(i, p, seed, &things[i], growth); }
             for (j, l) in things[i].iter().enumerate() {
                 let q = p - l.at;
                 let along = q.dot(l.dir) / l.len.max(1e-5);
@@ -615,6 +621,7 @@ pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth:
                         tilt + l.dir * (curl * 1.6 * along.powi(3)) + across * (curl * s * s + 0.18 * s)
                     } else { tilt };
                     let c = l.color * (1.0 + 0.10 * noise(Vec3::new(p.x * 90.0, p.y * 90.0, i as f32), seed)) * (1.0 - 0.12 * smoothstep(0.7, 1.0, along));
+                    let c = if k == Leafage::Beech { beech::margin(l, along, s, c) } else { c };
                     hit = Some((c.lerp(c * 1.5 + 0.02, vein * 0.5), tilt.extend(1.0).normalize(), if k == Leafage::Hedge { 0.42 } else { BLADE }));
                     owner = j as u16;
                 }
@@ -622,7 +629,9 @@ pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth:
         }
         match hit {
             Some((c, m, r)) => {
-                let alpha = if owner != NONE && things[i][owner as usize].wood { wood_alpha } else { 255 };
+                let wood = owner != NONE && things[i][owner as usize].wood;
+                let alpha = if wood { wood_alpha } else { 255 };
+                let through = if k == Leafage::Beech && wood { 0. } else { through };
                 let c = c * tint;
                 let m = down(m) * 0.5 + 0.5;
                 ([to_srgb8(c.x), to_srgb8(c.y), to_srgb8(c.z), alpha], [to_u8(m.x), to_u8(m.y), to_u8(m.z), 255], [255, to_u8(r), 0, to_u8(through)], owner)
@@ -651,6 +660,10 @@ pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth:
     }
     for (p, d) in tex.albedo.mips[0].chunks_exact_mut(4).zip(coverage) {
         p[3] = d;
+    }
+    if k == Leafage::Beech {
+        beech::cover(&mut tex.albedo, growth);
+        beech::hold(&mut tex, &things, tint);
     }
     tex
 }
@@ -904,9 +917,10 @@ mod tests {
         let tone = (0..4).map(|i| dice(i).f()).sum::<f32>() / 4.0;
         let kinds = [Leafage::Oak, Leafage::Pine, Leafage::Beech, Leafage::Birch, Leafage::Hedge, Leafage::Reed, Leafage::Beard, Leafage::Ivy].map(|k| (k, false));
         for (k, real) in kinds.into_iter().chain([(Leafage::Birch, true)]) {
-            let t = if real { paint_sprays(k, seed, 2048, Vec3::ONE, 1.0, Some((false, &limbs))) } else { paint_tree(k, seed, 2048, Vec3::ONE, 1.0) };
+            let t = if real { paint_sprays(k, seed, 2048, Vec3::ONE, 1.0, Some((None, &limbs))) } else { paint_tree(k, seed, 2048, Vec3::ONE, 1.0) };
             let (n, cell, span) = (2048, 2048 / SIDE, k.span());
             // Against the drawing, right and up: blades, then strokes. After that each smaller copy against the full picture.
+            let mut fill = [(0f32, 0f32); 2];
             let (mut sums, mut copies) = ([[(0f32, 0f32); 2]; 2], [[(0f32, 0f32); 2]; 3]);
             for i in 0..SLOTS {
                 let mut card = MeshData::default();
@@ -943,7 +957,13 @@ mod tests {
                     let Some(l) = things.iter().rev().find(|l| {
                         let (a, s) = (along(l), across(l).abs());
                         if l.line { (-0.03..=1.03).contains(&a) && s < l.half.max(texel * 0.55) } else { a > 0.0 && a < 1.0 && s / l.half < shape(k, a, across(l).signum(), l.seed) }
-                    }) else { continue };
+                    }) else {
+                        // The fill of a far beech has waves and no upper side either.
+                        if k == Leafage::Beech && i >= NEAR + 3 && let Some((_, drawn, _)) = beech::interior(i, p, seed, &things, 1.0) {
+                            for c in 0..2 { fill[c] = (fill[c].0 + lean[c] * drawn[c], fill[c].1 + drawn[c] * drawn[c]) }
+                        }
+                        continue
+                    };
                     let out = Vec2::new(l.dir.y, -l.dir.x) * across(l).signum();
                     for c in 0..2 { let s = &mut sums[l.line as usize][c]; *s = (s.0 + lean[c] * out[c], s.1 + out[c] * out[c]) }
                 }
@@ -962,6 +982,11 @@ mod tests {
             let share = |s: [(f32, f32); 2]| s.map(|(a, b)| if b > 1.0 { a / b } else { f32::NAN });
             let ([blades, strokes], copies) = (sums.map(share), copies.map(share));
             println!("{k:?}{}, right and up: blades {blades:.2?}, strokes {strokes:.2?}, smaller copies against the full picture {copies:.2?}", if real { " on its tree" } else { "" });
+            if k == Leafage::Beech {
+                let fill = share(fill);
+                println!("Beech, the fill of its far pictures: {fill:.2?}");
+                if !fill.iter().all(|v| (0.9..1.1).contains(v)) { wrong.push(format!("the fill of a far beech leans another way, {fill:.2?}")) }
+            }
             // Each kind has to show what it has. No number is wrong too, so every check asks for what is right.
             let has_blades = matches!(k, Leafage::Oak | Leafage::Beech | Leafage::Birch | Leafage::Hedge);
             if has_blades && !blades.iter().all(|v| *v < -0.05) { wrong.push(format!("{k:?}: its blades do not lean inwards, {blades:.2?}")) }
