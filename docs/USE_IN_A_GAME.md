@@ -676,7 +676,7 @@ for piece in &hit.pieces {
 - **Outlines:** `Heart`, `Arch`, `Star`, `Ring`, `Ball`, `Block`, `Teapot`, `Rabbit`, `Lines` (your own closed lines) and `Mesh` (your own triangles). Open undersides, split edges and crossing parts are closed for you.
 - **Levers in `Carve`:** `strict` (broken rock: 0 hints at the shape, 1 keeps to it), `age` (cut rock: 0 today, 1 covered in stains and lichen), `marks` (saw grooves), `puff` (how far flat outlines swell).
 - **Other ways to break:** `shatter(count, seed)` for the whole rock, `halve(at, normal, rough, seed)` for one plane.
-- **`Struck::fall`** works out how the pieces drop and come to rest, if you have no physics engine.
+- **`Struck::fall`** works out how the pieces drop and come to rest, if you have no physics engine. Each path holds 60 places a second. Play each path to its own end and then keep its last place. The heap settles when every piece has support and moves less than a millimetre over the last fifth of a second. The simulation stops after nine seconds even if a piece is still moving.
 - **Bake at load or compile time.** Working out a blow takes about half a second, and each piece then bakes like a small rock. For breakables, bake whole and broken versions ahead and swap them.
 - **Meshes and jobs saved with `serde` belong to one version.** `MeshData` has a new field `below` in the middle. A file or a browser worker from before cannot read what the new version writes, nor the other way round. Bake again, and update the page and its worker together.
 - **Pieces rely on the same version of the generator.** A saved `RockParams` with chops looks different after an update.
