@@ -26,6 +26,8 @@ jobs:
       # A green test hides what it prints. These numbers show whether two systems make the same trees, wall and rocks.
       - run: cargo test --release --locked -p artifactgen --test grown -- --exact assets_have_a_print --nocapture
       - run: cargo build --release --locked -p playground
+      - if: runner.os == 'Linux'
+        run: cargo test --release --locked -p playground --bin playground
   web:
     runs-on: ubuntu-latest
     steps:

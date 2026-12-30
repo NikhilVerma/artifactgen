@@ -95,6 +95,8 @@ pub struct Made {
     draft: bool,
     /// The settings moved on before this was done.
     stopped: bool,
+    /// A worker failed, and why. The scene before this one stays.
+    lost: Option<String>,
     pub rock: Option<(RockParams, Arc<RockAsset>)>,
     debris: Option<(RockParams, Vec<Arc<RockAsset>>)>,
     /// The rock after hammer and saw, and a bake of every part.
@@ -127,6 +129,8 @@ pub struct Forge {
     /// Key of the last full build, and of the last draft.
     built: Option<String>,
     drafted: Option<String>,
+    /// Key of settings that no worker could bake. Other settings are a new try.
+    lost: Option<String>,
     seen: String,
     since: bevy::platform::time::Instant,
     last: Made,
@@ -220,14 +224,15 @@ fn median(v: &mut [f32]) -> f32 {
 }
 /// Leaves out what `Spec::off` names: ssao, contact, soft (sun shadows), dof, taa, bloom, sky_once (filters the sky's light every frame, as Bevy does), sun_shadow, prepass (needs ssao, contact, taa and dof off too).
 /// `receive` handles the parts of a thing: its part names, a name with a level such as leaves:2, turning (the old far tree), tree_shadow, through (light through leaves), cut (holes in leaves), cut_twice (see `ThingHandles::cut_once`).
+/// Is this a device that gives a shader no more than 16 textures? Browsers promise no more.
+#[derive(Resource)]
+struct Few(bool);
 #[allow(clippy::type_complexity)]
-fn without(mut cmd: Commands, cur: Option<Res<Current>>, cam: Single<Entity, With<MainCam>>, sun: Single<(Entity, &mut DirectionalLight), With<Sun>>, mut last: Local<Vec<String>>) {
+fn without(mut cmd: Commands, few: Res<Few>, turf: Query<(), With<MeshMaterial3d<TurfMaterial>>>, cur: Option<Res<Current>>, cam: Single<Entity, With<MainCam>>, sun: Single<(Entity, &mut DirectionalLight), With<Sun>>, mut last: Local<Vec<String>>) {
     let Some(cur) = cur else { return };
-    #[allow(unused_mut)]
     let mut off = cur.0.off.clone();
-    // The mixed ground with sky and SSAO takes 17 textures, and browsers promise 16.
-    #[cfg(target_arch = "wasm32")]
-    if cur.0.field != Field::None { off.push("ssao".into()) }
+    // The mixed ground with sky and SSAO takes 17 textures. What counts is the ground on screen: while the next scene bakes, the old one stays.
+    if few.0 && !turf.is_empty() { off.push("ssao".into()) }
     let has = |n: &str| off.iter().any(|o| o == n);
     let e = *cam;
     let (_, mut d) = sun.into_inner();
@@ -273,7 +278,8 @@ impl Plugin for StagePlugin {
         app.add_plugins((CoverPlugin, MeadowPlugin, StonePlugin, crate::sky_once::SkyOncePlugin))
             .insert_resource(Wind { strength: std::env::var("WIND").ok().and_then(|w| w.parse().ok()).unwrap_or(if calm && !film { 0.0 } else { 0.35 }), ..default() })
             .insert_resource(DefaultOpaqueRendererMethod::forward())
-            .insert_resource(Forge { tx, rx: Mutex::new(rx), busy: false, rough: false, drafting: false, built: None, drafted: None, seen: String::new(), since: bevy::platform::time::Instant::now(), last: Made::default(), last_draft: Made::default(), stop: Arc::default() })
+            .insert_resource(Few(cfg!(target_arch = "wasm32")))
+            .insert_resource(Forge { tx, rx: Mutex::new(rx), busy: false, rough: false, drafting: false, built: None, drafted: None, lost: None, seen: String::new(), since: bevy::platform::time::Instant::now(), last: Made::default(), last_draft: Made::default(), stop: Arc::default() })
             .insert_resource(DirectionalLightShadowMap { size: 4096 })
             .insert_resource(GlobalAmbientLight::NONE)
             .init_resource::<Info>()
@@ -395,13 +401,15 @@ fn build(cur: Option<Res<Current>>, mut forge: ResMut<Forge>, shots: Option<Res<
     let k = key(&cur.0);
     if forge.built.as_ref() == Some(&k) {
         forge.seen = k;
-        if forge.rough && !forge.busy {
-            // Back to settings that are already baked, while a draft of others is on screen.
+        if (forge.rough || forge.lost.is_some()) && !forge.busy {
+            // Back to settings that are already baked, while a draft of others is on screen, or word of others that did not work.
+            forge.lost = None;
             forge.busy = true;
             let _ = forge.tx.send(forge.last.clone());
         }
         return;
     }
+    if forge.lost.as_ref() == Some(&k) { return }
     if forge.seen != k {
         // Only one bake at a time keeps the computer quick.
         forge.stop.store(true, Ordering::Relaxed);
@@ -490,6 +498,11 @@ fn gather(mut o: NonSendMut<Orders>, f: Res<Forge>) {
         if !w.collect() {
             return true;
         }
+        if let Some(why) = w.lost.take() {
+            // Not baked here instead: that would freeze the page.
+            let _ = f.tx.send(Made { spec: w.wanted.clone(), draft: w.draft, lost: Some(why), ..default() });
+            return false;
+        }
         // Everything heavy is here now, so the rest takes a moment.
         let made = make(&w.make_this, &[std::mem::take(&mut w.got), f.last.clone(), f.last_draft.clone()], w.draft, stop);
         let _ = f.tx.send(Made { spec: w.wanted.clone(), draft: w.draft, ..made });
@@ -509,7 +522,8 @@ impl Made {
             Job::Meadow(p, l, g) => self.field.as_ref().is_some_and(|f| f.0 == (p.clone(), l.clone(), g.clone())),
         }
     }
-    pub fn keep(&mut self, j: &artifactgen::job::Job, d: artifactgen::job::Done) {
+    /// False if this is not what the job asked for.
+    pub fn keep(&mut self, j: &artifactgen::job::Job, d: artifactgen::job::Done) -> bool {
         use artifactgen::job::{Done, Job};
         match (j, d) {
             (Job::Rock(p), Done::Rock(Ok(r))) => self.rock = Some((p.clone(), Arc::new(r))),
@@ -526,8 +540,9 @@ impl Made {
                 self.field = Some(((p.clone(), l.clone(), g.clone()), Arc::new(m)));
             }
             (_, Done::Rock(Err(e))) => error!("{e}"),
-            _ => error!("a worker sent the wrong thing back"),
+            _ => return false,
         }
+        true
     }
 }
 #[cfg(not(target_arch = "wasm32"))]
@@ -617,7 +632,7 @@ fn make(s: &Spec, old: &[Made], draft: bool, stop: &AtomicBool) -> Made {
             Obstacle::trace(Vec2::ZERO, r.1.lods[r.1.lods.len().min(2) - 1].mesh.pos.iter().copied(), lift + 0.05)
         })
         .collect();
-    if s.dress && s.show_rock {
+    if s.dress && s.show_rock && !bare {
         let grow = |r: &RockAsset| dress(&s.site, &s.cover, &r.spots(spot_area(&s.cover), s.site.seed));
         m.coat = if m.bits.is_empty() { m.rock.iter().map(|r| grow(&r.1)).collect() } else { m.bits.iter().map(|r| grow(&r.1)).collect() };
     }
@@ -638,6 +653,18 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
     let k = key(&made.spec);
     if made.stopped {
         forge.busy = false;
+        return;
+    }
+    if let Some(why) = &made.lost {
+        if made.draft { forge.drafting = false } else { forge.busy = false }
+        // A draft that fails is no loss yet: the real one comes next.
+        if made.draft { return }
+        forge.lost = Some(k.clone());
+        if k == key(&cur.0) {
+            info.0 = format!("This scene did not work: {why}. The one before it stays");
+            #[cfg(target_arch = "wasm32")]
+            crate::web::lost(why);
+        }
         return;
     }
     if made.draft {
@@ -1008,4 +1035,45 @@ fn camera(cur: Option<Res<Current>>, cam: Single<(Entity, &mut Transform, &mut P
     *p = Projection::Perspective(PerspectiveProjection { fov, near: 0.01, ..default() });
     cmd.entity(e).insert(DepthOfField { mode: DepthOfFieldMode::Bokeh, focal_distance: c.dist, sensor_height: 0.024, aperture_f_stops: c.fstop, max_circle_of_confusion_diameter: 48.0, max_depth: 60.0 });
     *last = Some((c.clone(), from));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A meadow's first draft has no plants yet, so none may grow on the rock either.
+    #[test]
+    fn a_dressed_rock_in_a_meadow_waits_for_its_plants() {
+        let rock = RockParams { texture_size: 256, mesh_resolution: 40, sim_resolution: 64, lods: 2, ..default() };
+        let layer = Layer { amount: 1.0, plant: CoverParams { species: Species::StarMoss, texture_size: 64, variants: 2, density: 2.0, ..default() } };
+        let s = Spec { rock, dress: true, field: Field::Path, cover: vec![layer], ground: GroundParams { texture_size: 128, mesh_cells: 32, ..default() }, ..default() };
+        let stands = |m: &Made| m.coat.iter().flatten().chain(m.plants.iter()).all(|p| p.layer < m.cover.len());
+        let draft = make(&s, &[], true, &AtomicBool::default());
+        assert!(draft.field.is_none() && draft.cover.is_empty() && draft.rock.is_some());
+        assert!(stands(&draft), "a plant without its mesh");
+        let full = make(&s, &[draft], false, &AtomicBool::default());
+        assert!(full.field.is_some() && full.coat.iter().any(|c| !c.is_empty()), "nothing grows on the rock");
+        assert!(stands(&full));
+    }
+    /// The settings change at once, the picture only when the next scene is baked. SSAO must follow the picture.
+    #[test]
+    fn ssao_waits_until_the_mixed_ground_is_gone() {
+        for few in [true, false] {
+            let mut app = App::new();
+            app.insert_resource(Few(few)).insert_resource(Current(Spec::default())).add_systems(Update, without);
+            app.world_mut().spawn((Sun, DirectionalLight::default()));
+            let cam = app.world_mut().spawn(MainCam).id();
+            let has = |app: &mut App| { app.update(); app.world().get::<ScreenSpaceAmbientOcclusion>(cam).is_some() };
+            // The first run only notes that nothing is left out.
+            app.world_mut().entity_mut(cam).insert(ssao());
+            assert!(has(&mut app));
+            app.world_mut().resource_mut::<Current>().0.field = Field::Path;
+            assert!(has(&mut app), "the meadow still bakes");
+            let ground = app.world_mut().spawn(MeshMaterial3d::<TurfMaterial>(Handle::default())).id();
+            assert_eq!(has(&mut app), !few, "17 textures");
+            app.world_mut().resource_mut::<Current>().0.field = Field::None;
+            assert_eq!(has(&mut app), !few, "the old ground is still on screen");
+            app.world_mut().despawn(ground);
+            assert!(has(&mut app), "SSAO does not come back");
+        }
+    }
 }

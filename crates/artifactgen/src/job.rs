@@ -83,6 +83,11 @@ mod tests {
         assert!(!got.is_empty() && got.has_drifts());
         assert_eq!((got.params, got.species, got.ground, got.bloom), (m.params, m.species, m.ground, m.bloom));
         assert_eq!(got.above[0].orm.mips, m.above[0].orm.mips);
+        assert_eq!((got.tiles.len(), got.above.len()), (m.tiles.len(), m.above.len()));
+        let sizes = |t: &meadow::Tile| t.levels.iter().chain(&t.flowers).map(|l| (l.0, l.1.pos.len(), l.1.idx.len())).collect::<Vec<_>>();
+        assert!(sizes(&m.tiles[0]).len() > 2);
+        assert_eq!(sizes(&got.tiles[0]), sizes(&m.tiles[0]));
+        assert_eq!(got.tiles[0].plants.len(), m.tiles[0].plants.len());
         for (a, b) in got.tiles[0].levels.iter().zip(&m.tiles[0].levels) { assert_eq!((a.0, &a.1.pos, &a.1.idx), (b.0, &b.1.pos, &b.1.idx)) }
     }
 }

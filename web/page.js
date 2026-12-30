@@ -59,7 +59,15 @@ window.page = {
   shown(what) {
     document.body.dataset.shown = what;
     if (!seen) { seen = true; $('cover').classList.add('gone'); }
+    $('lost').hidden = true;
     tell();
+  },
+  // A tab from before an update may meet new workers, or a phone may run out of memory. Both are cured by a fresh page.
+  lost(why) {
+    console.error(why);
+    if (!seen && $('ring')) stop('This scene did not work', 'Loading the page again may help.');
+    $('why').textContent = seen ? 'This scene did not work, so the one before it stays. Loading the page again may help.' : why;
+    $('lost').hidden = false;
   },
 };
 // The right button moves the camera.

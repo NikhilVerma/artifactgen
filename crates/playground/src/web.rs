@@ -22,6 +22,9 @@ unsafe extern "C" {
     /// Tells the page what is on screen: "draft" or "full".
     #[wasm_bindgen(js_namespace = ["window", "page"], js_name = shown)]
     pub fn shown(what: &str);
+    /// Tells the page that a scene did not work, and why. It offers to load itself again.
+    #[wasm_bindgen(js_namespace = ["window", "page"], js_name = lost)]
+    pub fn lost(why: &str);
 }
 static BAKED: Mutex<Vec<(u32, Result<Vec<u8>, String>)>> = Mutex::new(vec![]);
 static SKIES: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(vec![]);
@@ -76,6 +79,8 @@ pub struct Waiting {
     pub draft: bool,
     jobs: Vec<(u32, Job)>,
     pub got: Made,
+    /// Why a worker failed.
+    pub lost: Option<String>,
 }
 impl Waiting {
     pub fn new(make_this: Spec, wanted: Spec, draft: bool, jobs: Vec<Job>) -> Waiting {
@@ -92,23 +97,28 @@ impl Waiting {
             };
             ask_bake(*id, &serde_json::to_string(j).unwrap(), &name);
         }
-        Waiting { make_this, wanted, draft, jobs, got: Made::default() }
+        Waiting { make_this, wanted, draft, jobs, got: Made::default(), lost: None }
     }
     pub fn stop(&self) {
         self.jobs.iter().for_each(|j| cancel(j.0));
     }
-    /// Takes in what came back. True when nothing is missing.
+    /// Takes in what came back. True when nothing is missing any more, or when a worker failed: then `lost` says why.
     pub fn collect(&mut self) -> bool {
         let mut b = BAKED.lock().unwrap();
         self.jobs.retain(|(id, job)| {
             let Some(i) = b.iter().position(|x| x.0 == *id) else { return true };
             let (_, r) = b.swap_remove(i);
             match r.and_then(|b| Done::read(&b)) {
-                Ok(d) => self.got.keep(job, d),
-                Err(e) => bevy::log::error!("a bake failed: {e}"),
+                Ok(d) => if !self.got.keep(job, d) { self.lost = Some("a worker sent the wrong thing back".into()) },
+                Err(e) => self.lost = Some(e),
             }
             false
         });
+        if let Some(why) = &self.lost {
+            bevy::log::error!("a bake failed: {why}");
+            self.stop();
+            return true;
+        }
         self.jobs.is_empty()
     }
 }
