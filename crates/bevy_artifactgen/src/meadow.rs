@@ -976,7 +976,9 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Enti
 
     let mut left = std::mem::take(&mut now.plants);
     let near = m.laws.near;
-    let to = near * 0.9..near * 1.2;
+    // Bevy fades by leaving out pixels in a fixed pattern, and whoever stands still sees it. So the change-over is short, 8 cm at 1.1 m:
+    // only a few plants are in it at a time, and at walking pace each one for a twelfth of a second. The blades grow in over a longer way.
+    let to = near * 1.01..near * 1.08;
     if !f.covers.is_empty() {
         for c in within(to.end + STEP + TILE * 0.71) {
             let (tile, turns) = m.at(c.x, c.y);
