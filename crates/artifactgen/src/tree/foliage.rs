@@ -112,6 +112,8 @@ fn shape(k: Leafage, v: f32, side: f32, seed: u32) -> f32 {
         _ => bell(0.4, 0.8),
     }
 }
+/// Strokes are drawn with y up. The bitangent of a card points down its picture, and green goes along that.
+fn down(lean: Vec3) -> Vec3 { Vec3::new(lean.x, -lean.y, lean.z) }
 fn line(out: &mut Vec<Leaf>, a: Vec2, b: Vec2, half: f32, color: Vec3) {
     out.push(Leaf { at: a, dir: (b - a).normalize_or(Vec2::Y), len: a.distance(b), half, color, lean: Vec2::ZERO, seed: 0, line: true, wood: false });
 }
@@ -622,7 +624,7 @@ pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth:
             Some((c, m, r)) => {
                 let alpha = if owner != NONE && things[i][owner as usize].wood { wood_alpha } else { 255 };
                 let c = c * tint;
-                let m = m * 0.5 + 0.5;
+                let m = down(m) * 0.5 + 0.5;
                 ([to_srgb8(c.x), to_srgb8(c.y), to_srgb8(c.z), alpha], [to_u8(m.x), to_u8(m.y), to_u8(m.z), 255], [255, to_u8(r), 0, to_u8(through)], owner)
             }
             None => ([0, 0, 0, wood_alpha], [128, 128, 255, 255], [255, 150, 0, 0], NONE),
@@ -762,7 +764,7 @@ fn spray_mips(tex: &mut PbrTextures, kind: Leafage, sprays: &[Vec<Leaf>], owner:
             }
         }
         for (t, l) in sums.iter_mut().zip(&sprays[i]).filter(|(t, _)| t.3 == 0.0) {
-            *t = (l.color * tint * if l.line { FLAT } else { 1.0 }, l.lean.extend(if l.line { 0.7 } else { 1.0 }).normalize(), if l.line { 178.0 } else { BLADE * 255.0 }, 1.0);
+            *t = (l.color * tint * if l.line { FLAT } else { 1.0 }, down(l.lean.extend(if l.line { 0.7 } else { 1.0 }).normalize()), if l.line { 178.0 } else { BLADE * 255.0 }, 1.0);
         }
         (sums, seen)
     }).collect();
@@ -882,6 +884,104 @@ mod tests {
             if !(all.windows(2).all(|w| w[1] > w[0] - 0.01) && all[4] > all[0] + least && all[4] < 0.95) { wrong.push(k) }
         }
         assert!(wrong.is_empty(), "{wrong:?}");
+    }
+    /// What the normal map says at a pixel, turned by the card it hangs on: right, up and towards the eye.
+    fn on_card(card: &MeshData, bump: &[u8]) -> Vec3 {
+        let (n, t) = (card.nrm[0], card.tan[0]);
+        let b = [0, 1, 2].map(|c| bump[c] as f32 / 127.5 - 1.0);
+        t.truncate() * b[0] + n.cross(t.truncate()) * t.w * b[1] + n * b[2]
+    }
+    /// A round stroke leans outwards from its middle and the two halves of a blade lean inwards, upright and lying alike. Once every lean went
+    /// the wrong way along the height of the picture, and the upper rim of a needle took its light from below.
+    #[test]
+    fn leaves_and_strokes_lean_the_way_they_are_drawn() {
+        let seed = 3u32;
+        let mut wrong = vec![];
+        for k in [Leafage::Oak, Leafage::Pine, Leafage::Beech, Leafage::Birch, Leafage::Hedge, Leafage::Reed, Leafage::Beard, Leafage::Ivy] {
+            let t = paint_tree(k, seed, 2048, Vec3::ONE, 1.0);
+            let (n, cell, span) = (2048, 2048 / SIDE, k.span());
+            // Against the drawing, right and up: blades, then strokes. After that each smaller copy against the full picture.
+            let (mut sums, mut copies) = ([[(0f32, 0f32); 2]; 2], [[(0f32, 0f32); 2]; 3]);
+            for i in 0..SLOTS {
+                let mut card = MeshData::default();
+                super::super::card(&mut card, Vec3::ZERO, Vec3::Y, Vec3::Z, span, i, 0.0, 1, Vec3::ZERO, [0.0; 2], 1.0);
+                for (n, t) in card.nrm.iter_mut().zip(&mut card.tan) { (*n, *t) = (Vec3::Z, Vec3::X.extend(t.w)) }
+                let (low, high) = (card.uv[0], card.uv[3]);
+                let things = arrange(k, i, &mut Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf), 1.0);
+                let solid = |o: usize| t.albedo.mips[0][o * 4 + 3] >= 128;
+                let place = |x: usize, y: usize| (i / SIDE * cell + y) * n + i % SIDE * cell + x;
+                for (x, y) in (0..cell * cell).map(|o| (o % cell, o / cell)).filter(|(x, y)| solid(place(*x, *y))) {
+                    let o = place(x, y);
+                    // The card itself says which place of the world shows this pixel.
+                    let uv = (Vec2::new((o % n) as f32, (o / n) as f32) + 0.5) / n as f32;
+                    let share = (uv - low) / (high - low);
+                    let p = card.pos[0].lerp(card.pos[3], share.x).with_y(lerp(card.pos[0].y, card.pos[3].y, share.y)).truncate();
+                    let lean = on_card(&card, &t.normal.mips[0][o * 4..]);
+                    if k == Leafage::Ivy {
+                        // No side of its waves is the upper one, so only the drawing can say.
+                        let up = noise(Vec3::new(p.x / span.x * 4.0, p.y / span.y * 4.0, i as f32 + 40.0), seed) * 0.35;
+                        sums[1][1] = (sums[1][1].0 + lean.y * up, sums[1][1].1 + up * up);
+                        continue;
+                    }
+                    if k == Leafage::Reed && i < 12 {
+                        if t.normal.mips[0][o * 4 + 1] != 128 { wrong.push(format!("the blade of a reed leans at {x} {y}")); break }
+                        continue;
+                    }
+                    let texel = (span.x / 0.94).max(span.y / 0.97) / cell as f32;
+                    let across = |l: &Leaf| l.dir.y * (p - l.at).x - l.dir.x * (p - l.at).y;
+                    let along = |l: &Leaf| (p - l.at).dot(l.dir) / l.len.max(1e-5);
+                    let Some(l) = things.iter().rev().find(|l| {
+                        let (a, s) = (along(l), across(l).abs());
+                        if l.line { (-0.03..=1.03).contains(&a) && s < l.half.max(texel * 0.55) } else { a > 0.0 && a < 1.0 && s / l.half < shape(k, a, across(l).signum(), l.seed) }
+                    }) else { continue };
+                    let out = Vec2::new(l.dir.y, -l.dir.x) * across(l).signum();
+                    for c in 0..2 { let s = &mut sums[l.line as usize][c]; *s = (s.0 + lean[c] * out[c], s.1 + out[c] * out[c]) }
+                }
+                for (level, sum) in copies.iter_mut().enumerate() {
+                    let step = 2usize << level;
+                    for (x, y) in (0..(cell / step).pow(2)).map(|o| (o % (cell / step), o / (cell / step))) {
+                        let under: Vec<usize> = (0..step * step).map(|q| place(x * step + q % step, y * step + q / step)).filter(|o| solid(*o)).collect();
+                        let small = (i / SIDE * cell / step + y) * (n / step) + i % SIDE * cell / step + x;
+                        if under.len() * 2 < step * step || t.albedo.mips[level + 1][small * 4 + 3] < 128 { continue }
+                        let full = under.iter().map(|o| on_card(&card, &t.normal.mips[0][o * 4..])).sum::<Vec3>() / under.len() as f32;
+                        let lean = on_card(&card, &t.normal.mips[level + 1][small * 4..]);
+                        for c in 0..2 { sum[c] = (sum[c].0 + lean[c] * full[c], sum[c].1 + full[c] * full[c]) }
+                    }
+                }
+            }
+            let share = |s: [(f32, f32); 2]| s.map(|(a, b)| if b > 1.0 { a / b } else { f32::NAN });
+            let ([blades, strokes], copies) = (sums.map(share), copies.map(share));
+            println!("{k:?}, right and up: blades {blades:.2?}, strokes {strokes:.2?}, smaller copies against the full picture {copies:.2?}");
+            // What a kind does not have is no number.
+            if blades.iter().any(|v| *v > -0.05) { wrong.push(format!("{k:?}: its blades lean outwards, {blades:.2?}")) }
+            if strokes.iter().any(|v| *v < 0.2) { wrong.push(format!("{k:?}: its strokes lean inwards, {strokes:.2?}")) }
+            if blades[1].is_nan() && strokes[1].is_nan() { wrong.push(format!("{k:?}: nothing was compared")) }
+            if copies.iter().flatten().any(|v| *v < 0.4) { wrong.push(format!("{k:?}: a smaller copy leans another way, {copies:.2?}")) }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+    /// A stroke that the full picture hides has no pixels to take its lean from. A smaller copy that shows it goes by the stroke itself.
+    #[test]
+    fn a_hidden_stroke_leans_right_in_a_smaller_copy() {
+        let n = 256u32;
+        let fill = |c: [u8; 4], kind| Tex::new(n, n, kind, c.repeat((n * n) as usize));
+        let mut t = PbrTextures { albedo: fill([0; 4], TexKind::Color), normal: fill([128, 128, 255, 255], TexKind::Normal), orm: fill([255, 150, 0, 0], TexKind::Linear) };
+        let span = Leafage::Oak.span();
+        let sprays: Vec<Vec<Leaf>> = (0..SLOTS).map(|_| {
+            let mut s = vec![];
+            line(&mut s, Vec2::new(0.0, span.y * 0.1), Vec2::new(0.0, span.y * 0.9), 0.02, Vec3::ONE);
+            s[0].lean = Vec2::new(0.3, 0.6);
+            s
+        }).collect();
+        spray_mips(&mut t, Leafage::Oak, &sprays, &vec![NONE; (n * n) as usize], Vec3::ONE);
+        let mut card = MeshData::default();
+        super::super::card(&mut card, Vec3::ZERO, Vec3::Y, Vec3::Z, span, 0, 0.0, 1, Vec3::ZERO, [0.0; 2], 1.0);
+        for (n, t) in card.nrm.iter_mut().zip(&mut card.tan) { (*n, *t) = (Vec3::Z, Vec3::X.extend(t.w)) }
+        for (level, m) in t.normal.mips.iter().enumerate().skip(1) {
+            let leans: Vec<Vec3> = m.chunks_exact(4).filter(|p| p[0] > 140).map(|p| on_card(&card, p)).collect();
+            println!("copy {level}: {} pixels of the stroke, the first leans {:.2?}", leans.len(), leans.first());
+            assert!(!leans.is_empty() && leans.iter().all(|l| l.x > 0.2 && l.y > 0.4), "copy {level}: {:.2?}", leans.first());
+        }
     }
     /// The cards of an oak grow with the tree, but its leaves must not: once a 20 m oak had leaves of 14 cm.
     #[test]

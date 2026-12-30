@@ -1599,3 +1599,69 @@ fn the_upper_rim_of_a_twig_takes_the_light_from_above() {
         assert!(rim[0][0] > rim[0][1] * 1.5 && rim[1][1] > rim[1][0] * 1.5, "{what}: the light is on the wrong side, {rim:?}");
     }
 }
+/// Needles are round strokes on a flat card. Red light comes from above and blue light from below, both from the side of the eye: the upper rims shine redder than
+/// the lower ones. From behind it is the other way round, for the back of a leaf sinks where its front rises. The real card near by and its turning picture agree.
+#[test]
+#[ignore = "needs a graphics card"]
+fn the_upper_rim_of_a_needle_takes_the_light_from_above() {
+    use bevy_artifactgen::artifactgen::{glam, mesh::MeshData, thing::{Baked, Level, Part}};
+    const SIDE: usize = 1600;
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() }).insert_resource(bevy::light::GlobalAmbientLight::NONE);
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let t = generate_tree(&TreeParams { bark_size: Some(256), texture_size: 1024, ..TreeParams::fit(TreeKind::Pine, 12.0, 3) });
+        let (m, mut tex) = (&t.lods[0].leaves, t.leaves.unwrap());
+        // Black needles only shine, so their own colour does not count.
+        for p in tex.albedo.mips.iter_mut().flat_map(|m| m.chunks_exact_mut(4)) { p[..3].fill(0) }
+        // The picture of the first card with the handedness of its mesh, on a flat square.
+        let uv = m.idx.chunks_exact(3).take(4).flatten().map(|i| m.uv[*i as usize]);
+        let (low, high) = uv.fold((glam::Vec2::MAX, glam::Vec2::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        let mut mesh = MeshData::default();
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            mesh.push(glam::Vec3::new(x - 0.5, y, 0.0), glam::Vec3::Z, glam::Vec2::new(low.x + (high.x - low.x) * x, high.y + (low.y - high.y) * y), glam::Vec3::X.extend(m.tan[0].w), glam::Vec2::new(0.0, 1.0));
+        }
+        mesh.idx = vec![0, 1, 2, 0, 2, 3];
+        for (row, from) in [1e4, 0.0].into_iter().enumerate() {
+            let turning = Some(Turning::draw(&[(&mesh, &tex)], 4096, 0.0, from));
+            let part = Part { name: "leaves".into(), at: glam::Vec3::ZERO, levels: vec![Level { mesh: mesh.clone(), tex: 0, until: 1e4 }], leafy: true, swings: 0.001 };
+            let h = upload_thing(&Baked { parts: vec![part], tex: vec![tex.clone()], turning, ms: 0.0 }, &mut meshes, &mut leaves, &mut far, &mut images);
+            for back in [0.0, 1.0] {
+                let at = Transform::from_xyz(back * 1.2 - 0.6, 0.1 - row as f32 * 1.2, 0.0);
+                spawn_thing(&mut cmd, &h, at.with_rotation(Quat::from_rotation_y(back * std::f32::consts::PI)), 1.0);
+            }
+        }
+        let mut picture = Image::new_target_texture(SIDE as u32, SIDE as u32, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::linear_rgb(0.0, 1.0, 0.0).into(), ..default() }, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(PerspectiveProjection { fov: 0.12, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 0.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y)));
+        for (y, color) in [(1.0, Color::linear_rgb(1.0, 0.0, 0.0)), (-1.0, Color::linear_rgb(0.0, 0.0, 1.0))] {
+            cmd.spawn((DirectionalLight { illuminance: 60000.0, color, ..default() }, Transform::from_xyz(0.0, y, 1.0).looking_at(Vec3::ZERO, Vec3::X)));
+        }
+        cmd.insert_resource(Target(picture));
+    });
+    let p = photo(app).expect("the device refused").0;
+    let on = |i: usize| p[i][1] < 128;
+    let mut wrong = vec![];
+    for (i, what) in ["near, front", "near, back", "turning, front", "turning, back"].into_iter().enumerate() {
+        // Red and blue on the upper rims, then on the lower ones.
+        let mut rim = [[0.0f32; 2]; 2];
+        let mut count = [0; 2];
+        for y in i / 2 * SIDE / 2 + 1..(i / 2 + 1) * SIDE / 2 - 1 {
+            for x in i % 2 * SIDE / 2..(i % 2 + 1) * SIDE / 2 {
+                let at = y * SIDE + x;
+                for (k, (out, back)) in [(at - SIDE, at + SIDE), (at + SIDE, at - SIDE)].into_iter().enumerate() {
+                    if on(at) && !on(out) && on(back) {
+                        count[k] += 1;
+                        for (c, v) in [(0, 0), (1, 2)] { rim[k][c] += (p[at][v] as f32 / 255.0).powf(2.2) }
+                    }
+                }
+            }
+        }
+        let [up, down] = rim.map(|r| r[0] / r[1].max(1e-6));
+        println!("{what}: red to blue {up:.3} on the upper rims, {down:.3} on the lower ones, {count:?} pixels, sums {rim:.2?}");
+        assert!(count.iter().all(|n| *n > 300) && rim.iter().flatten().all(|v| *v > 1.0), "{what}: too little to see");
+        let more = if i % 2 == 0 { up / down } else { down / up };
+        if more < 1.1 { wrong.push(format!("{what}: {more:.3}")) }
+    }
+    assert!(wrong.is_empty(), "the light is on the wrong rim: {wrong:#?}");
+}
