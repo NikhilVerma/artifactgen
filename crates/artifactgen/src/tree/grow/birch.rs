@@ -389,8 +389,8 @@ pub(super) fn curtain(
         .unwrap_or((p.height - 6.) / 14.)
         .clamp(0., 1.);
     let want = (demand.clamp(700., 9000.) * p.leaves).clamp(0., 36000.);
-    // How many sprigs the near tree has for each one in the far pictures. Set by real pictures, so that the crown keeps its brown at the step: 7 percent fewer at 12 m, 13 more at 20 m.
-    let near = if bare { lerp(0.93, 1.13, smoothstep(12., 20., p.height)) } else { 1. };
+    // How many sprigs the near tree has for each one in the far pictures. Set by real pictures, so that the crown keeps its brown at the step: 10 percent fewer at 12 m, 13 more at 20 m.
+    let near = if bare { lerp(0.90, 1.13, smoothstep(12., 20., p.height)) } else { 1. };
     let count = if bare {
         // The older the crown, the more room its veil of twigs has to fill.
         (lerp(850., 2600., age * age) * near.max(1.)) as usize

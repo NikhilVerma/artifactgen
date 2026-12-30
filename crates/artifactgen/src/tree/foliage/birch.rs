@@ -149,7 +149,7 @@ pub(super) fn winter(seed: u32, n: usize, tint: Vec3, fans: &Fans) -> PbrTexture
 
 /// With this many pixels to the metre a limb's picture shows all its twigs. With half of them it shows a little more than half:
 /// each stroke is twice as thick then, but more of them lie on top of each other.
-const PIXELS: f32 = 163.;
+const PIXELS: f32 = 172.;
 // A coverage threshold on averaged lines keeps intersections and loses
 // the twig between them. Thin by whole forks before drawing each mip.
 pub(super) fn winter_mips(tex: &mut PbrTextures, seed: u32, tint: Vec3, fans: &Fans) {
@@ -245,24 +245,25 @@ fn no_copy_of_the_twig_pictures_is_empty() {
     for (h, seed) in [(6., 1), (12., 3), (20., 2)] {
         let t = crate::tree::generate_tree(&TreeParams { leaves: 0., bark_size: Some(256), texture_size: 1024, ..TreeParams::fit(crate::skin::TreeKind::Birch, h, seed) });
         let mips = &t.leaves.as_ref().unwrap().albedo.mips;
-        assert_eq!(mips.len(), 11);
-        let used: Vec<usize> = (0..SLOTS).filter(|&k| { let n = 1024 / SIDE; (0..n * n).any(|i| mips[0][((k / SIDE * n + i / n) * 1024 + k % SIDE * n + i % n) * 4 + 3] >= 128) }).collect();
+        // Counted from 1024 on. A small birch starts at 512.
+        let skip = 11 - mips.len();
+        let used: Vec<usize> = (0..SLOTS).filter(|&k| { let all = 1024 >> skip; let n = all / SIDE; (0..n * n).any(|i| mips[0][((k / SIDE * n + i / n) * all + k % SIDE * n + i % n) * 4 + 3] >= 128) }).collect();
         assert!(used.len() > 8);
         let cover = |l: usize, k: usize, cut: f32, next: f32| {
             let n = 1024usize >> l;
             let cell = (n / SIDE).max(1);
-            let at = |m: usize, x: usize, y: usize| { let s = 1024usize >> m; mips[m][((y >> (m - l)) * s + (x >> (m - l))) * 4 + 3] as f32 };
+            let at = |m: usize, x: usize, y: usize| { let s = 1024usize >> m; mips[m - skip][((y >> (m - l)) * s + (x >> (m - l))) * 4 + 3] as f32 };
             let (x0, y0) = ((k % SIDE * n) / SIDE, (k / SIDE * n) / SIDE);
             let on = (0..cell * cell).filter(|i| { let (x, y) = (x0 + i % cell, y0 + i / cell); at(l, x, y) * (1. - next) + if next > 0. { at(l + 1, x, y) * next } else { 0. } >= cut }).count();
             on as f32 / (cell * cell) as f32
         };
         for &k in &used {
             let four = cover(6, k, 127.5, 0.);
-            for l in 0..=10 { assert!(l > 8 || cover(l, k, 127.5, 0.) > 0., "{h} m, picture {k}, size {}", 1024 >> l) }
+            for l in skip..=10 { assert!(l > 8 || cover(l, k, 127.5, 0.) > 0., "{h} m, picture {k}, size {}", 1024 >> l) }
             for l in 6..8 { assert!(cover(l, k, 127.5, 0.5) > 0., "{h} m, picture {k}, between {} and {}", 1024 >> l, 512 >> l) }
             assert!((cover(7, k, 127.5, 0.) - four).abs() <= 0.25, "{h} m, picture {k}: {four} at four pixels, {} at two", cover(7, k, 127.5, 0.));
         }
-        for l in 9..=10 { assert!(mips[l].chunks_exact(4).any(|p| p[3] >= 128), "{h} m, size {}", 1024 >> l) }
+        for l in 9..=10 { assert!(mips[l - skip].chunks_exact(4).any(|p| p[3] >= 128), "{h} m, size {}", 1024 >> l) }
     }
 }
 

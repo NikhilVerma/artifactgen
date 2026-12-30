@@ -1452,8 +1452,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
             let indices = m.idx.len();
             let round = (std::f32::consts::TAU * r0 / tile.x).round().max(1.0);
             let tip = tube(&mut m, &Tube { pts: &pts, sides, tile, round, swell: &|_, _| 1.0, give: &give, torn: end.then_some(p.seed ^ k as u32 * 31) });
-            // From afar the ends of a birch in leaf lie among its leaves. They stay open, and that pays for more limbs.
-            if far.is_some() && p.leaves > 0. { m.idx.truncate(tip) }
+            // From afar the ends of a birch in full leaf lie among its leaves. They stay open, and that pays for more limbs.
+            if far.is_some() && p.leaves >= 0.5 { m.idx.truncate(tip) }
             if stub {
                 // Flatten the bud cap to leave a blunt break.
                 let tip = m.pos.last_mut().unwrap();
@@ -1682,7 +1682,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let bark_sheet = || if grown {
         bark::bake(&bark_params, &foot, paired, p.tint, &lengths, h, &diameter, paper.then_some((p.kind == TreeKind::Birch,years,scars.as_slice())))
     } else { generate_sheet(&bark_params) };
-    let (mut bark, tex) = rayon::join(bark_sheet, || (full || silver).then(|| paint_sprays(leafage, p.seed, p.texture_size.min(if full {4096} else {1024}), p.tint, oak_scale, silver.then_some((!full,&fans)))));
+    let (mut bark, tex) = rayon::join(bark_sheet, || (full || silver).then(|| paint_sprays(leafage, p.seed, p.texture_size.min(if full {4096} else if h > 8. {1024} else {512}), p.tint, oak_scale, silver.then_some((!full,&fans)))));
     for brow in brows { brow.paint(&mut bark.tex.albedo,p.tint); }
     let mut lods: Vec<TreeLod> = (0..3).map(|l| TreeLod { wood: wood(l, Some(&bark), &gone, lines.as_ref()), leaves: leaves(l), until: h * [1.6, 4.0, 9.0][l] }).collect();
     // The finest leaves say how much sky each place sees, for every level alike, and for the wood under them.
