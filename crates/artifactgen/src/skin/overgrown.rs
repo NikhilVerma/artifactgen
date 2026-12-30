@@ -40,7 +40,7 @@ pub enum GrowError {
     Mesh,
     /// A UV lies outside 0 to 1. A picture that repeats would show the same moss everywhere.
     Repeats,
-    /// No face has area both on the mesh and in the picture.
+    /// No face can be painted, or more than a fifth of the surface has collapsed UVs.
     Collapsed,
     /// This share of the used picture belongs to more than one face, 0..1.
     Overlaps(f32),
@@ -54,7 +54,7 @@ impl std::fmt::Display for GrowError {
         match self {
             GrowError::Mesh => write!(f, "the mesh is broken: every corner needs a position and a UV that are numbers, and every triangle three corners that exist"),
             GrowError::Repeats => write!(f, "UVs have to stay between 0 and 1: moss grows into the picture, so the picture cannot repeat"),
-            GrowError::Collapsed => write!(f, "no face has room for moss: unwrap the mesh so its faces cover an area in the picture"),
+            GrowError::Collapsed => write!(f, "too little room for moss: unwrap the mesh so at least 80% of its surface has area in the picture"),
             GrowError::Overlaps(s) => write!(f, "{:.1} % of the picture is used by more than one face: unwrap the mesh so that each has its own spot", s * 100.0),
             GrowError::Large => write!(f, "more than {LIMIT} triangles: use a lighter mesh, or grow parts of the cliff that do not touch"),
             GrowError::Maps => write!(f, "grow over the maps before they are packed or compressed: RGBA with 8 bits, all three of one size"),
@@ -63,9 +63,11 @@ impl std::fmt::Display for GrowError {
 }
 impl std::error::Error for GrowError {}
 // A thread left by an atlas cut still shelters its neighbours, but has no place for moss or roots.
-fn paintable(m: &MeshData, t: &[u32]) -> bool {
+fn face_cross(m: &MeshData, t: &[u32]) -> Vec3 {
     let p = [0, 1, 2].map(|k| m.pos[t[k] as usize]);
-    if !grows((p[1] - p[0]).cross(p[2] - p[0])) { return false }
+    (p[1] - p[0]).cross(p[2] - p[0])
+}
+fn has_room(m: &MeshData, t: &[u32]) -> bool {
     let u = [0, 1, 2].map(|k| m.uv[t[k] as usize]);
     let long = (u[1] - u[0]).length().max((u[2] - u[1]).length()).max((u[0] - u[2]).length());
     (u[1] - u[0]).perp_dot(u[2] - u[0]).abs() > long * 3e-7
@@ -74,6 +76,8 @@ fn paintable(m: &MeshData, t: &[u32]) -> bool {
 // samples separately only within one growth spacing on the same island.
 fn overlaps(m: &MeshData, usable: &[bool], piece: &[u32]) -> (f32, f32) {
     const GRID: usize = 1024;
+    // Use the faces themselves. Smoothed vertex normals can hide a thin ledge.
+    let normal = |i: usize| face_cross(m, &m.idx[3 * i..][..3]).normalize();
     let mut seen = vec![u32::MAX; GRID * GRID];
     let (mut used, mut twice, mut distant) = (0u32, 0u32, 0u32);
     let uv = |i: usize| [0, 1, 2].map(|k| m.uv[m.idx[3 * i + k] as usize] * GRID as f32 - 0.5);
@@ -95,7 +99,8 @@ fn overlaps(m: &MeshData, usable: &[bool], piece: &[u32]) -> (f32, f32) {
             } else {
                 let j = *first as usize;
                 twice += 1;
-                if piece[i] != piece[j] || at(i, w).distance(at(j, weights(uv(j), p).unwrap())) > SPACING {
+                if piece[i] != piece[j] || at(i, w).distance(at(j, weights(uv(j), p).unwrap())) > SPACING
+                    || normal(i).dot(normal(j)) < -0.5 {
                     distant += 1;
                 }
             }
@@ -113,8 +118,17 @@ impl Host<'_> {
         let t = &self.tex;
         let whole = |t: &Tex| t.format == TexFormat::Rgba8 && t.mips.first().is_some_and(|m| m.len() == t.size as usize * t.height as usize * 4 && !m.is_empty());
         if ![&t.albedo, &t.normal, &t.orm].iter().all(|o| whole(o) && o.size == t.albedo.size && o.height == t.albedo.height) || !self.mask.is_none_or(whole) { return Err(GrowError::Maps) }
-        let usable: Vec<_> = m.idx.chunks_exact(3).map(|t| paintable(m, t)).collect();
-        if !usable.contains(&true) { return Err(GrowError::Collapsed) }
+        // Twice the area in world space. Many tiny slivers may cost less than one broad face.
+        let (mut kept, mut lost) = (0f64, 0f64);
+        let usable: Vec<_> = m.idx.chunks_exact(3).map(|t| {
+            let cross = face_cross(m, t);
+            if !grows(cross) { return false }
+            let area = cross.as_dvec3().length();
+            let ok = has_room(m, t);
+            if ok { kept += area } else { lost += area }
+            ok
+        }).collect();
+        if kept == 0. || lost * 4. > kept { return Err(GrowError::Collapsed) }
         let piece = pieces(m, &usable);
         let (all, distant) = overlaps(m, &usable, &piece);
         if distant > 0.005 || all > 0.05 { return Err(GrowError::Overlaps(all.min(1.0))) }

@@ -274,20 +274,39 @@ fn limestone_with_a_thread_face_grows_moss() {
 
 #[test]
 fn a_small_fold_can_share_moss_only_with_its_neighbour() {
-    // A metre square, then a lip that folds back over 2% of its picture.
+    // Positive back turns the lip under the panel. Negative folds only the UVs.
     let lip = |back: f32, depth: f32| {
         let mut m = MeshData::default();
         for (x, z) in [(0., 0.), (0.9, 0.), (1., 0.), (1. - back, depth)] {
             for y in [0., 1.] {
-                m.push(Vec3::new(x, y, z), Vec3::Z, Vec2::new(x, y), Vec3::X.extend(1.), Vec2::ONE);
+                m.push(Vec3::new(x, y, z), Vec3::Z, Vec2::new(1. - (1. - x).abs(), y), Vec3::X.extend(1.), Vec2::ONE);
             }
         }
         m.idx.extend([0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5, 4, 6, 5, 5, 6, 7]);
         overgrow(Host { mesh: &m, tex: maps(128), mask: None }, &much(0.1))
     };
-    assert!(lip(0.02, 0.02).is_ok());
-    assert!(matches!(lip(0.02, 0.5), Err(GrowError::Overlaps(_))));
-    assert!(matches!(lip(0.1, 0.02), Err(GrowError::Overlaps(_))));
+    assert!(lip(-0.02, 0.02).is_ok());
+    assert!(matches!(lip(0.02, 0.02), Err(GrowError::Overlaps(_))));
+    assert!(matches!(lip(-0.02, 0.5), Err(GrowError::Overlaps(_))));
+    assert!(matches!(lip(-0.1, 0.02), Err(GrowError::Overlaps(_))));
+}
+
+#[test]
+fn collapsed_area_counts_in_metres_instead_of_faces() {
+    // Both panels have two triangles. The second panel has no room in the map.
+    let panels = |width: f32| {
+        let mut m = MeshData::default();
+        for (x, u) in [(0., 0.), (1., 1.), (1. + width, 1.)] {
+            for y in [0., 1.] {
+                m.push(Vec3::new(x, y, 0.), Vec3::Z, Vec2::new(u, y), Vec3::X.extend(1.), Vec2::ONE);
+            }
+        }
+        m.idx.extend([0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5]);
+        overgrow(Host { mesh: &m, tex: maps(128), mask: None }, &much(0.1))
+    };
+    assert!(panels(0.25).is_ok()); // Exactly a fifth of the surface.
+    assert!(matches!(panels(0.26), Err(GrowError::Collapsed)));
+    assert!(matches!(panels(4.), Err(GrowError::Collapsed)));
 }
 
 /// A panel of strips 0.08 mm high, all on one spot of the picture. Thin faces carry plants like any others.
