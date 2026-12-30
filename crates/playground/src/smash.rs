@@ -36,6 +36,9 @@ impl Default for Hit {
 /// A part of the broken rock, where it came to rest.
 #[derive(Clone)]
 pub struct Part {
+    // Display quality may change between hits. Keep the original collision
+    // shape independently. Only the unbroken starting rock has none.
+    shape: Option<Arc<Piece>>,
     pub params: RockParams,
     /// Where its foot was on the whole rock.
     pub at: Vec3,
@@ -70,7 +73,7 @@ pub fn plain(p: &RockParams) -> RockParams {
 /// Goes on from an earlier state if it is a start of this one.
 pub fn replay(rock: &RockParams, base: Vec3, hits: &[Hit], old: &[&Broken], ground: &Ground) -> Broken {
     let start = old.iter().filter(|b| plain(&b.rock) == plain(rock) && b.base == base && b.hits.len() <= hits.len() && b.hits[..] == hits[..b.hits.len()]).max_by_key(|b| b.hits.len());
-    let mut b = start.map_or_else(|| Broken { rock: rock.clone(), base, hits: vec![], parts: vec![Part { params: rock.clone(), at: Vec3::ZERO, pos: base, rot: Quat::IDENTITY, born: 0, fall: Arc::new(vec![]) }] }, |b| (*b).clone());
+    let mut b = start.map_or_else(|| Broken { rock: rock.clone(), base, hits: vec![], parts: vec![Part { shape: None, params: rock.clone(), at: Vec3::ZERO, pos: base, rot: Quat::IDENTITY, born: 0, fall: Arc::new(vec![]) }] }, |b| (*b).clone());
     for h in &hits[b.hits.len()..] {
         b.hits.push(h.clone());
         let n = b.hits.len();
@@ -89,8 +92,17 @@ pub fn replay(rock: &RockParams, base: Vec3, hits: &[Hit], old: &[&Broken], grou
             Tool::Hammer => (-h.dir * 0.8 + Vec3::Y * 0.5) * 1.3,
             _ => Vec3::ZERO,
         };
-        let (rest, falls) = s.fall(push, p.rot, shift, |x, z| ground.height(x, z), h.seed);
-        let part = |q: &Piece, f: Fall| { let (pos, rot) = *f.last().unwrap(); Part { params: q.params.clone(), at: q.at, pos, rot, born: n, fall: Arc::new(f) } };
+        let others: Vec<_> = b.parts.iter().enumerate().filter(|(i, _)| *i != h.part)
+            .map(|(_, q)| (q.shape.as_deref().unwrap(), q.pos, q.rot)).collect();
+        let (rest, falls, paths) = s.fall_with(push, p.rot, shift, |x, z| ground.height(x, z), h.seed, &others);
+        for ((_, q), path) in b.parts.iter_mut().enumerate().filter(|(i, _)| *i != h.part).zip(paths) {
+            if path.len() > 1 {
+                (q.pos, q.rot) = *path.last().unwrap();
+                q.born = n;
+                q.fall = Arc::new(path);
+            }
+        }
+        let part = |q: &Piece, f: Fall| { let (pos, rot) = *f.last().unwrap(); Part { shape: Some(Arc::new(q.clone())), params: q.params.clone(), at: q.at, pos, rot, born: n, fall: Arc::new(f) } };
         b.parts[h.part] = part(&s.rest, rest);
         b.parts.extend(s.pieces.iter().zip(falls).map(|(q, f)| part(q, f)));
     }
@@ -130,4 +142,28 @@ pub fn aim(ray: Ray3d, parts: &[(Transform, Arc<RockAsset>)]) -> Option<(usize, 
         }
     }
     best.map(|(far, i, n)| (i, ray.origin + *ray.direction * far, n))
+}
+
+#[test]
+fn a_second_blow_wakes_the_stone_on_top() {
+    use artifactgen::cover::{GroundParams, generate_ground};
+    use artifactgen::rock::{Carve, How, Outline, presets};
+    let rock = RockParams {
+        texture_size: 256, mesh_resolution: 50, sim_resolution: 80, lods: 1,
+        ..presets().into_iter().find(|p| p.0 == "Limestone").unwrap().1
+    }.carved(Carve { outline: Outline::Block, how: How::Cut, ..default() }, 1.);
+    let ground = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 8, bumps: 0., ..default() });
+    let hits = [
+        Hit { tool: Tool::Saw, at: Vec3::Y * rock.extent().y * 0.55, dir: Vec3::Y, ..default() },
+        Hit { tool: Tool::Shatter, part: 0, count: 9, ..default() },
+    ];
+    let first = replay(&rock, Vec3::ZERO, &hits[..1], &[], &ground);
+    assert_eq!(first.parts.len(), 2);
+    let top = &first.parts[1];
+    let second = replay(&rock, Vec3::ZERO, &hits, &[&first], &ground);
+    assert!(second.parts.len() > 2);
+    let moved = &second.parts[1];
+    assert_eq!(moved.born, 2);
+    assert_eq!(moved.fall[0], (top.pos, top.rot));
+    assert!(moved.fall.len() > 1);
 }
