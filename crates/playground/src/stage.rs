@@ -338,6 +338,12 @@ fn setup(mut cmd: Commands, shots: Option<ResMut<Shots>>, mut images: ResMut<Ass
     ));
 }
 
+/// A level sheet for soil. Its normal map has green towards increasing V, against Bevy's own tangents, or its bumps are lit from the wrong side.
+fn soil_sheet(size: f32) -> Mesh {
+    let mut m = Plane3d::default().mesh().size(size, size).build();
+    m.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0, 0.0, 0.0, -1.0]; m.count_vertices()]);
+    m
+}
 /// How far the sun's shadow maps reach, in metres. Bevy ends them without a fade. Over a wide meadow one sees that line from a hill, so there
 /// they reach further. They get coarser by that from 2.5 m on, and there are no more than four of them, so rocks and trees keep the sharp ones.
 /// A meadow's far shadows also cost time. So they grow with the height of the eye, and one who stands in the grass doesn't pay for them.
@@ -883,8 +889,7 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         let h = upload_meadow(m, &density, &mut meshes, &mut blades, &mut images);
         const WIDE: f32 = 900.0;
         let soil = StandardMaterial { uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(WIDE / s.ground.size)), ..bare };
-        let sheet = Plane3d::default().mesh().size(WIDE, WIDE).build().with_generated_tangents().expect("a plane has all it needs");
-        cmd.spawn((Content, Mesh3d(meshes.add(sheet)), MeshMaterial3d(turfs.add(h.turf(soil))), bevy::light::TransmittedShadowReceiver));
+        cmd.spawn((Content, Mesh3d(meshes.add(soil_sheet(WIDE))), MeshMaterial3d(turfs.add(h.turf(soil))), bevy::light::TransmittedShadowReceiver));
         cmd.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: hs.clone(), density, ground: Box::new(|_| 0.0) });
     } else {
         cmd.remove_resource::<MeadowField>();
@@ -1095,6 +1100,22 @@ mod tests {
         assert_eq!(was.round(), WIDE_REACH);
         app.world_mut().despawn(ground);
         assert_eq!(far(&mut app, 8.0).round(), REACH);
+    }
+    /// The path in the wide meadow is lit like the same soil elsewhere.
+    #[test]
+    fn soil_under_a_wide_meadow_is_lit_like_soil() {
+        use bevy::mesh::VertexAttributeValues::{Float32x2, Float32x3, Float32x4};
+        // Which way green points, against the way V runs.
+        let green = |m: &Mesh| -> f32 {
+            let (Some(Float32x3(p)), Some(Float32x3(n)), Some(Float32x4(t)), Some(Float32x2(uv))) = (m.attribute(Mesh::ATTRIBUTE_POSITION), m.attribute(Mesh::ATTRIBUTE_NORMAL), m.attribute(Mesh::ATTRIBUTE_TANGENT), m.attribute(Mesh::ATTRIBUTE_UV_0)) else { panic!("something is missing") };
+            let (a, b) = (0, (1..uv.len()).find(|i| (uv[*i][0] - uv[0][0]).abs() < 1e-4 && (uv[*i][1] - uv[0][1]).abs() > 1e-3).unwrap());
+            let along = (Vec3::from(p[b]) - Vec3::from(p[a])) * (uv[b][1] - uv[a][1]).signum();
+            let t = Vec4::from(t[a]);
+            (Vec3::from(n[a]).cross(t.truncate()) * t.w).dot(along.normalize())
+        };
+        let soil = generate_ground(&GroundParams { texture_size: 128, mesh_cells: 8, ..default() });
+        let (want, got) = (green(&to_mesh(&soil.mesh, false)), green(&soil_sheet(900.0)));
+        assert!(want > 0.8 && got > 0.8, "soil {want}, sheet {got}");
     }
     /// A meadow's first draft has no plants yet, so none may grow on the rock either.
     #[test]
