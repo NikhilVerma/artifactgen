@@ -161,7 +161,7 @@ fn keeps_its_shade(what: &str, quality: f32, short: &[Sun]) {
     // A looser bar for one case only: the near tree under two suns whose maps both end at 40 m. A rough reason: a lit place there has the light of two
     // suns to lose, a shaded one has mostly lost one, so the same error counts for more. We measure 0.48. A path trace of this oak (`crown_truth seventy=left` plus `seventy=right`) says that is near the truth: on leaves that both
     // suns reach we are 13 % below it and the shadow maps, our measure here, 22 %. On the lit places of this test we are 3 to 5 % above it.
-    let most = if quality > 1.0 && short.len() == 2 && short.iter().all(|s| s.1 == 40.0) { 0.52 } else { 0.45 };
+    let most = if quality == 1000.0 && short == [(LEFT, 40.0, false), (RIGHT, 40.0, false)] { 0.52 } else { 0.45 };
     assert!(light / dark < most && light / dark < kept * 0.6, "{what}: lit places lose {:.2}", light / dark);
 }
 #[test]
