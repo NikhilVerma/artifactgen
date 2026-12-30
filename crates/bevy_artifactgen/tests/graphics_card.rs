@@ -158,10 +158,10 @@ fn keeps_its_shade(what: &str, quality: f32, short: &[Sun]) {
     println!("{what}: {} shaded places keep {kept:.2} of their shade, {} lit ones lose {:.2} of it", count(&shaded), count(&lit), light / dark);
     assert!(count(&shaded) > 1000 && count(&lit) > 1000, "{what}: the maps shade {} places and leave {} lit, too few to tell", count(&shaded), count(&lit));
     assert!((0.5..1.3).contains(&kept), "{what}: shaded places keep {kept:.2} of their shade");
-    // Under two suns a lit place has twice the light to lose, but a shaded one has mostly lost one sun only, so the same error counts about double.
-    // We measure 0.48 there. A path trace of this oak (`crown_truth seventy=left` plus `seventy=right`) says that is near the truth: on leaves that both
+    // A looser bar for one case only: the near tree under two suns whose maps both end at 40 m. A rough reason: a lit place there has the light of two
+    // suns to lose, a shaded one has mostly lost one, so the same error counts for more. We measure 0.48. A path trace of this oak (`crown_truth seventy=left` plus `seventy=right`) says that is near the truth: on leaves that both
     // suns reach we are 13 % below it and the shadow maps, our measure here, 22 %. On the lit places of this test we are 3 to 5 % above it.
-    let most = if short.iter().filter(|s| s.1 < 87.0).count() > 1 { 0.52 } else { 0.45 };
+    let most = if quality > 1.0 && short.len() == 2 && short.iter().all(|s| s.1 == 40.0) { 0.52 } else { 0.45 };
     assert!(light / dark < most && light / dark < kept * 0.6, "{what}: lit places lose {:.2}", light / dark);
 }
 #[test]
