@@ -116,40 +116,86 @@ pub(in crate::tree) fn sprig(seed: u32, id: usize) -> Vec<(Line, usize)> {
         Vec2::new(0.5 + 0.94 * sway * (4. * v).sin(), 0.985 - v * 0.97)
     };
     let mut out: Vec<(Line, usize)> = (0..10).map(|j| ((stem(j), stem(j + 1), 0.007 - j as f32 * 0.00045, color), 0)).collect();
-    for (rank, j) in [4, 6, 2, 8, 5, 3, 7, 1, 9].into_iter().enumerate() {
+    for (rank, j) in [4f32, 6., 2., 8., 5., 3., 7., 1., 9., 2.5, 5.5, 1.4, 7.5, 3.6, 6.4, 0.7].into_iter().enumerate() {
         let side = if rank % 2 == 0 { 1. } else { -1. };
-        let base = stem(j);
-        let tip = Vec2::new(0.5 + side * r.range(0.20, 0.39), (base.y - r.range(0.15, 0.33)).max(0.055));
-        let mid = base.lerp(tip, 0.49) + Vec2::new(side * 0.062, r.range(-0.01, 0.058));
-        let end = mid + Vec2::new(-side * 0.036, -0.117);
-        let from = 10 * (rank + 1);
-        out.extend([((base, mid, 0.005, color), from), ((mid, tip, 0.004, color), from), ((mid, end, 0.003, color), from.max(64))]);
+        let base = stem(j as usize).lerp(stem(j as usize + 1), j.fract());
+        // No two side twigs are alike. Each leaves the stem at its own angle, then turns down with it, for the sprig hangs.
+        let long = r.range(0.35, 1.);
+        let (out_by, down) = (side * long * r.range(0.14, 0.42), long * r.range(0.20, 0.50));
+        let on = |x: f32, y: f32| Vec2::new((base.x + out_by * x).clamp(0.04, 0.96), (base.y - down * y).max(0.055));
+        let (mid, late, tip) = (on(0.55, r.range(0.22, 0.40)), on(0.88, 0.68), on(1., 1.));
+        let end = mid + Vec2::new(-side * r.range(0.01, 0.06), -r.range(0.05, 0.15));
+        // A small picture keeps a side twig for every 6 pixels of its width.
+        let from = 6 * (rank + 1);
+        out.extend([((base, mid, 0.0045, color), from), ((mid, late, 0.0035, color), from), ((late, tip, 0.0025, color), from.max(24)), ((mid, end.max(Vec2::splat(0.04)), 0.0025, color), from.max(48))]);
     }
     out
 }
 
+/// All pictures of a bare birch, `n` pixels wide. Nothing but twigs: no leaf, no light through them, and one roughness.
+pub(super) fn winter(seed: u32, n: usize, tint: Vec3, fans: &Fans) -> PbrTextures {
+    // One colour all over, so its smaller sizes need no averaging.
+    let plain = |kind, c: [u8; 4]| {
+        let mut t = Tex::new(1, 1, kind, c.to_vec());
+        (t.size, t.height) = (n as u32, n as u32);
+        t.mips = (0..=n.ilog2()).map(|l| c.repeat((n >> l) * (n >> l))).collect();
+        t
+    };
+    let [r, g, b] = (hex(TWIG) * tint).to_array().map(to_srgb8);
+    let mut tex = PbrTextures { albedo: plain(TexKind::Color, [r, g, b, 0]), normal: plain(TexKind::Normal, [128, 128, 255, 255]), orm: plain(TexKind::Linear, [255, 179, 0, 0]) };
+    winter_mips(&mut tex, seed, tint, fans);
+    tex
+}
+
+/// With this many pixels to the metre a limb's picture shows all its twigs. With half of them it shows a little more than half:
+/// each stroke is twice as thick then, but more of them lie on top of each other.
+const PIXELS: f32 = 172.;
 // A coverage threshold on averaged lines keeps intersections and loses
 // the twig between them. Thin by whole forks before drawing each mip.
 pub(super) fn winter_mips(tex: &mut PbrTextures, seed: u32, tint: Vec3, fans: &Fans) {
     let span = Leafage::Birch.span();
     let on = |p: Vec2| Vec2::new(0.5 + p.x / span.x * 0.94, 0.985 - p.y / span.y * 0.97);
-    let fans: Vec<Vec<Line>> = fans.iter().map(|f| f.iter().map(|&(a, b, r, c)| (on(a), on(b), r / span.x * 0.94, c)).collect()).collect();
+    let fans: Vec<(f32, Vec<Line>)> = fans.iter().map(|(metres, f)| (*metres, f.iter().map(|&(a, b, r, c)| (on(a), on(b), r / span.x * 0.94, c)).collect())).collect();
     let mut cell = tex.albedo.size as usize / SIDE;
     for (pixels, normal) in tex.albedo.mips.iter_mut().zip(&mut tex.normal.mips) {
-        if cell < 4 {
-            break;
-        }
+        if cell < 4 { break }
         for id in 0..4 {
             let lines: Vec<Line> = sprig(seed, id).into_iter().filter(|l| cell >= l.1).map(|l| l.0).collect();
             draw(pixels, normal, cell, id, &lines, tint)
         }
-        for (k, lines) in fans.iter().enumerate() {
+        for (k, (metres, lines)) in fans.iter().enumerate() {
             // The thickest come first, so a small picture stops early and nothing hangs loose.
+            // What counts is how many pixels a metre gets: a large picture is shown larger from the same place.
             // It has to: no line gets thinner than a pixel and a half, so all of them together would look too dense.
-            let count = (lines.len() as f32 * (cell as f32 / 128.).min(1.).powf(0.65)).ceil() as usize;
+            let count = (lines.len() as f32 * (cell as f32 / metres / PIXELS).min(1.).powf(0.8)).ceil() as usize;
             draw(pixels, normal, cell, 4 + k, &lines[..count.max(lines.len().min(3))], tint)
         }
         cell /= 2;
+    }
+    smallest(&mut tex.albedo);
+}
+/// Fills the sizes that are too small to draw a stroke. Each picture keeps the share it covers at four pixels, and never less than one pixel, or a small or slanting card would lose all its twigs.
+fn smallest(t: &mut Tex) {
+    let size = |m: &[u8]| (m.len() / 4).isqrt();
+    let Some(first) = t.mips.iter().position(|m| size(m) < 4 * SIDE) else { return };
+    let block = |m: &[u8], cell: usize, k: usize| -> Vec<usize> { let n = size(m); (0..cell * cell).map(|i| ((k / SIDE * cell + i / cell) * n + k % SIDE * cell + i % cell) * 4 + 3).collect() };
+    let share: Vec<f32> = (0..SLOTS).map(|k| { let m = &t.mips[first - 1]; let b = block(m, 4, k); b.iter().filter(|i| m[**i] >= 128).count() as f32 / 16. }).collect();
+    for l in first..t.mips.len() {
+        let (before, now) = t.mips.split_at_mut(l);
+        let (from, to) = (&before[l - 1], &mut now[0]);
+        let (big, n) = (size(from), size(to));
+        let mean = |i: usize| { let (x, y) = (i / 4 % n * 2, i / 4 / n * 2); [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(a, b)| from[((y + b) * big + x + a) * 4 + 3] as u32).sum::<u32>() };
+        // Below one pixel for each picture they run together, and the whole texture counts as one.
+        let cell = n / SIDE;
+        let all: Vec<(f32, Vec<usize>)> = if cell > 0 { (0..SLOTS).map(|k| (share[k], block(to, cell, k))).collect() } else {
+            let used = share.iter().filter(|s| **s > 0.).count().max(1);
+            vec![(share.iter().sum::<f32>() / used as f32, (0..n * n).map(|i| i * 4 + 3).collect())]
+        };
+        for (share, mut b) in all {
+            b.sort_by_key(|i| std::cmp::Reverse(mean(*i)));
+            let keep = if share > 0. { ((share * b.len() as f32).round() as usize).max(1) } else { 0 };
+            for (j, i) in b.into_iter().enumerate() { to[i] = if j < keep { 255 } else { 0 } }
+        }
     }
 }
 /// Draws round twigs into one picture, `cell` pixels wide. No line gets thinner than a pixel and a half.
@@ -190,6 +236,34 @@ fn draw(pixels: &mut [u8], normal: &mut [u8], cell: usize, slot: usize, lines: &
                 }
             }
         }
+    }
+}
+
+/// The smallest copies of a real bare birch's pictures still show its twigs at the cut-off of the material, also half way between two sizes.
+#[test]
+fn no_copy_of_the_twig_pictures_is_empty() {
+    for (h, seed) in [(6., 1), (12., 3), (20., 2)] {
+        let t = crate::tree::generate_tree(&TreeParams { leaves: 0., bark_size: Some(256), texture_size: 1024, ..TreeParams::fit(crate::skin::TreeKind::Birch, h, seed) });
+        let mips = &t.leaves.as_ref().unwrap().albedo.mips;
+        // Counted from 1024 on. A small birch starts at 512.
+        let skip = 11 - mips.len();
+        let used: Vec<usize> = (0..SLOTS).filter(|&k| { let all = 1024 >> skip; let n = all / SIDE; (0..n * n).any(|i| mips[0][((k / SIDE * n + i / n) * all + k % SIDE * n + i % n) * 4 + 3] >= 128) }).collect();
+        assert!(used.len() > 8);
+        let cover = |l: usize, k: usize, cut: f32, next: f32| {
+            let n = 1024usize >> l;
+            let cell = (n / SIDE).max(1);
+            let at = |m: usize, x: usize, y: usize| { let s = 1024usize >> m; mips[m - skip][((y >> (m - l)) * s + (x >> (m - l))) * 4 + 3] as f32 };
+            let (x0, y0) = ((k % SIDE * n) / SIDE, (k / SIDE * n) / SIDE);
+            let on = (0..cell * cell).filter(|i| { let (x, y) = (x0 + i % cell, y0 + i / cell); at(l, x, y) * (1. - next) + if next > 0. { at(l + 1, x, y) * next } else { 0. } >= cut }).count();
+            on as f32 / (cell * cell) as f32
+        };
+        for &k in &used {
+            let four = cover(6, k, 127.5, 0.);
+            for l in skip..=10 { assert!(l > 8 || cover(l, k, 127.5, 0.) > 0., "{h} m, picture {k}, size {}", 1024 >> l) }
+            for l in 6..8 { assert!(cover(l, k, 127.5, 0.5) > 0., "{h} m, picture {k}, between {} and {}", 1024 >> l, 512 >> l) }
+            assert!((cover(7, k, 127.5, 0.) - four).abs() <= 0.25, "{h} m, picture {k}: {four} at four pixels, {} at two", cover(7, k, 127.5, 0.));
+        }
+        for l in 9..=10 { assert!(mips[l - skip].chunks_exact(4).any(|p| p[3] >= 128), "{h} m, size {}", 1024 >> l) }
     }
 }
 
@@ -246,7 +320,7 @@ fn a_slanting_twig_is_round_from_every_side() {
     for tilt in [-1f32, 1.] {
         let ends = [Vec2::new(-0.07 * tilt, 0.08), Vec2::new(0.07 * tilt, 0.26)];
         let mut map = PbrTextures { albedo: blank(TexKind::Color), normal: blank(TexKind::Normal), orm: blank(TexKind::Linear) };
-        winter_mips(&mut map, 1, Vec3::ONE, &vec![vec![(ends[0], ends[1], 0.012, hex(TWIG))]]);
+        winter_mips(&mut map, 1, Vec3::ONE, &vec![(1., vec![(ends[0], ends[1], 0.012, hex(TWIG))])]);
         let mut m = MeshData::default();
         super::super::card(&mut m, Vec3::ZERO, Vec3::Y, Vec3::Z, span, 4, 0., 1, Vec3::ZERO, [0.; 2], 1.);
         // Flat, as the cards of a bare birch are.

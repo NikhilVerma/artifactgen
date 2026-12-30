@@ -15,7 +15,7 @@ import bevy_pbr::{
 import bevy_artifactgen::field::{hash, broad, broad_tint};
 import bevy_artifactgen::leaf::light_leaf;
 struct Turf {
-    // How uneven the meadow is, nothing, metres that the picture spans, light that passes a leaf.
+    // How uneven the meadow is, how rough the field is from afar, metres that the picture spans, light that passes a leaf.
     b: vec4<f32>,
     // The rectangle of the density picture: corner, size.
     area: vec4<f32>,
@@ -61,17 +61,28 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Each doubling has its own size and its own place, whichever of the two it comes in as. So nothing jumps where they change turns.
     let step = max(log2(d / 6.0), 0.0);
     let at = p.xz / turf.b.z;
-    // Far off one looks flat along the ground, and the picture would blur into one colour. A meadow keeps its grain there, since its
-    // plants stand up. So it blurs less than the look asks for.
-    let crisp = mix(1.0, 0.4, smoothstep(15.0, 60.0, d));
-    let dx = dpdx(at) * crisp;
-    let dy = dpdy(at) * crisp;
-    let one = doubling(at, dx, dy, floor(step));
-    var two = one;
-    if step > 0.0 { two = doubling(at, dx, dy, floor(step) + 1.0); }
-    let above = mix(one.leaf, two.leaf, fract(step));
-    let matter = mix(one.matter, two.matter, fract(step));
-    let n = mix(one.n, two.n, fract(step));
+    // Far off one sees no leaf by itself, and no picture of single leaves may be lit as if it were the field: those lean all ways and shine. A closed
+    // field has one colour, faces the way the ground does, and hides no sky from itself that its colour does not know of already.
+    // Near by the picture keeps its occlusion: there blades stand over the ground and hide sky from it, which is a shade of its own.
+    let field = smoothstep(log2(30.0), log2(50.0), log2(max(d, 1e-3)));
+    var above = vec4<f32>(turf.mean.rgb, 0.5);
+    var matter = vec2<f32>(1.0, turf.b.y);
+    var n = vec3<f32>(0.0, 1.0, 0.0);
+    // The card needs these outside of any branch.
+    let wide = dpdx(at);
+    let deep = dpdy(at);
+    if field < 1.0 {
+        // A meadow keeps its grain as one looks flatter along it, since its plants stand up. So it blurs less than the look asks for.
+        let crisp = mix(1.0, 0.4, smoothstep(15.0, 60.0, d));
+        let dx = wide * crisp;
+        let dy = deep * crisp;
+        let one = doubling(at, dx, dy, floor(step));
+        var two = one;
+        if step > 0.0 { two = doubling(at, dx, dy, floor(step) + 1.0); }
+        above = mix(mix(one.leaf, two.leaf, fract(step)), above, field);
+        matter = mix(mix(one.matter, two.matter, fract(step)), matter, field);
+        n = mix(mix(one.n, two.n, fract(step)), n, field);
+    }
     // Alpha is the rank of the plant that one sees here: the ground thins out as the plants do. Far off, single plants blur into a share.
     // The first plants stand on bare soil. Low growth joins them where they stand closer, or it lies on the path like spilt paint.
     let grows = clamp((textureSampleLevel(density_map, density_way, (p.xz - turf.area.xy) / turf.area.zw, 0.0).r - 0.45) / 0.55, 0.0, 1.0);

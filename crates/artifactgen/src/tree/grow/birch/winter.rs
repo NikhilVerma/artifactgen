@@ -2,6 +2,9 @@
 //! twig that is not drawn any more hangs in a picture on the limb it grows from.
 use super::*;
 
+/// A piece of twig: both ends, its radius and how much it carries.
+type Twig = (Vec3, Vec3, f32, f32);
+
 /// The twigs one card shows, from the place where they leave the drawn wood.
 struct Group {
     /// The limb on the stem it belongs to.
@@ -10,8 +13,7 @@ struct Group {
     base: Vec3,
     /// Level, away from the base, where the twigs reach.
     axis: Vec3,
-    /// Each piece of twig: both ends, its radius and how much it carries.
-    twigs: Vec<(Vec3, Vec3, f32, f32)>,
+    twigs: Vec<Twig>,
     /// The corners round the twigs, seen from the side and counted from the base.
     lo: Vec2,
     hi: Vec2,
@@ -24,7 +26,7 @@ pub(in crate::tree) struct Plan {
 }
 /// Triangles a bare birch of this height may take at levels 1 and 2.
 fn most(h: f32) -> [usize; 2] {
-    [1400, (124. + 4.3 * h.clamp(0., 24.)) as usize]
+    [lerp(1400., 1550., smoothstep(6., 12., h)) as usize, (124. + 4.3 * h.clamp(0., 24.)) as usize]
 }
 
 /// Draw the heaviest limbs first, as many as the level can pay for. `trunk` is what the stem costs there.
@@ -42,6 +44,7 @@ pub(in crate::tree) fn plan(nodes: &[Node], stem: usize, limbs: &[Vec<usize>], l
             kids[up(k)].push(k)
         }
     }
+    let tall = h > 12.;
     let mut spare = 0;
     let wood = std::array::from_fn(|level| {
         let mut wood: Vec<Option<Vec<(Vec3, f32)>>> = vec![None; limbs.len()];
@@ -52,7 +55,10 @@ pub(in crate::tree) fn plan(nodes: &[Node], stem: usize, limbs: &[Vec<usize>], l
             let k = open.swap_remove(at);
             let l = &limbs[k];
             let main = l[0] < stem;
-            let keep = l.len().min(if level == 0 && main { 5 } else { 3 });
+            // An arm that hangs over in a wide arch gets one joint more, or it shows a corner.
+            let turns: f32 = l.windows(3).map(|w| (nodes[w[1]].p - nodes[w[0]].p).angle_between(nodes[w[2]].p - nodes[w[1]].p)).sum();
+            let arch = (tall && turns > 1.2) as usize;
+            let keep = l.len().min(match (level, main) { (0, true) => 6 + tall as usize + arch, (0, false) if tall => 4 + arch, _ => 3 });
             // Three sides, and three triangles close the tip.
             let more = 6 * (keep - 1) + 3 + if level == 0 { 2 * kids[k].len() } else { 0 };
             if load[l[1]] < 2. || cost + more > most(h)[level] {
@@ -77,6 +83,28 @@ pub(in crate::tree) fn plan(nodes: &[Node], stem: usize, limbs: &[Vec<usize>], l
     Plan { wood, spare }
 }
 
+/// The sprig of the near tree, with the few forks one can still tell apart. Each has its own length and angle, gets thinner in steps, and its tips hang.
+fn sprig(b: &Bud, out: &mut Vec<Twig>) {
+    let mut r = Rng::new((b.node as u64) << 32 ^ b.at.x.to_bits() as u64);
+    let (side, tip) = (b.half().normalize_or(Vec3::X), b.chord());
+    let (long, reach) = (tip.length(), r.range(0.78, 1.05));
+    let stem = |t: f32| b.at + tip * (t * reach) - Vec3::Y * (0.16 * long * t * t);
+    for (from, to, thick, carries) in [(0., 0.35, 0.004, 0.9), (0.35, 0.7, 0.003, 0.85), (0.7, 1., 0.002, 0.8)] {
+        out.push((stem(from), stem(to), thick, carries))
+    }
+    for i in 0..5 {
+        let at = stem(0.08 + (i as f32 + r.f()) * 0.15);
+        let turn = r.range(0.3, 1.1) * if (i % 2 == 0) == (b.id % 2 == 0) { 1. } else { -1. };
+        // Many short ones and a few long ones.
+        let size = long * lerp(0.14, 0.60, r.f().powf(1.5));
+        let dir = b.along * turn.cos() + side * turn.sin();
+        let mid = at + dir * (size * 0.45);
+        let end = mid + (dir - Vec3::Y * r.range(0.4, 1.3)).normalize_or(dir) * (size * 0.55);
+        let carries = 0.3 + 0.4 * size / long;
+        out.push((at, mid, 0.002, carries));
+        out.push((mid, end, 0.0012, carries - 0.01));
+    }
+}
 /// Everything a level does not draw as wood, one group for each card.
 fn groups(plan: &[Option<Vec<(Vec3, f32)>>], spare: usize, level: usize, nodes: &[Node], stem: usize, limbs: &[Vec<usize>], load: &[f32], gone: &[bool], buds: &[Bud]) -> Vec<Group> {
     // The card each limb belongs to: that of the limb nearest to the stem that is not drawn. Twigs on a drawn limb of level 2 share its card.
@@ -98,51 +126,88 @@ fn groups(plan: &[Option<Vec<(Vec3, f32)>>], spare: usize, level: usize, nodes: 
             }
         }
     }
-    let mut twigs: Vec<Vec<(Vec3, Vec3, f32, f32)>> = vec![vec![]; limbs.len()];
+    // Each piece remembers the fork it is part of: the limb or the sprig that leaves the card's own limb, with everything on it. A fork stays together.
+    const OWN: usize = usize::MAX;
+    let fork = |k: usize, sprig: usize| {
+        let (c, mut j) = (card[k], k);
+        while j != c && home[limbs[j][0]] != c { j = home[limbs[j][0]] }
+        if j != c { j } else if plan[c].is_some() { sprig } else { OWN }
+    };
+    let mut twigs: Vec<Vec<(Twig, usize)>> = vec![vec![]; limbs.len()];
     for k in 1..limbs.len() {
         if gone[limbs[k][1]] || plan[k].is_some() {
             continue;
         }
         for w in limbs[k].windows(2) {
-            twigs[card[k]].push((nodes[w[0]].p, nodes[w[1]].p, nodes[w[1]].r, load[w[1]]))
+            // One more than any sprig carries, for a limb has to stay longer than what hangs on it.
+            twigs[card[k]].push(((nodes[w[0]].p, nodes[w[1]].p, nodes[w[1]].r, 1. + load[w[1]]), fork(k, OWN)))
         }
     }
-    for b in buds {
+    let mut pieces = vec![];
+    for (i, b) in buds.iter().enumerate() {
         let k = home[b.node];
         if k == 0 {
             continue;
         }
-        let (side, tip) = (b.half() * 0.8, b.chord());
-        let out = &mut twigs[card[k]];
-        // The sprig of the near tree, with the few forks one can still tell apart.
-        out.push((b.at, b.at + tip * 0.5, 0.004, 0.9));
-        out.push((b.at + tip * 0.5, b.at + tip * 0.91, 0.003, 0.8));
-        out.push((b.at + tip * 0.36, b.at + tip * 0.60 + side, 0.002, 0.6));
-        out.push((b.at + tip * 0.50, b.at + tip * 0.74 - side, 0.002, 0.5));
-        out.push((b.at + tip * 0.18, b.at + tip * 0.42 - side, 0.002, 0.4));
-        out.push((b.at + tip * 0.68, b.at + tip * 0.92 + side, 0.002, 0.3));
+        pieces.clear();
+        sprig(b, &mut pieces);
+        // It sits on the bent limb, but the picture draws the limb straight.
+        let straight = seat(&[(nodes[nodes[b.node].up].p, 0.), (nodes[b.node].p, 0.)], b.at).unwrap().0;
+        if plan[k].is_none() && straight.distance(b.at) > 0.01 { pieces.push((straight, b.at, 0.002, 0.95)) }
+        twigs[card[k]].extend(pieces.iter().map(|t| (*t, fork(k, limbs.len() + i))));
     }
-    let mut twigs: Vec<(usize, Vec<(Vec3, Vec3, f32, f32)>)> = twigs.into_iter().enumerate().filter(|t| !t.1.is_empty()).collect();
+    let mut twigs: Vec<(usize, Vec<(Twig, usize)>)> = twigs.into_iter().enumerate().filter(|t| !t.1.is_empty()).collect();
     // One flat card is a poor picture of a broad limb. Split the fullest ones down the middle, seen from above.
     for _ in 0..spare {
         let Some(i) = (0..twigs.len()).filter(|&i| plan[twigs[i].0].is_some()).max_by_key(|&i| twigs[i].1.len()) else { break };
         let (k, all) = &twigs[i];
         let (k, base) = (*k, nodes[limbs[*k][0]].p);
-        let far: Vec3 = all.iter().map(|t| (t.1 - base).with_y(0.) * t.0.distance(t.1)).sum();
-        let (left, right): (Vec<_>, Vec<_>) = all.iter().partition(|t| far.cross((t.0 + t.1) * 0.5 - base).y > 0.);
+        let far: Vec3 = all.iter().map(|(t, _)| (t.1 - base).with_y(0.) * t.0.distance(t.1)).sum();
+        let mut side = std::collections::BTreeMap::<usize, f32>::new();
+        for (t, f) in all { *side.entry(*f).or_default() += far.cross((t.0 + t.1) * 0.5 - base).y * t.0.distance(t.1) }
+        let (left, right): (Vec<_>, Vec<_>) = all.iter().partition(|t| side[&t.1] > 0.);
         if left.is_empty() || right.is_empty() { break }
         twigs[i].1 = left;
         twigs.push((k, right));
     }
     let mut out = vec![];
-    for (k, mut twigs) in twigs {
-        let base = match &plan[k] {
-            // Only the tip of a drawn limb is left. Its card starts at the lowest sprig.
-            Some(_) if level == 0 => twigs[0].0,
-            _ => nodes[limbs[k][0]].p,
-        };
+    for (k, forks) in twigs {
+        let mut twigs: Vec<Twig> = forks.iter().map(|t| t.0).collect();
+        // The limb of this card is drawn as wood. Its forks leave it at many places, so a thin twig runs along it from the lowest one and holds them all.
+        let mut base = nodes[limbs[k][0]].p;
+        if plan[k].is_some() {
+            let mut along = vec![0f32; limbs[k].len()];
+            for i in 1..along.len() { along[i] = along[i - 1] + nodes[limbs[k][i]].p.distance(nodes[limbs[k][i - 1]].p) }
+            // Where each fork starts, how far out on the limb, and how much it carries.
+            let mut starts = std::collections::BTreeMap::<usize, (f32, Vec3, f32)>::new();
+            for (t, f) in &forks {
+                let start = starts.entry(*f).or_insert_with(|| {
+                    let (at, node) = if *f < limbs.len() { (nodes[limbs[*f][0]].p, limbs[*f][0]) } else { let b = &buds[*f - limbs.len()]; (b.at, nodes[b.node].up) };
+                    let i = limbs[k].iter().position(|&n| n == node).unwrap_or(0);
+                    (along[i] + at.distance(nodes[limbs[k][i]].p), at, 0.)
+                });
+                start.2 = start.2.max(t.3);
+            }
+            let mut starts: Vec<_> = starts.into_values().collect();
+            starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            base = starts[0].1;
+            let mut path: Vec<(Vec3, f32)> = starts.iter().map(|s| (s.1, 0.002)).collect();
+            if path.len() > 1 {
+                fewer(&mut path, 6, 0.);
+                // Where a fork meets the path: on which piece, and the place.
+                let meets: Vec<(usize, Vec3)> = starts.iter().map(|s| (0..path.len() - 1).map(|i| (i, seat(&path[i..i + 2], s.1).unwrap().0)).min_by(|a, b| a.1.distance(s.1).total_cmp(&b.1.distance(s.1))).unwrap()).collect();
+                for (i, w) in path.windows(2).enumerate() {
+                    // It carries more than anything further out, so a small picture never drops the path before the fork.
+                    let carries = starts.iter().zip(&meets).filter(|(_, m)| m.0 >= i).map(|(s, _)| s.2).fold(0., f32::max) + 0.01 * (path.len() - i) as f32;
+                    twigs.push((w[0].0, w[1].0, 0.002, carries));
+                }
+                for (s, m) in starts.iter().zip(&meets) {
+                    if m.1.distance(s.1) > 0.02 { twigs.push((m.1, s.1, 0.002, s.2 + 0.005)) }
+                }
+            }
+        }
         let shift = match (&plan[k], &plan[home[limbs[k][0]]]) {
-            (None, Some(w)) => seat(w, base).map_or(Vec3::ZERO, |s| s.0 - base),
+            (Some(w), _) | (None, Some(w)) => seat(w, base).map_or(Vec3::ZERO, |s| s.0 - base),
             _ => Vec3::ZERO,
         };
         let flat = |v: Vec3| Vec3::new(v.x, 0., v.z);
@@ -165,12 +230,12 @@ fn groups(plan: &[Option<Vec<(Vec3, f32)>>], spare: usize, level: usize, nodes: 
     out
 }
 
-/// What makes two groups look alike, whatever their size: where the base sits, how broad they are and how full.
-fn looks(g: &Group) -> [f32; 4] {
+/// What makes two groups look alike, where the base sits, how broad they are, how full and how large. A small limb stretched over a large card would grow arms far too thick.
+fn looks(g: &Group) -> [f32; 5] {
     let size = g.hi - g.lo;
-    [2. * g.lo.x / size.x, 2. * g.lo.y / size.y, (size.x / size.y).ln(), (g.twigs.len() as f32).ln()]
+    [2. * g.lo.x / size.x, 2. * g.lo.y / size.y, (size.x / size.y).ln(), (g.twigs.len() as f32).ln(), (size.x * size.y).sqrt().ln()]
 }
-fn unlike(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+fn unlike(a: &[f32; 5], b: &[f32; 5]) -> f32 {
     a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum()
 }
 /// The groups that stand for all others, at most `n`.
@@ -179,14 +244,14 @@ fn models(groups: &[Group], n: usize) -> Vec<usize> {
     if all.len() <= n {
         return (0..all.len()).collect();
     }
-    let mut middle: Vec<[f32; 4]> = (0..n).map(|i| all[i * all.len() / n]).collect();
-    let near = |a: &[f32; 4], middle: &[[f32; 4]]| (0..n).min_by(|&i, &j| unlike(a, &middle[i]).total_cmp(&unlike(a, &middle[j]))).unwrap();
+    let mut middle: Vec<[f32; 5]> = (0..n).map(|i| all[i * all.len() / n]).collect();
+    let near = |a: &[f32; 5], middle: &[[f32; 5]]| (0..n).min_by(|&i, &j| unlike(a, &middle[i]).total_cmp(&unlike(a, &middle[j]))).unwrap();
     for _ in 0..8 {
-        let mut sum = vec![([0f32; 4], 0f32); n];
+        let mut sum = vec![([0f32; 5], 0f32); n];
         for a in &all {
             let s = &mut sum[near(a, &middle)];
             s.1 += 1.;
-            (0..4).for_each(|c| s.0[c] += a[c]);
+            (0..5).for_each(|c| s.0[c] += a[c]);
         }
         for (m, s) in middle.iter_mut().zip(&sum) {
             if s.1 > 0. {
@@ -214,6 +279,9 @@ pub(super) fn twig_card(m: &mut MeshData, at: Vec3, along: Vec3, n: Vec3, size: 
     }
 }
 
+/// From this radius on a stroke is wider than the pixel and a half that every stroke gets.
+const THICK: f32 = 0.005;
+
 /// Hangs the cards of levels 1 and 2, and returns the pictures on them.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn hang(plan: &Plan, nodes: &[Node], stem: usize, limbs: &[Vec<usize>], load: &[f32], gone: &[bool], buds: &[Bud], mid: Vec3, give: &dyn Fn(Vec3) -> f32, levels: &mut [MeshData; 3]) -> Fans {
@@ -223,6 +291,10 @@ pub(super) fn hang(plan: &Plan, nodes: &[Node], stem: usize, limbs: &[Vec<usize>
         let groups = groups(&plan.wood[level], if level == 1 { plan.spare } else { 0 }, level, nodes, stem, limbs, load, gone, buds);
         let models = models(&groups, slots);
         let first = 4 + fans.len();
+        // For each picture: how many metres of twig its limbs carry, and how many it would show on them.
+        let mut metres = vec![(0f32, 0f32); models.len()];
+        // The same for its thick wood, in square metres.
+        let mut thick = vec![(0f32, 0f32); models.len()];
         for g in &groups {
             let l = looks(g);
             let pick = (0..models.len()).min_by(|&i, &j| unlike(&l, &looks(&groups[models[i]])).total_cmp(&unlike(&l, &looks(&groups[models[j]])))).unwrap();
@@ -230,21 +302,47 @@ pub(super) fn hang(plan: &Plan, nodes: &[Node], stem: usize, limbs: &[Vec<usize>
             // The base of the picture lies on the base of the twigs, and both reach equally far out.
             let foot = -q.lo / (q.hi - q.lo);
             let size = Vec2::new(g.hi.x / (1. - foot.x), g.hi.y - g.lo.y);
+            // Never far more one way than the other, or a side twig becomes a long straight wire.
+            let stretch = size / (q.hi - q.lo);
+            let size = stretch.min(Vec2::splat(stretch.min_element() * 1.5)) * (q.hi - q.lo);
             let at = g.base + g.axis * (size.x * (0.5 - foot.x)) - Vec3::Y * (size.y * foot.y);
+            // A stroke is a pixel and a half wide at least, whichever way the card is stretched. So what it covers goes with its length in the picture.
+            #[cfg(test)]
+            if tests::CARDS.with_borrow(|v| v.is_some()) {
+                // What the card really shows: the strokes of its picture, laid on the card in space, in the order a small picture drops them from the end.
+                let stretch = size / (q.hi - q.lo);
+                let lay = |p: Vec3| { let v = Vec2::new((p - q.base).dot(q.axis), p.y - q.base.y) * stretch; g.base + g.axis * v.x + Vec3::Y * v.y };
+                let wood: Vec<Vec<(Vec3, f32)>> = std::iter::once(nodes[..stem].iter().map(|n| (n.p, n.r)).collect()).chain(plan.wood[level].iter().flatten().cloned()).collect();
+                tests::CARDS.with_borrow_mut(|v| v.as_mut().unwrap().push((level + 1, q.twigs.iter().map(|t| (lay(t.0), lay(t.1))).collect(), wood)));
+            }
+            let long = |of: &Group, on: Vec2| of.twigs.iter().map(|t| (Vec2::new((t.1 - t.0).dot(of.axis), t.1.y - t.0.y) / on).length()).sum::<f32>();
+            metres[pick].0 += long(g, Vec2::ONE);
+            metres[pick].1 += long(q, q.hi - q.lo) * size.min_element();
+            let wood = |of: &Group| of.twigs.iter().filter(|t| t.2 > THICK).map(|t| t.0.distance(t.1) * t.2).sum::<f32>();
+            thick[pick].0 += wood(g);
+            thick[pick].1 += wood(q) * (size / (q.hi - q.lo)).element_product();
             let away = (at + Vec3::Y * size.y * 0.5 - mid).normalize_or(Vec3::Y);
             let wind = give(g.base);
             twig_card(&mut levels[level + 1], at, Vec3::Y, g.axis.cross(Vec3::Y), size, first + pick, [wind, wind + 0.04 * size.y], 0.78 + 0.20 * away.y);
             #[cfg(test)]
-            tests::SHOWN.with_borrow_mut(|v| v.push((level + 1, g.arm, q.twigs.len(), g.twigs.len())));
+            {
+                let cm = |of: &Group, stretch: Vec2| of.twigs.iter().map(|t| (Vec2::new((t.1 - t.0).dot(of.axis), t.1.y - t.0.y) * stretch).length() * 100.).sum::<f32>() as usize;
+                tests::SHOWN.with_borrow_mut(|v| v.push((level + 1, g.arm, cm(q, size / (q.hi - q.lo)), cm(g, Vec2::ONE))));
+            }
         }
-        for &i in &models {
+        for ((&i, (real, shown)), wood) in models.iter().zip(metres).zip(thick) {
+            // Stretched wood gets thicker, so it is drawn thinner by as much.
+            let slim = (wood.0 / wood.1.max(1e-6)).min(1.);
             let g = &groups[i];
             let scale = span / (g.hi - g.lo);
             let on = |p: Vec3| {
                 let v = Vec2::new((p - g.base).dot(g.axis), p.y - g.base.y) - g.lo;
                 Vec2::new(v.x * scale.x - span.x * 0.5, v.y * scale.y)
             };
-            fans.push(g.twigs.iter().map(|&(a, b, r, _)| (on(a), on(b), r * scale.min_element(), bark_of(r))).collect());
+            let size = g.hi - g.lo;
+            // A picture that shows more than its limbs carry counts as a larger one, so it leaves out more. That is a rule for how much brown one sees, not an exact measure of thickness.
+            let counts = size.max_element() * shown / real.max(1e-3);
+            fans.push((counts, g.twigs.iter().map(|&(a, b, r, _)| (on(a), on(b), r * scale.min_element() * if r > THICK { slim } else { 1. }, bark_of(r))).collect()));
         }
     }
     fans
@@ -284,7 +382,7 @@ mod tests {
         (a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f32>() / all, b.iter().sum::<f32>() / all - 1.)
     }
     fn bare(h: f32, seed: u32) -> TreeAsset {
-        generate_tree(&TreeParams { leaves: 0., bark_size: Some(256), texture_size: 512, ..TreeParams::fit(TreeKind::Birch, h, seed) })
+        generate_tree(&TreeParams { leaves: 0., bark_size: Some(256), texture_size: 1024, ..TreeParams::fit(TreeKind::Birch, h, seed) })
     }
 
     /// One card of this level, laid flat before the eye: its side goes right and its length goes up.
@@ -369,8 +467,61 @@ mod tests {
         }
         assert!(bad.is_empty(), "{bad:#?}");
     }
+    /// A bare birch carries a brown veil of twigs, near by and from afar. Once an old one had half as much as a young one: 2 percent of the picture at 20 m, against 4 at 6 m.
+    #[test]
+    fn a_bare_birch_has_its_veil_at_every_age() {
+        for (h, least) in [(6., 4.), (10., 4.5), (20., 5.)] { for level in [0, 1] {
+            let n: Vec<f32> = (1..=6).into_par_iter().map(|seed| {
+                let t = bare(h, seed);
+                let l = &t.lods[level];
+                let d = far::look(&[(&l.wood, &t.bark.tex), (&l.leaves, t.leaves.as_ref().unwrap())], (Vec3::X, Vec3::Y, Vec3::Z), Vec2::new(0., h * 0.55), Vec2::splat(h * 0.5), 857);
+                100. * d.iter().filter(|d| d.0[3] > 0 && d.0[0] < 125).count() as f32 / d.len() as f32
+            }).collect();
+            println!("veil {h} m level {level}: {n:.2?} percent");
+            assert!(n.iter().all(|n| *n > least), "{h} m level {level}: {n:.2?}");
+        } }
+    }
+    type Card = (usize, Vec<(Vec3, Vec3)>, Vec<Vec<(Vec3, f32)>>);
     thread_local! {
-        /// For each card: its level, its limb on the stem, how many pieces its picture shows, and how many twigs hang there.
+        /// For each far card: its level, the strokes one sees on it, and the wood drawn on that level. Only the test that needs them switches it on.
+        pub(super) static CARDS: std::cell::RefCell<Option<Vec<Card>>> = const { std::cell::RefCell::new(None) };
+    }
+    /// On the finished far cards every twig has a way to drawn wood, whatever side one looks from and however small the picture is.
+    /// It follows the strokes, not the painted pixels, and lets pass 3 cm between two strokes and 15 cm to the wood.
+    #[test]
+    fn every_far_twig_hangs_on_drawn_wood() {
+        let near = |q: Vec3, a: Vec3, b: Vec3| { let d = b - a; q.distance(a + d * ((q - a).dot(d) / d.length_squared().max(1e-12)).clamp(0., 1.)) };
+        let mut bad = vec![];
+        for h in [12., 20.] {
+            // One after another: a waiting thread would start the next tree and empty the list of this one.
+            let trees: Vec<Vec<Card>> = (1..=12u32).map(|seed| { CARDS.set(Some(vec![])); bare(h, seed); CARDS.take().unwrap() }).collect();
+            for level in [1, 2] { for share in [1f32, 0.5, 0.25, 0.1] {
+                let all: Vec<(f32, f32)> = trees.par_iter().map(|cards| {
+                    let (mut loose, mut sum) = (0., 0.);
+                    for (_, twigs, wood) in cards.iter().filter(|c| c.0 == level) {
+                        let twigs = &twigs[..((twigs.len() as f32 * share).ceil() as usize).max(3.min(twigs.len()))];
+                        // Start with what touches the wood, then go on from twig to twig.
+                        let mut held: Vec<bool> = twigs.iter().map(|t| wood.iter().any(|w| w.len() > 1 && seat(w, t.0).is_some_and(|s| s.0.distance(t.0) < s.1 + 0.15))).collect();
+                        let mut todo: Vec<usize> = (0..twigs.len()).filter(|&i| held[i]).collect();
+                        while let Some(i) = todo.pop() {
+                            for j in 0..twigs.len() {
+                                if !held[j] && near(twigs[j].0, twigs[i].0, twigs[i].1) < 0.03 { held[j] = true; todo.push(j) }
+                            }
+                        }
+                        for (t, held) in twigs.iter().zip(held) { let l = t.0.distance(t.1); sum += l; if !held { loose += l } }
+                    }
+                    (loose, sum)
+                }).collect();
+                assert!(all.iter().all(|a| a.1 > 0.), "{h} m level {level}: a tree without twigs");
+                let worst = all.iter().map(|(l, s)| l / s).fold(0., f32::max);
+                println!("far twigs {h} m level {level}, {share} of the strokes, {} trees, {:.0} m: {:.3} of their length hangs on nothing, at worst {worst:.3}", all.len(), all.iter().map(|a| a.1).sum::<f32>(), all.iter().map(|a| a.0).sum::<f32>() / all.iter().map(|a| a.1).sum::<f32>());
+                if worst > 0.02 { bad.push(format!("{h} m level {level}, {share}: {worst:.3}")) }
+            } }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+    thread_local! {
+        /// For each card: its level, its limb on the stem, how many centimetres of twig its picture shows there, and how many the limb carries.
         pub(super) static SHOWN: std::cell::RefCell<Vec<(usize, usize, usize, usize)>> = const { std::cell::RefCell::new(vec![]) };
     }
     /// Every limb gets its share of the painted twigs. Once two limbs had them all.
@@ -408,7 +559,7 @@ mod tests {
             let id = (leaves.uv[i].x * 4.) as usize;
             let on = |p: Vec2| (c[0] + c[1]) * 0.5 + (c[1] - c[0]) * ((p.x - 0.5) / 0.94) + (c[2] - c[0]) * ((0.985 - p.y) / 0.97);
             for ((a, b, r, _), _) in birch_sprig(t.params.seed, id) {
-                let r = (r * 128.).max(0.73) / 128. * c[0].distance(c[1]) / 0.94;
+                let r = (r * 256.).max(0.73) / 256. * c[0].distance(c[1]) / 0.94;
                 tube(&mut round, &Tube { pts: &[(on(a), r), (on(b), r)], sides: 12, tile: Vec2::ONE, round: 1., swell: &|_, _| 1., give: &|_| 0., torn: None });
             }
         }
