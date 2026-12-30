@@ -96,7 +96,7 @@ The rules that matter:
 3. **Use `spawn_rock` and `spawn_cover`.** They set up levels of detail. Spawning `variants[v][0]` yourself draws every plant at full detail and will be slow. To add your own components to each part, use `cover_parts`; add `NotShadowCaster` when it tells you to.
 4. **If your main camera draws to an image, add Bevy's `ShadowLodOrigin` to it.** Without it, Bevy 0.20.1 picks the level of detail for sun shadows from another camera, and rocks lose their shadow.
 5. **Keep cameras off render layer 31** (`SHADOW_ONLY`). Near plants cast shadows through light stand-ins on that layer. `CoverPlugin` adds the layer to every sun, point and spot light. If near plants have no shadow, a light lost that layer.
-6. **The same settings and seed give the same asset** on the same version and the same kind of computer. Between Mac, Windows and Linux corners may differ by a hair.
+6. **The same settings and seed give the same asset** in the same build and environment. Between Mac, Windows and Linux positions and mesh counts can change.
 
 ### The same asset on every computer
 
