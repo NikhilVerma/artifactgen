@@ -23,7 +23,7 @@ pub fn unit(h: u32) -> f32 {
     (h >> 8) as f32 * (1.0 / 16_777_216.0)
 }
 
-/// Small fast PRNG (PCG-like). The same seed gives the same asset on every platform.
+/// Small fast PRNG (PCG-like). The same seed gives the same numbers on every platform. Sines and powers are the system's own, so assets can differ in the last digits.
 #[derive(Clone)]
 pub struct Rng(u64);
 impl Rng {

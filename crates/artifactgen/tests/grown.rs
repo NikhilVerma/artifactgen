@@ -256,6 +256,25 @@ fn snow_lies_on_top_only() {
     assert!(rim < 0.03, "the drift ends {rim} m high");
     clean(&icicles(&[Vec3::Y, Vec3::new(1.0, 1.0, 0.0)], 0.3, 0.5, 1), "icicles");
 }
+/// Slabs that touch only at their corners, so four sides of the rim meet in one place. Each map gets its own hash seed, so every run walks its map in another order.
+#[test]
+fn snow_is_the_same_every_time() {
+    let mut m = MeshData::default();
+    for k in (0..64).filter(|k| (k / 8 + k) % 2 == 0) {
+        let at = |x: i32, z: i32| { let (x, z) = (x as f32 * 0.37, z as f32 * 0.41); Vec3::new(x + 0.07 * (z * 3.1).sin(), 0.3 * x + 0.11 * z * z / 3.0, z + 0.05 * (x * 2.3).cos()) };
+        let (x, z, b) = (k % 8, k / 8, m.pos.len() as u32);
+        m.pos.extend([at(x, z), at(x, z + 1), at(x + 1, z + 1), at(x + 1, z)]);
+        m.idx.extend([0, 1, 2, 0, 2, 3].map(|i| i + b));
+    }
+    let s = Snow { depth: 0.1, ..Default::default() };
+    let first = s.settle(&m);
+    clean(&first, "cap");
+    for run in 1..8 {
+        let next = s.settle(&m);
+        assert!(first.idx == next.idx && first.uv == next.uv && first.nrm == next.nrm, "run {run} differs");
+        assert_eq!(first.pos.iter().zip(&next.pos).filter(|(a, b)| a != b).count(), 0, "corners that differ in run {run}, of {}", first.pos.len());
+    }
+}
 #[test]
 fn tree_guard_pine_bands_wrap_independently() {
     // Horizontal and vertical bounds in units of 1/256 of the width.
@@ -1570,16 +1589,63 @@ fn trees_are_the_same_on_any_number_of_threads() {
     }
 }
 
-/// Prints a number for the shape of six oaks and for the pictures their leaves show. Run it with `--nocapture` on two kinds of computer to see whether they grow the same trees.
+/// Prints what one can compare between two kinds of computer, to see whether they make the same assets: six oaks, a pine, a birch, a beech, a broken wall with its fallen stones, and where the pieces of a broken rock lie after their fall. Run it with `--nocapture`.
+/// The long number changes with the last digit of any corner. `cm` does so only when a corner crosses from one centimetre to the next, which a few in a big tree always do.
+/// The counts say whether it is the same asset. `sum` says how far apart two assets with the same number of corners are, and nothing if that number differs: each corner counts with a sign of its own, always the same one, so the sums differ by about as many millimetres as the corners do on the whole.
 #[test]
-fn six_oaks_have_a_print() {
-    let print = |t: &TreeAsset| t.lods.iter().flat_map(|l| [&l.wood, &l.leaves]).flat_map(|m| m.pos.iter().flat_map(|v| v.to_array()).chain(m.uv.iter().flat_map(|v| v.to_array())).map(f32::to_bits).chain(m.idx.iter().copied())).fold(0xcbf2_9ce4_8422_2325u64, |h, v| (h ^ v as u64).wrapping_mul(0x100_0000_01b3));
-    for (h, seed) in [(5.0, 1), (5.0, 9), (9.5, 5), (9.5, 11), (13.5, 1), (13.5, 9)] {
-        let make = || print(&generate_tree(&TreeParams { texture_size: 64, ..TreeParams::fit(TreeKind::Oak, h, seed) }));
-        let (one, two) = (make(), make());
-        println!("oak print: {h} m, seed {seed}: {one:016x}");
-        assert_eq!(one, two, "{h} m, seed {seed}");
+fn assets_have_a_print() {
+    fn hash(v: impl Iterator<Item = u32>) -> u64 { v.fold(0xcbf2_9ce4_8422_2325, |h, v| (h ^ v as u64).wrapping_mul(0x100_0000_01b3)) }
+    let print = |m: &[&MeshData]| hash(m.iter().flat_map(|m| m.pos.iter().flat_map(|v| v.to_array()).chain(m.uv.iter().flat_map(|v| v.to_array())).map(f32::to_bits).chain(m.idx.iter().copied())));
+    let cm = |m: &[&MeshData]| hash(m.iter().flat_map(|m| &m.pos).flat_map(|p| p.to_array()).map(|v| (v * 100.0).round() as i32 as u32));
+    let sum = |m: &[&MeshData]| {
+        let (mut s, mut n) = ([0f64; 3], 0u32);
+        for p in m.iter().flat_map(|m| &m.pos) {
+            let sign = if n.wrapping_mul(0x9e37_79b9) >> 31 == 0 { 1.0 } else { -1.0 };
+            for (s, v) in s.iter_mut().zip(p.to_array()) { *s += v as f64 * sign }
+            n += 1;
+        }
+        let [x, y, z] = s.map(|v| v * 1000.0 / (n.max(1) as f64).sqrt());
+        format!("{n} corners, sum {x:.3} {y:.3} {z:.3} mm")
+    };
+    let size = |m: &MeshData| { let (lo, hi) = m.bounds(); let d = hi - lo; format!("{:.2} m high, {:.2} by {:.2} m wide", d.y, d.x, d.z) };
+
+    let oaks = [(5.0, 1), (5.0, 9), (9.5, 5), (9.5, 11), (13.5, 1), (13.5, 9)].map(|(h, s)| (TreeKind::Oak, h, s));
+    for (kind, h, seed) in oaks.into_iter().chain([(TreeKind::Pine, 16.0, 1), (TreeKind::Birch, 12.0, 1), (TreeKind::Beech, 12.0, 1)]) {
+        let make = || generate_tree(&TreeParams { texture_size: 64, ..TreeParams::fit(kind, h, seed) });
+        fn all(t: &TreeAsset) -> Vec<&MeshData> { t.lods.iter().flat_map(|l| [&l.wood, &l.leaves]).collect() }
+        let t = make();
+        let (one, name) = (print(&all(&t)), format!("{kind:?}").to_lowercase());
+        println!("{name} print: {h} m, seed {seed}: {one:016x}");
+        println!("  wood {}, cm {:016x}", size(&t.lods[0].wood), cm(&all(&t)));
+        for (level, l) in t.lods.iter().enumerate() { println!("  level {level}: triangles {} of wood, {} of leaves, {}", l.wood.tris(), l.leaves.tris(), sum(&[&l.wood, &l.leaves])) }
+        assert_eq!(one, print(&all(&make())), "{name}, {h} m, seed {seed}");
     }
+
+    let ruin = || { let p = wall(Style::Cut, 0.5); let w = generate_wall(&p); let f = fallen(&p, 4); (w, f) };
+    let look = |(w, f): &(Piece, Vec<(&str, Piece, Vec3)>)| print(&w.lods.iter().chain(f.iter().flat_map(|f| &f.1.lods)).map(|l| &l.mesh).collect::<Vec<_>>());
+    let r = ruin();
+    let one = look(&r);
+    println!("wall print: {one:016x}");
+    println!("  {}, cm {:016x}", size(&r.0.lods[0].mesh), cm(&r.0.lods.iter().map(|l| &l.mesh).collect::<Vec<_>>()));
+    for (level, l) in r.0.lods.iter().enumerate() { println!("  level {level}: triangles {}, {}", l.mesh.tris(), sum(&[&l.mesh])) }
+    for (name, b, at) in &r.1 { let m = &b.lods[0].mesh; println!("  {name}: triangles {}, {}, lies at {:.1} mm", m.tris(), sum(&[m]), *at * 1000.0) }
+    assert_eq!(one, look(&ruin()), "wall");
+
+    use artifactgen::rock::{RockParams, generate, presets};
+    let p = RockParams { texture_size: 64, mesh_resolution: 90, sim_resolution: 80, lods: 3, ..presets().into_iter().find(|p| p.0 == "Limestone").unwrap().1 };
+    let whole = generate(&p).unwrap();
+    println!("rock print: {:016x}", print(&whole.lods.iter().map(|l| &l.mesh).collect::<Vec<_>>()));
+    println!("  {}", size(&whole.lods[0].mesh));
+    for (level, l) in whole.lods.iter().enumerate() { println!("  level {level}: triangles {}, {}", l.mesh.tris(), sum(&[&l.mesh])) }
+    // The pieces tumble for up to six seconds, so a small difference has time to grow.
+    // `pieces_land` in carve.rs asks for the same fall twice.
+    let s = p.shatter(5, 1).unwrap();
+    let (rest, falls) = s.fall(Vec3::Z, Default::default(), Vec3::ZERO, |_, _| 0.0, 1);
+    for (i, (q, f)) in std::iter::once((&s.rest, &rest)).chain(s.pieces.iter().zip(&falls)).enumerate() {
+        let (at, turn) = *f.last().unwrap();
+        println!("  piece {i}: {:.3} percent of the rock, lies after {} pictures at {:.1} mm, its foot points to {:.3}", q.share * 100.0, f.len(), at * 1000.0, turn * Vec3::NEG_Y);
+    }
+    assert!(s.pieces.len() > 2, "{} pieces are no pile", s.pieces.len());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # Changes
 
-The same settings and seed give the same asset on the same version. A new version may change shapes. That is always listed here.
+The same settings and seed give the same asset in the same build and environment. A new version may change shapes. That is always listed here. Between Mac, Windows and Linux positions and mesh counts can change: [what that means for a game](docs/USE_IN_A_GAME.md#the-same-asset-on-every-computer).
 
 ## Unreleased
 
@@ -57,6 +57,8 @@ The same settings and seed give the same asset on the same version. A new versio
 - **Twigs have smooth edges close by, on every live tree and hedge.** The full-size leaf picture now has a soft edge along its twigs, one pixel wide. Cut it at one half, as before. If your engine draws every pixel that is not fully clear, twigs get a little thicker there. The smaller sizes stay as they were. So do bark, wood and the shapes of leaves on all other kinds
 
 - The crossed pictures of far trees no longer cut off a crown that hangs over to one side. Trees with such a crown get slightly wider pictures
+
+- **Snow from `Snow::settle` is now the same in every run.** Before, a few corners could differ between two runs on one computer, by about a ten-thousandth of a millimetre. So some snow meshes get new last digits once. They look the same
 
 - **Mossy rocks look different for the same seed.** The moss now has plants you can see: small stars and soft velvet on round cushions, each with its own green, pale where it is young and brown where it is old. It has a thickness at its edge, so the mesh changes with the maps: **take both from the same version, never one alone.** No shadow is painted into the colour, so it fits any light. A mossy rock takes about 1.4 times as long to make
 - **All rocks: UVs change for the same seed**, because steep places no longer show stretched streaks. If you paint your own maps over our UVs, make them again. Without moss the shape stays the same, but a corner on a new chart border is stored twice, so the number of vertices can differ
