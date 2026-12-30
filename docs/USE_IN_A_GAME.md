@@ -199,6 +199,7 @@ let grown = overgrow(Host { mesh: &mesh, tex: sheet.tex.clone(), mask: Some(&she
 
 - `amount` goes from 0, untouched, to 1, all that can live there. 0.3 looks like a dry place. There is no wetter setting than 1.
 - **Every place on the mesh needs a spot of its own in the picture.** UVs from 0 to 1, no repeats, no two faces on one spot, at most two million triangles, maps and mask not packed or compressed yet. Otherwise you get a `GrowError` that says what is wrong. The check for overlaps is approximate: it looks at a grid of 1024 x 1024 points and lets half a percent pass, so it can miss thin overlaps. Leave a gap of some 16 pixels between the pieces of an atlas.
+- Keep the host mesh tangents, including the fourth component. The added moss follows their green direction on each triangle. For moss already painted by an older version of `overgrow`, run it again on the original host to update the normal map and its smaller copies. Without tangents it assumes positive green points towards smaller V.
 - **Panels that meet: join them into one mesh with one picture first**, and grow them together. Grown one by one, water, moss and plants stop at the joint.
 - Draw the cliff with `grown.tex` in place of the old maps, and clamp them at the rim, don't repeat them. In Bevy, `upload_grained` does that and adds the grain of the stone.
 - `grown.stands` says where each plant stands: `kind` and `variant` pick a mesh from `grown.kinds[kind].variants[variant]`, finest level first. Draw them as instances. Kinds with `cutout` need an alpha cut at one half. Kinds that stand nowhere are not in the list.
@@ -258,7 +259,7 @@ cmd.insert_resource(MeadowField { meadow: m, handles: h, covers: near, density, 
 - Blades cast and catch the engine's shadows. How far is up to your light: `CascadeShadowConfigBuilder { num_cascades: 2, maximum_distance: 15.0, .. }` is a good start. Under a low sun you may see a faint line where the shadows end, since Bevy does not fade them out. 40 m moves it to where nobody looks. Judges who compared both by eye liked them equally. That holds for an eye that stands in the meadow. If one looks down from a hill or a tower, let the maps reach further, as our playground does over its wide meadow (120 m): the line moves away, and in return the shadows get coarser from a few metres on, since the same maps cover more ground.
 - **Smooth the edges.** Blades end in points thinner than a pixel, so without smoothing they break into dotted lines. Four samples a pixel (`Msaa::Sample4`) look best. TAA is good while one stands in the wind, and the blades give it their motion, but near grass smears while one walks. SMAA and FXAA leave the dots. Open: the motion that TAA gets leaves out how blades widen and shrink as you walk, a wind that stops at once, and a mesh that takes over from another.
 - **Flowers.** Add `Species::Daisy` and `Species::Dandelion` to the layers, with `flowers: 1.0` and tall stalks: `height: 2.4` for daisies, which a meadow draws at twice their size, and 1.6 for dandelions. They stand in loose drifts, each kind in its own, with single flowers between, and push no grass aside. `meadow.drift(layer, place)` says where. `amount` says how dense a drift is. Heads have petals up to 6 m, keep their size, and end at 90 m. From 45 m on the blades take on their colour bit by bit. Each square of flowers is a mesh of its own, made while you walk: at most two in a frame. After a jump of the camera the first picture already shows all of them, about 200 meshes and two new maps of the ground, so that one frame takes longer.
-- `plain_ground(&m, 0, &mut images)` is the ground of a full meadow, a `StandardMaterial`; its UVs are metres / 2. For paths and bare spots use `h.turf(your_ground)`.
+- `plain_ground(&m, 0, &mut images)` is the ground of a full meadow, a `StandardMaterial`; its UVs are metres / 2. For paths and bare spots use `h.turf(your_ground)`. On a level mesh with U along X, V along Z and the normal up, use tangent (1, 0, 0, +1) for `plain_ground`. Use (1, 0, 0, −1) for raw soil, including soil under mixed turf.
 - **The calm far meadow comes with `h.turf(your_ground)`.** Between 30 and 50 m its picture of single leaves gives way to one even field. In our example the mean colour of a far hill, blades and all, is then within about 1.5 percent of one on `plain_ground`. The two are not the same: the field is the mean of all tiles and keeps the broad patches, `plain_ground` repeats one tile. Paths and bare spots stay at every distance. It costs about 1.2 ms more than `plain_ground` over the whole picture, so take it only where soil shows. A ground material of your own under the blades does not get this: it needs the four values in point 5 below. `h.turf` always draws in Bevy's forward pass, even if your ground asks for the deferred one. So it is not in the G-buffer, and effects that read materials there do not see it. `diffuse_transmission` of your ground does nothing in it. Known limits: from 50 m on the full meadow's ground takes no contact shade beside a wall, only the shadow of the sun. And blades are not in Bevy's ray tracer (`bevy_solari`): with it on and shadow maps off they cast no shadow, so the ground between them is paler.
 - `per_100m2` is the budget for the 100 m² round the eye (300,000, heads of flowers not counted). `fade` says where the blades end (212 to 400 m) and the ground goes on alone. `near` says where the plants themselves take over: at 1.1 m only low cameras see them. They cost a lot, about 6 ms at 1.5 m.
 - **Grass and flowers are the finished mixes**: `Meadow`, `Clover` and `Lawn` with `Daisy` and `Dandelion`. A meadow of mostly clover, or of leaf litter, works, but looks flat from about 5 m on.
@@ -397,7 +398,7 @@ let near = generate_sheet(&SheetParams { material: Material::Cliff(Cliff::of(Roc
 
 - **Room for one layer only?** Lay one 16 m tile of limestone or granite with `laying()` and `LAY_WGSL`. Their blocks are deep, so plain repeating UVs show the tile from afar. `cargo run --release --example one_tile -- FOLDER limestone` shows a wall and a hill both ways. For a calmer one lower `relief`, or `cracks` and `ledges` of the `Cliff`.
 - Materials: `Cliff`, `Masonry` (rubble, slates, cut, ashlar, brick), `Plaster`, `Metal`, `Bark` (pine, oak, beech, birch), `Roof` (slate, shingle, thatch), `Road`, `Ice`, `Powder` (snow).
-- **Normal maps:** red points to the right of the picture and green points **up** it, as in OpenGL, glTF, Bevy, Unity, Godot and Blender. For Unreal and other DirectX-style engines turn the green round: `g = 1 - g`. This holds for every normal map that artifactgen makes.
+- **Normal maps.** Keep the mesh tangents, including their fourth component. Positive red follows the tangent T. Positive green follows the bitangent, `T.w * cross(N, T.xyz)`. On these repeating sheets green points up the picture. On raw soil it points down. A global green flip would reverse bumps on some meshes.
 - `relief` is one strength for height, normals and occlusion together: 1 is natural, 0.6 makes a calm wall, 0 is flat.
 - `Masonry::vary` says how much stones differ in colour. Stone starts at a calm 0.3, as in real walls; 1 mixes many quarries. `tint` moves all stones together.
 - `growth.moss` needs a cause: the foot, water from above, shade, joints. On a wall of known size (`spread`, `broad_over`, `weather`, `generate_wall`) it gathers there and leaves the rest bare. The bottom of the surface counts as the ground. A plain tile knows no foot, so moss sits mostly in its joints.
@@ -496,6 +497,8 @@ Split choices use integer identifiers. Floating-point growth and thresholds can 
 
 ### Earth and litter at the foot of a tree
 
+Use `mound.lay_on_soil(height, uv)` with soil from `generate_ground`. Use `mound.lay(height, uv)` for up-green sheets such as `plain_ground`. Keep the tangents on both levels so the same bump catches the sun on both sides of the join.
+
 Real roots dive into the ground. Lay earth against the foot, and the hard line between wood and ground is gone:
 
 ```rust
@@ -507,8 +510,8 @@ let here = my_ground.height(tree_at);
 let height = |p: Vec2| my_ground.height(tree_at + p) - here;
 let uv = |p: Vec2| (tree_at + p) / metres_per_tile;
 // None: a hole in the ground was met near this tree. Draw no earth and no litter there.
-if let (Some([near, far]), Some(places)) = (mound.lay(height, uv), mound.spots(height, 900, seed)) {
-    // Draw `near` and `far` with the material of your ground.
+if let (Some([near, far]), Some(places)) = (mound.lay_on_soil(height, uv), mound.spots(height, 900, seed)) {
+    // Draw both levels with the soil from generate_ground. For an up-green sheet use mound.lay instead.
 
     let leaves = generate_cover(&CoverParams { species: Species::LeafLitter, tree: Some(Tree::Oak), ..Default::default() });
     let litter = strew(&leaves, 2, &places, LITTER, seed);   // draw with the material of `leaves`
@@ -517,7 +520,7 @@ if let (Some([near, far]), Some(places)) = (mound.lay(height, uv), mound.spots(h
 
 - `near` has at most 672 triangles, `far` at most 96. Further off, draw none. `strew` stops at the number of triangles you give it. `LITTER` is 2,230, so one tree stays under 3,000 also while `near` fades into `far` and both show.
 - Move all of it to where the tree stands, height included. Make the leaves once and strew them under many trees.
-- Return NaN where your ground has a hole or ends. `lay` and `spots` give `None` when one of their samples meets it, and never a broken mesh. A hole of a few centimetres can slip between the samples. If your ground has holes, keep trees at least `Earth::reach` away from them.
+- Return NaN where your ground has a hole or ends. `lay_on_soil`, `lay` and `spots` give `None` when one of their samples meets it, and never a broken mesh. A hole of a few centimetres can slip between the samples. If your ground has holes, keep trees at least `Earth::reach` away from them.
 - Made for ground that rises up to 20 degrees, and tested there. On steeper ground the wood may end above the ground. Beside a cliff, draw no earth.
 - Use it with wood drawn near. The coarser levels of the wood have fewer sides and can leave a gap of some millimetres on a slope.
 - Made for stems 2 cm to 3 m thick.

@@ -551,8 +551,6 @@ fn paint(f: &GrowthField, host: &Host, stands: &[Stand], amount: f32, seed: u32)
             if let Some(n) = near.into_iter().flatten().map(|n| old[n]).find(|n| *n != u32::MAX) { *b = n }
         });
     }
-    let piece = pieces(host.mesh);
-    let piece = |o: usize| f.bits.get(own[o] as usize).map(|b| piece[b.of as usize]);
     let size = Vec2::new(w as f32, h as f32);
     let spot = |o: usize| -> Option<(Vec3, Habitat)> {
         let b = f.bits.get(own[o] as usize)?;
@@ -594,6 +592,16 @@ fn paint(f: &GrowthField, host: &Host, stands: &[Stand], amount: f32, seed: u32)
             // The same green as moss on rocks and walls. A tip is young growth.
             crate::moss::pigment(&solid, q, 0.5 + 0.5 * solid.noise(q, 0.02, 213), lerp(0.60, 0.42, inner) + 0.75 * shoot, m, smoothstep(0.4, 0.9, l.crack)))
     }).collect();
+    finish(f, host, &own, &grown, amount)
+}
+
+// Combine cushion heights with the grain of the host.
+fn finish(f: &GrowthField, host: &Host, own: &[u32], grown: &[([f32; 4], Vec3)], amount: f32) -> (PbrTextures, Tex) {
+    let tex = &host.tex;
+    let (w, h) = (tex.albedo.size as usize, tex.albedo.height as usize);
+    let size = Vec2::new(w as f32, h as f32);
+    let piece = pieces(host.mesh);
+    let piece = |o: usize| f.bits.get(own[o] as usize).map(|b| piece[b.of as usize]);
     let (mut al, mut no, mut or, mut co) = (tex.albedo.mips[0].clone(), tex.normal.mips[0].clone(), tex.orm.mips[0].clone(), vec![0u8; w * h * 4]);
     al.par_chunks_mut(4).zip(no.par_chunks_mut(4)).zip(or.par_chunks_mut(4)).zip(co.par_chunks_mut(4)).enumerate().for_each(|(o, (((al, no), or), co))| {
         let ([m, _, wet, tone], green) = grown[o];
@@ -622,8 +630,19 @@ fn paint(f: &GrowthField, host: &Host, stands: &[Stand], amount: f32, seed: u32)
             };
             let slope = Vec2::new(rise((x > 0).then(|| o - 1), (x + 1 < w).then(|| o + 1)) / du.length().max(1e-5), rise((y > 0).then(|| o - w), (y + 1 < h).then(|| o + w)) / dv.length().max(1e-5));
             let n = Vec3::new(no[0] as f32, no[1] as f32, no[2] as f32) / 127.5 - 1.0;
-            // A cushion hides the grain below it. Rows run down the picture, green points up it.
-            let s = Vec2::new(n.x, n.y) / n.z.max(0.1) * (1.0 - 0.6 * m) + Vec2::new(-slope.x, slope.y).clamp(Vec2::splat(-1.6), Vec2::splat(1.6));
+            // Only the new cushion slope needs orienting. Compare the
+            // host's bitangent with V here, including mirrored islands.
+            // Without a frame retain the original up-green sheet convention.
+            let mesh = host.mesh;
+            let face = b.of as usize * 3;
+            let mut bitangent = Vec3::ZERO;
+            for &i in &mesh.idx[face..face + 3] {
+                if let (Some(n), Some(t)) = (mesh.nrm.get(i as usize), mesh.tan.get(i as usize)) {
+                    bitangent += n.cross(t.truncate()) * t.w;
+                }
+            }
+            let green = if bitangent.dot(dv) > 0. { -slope.y } else { slope.y };
+            let s = Vec2::new(n.x, n.y) / n.z.max(0.1) * (1.0 - 0.6 * m) + Vec2::new(-slope.x, green).clamp(Vec2::splat(-1.6), Vec2::splat(1.6));
             let n = Vec3::new(s.x, s.y, 1.0).normalize() * 0.5 + 0.5;
             for k in 0..3 { no[k] = to_u8(n[k]) }
         }
@@ -917,6 +936,51 @@ fn ideas(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown) -> Vec<Tr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moss_ramp_follows_the_hosts_green_axis() {
+        // A vertical panel with +V down, then up. Give each the two
+        // tangent conventions in turn. The ramp grows towards the bottom.
+        for down in [-1., 1.] {
+            for w in [1., -1.] {
+                let mut mesh = MeshData::default();
+                for (x, y) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] {
+                    let v = if down < 0. { 1. - y } else { y };
+                    mesh.push(Vec3::new(x, y, 0.) * 0.04, Vec3::Z, Vec2::new(x, v), Vec3::X.extend(w), Vec2::ZERO);
+                }
+                mesh.idx.extend([0, 1, 2, 1, 3, 2]);
+                let field = GrowthField::new(&mesh, None, 1);
+                let own = raster(&field, &mesh, 8, 8);
+                let map = |kind, c: [u8; 4]| Tex::new(8, 8, kind, c.repeat(64));
+                let tex = PbrTextures {
+                    albedo: map(TexKind::Color, [80, 80, 80, 255]),
+                    normal: map(TexKind::Normal, [128, 150, 251, 255]),
+                    orm: map(TexKind::Linear, [255, 200, 0, 0]),
+                };
+                let host = Host { mesh: &mesh, tex, mask: None };
+                // Five mm per pixel. Rise 1 mm right, 2 mm down.
+                let grown: Vec<_> = (0..64).map(|i| {
+                    let y = if down < 0. { i / 8 } else { 7 - i / 8 };
+                    ([1., (i % 8 + 2 * y) as f32 * 0.001, 0., 0.], Vec3::ZERO)
+                }).collect();
+                let (out, _) = finish(&field, &host, &own, &grown, 1.);
+                let pixel = &out.normal.mips[0][4 * 18..];
+                let n = Vec3::from([0, 1, 2].map(|i| pixel[i] as f32 / 127.5 - 1.));
+                let t = mesh.tan[0];
+                let face = mesh.nrm[0];
+                let world = t.truncate() * n.x + face.cross(t.truncate()) * t.w * n.y + face * n.z;
+                // The host grain keeps its own tilt even where moss covers it.
+                let expected = Vec3::new(-0.2, 0.4 + w * 0.4 * 22.5 / 123.5, 1.).normalize();
+                assert!(world.distance(expected) < 0.012, "V {down}, w {w}, normal {world}");
+                for side in [1., -1.] {
+                    let red = (side * face + Vec3::Y).normalize();
+                    let blue = (side * face - Vec3::Y).normalize();
+                    let lit = world * side;
+                    assert!((lit.dot(red) - lit.dot(blue)) * side > 0.35);
+                }
+            }
+        }
+    }
 
     /// Long thin triangles beside even ones, with room for a few hundred pieces only. The field gets coarser and says so, and no part of
     /// the host is lost.
