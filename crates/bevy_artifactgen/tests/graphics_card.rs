@@ -1028,3 +1028,70 @@ fn a_packed_corner_comes_back_whole() {
         assert!(wrong.is_empty(), "with a buffer of its own {own}: wrong are {wrong:?}");
     }
 }
+/// Twigs are painted on flat cards and shine like round wood. Red light comes from above and blue light from below: the upper rim of every twig has to be the redder one,
+/// on both faces of the card, upright, lying on its side, and on its corner while it leans away from the eye.
+#[test]
+#[ignore = "needs a graphics card"]
+fn the_upper_rim_of_a_twig_takes_the_light_from_above() {
+    use bevy_artifactgen::artifactgen::{glam, mesh::MeshData, thing::{Baked, Level, Part}};
+    const SIDE: usize = 1200;
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() }).insert_resource(bevy::light::GlobalAmbientLight::NONE);
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let t = generate_tree(&TreeParams { leaves: 0.0, bark_size: Some(256), texture_size: 512, ..TreeParams::fit(TreeKind::Birch, 12.0, 3) });
+        // The first card, laid flat: its side goes right and its length goes up.
+        let m = &t.lods[0].leaves;
+        let (x, n) = (m.tan[0].truncate(), m.nrm[0]);
+        let turn = |v: glam::Vec3| glam::Vec3::new(v.dot(x), v.dot(n.cross(x)), v.dot(n));
+        let mid = (m.pos[0] + m.pos[3]) * 0.5;
+        let long = m.pos[0].distance(m.pos[2]);
+        let mesh = MeshData {
+            pos: m.pos[..4].iter().map(|p| turn(*p - mid) / long).collect(),
+            nrm: m.nrm[..4].iter().map(|v| turn(*v)).collect(),
+            tan: m.tan[..4].iter().map(|v| turn(v.truncate()).extend(v.w)).collect(),
+            uv: m.uv[..4].to_vec(),
+            aux: m.aux[..4].to_vec(),
+            idx: vec![0, 1, 3, 0, 3, 2],
+        };
+        let part = Part { name: "twigs".into(), at: glam::Vec3::ZERO, levels: vec![Level { mesh, tex: 0, until: 1e5 }], leafy: true, swings: 0.0 };
+        let h = upload_thing(&Baked { parts: vec![part], tex: vec![t.leaves.unwrap()], turning: None, ms: 0.0 }, &mut meshes, &mut leaves, &mut far, &mut images);
+        for i in 0..6 {
+            let turned = Quat::from_rotation_y((i % 2) as f32 * std::f32::consts::PI);
+            let way = match i / 2 {
+                0 => turned,
+                1 => turned * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+                _ => Quat::from_rotation_x(-1.0) * turned * Quat::from_rotation_z(std::f32::consts::FRAC_PI_4),
+            };
+            spawn_thing(&mut cmd, &h, Transform::from_xyz((i % 2) as f32 * 1.2 - 0.6, 1.2 - (i / 2) as f32 * 1.2, 0.0).with_rotation(way), 1.0);
+        }
+        let mut picture = Image::new_target_texture(SIDE as u32, SIDE as u32 * 3 / 2, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::linear_rgb(0.0, 1.0, 0.0).into(), ..default() }, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(OrthographicProjection { scaling_mode: bevy::camera::ScalingMode::Fixed { width: 2.4, height: 3.6 }, ..OrthographicProjection::default_3d() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y)));
+        for (from, color) in [(Vec3::Y, Color::linear_rgb(1.0, 0.0, 0.0)), (Vec3::NEG_Y, Color::linear_rgb(0.0, 0.0, 1.0))] {
+            cmd.spawn((DirectionalLight { illuminance: 20000.0, color, ..default() }, Transform::from_translation(from).looking_at(Vec3::ZERO, Vec3::X)));
+        }
+        cmd.insert_resource(Target(picture));
+    });
+    let p = photo(app).expect("the device refused").0;
+    let on = |i: usize| p[i][1] < 128;
+    for (i, what) in ["front", "back", "front, lying", "back, lying", "front, at a slant", "back, at a slant"].into_iter().enumerate() {
+        // Red and blue on the upper rims, then on the lower ones.
+        let mut rim = [[0.0f32; 2]; 2];
+        let mut count = [0; 2];
+        for y in i / 2 * SIDE / 2 + 1..(i / 2 + 1) * SIDE / 2 - 1 {
+            for x in i % 2 * SIDE / 2..(i % 2 + 1) * SIDE / 2 {
+                let at = y * SIDE + x;
+                for (k, (out, back)) in [(at - SIDE, at + SIDE), (at + SIDE, at - SIDE)].into_iter().enumerate() {
+                    if on(at) && !on(out) && on(back) {
+                        count[k] += 1;
+                        for (c, v) in [(0, 0), (1, 2)] { rim[k][c] += (p[at][v] as f32 / 255.0).powf(2.2) }
+                    }
+                }
+            }
+        }
+        println!("{what}: red and blue on the upper rims {:.4?}, on the lower ones {:.4?}, {count:?} pixels", rim[0], rim[1]);
+        assert!(count.iter().all(|n| *n > 100), "{what}: no twigs in the picture");
+        assert!(rim[0][0] > rim[0][1] * 1.5 && rim[1][1] > rim[1][0] * 1.5, "{what}: the light is on the wrong side, {rim:?}");
+    }
+}

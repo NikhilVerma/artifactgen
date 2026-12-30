@@ -509,7 +509,7 @@ impl Stem<'_> {
                         weathered[x] = old * torn_edge(height - front);
                     }
                     let white = smoothstep(5., 16., local_age + 3. * broad);
-                    p.colour = hex(0x765039).lerp(hex(0xd6d2c5), white) * (1. - middle * 0.065);
+                    p.colour = hex(crate::tree::foliage::TWIG).lerp(hex(0xd6d2c5), white) * (1. - middle * 0.065);
                     p.rough = 0.64 + 0.13 * mottled;
                     p.z = 0.18 * crease + 0.13 * fine;
                 } else {
@@ -663,6 +663,14 @@ impl Stem<'_> {
                             p.rough -= 0.09 * peeled;
                         }
                         Mark::Collar { radius, drop } => {
+                            if self.birch {
+                                let scale=radius.max(15.);
+                                let wing=d.abs()/scale;
+                                let line=(dy+2.5*rag)/scale + 0.64*wing - if drop.is_none(){1.38}else{0.63};
+                                let mark=(1.-smoothstep(0.12,0.60,line.abs()))*(1.-smoothstep(1.55,3.52,wing));
+                                p.colour *= 1.-0.95*mark;
+                                p.z -= mark*1.45;
+                            }
                             let Some(drop) = drop else { continue };
                             let closed = smoothstep(
                                 0.,

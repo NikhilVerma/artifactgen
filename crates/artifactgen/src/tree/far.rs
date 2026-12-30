@@ -6,13 +6,30 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Colour, normal and surface of one texel, and how far it stands out towards the eye.
-type Dot = ([u8; 4], [u8; 4], [u8; 4], f32);
+pub(super) type Dot = ([u8; 4], [u8; 4], [u8; 4], f32);
 // The bark atlas is rectangular. Measure each edge in source texels.
 fn picture_mip(t: &Tex, a: Vec2, b: Vec2, px: f32) -> usize {
     let size = Vec2::new(t.size as f32, t.height as f32);
     let span = (a * size).length().max((b * size).length());
     ((span / px.max(0.5)).max(1.).log2() as usize).min(t.mips.len() - 1)
 }
+
+/// Do these cut-out cards show bare twigs? Then no texel lets light through, and `picture` turns the round side of each twig to the eye.
+fn bare_twigs(t: &PbrTextures) -> bool {
+    t.orm.mips[0].iter().skip(3).step_by(4).all(|a| *a == 0)
+}
+/// The normal of a round twig on a flat card, as `twig.wesl` has it. `across` is what the normal map says beside the normal `n` of the card.
+/// The way a slanting twig runs is only near, for the picture is not stretched alike both ways.
+fn twig_normal(across: Vec3, n: Vec3, tangent: Vec3, eye: Vec3) -> Vec3 {
+    let s = (across.length() / 0.9).min(0.98);
+    let along = n.cross(if s > 0.1 { across } else { tangent }).normalize_or(Vec3::Y);
+    let to_eye = (eye - along * eye.dot(along)).normalize_or(n);
+    let side = along.cross(to_eye);
+    side * if side.dot(across) < 0.0 { -s } else { s } + to_eye * (1.0 - s * s).sqrt()
+}
+/// `picture` from the front, for tests elsewhere.
+#[cfg(test)]
+pub(super) fn look(parts: &[(&MeshData, &PbrTextures)], view: (Vec3, Vec3, Vec3), mid: Vec2, reach: Vec2, n: usize) -> Vec<Dot> { picture(parts, view, mid, reach, n, 0., true) }
 
 #[test]
 fn rectangular_mip_uses_both_dimensions() {
@@ -29,6 +46,7 @@ fn picture(parts: &[(&MeshData, &PbrTextures)], (x, y, z): (Vec3, Vec3, Vec3), m
     let s = n as f32 * 0.5 - rim;
     for (m, t) in parts {
         let leafy = t.albedo.mips[0].iter().skip(3).step_by(4).take(4096).any(|a| *a < 128);
+        let twigs = leafy && bare_twigs(t);
         let to = |p: Vec3| Vec3::new((p.dot(x) - mid.x) / reach.x * s + n as f32 * 0.5, n as f32 * 0.5 - (p.dot(y) - mid.y) / reach.y * s, p.dot(z));
         for i in m.idx.chunks_exact(3) {
             let v = [0, 1, 2].map(|k| i[k] as usize);
@@ -58,6 +76,7 @@ fn picture(parts: &[(&MeshData, &PbrTextures)], (x, y, z): (Vec3, Vec3, Vec3), m
                     let bi = nn.cross(tt.truncate()) * tt.w;
                     let mut d = (tt.truncate() * nm[0] + bi * nm[1] + nn * nm[2].max(0.2)).normalize_or(nn);
                     if back { d = -d }
+                    if twigs { d = twig_normal(tt.truncate() * nm[0] + bi * nm[1], nn, tt.truncate(), z) }
                     if !true_sides && d.dot(z) < 0.0 { d -= z * d.dot(z) * 1.8 }
                     let d = d.normalize_or(z);
                     let e = Vec3::new(d.dot(x), d.dot(y), d.dot(z)) * 0.5 + 0.5;

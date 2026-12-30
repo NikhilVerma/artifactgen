@@ -228,7 +228,9 @@ impl Thing {
                 }
                 let near = wood.last().map_or(0.0, |l| l.until);
                 out.part("wood", Vec3::ZERO, wood, false, TreeAsset::SWINGS);
-                out.part("leaves", Vec3::ZERO, leaves, true, TreeAsset::SWINGS);
+                // The cards of a bare birch show round twigs. A renderer can light them as such, so they have a name of their own.
+                let twigs = p.kind == TreeKind::Birch && !p.dead && p.leaves <= 0.0;
+                out.part(if twigs { "twigs" } else { "leaves" }, Vec3::ZERO, leaves, true, TreeAsset::SWINGS);
                 // It starts where the last real level stops.
                 out.part("far", Vec3::ZERO, vec![Level { mesh: MeshData::default(), tex: far, until: near }, Level { mesh: t.far.mesh, tex: far, until: EVER }], true, TreeAsset::SWINGS);
             }
