@@ -1005,7 +1005,8 @@ fn white_oak(w: White) -> Vec<f32> {
             cmd.spawn((DirectionalLight { shadow_maps_enabled: true, illuminance: 1000.0, ..default() }, bevy::light::CascadeShadowConfigBuilder { maximum_distance: 150.0, ..default() }.build(), Transform::from_translation(*from).looking_at(Vec3::ZERO, Vec3::Z)));
         }
         if w.roof { cmd.spawn((Mesh3d(meshes.add(Cuboid::new(60.0, 1.0, 30.0))), MeshMaterial3d(plain.add(StandardMaterial::default())), Transform::from_xyz(0.0, 12.0, 0.0))); }
-        let oak = Thing::Tree(TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Oak, 6.0, 1) }).bake();
+        // Old and broad: since oaks grow up, a young one of 6 m fills too little of the picture to tell.
+        let oak = Thing::Tree(TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Oak, 6.0, 1).aged(1.0) }).bake();
         let h = upload_thing(&oak, &mut meshes, &mut leaves, &mut far, &mut images);
         for (_, m) in leaves.iter_mut() { m.base.reflectance = 0.0 }
         // Every leaf texel white; its cut-out stays.
