@@ -16,7 +16,7 @@ async function worker() {
   if (idle.length) return idle.pop();
   // First the module: then nobody misses what the worker says about its start.
   const module = await bakerModule, w = new Worker('worker.js', { type: 'module' });
-  w.postMessage({ module });
+  try { w.postMessage({ module }); } catch (e) { w.terminate(); throw e; }
   return w;
 }
 function end(w, id, broken) {
@@ -38,7 +38,7 @@ async function next() {
     if (job.dropped) { end(w, job.id); continue; }
     w.onmessage = e => { if (e.data.bytes) app.baked(job.id, e.data.bytes); else app.bake_failed(job.id, e.data.error); end(w, job.id, !e.data.bytes); };
     w.onerror = e => { app.bake_failed(job.id, e.message || 'the worker stopped'); end(w, job.id, true); };
-    w.postMessage({ job: job.job });
+    try { w.postMessage({ job: job.job }); } catch (e) { w.onerror(e); }
   }
 }
 window.page = {
