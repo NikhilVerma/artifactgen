@@ -116,24 +116,46 @@ pub(in crate::tree) fn sprig(seed: u32, id: usize) -> Vec<(Line, usize)> {
         Vec2::new(0.5 + 0.94 * sway * (4. * v).sin(), 0.985 - v * 0.97)
     };
     let mut out: Vec<(Line, usize)> = (0..10).map(|j| ((stem(j), stem(j + 1), 0.007 - j as f32 * 0.00045, color), 0)).collect();
-    for (rank, j) in [4, 6, 2, 8, 5, 3, 7, 1, 9].into_iter().enumerate() {
+    for (rank, j) in [4f32, 6., 2., 8., 5., 3., 7., 1., 9., 2.5, 5.5, 1.4, 7.5, 3.6, 6.4, 0.7].into_iter().enumerate() {
         let side = if rank % 2 == 0 { 1. } else { -1. };
-        let base = stem(j);
-        let tip = Vec2::new(0.5 + side * r.range(0.20, 0.39), (base.y - r.range(0.15, 0.33)).max(0.055));
-        let mid = base.lerp(tip, 0.49) + Vec2::new(side * 0.062, r.range(-0.01, 0.058));
-        let end = mid + Vec2::new(-side * 0.036, -0.117);
-        let from = 10 * (rank + 1);
-        out.extend([((base, mid, 0.005, color), from), ((mid, tip, 0.004, color), from), ((mid, end, 0.003, color), from.max(64))]);
+        let base = stem(j as usize).lerp(stem(j as usize + 1), j.fract());
+        // No two side twigs are alike. Each leaves the stem at its own angle, then turns down with it, for the sprig hangs.
+        let long = r.range(0.35, 1.);
+        let (out_by, down) = (side * long * r.range(0.14, 0.42), long * r.range(0.20, 0.50));
+        let on = |x: f32, y: f32| Vec2::new((base.x + out_by * x).clamp(0.04, 0.96), (base.y - down * y).max(0.055));
+        let (mid, late, tip) = (on(0.55, r.range(0.22, 0.40)), on(0.88, 0.68), on(1., 1.));
+        let end = mid + Vec2::new(-side * r.range(0.01, 0.06), -r.range(0.05, 0.15));
+        // A small picture keeps a side twig for every 6 pixels of its width.
+        let from = 6 * (rank + 1);
+        out.extend([((base, mid, 0.0045, color), from), ((mid, late, 0.0035, color), from), ((late, tip, 0.0025, color), from.max(24)), ((mid, end.max(Vec2::splat(0.04)), 0.0025, color), from.max(48))]);
     }
     out
 }
 
+/// All pictures of a bare birch, `n` pixels wide. Nothing but twigs: no leaf, no light through them, and one roughness.
+pub(super) fn winter(seed: u32, n: usize, tint: Vec3, fans: &Fans) -> PbrTextures {
+    // One colour all over, so its smaller sizes need no averaging.
+    let plain = |kind, c: [u8; 4]| {
+        let mut t = Tex::new(1, 1, kind, c.to_vec());
+        (t.size, t.height) = (n as u32, n as u32);
+        t.mips = (0..=n.ilog2()).map(|l| c.repeat((n >> l) * (n >> l))).collect();
+        t
+    };
+    let [r, g, b] = (hex(TWIG) * tint).to_array().map(to_srgb8);
+    let mut tex = PbrTextures { albedo: plain(TexKind::Color, [r, g, b, 0]), normal: plain(TexKind::Normal, [128, 128, 255, 255]), orm: plain(TexKind::Linear, [255, 179, 0, 0]) };
+    winter_mips(&mut tex, seed, tint, fans);
+    tex
+}
+
+/// With this many pixels to the metre a limb's picture shows all its twigs. With half of them it shows a little more than half:
+/// each stroke is twice as thick then, but more of them lie on top of each other.
+const PIXELS: f32 = 163.;
 // A coverage threshold on averaged lines keeps intersections and loses
 // the twig between them. Thin by whole forks before drawing each mip.
 pub(super) fn winter_mips(tex: &mut PbrTextures, seed: u32, tint: Vec3, fans: &Fans) {
     let span = Leafage::Birch.span();
     let on = |p: Vec2| Vec2::new(0.5 + p.x / span.x * 0.94, 0.985 - p.y / span.y * 0.97);
-    let fans: Vec<Vec<Line>> = fans.iter().map(|f| f.iter().map(|&(a, b, r, c)| (on(a), on(b), r / span.x * 0.94, c)).collect()).collect();
+    let fans: Vec<(f32, Vec<Line>)> = fans.iter().map(|(metres, f)| (*metres, f.iter().map(|&(a, b, r, c)| (on(a), on(b), r / span.x * 0.94, c)).collect())).collect();
     let mut cell = tex.albedo.size as usize / SIDE;
     for (pixels, normal) in tex.albedo.mips.iter_mut().zip(&mut tex.normal.mips) {
         if cell < 4 {
@@ -143,10 +165,11 @@ pub(super) fn winter_mips(tex: &mut PbrTextures, seed: u32, tint: Vec3, fans: &F
             let lines: Vec<Line> = sprig(seed, id).into_iter().filter(|l| cell >= l.1).map(|l| l.0).collect();
             draw(pixels, normal, cell, id, &lines, tint)
         }
-        for (k, lines) in fans.iter().enumerate() {
+        for (k, (metres, lines)) in fans.iter().enumerate() {
             // The thickest come first, so a small picture stops early and nothing hangs loose.
+            // What counts is how many pixels a metre gets: a large picture is shown larger from the same place.
             // It has to: no line gets thinner than a pixel and a half, so all of them together would look too dense.
-            let count = (lines.len() as f32 * (cell as f32 / 128.).min(1.).powf(0.65)).ceil() as usize;
+            let count = (lines.len() as f32 * (cell as f32 / metres / PIXELS).min(1.).powf(0.8)).ceil() as usize;
             draw(pixels, normal, cell, 4 + k, &lines[..count.max(lines.len().min(3))], tint)
         }
         cell /= 2;
@@ -246,7 +269,7 @@ fn a_slanting_twig_is_round_from_every_side() {
     for tilt in [-1f32, 1.] {
         let ends = [Vec2::new(-0.07 * tilt, 0.08), Vec2::new(0.07 * tilt, 0.26)];
         let mut map = PbrTextures { albedo: blank(TexKind::Color), normal: blank(TexKind::Normal), orm: blank(TexKind::Linear) };
-        winter_mips(&mut map, 1, Vec3::ONE, &vec![vec![(ends[0], ends[1], 0.012, hex(TWIG))]]);
+        winter_mips(&mut map, 1, Vec3::ONE, &vec![(1., vec![(ends[0], ends[1], 0.012, hex(TWIG))])]);
         let mut m = MeshData::default();
         super::super::card(&mut m, Vec3::ZERO, Vec3::Y, Vec3::Z, span, 4, 0., 1, Vec3::ZERO, [0.; 2], 1.);
         // Flat, as the cards of a bare birch are.

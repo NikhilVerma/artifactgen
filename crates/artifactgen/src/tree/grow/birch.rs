@@ -389,8 +389,11 @@ pub(super) fn curtain(
         .unwrap_or((p.height - 6.) / 14.)
         .clamp(0., 1.);
     let want = (demand.clamp(700., 9000.) * p.leaves).clamp(0., 36000.);
+    // How many sprigs the near tree has for each one in the far pictures. Set by real pictures, so that the crown keeps its brown at the step: 7 percent fewer at 12 m, 13 more at 20 m.
+    let near = if bare { lerp(0.93, 1.13, smoothstep(12., 20., p.height)) } else { 1. };
     let count = if bare {
-        lerp(595., 440., age) as usize
+        // The older the crown, the more room its veil of twigs has to fill.
+        (lerp(850., 2600., age * age) * near.max(1.)) as usize
     } else {
         (lerp(1.07, 1.48, age) * want) as usize
     };
@@ -421,6 +424,14 @@ pub(super) fn curtain(
         }
         names[i] = ((socket[at] - 1) << 24) | ((at as u32) << 16) | (i - axis) as u32;
     }
+    // Where each limb leaves the stem, and how far its twigs reach from there.
+    let mut home: Vec<usize> = (0..nodes.len()).collect();
+    let mut longest = vec![0f32; stem];
+    for i in stem..nodes.len() {
+        home[i] = home[nodes[i].up];
+        let s = home[i];
+        longest[s] = longest[s].max(nodes[i].p.distance(nodes[s].p));
+    }
     let mut order = Vec::new();
     for &i in young {
         if light[i] == 0. {
@@ -429,6 +440,12 @@ pub(super) fn curtain(
         let len = nodes[i].p.distance(nodes[nodes[i].up].p) / p.height;
         let weight =
             (0.18 + 0.82 * smoothstep(0.001, 0.018, len)) * if load[i] > 1. { 0.55 } else { 1. };
+        // The veil of a bare birch hangs from the outer half of its arms. At the top many short shoots stand close together, so each carries less.
+        let weight = if bare {
+            let s = home[i];
+            let out = nodes[i].p.distance(nodes[s].p) / longest[s].max(1e-3);
+            weight * lerp(0.3, 1., smoothstep(0.25, 0.6, out)) * lerp(1., 0.5, smoothstep(0.65, 0.85, nodes[i].p.y / p.height))
+        } else { weight };
         for j in 0..(2 * count.div_ceil(young.len()) + 2) {
             let key = hash_u32(names[i] ^ p.seed) ^ hash_u32(j as u32);
             let rank = (j as f32 + unit(hash_u32(key))) / (weight * light[i]);
@@ -452,7 +469,8 @@ pub(super) fn curtain(
         let along = (d * 0.65 + r.dir() * 0.91 - Vec3::Y * lerp(0.19, 0.89, age)).normalize_or(d);
         let front = r.dir();
         let size = if bare {
-            r.range(1.19, 1.88) * p.height.min(12.) / 12.
+            // 0.4 to 0.64 m at 12 m, 0.3 to 1 m on an old one.
+            lerp(r.range(1.19, 1.88) * p.height.min(12.) / 12., 0.9 + 2. * r.f().powf(1.4), smoothstep(12., 20., p.height))
         } else {
             1.26 * r.range(0.92, 1.08) * p.height.min(2.) / 2.
         };
@@ -471,6 +489,11 @@ pub(super) fn curtain(
         drape(&mut buds, p, nodes, stem, load, age, &names, bends);
     }
     let count = buds.len();
+    // The place of each spray in its strand, 0 for the first.
+    let mut deep = vec![0; count];
+    for j in 0..count {
+        if let Some(k) = buds[j].parent { deep[j] = deep[k] + 1 }
+    }
     let mut edge = vec![false; count];
     let mut limits = Vec::new();
     for d in (0..48)
@@ -487,7 +510,7 @@ pub(super) fn curtain(
         limits.push((d, max));
     }
     // A tall crown needs more limbs at level 1 to hang its sprays on, and pays for them with sprays.
-    let tall = smoothstep(12., 20., p.height);
+    let (grown, tall) = (smoothstep(6., 12., p.height), smoothstep(12., 20., p.height));
     // Which picture a spray takes on a level, and how far back it starts then, in lengths of its chord.
     let pick = |level: usize, j: usize, b: &Bud| {
         // At level 2 few sprays are left, and most of them stand on the outline. Those grow too, but inwards: their tips stay where they are.
@@ -509,7 +532,7 @@ pub(super) fn curtain(
     };
     for (level, m) in levels.iter_mut().enumerate() {
         let target = if level == 0 {
-            count
+            (count as f32 * near.min(1.)) as usize
         } else if bare {
             0
         } else {
@@ -523,6 +546,10 @@ pub(super) fn curtain(
         // A bud on a fine wand must keep the path back to its
         // attachment. Reserve these paths before sampling other buds.
         let mut keep = edge.clone();
+        if level == 1 {
+            // Each piece of a strand is a flat card, and seen edge on it leaves a gap. So from afar a strand is short, or its end seems to hang from nothing.
+            for (k, d) in keep.iter_mut().zip(&deep) { *k &= *d < STRAND }
+        }
         if level > 0 {
             let mut left = target.saturating_sub(keep.iter().filter(|&&v| v).count());
             for j in (attached..count).rev() {
@@ -540,7 +567,7 @@ pub(super) fn curtain(
                 if allowance == 0 {
                     break;
                 }
-                if !keep[j] {
+                if !keep[j] && (level > 1 || deep[j] < STRAND) {
                     keep[j] = true;
                     allowance -= 1;
                     left -= 1;
@@ -563,13 +590,13 @@ pub(super) fn curtain(
             // A spray keeps its picture when it moves.
             picked = buds.iter().enumerate().map(|(j, b)| pick(level, j, b)).collect::<Vec<_>>();
             let wide: Vec<f32> = buds.iter().zip(&picked).map(|(b, k)| Leafage::Birch.span().x * b.size * birch_size(k.0) * 0.5).collect();
-            drawn.hold(tall, &mut held, &keep, &edge, &wide)
+            drawn.hold(tall, grown, &mut held, &keep, &edge, &wide)
         }
         let buds = if level == 1 { &held } else { &buds };
         #[cfg(test)]
         let mut shown = vec![None; count];
         for (j, b) in buds.iter().enumerate() {
-            if level > 0 && !keep[j] {
+            if level == 0 && j >= target || level > 0 && !keep[j] {
                 continue;
             }
             #[cfg(test)]
@@ -604,7 +631,7 @@ pub(super) fn curtain(
         }
     }
     let fans = match winter {
-        Some(plan) => winter::hang(plan, nodes, stem, limbs, load, gone, &buds, mid, give, &mut levels),
+        Some(plan) => winter::hang(plan, nodes, stem, limbs, load, gone, &buds[..(count as f32 / near.max(1.)) as usize], mid, give, &mut levels),
         None => fans(nodes, stem, &mut levels, give),
     };
     (levels, fans, drawn.lines())
@@ -618,8 +645,10 @@ fn on_line(q: Vec3, a: Vec3, b: Vec3) -> Vec3 {
 }
 /// A spray this close to a piece of wood hangs on it, in metres.
 const NEAR: f32 = 0.10;
-/// A spray hangs on another one if its twig comes among the leaves there: this near to the other twig, as a share of half the width of that picture.
-const AMONG: f32 = 0.8;
+/// A spray hangs on another one if its twig comes among the leaves there: this near to the other twig, as a share of half the width of that picture. One stands closer to a tree of 6 m than to one of 12 m, and sees smaller gaps.
+const AMONG: [f32; 2] = [0.5, 0.8];
+/// So many sprays hang below one another at level 1.
+const STRAND: usize = 3;
 /// How many links there may be from a spray to drawn wood: the first spray hangs on wood, the next one on it, and one more.
 const LINKS: usize = 3;
 /// The limbs of a birch in leaf at level 1. `to` is the last node of each one that is drawn, 0 for none.
@@ -631,6 +660,7 @@ struct Held<'a> {
     to: Vec<usize>,
     /// The heavy ones, which are always drawn.
     main: Vec<bool>,
+    among: f32,
 }
 impl<'a> Held<'a> {
     fn new(p: &TreeParams, nodes: &'a [Node], limbs: &'a [Vec<usize>], load: &[f32], gone: &[bool]) -> Self {
@@ -646,7 +676,7 @@ impl<'a> Held<'a> {
             if gone[l[1]] || load[l[1]] < 10. || nodes[l[1]].r < thin { return 0 }
             (1..l.len()).find(|&j| nodes[l[j]].r < thin && (j % 2 == 0 || j + 1 == l.len())).unwrap_or(l.len() - 1)
         }).collect();
-        Held { nodes, limbs, home, main: to.iter().map(|to| *to > 0).collect(), to }
+        Held { nodes, limbs, home, main: to.iter().map(|to| *to > 0).collect(), to, among: lerp(AMONG[0], AMONG[1], smoothstep(6., 12., p.height)) }
     }
     /// Every second node and the last one. A thin limb has one bend at most.
     fn rings(&self, k: usize, to: usize) -> impl Iterator<Item = usize> + use<> {
@@ -654,7 +684,7 @@ impl<'a> Held<'a> {
         (0..to).step_by(step.max(1)).chain([to])
     }
     fn cost(&self, k: usize, to: usize) -> usize {
-        if to == 0 { 0 } else { 6 * (self.rings(k, to).count() - 1) + 3 }
+        if to == 0 { 0 } else { 6 * (self.rings(k, to).count() - 1) }
     }
     fn lines(&self) -> Drawn {
         self.limbs.iter().zip(&self.to).enumerate().map(|(k, (l, &to))| {
@@ -708,7 +738,7 @@ impl<'a> Held<'a> {
                     for &k in near.get(&(at + glam::IVec3::new(x, y, z))).into_iter().flatten() {
                         if links[k] > 0 { continue }
                         let (c, d) = buds[k].twig();
-                        if [0., 0.5, 1.].iter().any(|t| on_line(c.lerp(d, *t), a, b).distance(c.lerp(d, *t)) < AMONG * wide[j]) {
+                        if [0., 0.5, 1.].iter().any(|t| on_line(c.lerp(d, *t), a, b).distance(c.lerp(d, *t)) < self.among * wide[j]) {
                             links[k] = link + 1;
                             next.push(k)
                         }
@@ -721,7 +751,7 @@ impl<'a> Held<'a> {
     }
     /// Draws the limbs whose sprays would hang in the air, those on the outline first, as many as the level can pay for.
     /// The sprays that are left start on the nearest wood, or on a spray that hangs there, and point to their old tip. So the leaves stay about where they were.
-    fn hold(&mut self, tall: f32, buds: &mut [Bud], keep: &[bool], edge: &[bool], wide: &[f32]) {
+    fn hold(&mut self, tall: f32, grown: f32, buds: &mut [Bud], keep: &[bool], edge: &[bool], wide: &[f32]) {
         let mut below = vec![vec![]; buds.len()];
         for j in (0..buds.len()).filter(|&j| keep[j]) {
             if let Some(k) = buds[j].parent { below[k].push(j) }
@@ -766,7 +796,7 @@ impl<'a> Held<'a> {
         };
         let mut order: Vec<(f32, usize)> = (1..wants.len()).filter(|&k| wants[k] > to[k]).map(|k| (worth(&to, &air, k), k)).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut room = lerp(150., 600., tall) as usize;
+        let mut room = (lerp(300., 200., grown) + 470. * tall) as usize;
         while let Some((_, k)) = order.pop() {
             // Each limb that is drawn takes some of the worth of its neighbours. It can only fall, so the first one that still leads is the best.
             let now = worth(&to, &air, k);
@@ -798,8 +828,8 @@ impl<'a> Held<'a> {
                 let q = on_line(buds[j].at, a, b);
                 // Among the leaves of the other one is near enough.
                 let far = q.distance(buds[j].at);
-                let d = (far - AMONG * wide[k]).max(0.);
-                if d < best.0 { best = (d, q + (buds[j].at - q) * ((AMONG * wide[k]) / far.max(1e-6)).min(1.), links[k] + 1) }
+                let d = (far - self.among * wide[k]).max(0.);
+                if d < best.0 { best = (d, q + (buds[j].at - q) * ((self.among * wide[k]) / far.max(1e-6)).min(1.), links[k] + 1) }
             }
             let b = &mut buds[j];
             let tip = b.at + b.along * (b.size * 0.34);
@@ -825,13 +855,13 @@ fn a_spray_never_pulls_away_what_it_hangs_on() {
     // The wood runs off to the side.
     let nodes = [node(Vec3::ZERO, usize::MAX), node(Vec3::X * 3., 0)];
     let limbs = [vec![0, 1]];
-    let mut drawn = Held { nodes: &nodes, limbs: &limbs, home: vec![(0, 0), (0, 1)], to: vec![1], main: vec![true] };
+    let mut drawn = Held { nodes: &nodes, limbs: &limbs, home: vec![(0, 0), (0, 1)], to: vec![1], main: vec![true], among: AMONG[1] };
     let mut buds: Vec<Bud> = (0..4).map(|j| Bud { at: Vec3::Y * 0.278 * (3 - j) as f32, along: -Vec3::Y, front: Vec3::Z, size: 1.26, id: 0, node: 1, parent: (j > 0).then(|| j - 1) }).collect();
     let (keep, wide) = ([true; 4], [Leafage::Birch.span().x * 1.26 * 0.5; 4]);
     let below = [vec![1], vec![2], vec![3], vec![]];
     assert_eq!(drawn.links(&buds, &keep, &below, &wide), [0, 3, 2, 1]);
     let was = buds.clone();
-    drawn.hold(0., &mut buds, &keep, &[false; 4], &wide);
+    drawn.hold(0., 1., &mut buds, &keep, &[false; 4], &wide);
     assert!(buds[0].at.distance(was[0].at) > 0.1 && (1..4).all(|j| buds[j].at == was[j].at), "the wrong ones moved");
     // Its strand must not count here: each one has to be held where it is now.
     let alone = [vec![], vec![], vec![], vec![]];
@@ -1024,7 +1054,7 @@ fn fans(
             [give(origin), give(origin + Vec3::Y * size.y)],
             0.8,
         );
-        result.push(strokes);
+        result.push(((size.x * size.y).sqrt(), strokes));
     }
     result
 }
@@ -1129,7 +1159,8 @@ fn drape(
             let size = 1.26 * r.range(0.92, 1.08);
             d = (d + r.dir() * 0.28 - Vec3::Y * lerp(0.66, 0.31, age)).normalize_or(-Vec3::Y);
             let id = r.int(4);
-            let front = r.dir();
+            // Each piece stands across the one above, or a view along both would leave a gap of two.
+            let front = previous.map_or(r.dir(), |k: usize| { r.dir(); d.cross(buds[k].front).normalize_or(basis(d).0) });
             buds.push(Bud {
                 at,
                 along: d,
@@ -1329,4 +1360,58 @@ fn a_birch_in_leaf_keeps_its_green() {
         }
     }
     assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// Spots of the crown that touch nothing, as one sees them from eight sides: the pixels of each. Gaps of up to `GAP` pixels do not count.
+#[cfg(test)]
+fn lone_spots(wood: &MeshData, leaves: &MeshData, t: &TreeAsset, away: f32) -> Vec<usize> {
+    const GAP: i32 = 3;
+    let h = t.params.height;
+    let reach = h * 0.65;
+    // 1080 lines and 45 degrees.
+    let n = (2. * reach * 540. / (away * 22.5f32.to_radians().tan())) as usize;
+    let mut out = vec![];
+    for k in 0..8 {
+        let (sin, cos) = (k as f32 * std::f32::consts::TAU / 8.).sin_cos();
+        let view = (Vec3::new(cos, 0., -sin), Vec3::Y, Vec3::new(sin, 0., cos));
+        let mut on: Vec<bool> = far::look(&[(wood, &t.bark.tex), (leaves, t.leaves.as_ref().unwrap())], view, Vec2::new(0., h * 0.5), Vec2::splat(reach), n).iter().map(|d| d.0[3] > 0).collect();
+        // The largest piece is the tree itself.
+        let mut spots = vec![];
+        for i in 0..on.len() {
+            if !on[i] { continue }
+            let (mut open, mut size) = (vec![i], 0);
+            let first = i;
+            on[i] = false;
+            while let Some(i) = open.pop() {
+                size += 1;
+                let (x, y) = ((i % n) as i32, (i / n) as i32);
+                for b in (y - GAP - 1).max(0)..=(y + GAP + 1).min(n as i32 - 1) {
+                    for a in (x - GAP - 1).max(0)..=(x + GAP + 1).min(n as i32 - 1) {
+                        let j = b as usize * n + a as usize;
+                        if on[j] { on[j] = false; open.push(j) }
+                    }
+                }
+            }
+            spots.push((size, first))
+        }
+        spots.sort_unstable();
+        spots.pop();
+        out.extend(spots.iter().map(|s| s.0));
+    }
+    out
+}
+/// Seen from eight sides just past the step to level 1, hardly a tuft stands free in the air. Counted are spots of 80 pixels and more, on 13 trees, for each view.
+#[test]
+fn a_birch_in_leaf_has_hardly_a_lone_spot() {
+    use rayon::prelude::*;
+    // Before strands got short and their pieces crossed, it was 0.06, 0.17 and 0.54 near by and 0.23, 0.10 and 0.42 at level 1.
+    for (h, most) in [(6., [0.12, 0.15]), (12., [0.15, 0.12]), (20., [0.35, 0.05])] {
+        let all: Vec<[usize; 2]> = (1..=13u32).into_par_iter().map(|seed| {
+            let t = generate_tree(&TreeParams { bark_size: Some(256), texture_size: 1024, ..TreeParams::fit(TreeKind::Birch, h, seed) });
+            [0, 1].map(|l| lone_spots(&t.lods[l].wood, &t.lods[l].leaves, &t, h * 1.6).iter().filter(|s| **s >= 80).count())
+        }).collect();
+        let mean = [0, 1].map(|l| all.iter().map(|n| n[l]).sum::<usize>() as f32 / 104.);
+        println!("lone spots {h} m: {mean:.2?} for each view, near and level 1");
+        assert!((0..2).all(|l| mean[l] <= most[l]), "{h} m: {mean:.2?}");
+    }
 }
