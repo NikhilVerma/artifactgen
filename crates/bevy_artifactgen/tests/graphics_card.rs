@@ -1614,7 +1614,7 @@ fn the_upper_rim_of_a_needle_takes_the_light_from_above() {
         // Black needles only shine, so their own colour does not count.
         for p in tex.albedo.mips.iter_mut().flat_map(|m| m.chunks_exact_mut(4)) { p[..3].fill(0) }
         // The picture of the first card with the handedness of its mesh, on a flat square.
-        let uv = m.idx.chunks_exact(3).take(4).flatten().map(|i| m.uv[*i as usize]);
+        let uv = m.idx.chunks_exact(3).take(2).flatten().map(|i| m.uv[*i as usize]);
         let (low, high) = uv.fold((glam::Vec2::MAX, glam::Vec2::MIN), |(a, b), v| (a.min(v), b.max(v)));
         let mut mesh = MeshData::default();
         for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
