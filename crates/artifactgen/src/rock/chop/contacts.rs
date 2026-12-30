@@ -4,7 +4,7 @@ use super::{Body, Fall, Quat, Struck, Vec3, WAYS, way};
 
 const DT: f32 = 1.0 / 240.0;
 // Start solving half a millimetre early. A positive gap still permits closing.
-const SKIN: f32 = 0.0005;
+pub(super) const SKIN: f32 = 0.0005;
 
 impl Body {
     pub(super) fn near(&self, other: &Body) -> bool {
@@ -593,6 +593,29 @@ mod tests {
 
     fn block(half: f32, y: f32, v: Vec3) -> Body {
         Body::new(&cube(half, y), v, Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO, false)
+    }
+
+    #[test]
+    fn a_chip_on_a_flake_comes_down_when_the_flake_is_hit_away() {
+        let mut rock = limestone().shatter(3, 1).unwrap();
+        rock.rest = cube(0.05, 0.15);
+        rock.rest.at.x = -2.;
+        let mut flake = cube(0.07, 0.01);
+        for v in &mut flake.corners {
+            v.y = v.y.signum() * 0.01;
+        }
+        flake.out = true;
+        rock.pieces = vec![flake];
+        // A previous cut left 5 cm of a metre-wide rock on the 2 cm flake.
+        let mut chip = cube(0.025, 0.);
+        chip.params.size = 1.;
+        chip.remnant = true;
+        let old = [(&chip, Vec3::Y * 0.045, Quat::IDENTITY)];
+        let (_, loose, paths) = rock.fall_with(Vec3::X * 4., Quat::IDENTITY, Vec3::ZERO, |_, _| 0., 1, &old);
+        assert!(loose[0].last().unwrap().0.x > 0.15);
+        let (end, turn) = *paths[0].last().unwrap();
+        let low = chip.corners.iter().map(|v| (end + turn * *v).y).fold(f32::MAX, f32::min);
+        assert!(low.abs() < 0.001, "chip bottom at {low} m");
     }
 
     #[test]

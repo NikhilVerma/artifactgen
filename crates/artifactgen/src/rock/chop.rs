@@ -351,7 +351,7 @@ impl Struck {
         neighbours: &[(&Piece, Vec3, Quat)],
     ) -> (Fall, Vec<Fall>, Vec<Fall>) {
         let world = |v: Vec3| rot * v + shift;
-        let holds = self.rest.holds(rot, shift, &ground);
+        let holds = self.rest.holds(rot, shift, &ground, false);
         let mut anchors = Vec::new();
         let mut bodies: Vec<Body> = vec![];
         if !holds {
@@ -370,7 +370,7 @@ impl Struck {
         let fresh = bodies.len();
         for (slot, &(piece, pos, q)) in neighbours.iter().enumerate() {
             let origin = pos - q * piece.at;
-            if piece.remnant && piece.holds(q, origin, &ground) {
+            if piece.remnant && piece.holds(q, origin, &ground, true) {
                 // Use the original surface, including hollows. A convex body
                 // here would seal archways and climb out of the ground.
                 anchors.push(contacts::Anchor {
@@ -471,10 +471,28 @@ impl Body {
 mod contacts;
 use contacts::tumble;
 impl Piece {
-    fn holds(&self, rot: Quat, shift: Vec3, ground: &impl Fn(f32, f32) -> f32) -> bool {
+    fn holds(&self, rot: Quat, shift: Vec3, ground: &impl Fn(f32, f32) -> f32, neighbour: bool) -> bool {
         // The rest only moves when nothing holds it: does its middle stand over what touches the ground?
         let world = |v: Vec3| rot * v + shift;
-        let feet: Vec<_> = self.corners.iter().map(|c| world(self.at + *c)).filter(|c| c.y < ground(c.x, c.z) + 0.03 * self.params.size).collect();
+        let mut band = 0.03 * self.params.size;
+        if neighbour {
+            // The old cut remembers the original rock size. A chip can be
+            // smaller than that entire band and rest on another stone.
+            let mut low = f32::MAX;
+            let mut high = f32::MIN;
+            let mut touches = false;
+            for &corner in &self.corners {
+                let p = world(self.at + corner);
+                low = low.min(p.y);
+                high = high.max(p.y);
+                touches |= p.y <= ground(p.x, p.z) + contacts::SKIN;
+            }
+            if !touches {
+                return false;
+            }
+            band = band.min(0.1 * (high - low));
+        }
+        let feet: Vec<_> = self.corners.iter().map(|c| world(self.at + *c)).filter(|c| c.y < ground(c.x, c.z) + band).collect();
         let mid = world(self.at + self.middle);
         !feet.is_empty() && (0..16).all(|i| { let d = glam::Vec2::from_angle(i as f32 * 0.3927); feet.iter().map(|q| (q.x - mid.x) * d.x + (q.z - mid.z) * d.y).fold(f32::MIN, f32::max) > -0.02 * self.params.size })
     }
