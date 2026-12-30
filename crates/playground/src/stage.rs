@@ -130,7 +130,7 @@ pub struct Forge {
     /// What is on screen is a draft.
     rough: bool,
     drafting: bool,
-    /// Key of the last full build, and of the last draft.
+    /// Key of the last full build that was shown, and of the last draft.
     built: Option<String>,
     drafted: Option<String>,
     /// Key of settings that no worker could bake. Other settings are a new try.
@@ -139,13 +139,15 @@ pub struct Forge {
     since: bevy::platform::time::Instant,
     last: Made,
     last_draft: Made,
+    /// A full build that came too late to be shown. Its parts can still be used.
+    spare: Made,
     /// Tells the running full bake that nobody waits for it any more.
     stop: Arc<AtomicBool>,
 }
 impl Forge {
     fn new() -> Forge {
         let (tx, rx) = mpsc::channel();
-        Forge { tx, rx: Mutex::new(rx), busy: false, rough: false, drafting: false, built: None, drafted: None, lost: None, seen: String::new(), since: bevy::platform::time::Instant::now(), last: Made::default(), last_draft: Made::default(), stop: Arc::default() }
+        Forge { tx, rx: Mutex::new(rx), busy: false, rough: false, drafting: false, built: None, drafted: None, lost: None, seen: String::new(), since: bevy::platform::time::Instant::now(), last: Made::default(), last_draft: Made::default(), spare: Made::default(), stop: Arc::default() }
     }
     /// Takes in the settings of now. False if they did not work and nothing has changed since.
     fn tries(&mut self, k: &str) -> bool {
@@ -159,6 +161,29 @@ impl Forge {
             self.lost = None;
         }
         self.lost.as_deref() != Some(k)
+    }
+    /// Takes in a finished build. True if it belongs on screen now; only then does it count as built.
+    fn takes(&mut self, made: &Made, now: &Spec) -> bool {
+        let k = key(&made.spec);
+        if made.draft {
+            self.drafting = false;
+            // The camera changes with the renderer at once, and the meshes of the one before don't suit it.
+            if made.spec.light.renderer != now.light.renderer { return false }
+            self.last_draft = made.clone();
+            if self.built.as_deref() == Some(&key(now)) { return false }
+        } else {
+            self.busy = false;
+            // The sliders moved on while this baked.
+            if k != key(now) {
+                self.spare = made.clone();
+                return false;
+            }
+            self.last = made.clone();
+            self.spare = Made::default();
+            self.built = Some(k);
+        }
+        self.rough = made.draft;
+        true
     }
     pub fn made(&self) -> &Made {
         &self.last
@@ -630,7 +655,7 @@ static NEW: Mutex<Vec<(crate::web::Waiting, Arc<AtomicBool>)>> = Mutex::new(vec!
 #[cfg(target_arch = "wasm32")]
 fn start(f: &Forge, make_this: Spec, wanted: Spec, draft: bool) {
     use artifactgen::job::Job;
-    let old = [&f.last, &f.last_draft];
+    let old = [&f.last, &f.last_draft, &f.spare];
     let s = &make_this;
     let mut jobs = vec![Job::Ground(s.ground.clone())];
     if s.show_rock {
@@ -667,7 +692,7 @@ fn gather(mut o: NonSendMut<Orders>, f: Res<Forge>) {
             return false;
         }
         // Everything heavy is here now, so the rest takes a moment.
-        let made = make(&w.make_this, &[std::mem::take(&mut w.got), f.last.clone(), f.last_draft.clone()], w.draft, stop);
+        let made = make(&w.make_this, &[std::mem::take(&mut w.got), f.last.clone(), f.last_draft.clone(), f.spare.clone()], w.draft, stop);
         let _ = f.tx.send(Made { spec: w.wanted.clone(), draft: w.draft, ..made });
         false
     });
@@ -710,7 +735,7 @@ impl Made {
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn start(f: &Forge, make_this: Spec, wanted: Spec, draft: bool) {
-    let (tx, old) = (f.tx.clone(), [f.last.clone(), f.last_draft.clone()]);
+    let (tx, old) = (f.tx.clone(), [f.last.clone(), f.last_draft.clone(), f.spare.clone()]);
     let stop = if draft { Arc::default() } else { f.stop.clone() };
     std::thread::spawn(move || {
         // A failed bake must still answer, or the window waits for ever.
@@ -840,22 +865,7 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         }
         return;
     }
-    if made.draft {
-        forge.drafting = false;
-        forge.last_draft = made.clone();
-        if forge.built.as_deref() == Some(&key(&cur.0)) {
-            return;
-        }
-    } else {
-        forge.busy = false;
-        forge.last = made.clone();
-        forge.built = Some(k.clone());
-        // The sliders moved on while this baked. Keep it for reuse, but do not show it.
-        if k != key(&cur.0) {
-            return;
-        }
-    }
-    forge.rough = made.draft;
+    if !forge.takes(&made, &cur.0) { return }
     #[cfg(target_arch = "wasm32")]
     crate::web::shown(if made.draft { "draft" } else { "full" });
     for e in &old {
@@ -930,7 +940,11 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         tris += r.lods[0].mesh.tris();
         if let Some((_, moss)) = &made.moss {
             let mh = upload_cover(moss, &mut meshes, &mut leaf, &mut images);
-            let mr = rt.then(|| upload_cover_rt(moss, &mut meshes, &mut mats, &mut images));
+            let mr = rt.then(|| {
+                let m = upload_cover_rt(moss, &mut meshes, &mut mats, &mut images);
+                let both = seen_from_both(mats.get(&m.material).unwrap());
+                (moss.variants.iter().map(|v| meshes.add(to_drawn_mesh(&v[1]))).collect::<Vec<_>>(), mats.add(both), m)
+            });
             let mut rng = artifactgen::util::Rng::new(77);
             let want = (r.moss_spots.len()).min(4000);
             for _ in 0..want {
@@ -938,9 +952,8 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
                 let v = rng.int(mh.variants.len());
                 let rot = Quat::from_rotation_arc(Vec3::Y, n) * Quat::from_rotation_y(rng.range(0.0, 6.28));
                 let tf = Transform { translation: p + at - n * 0.004, rotation: rot, scale: Vec3::new(1.0, 0.7 + 1.6 * artifactgen::util::noise(p * 13.0, 9).max(-0.3), 1.0) * (0.45 + t * 25.0).min(0.95) * rng.range(0.7, 1.15) };
-                if let Some(m) = &mr {
-                    let mesh = m.variants[v][1].clone();
-                    cmd.spawn((Content, Mesh3d(mesh.clone()), MeshMaterial3d(m.material.clone()), tf, RaytracingMesh3d(mesh)));
+                if let Some((eye, both, m)) = &mr {
+                    cmd.spawn((Content, Mesh3d(eye[v].clone()), MeshMaterial3d(both.clone()), tf, RaytracingMesh3d(m.variants[v][1].clone())));
                 } else {
                     cover_parts(&mh, v, 1.0, |part, casts| {
                         let mut e = cmd.spawn((Content, part, tf));
@@ -1064,17 +1077,23 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         cmd.remove_resource::<MeadowField>();
     }
     let hr: Vec<_> = if rt { made.cover.iter().map(|c| upload_cover_rt(&c.1, &mut meshes, &mut mats, &mut images)).collect() } else { vec![] };
+    // What the eye sees of them has one side, and a material that shows it from both.
+    let thin: Vec<_> = made.cover.iter().zip(&hr).map(|(c, h)| {
+        let both = seen_from_both(mats.get(&h.material).unwrap());
+        (c.1.variants.iter().map(|v| meshes.add(to_drawn_mesh(&v[0]))).collect::<Vec<_>>(), mats.add(both))
+    }).collect();
     {
         // Beyond the planted circle, light tiles carry the cover to the horizon. Corners inside the circle are skipped.
         let tiles: Vec<_> = made.carpet.iter().filter(|_| !rt).map(|c| c.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect();
         let ranges = carpet_ranges();
         let sz = s.ground.size;
-        // For each kind the thicknesses that some ring uses, with both sides.
-        let flat: Vec<[Option<(Handle<Mesh>, usize)>; 3]> = made.carpet.iter().zip(&made.rings).map(|(own, rings)| std::array::from_fn(|l| {
+        // For each kind the thicknesses that some ring uses: one mesh for the eye, and one with both sides for the rays.
+        let flat: Vec<[Option<(Handle<Mesh>, Handle<Mesh>, usize)>; 3]> = made.carpet.iter().zip(&made.rings).map(|(own, rings)| std::array::from_fn(|l| {
             if own[l].idx.is_empty() || !rings.contains(&Some(l)) { return None }
-            let m = two_sided(&own[l]);
+            let own = &own[l];
+            let m = two_sided(own);
             cost.shape(&m);
-            Some((meshes.add(to_mesh(&m, false)), m.tris()))
+            Some((meshes.add(to_drawn_mesh(own)), meshes.add(to_mesh(&m, false)), m.tris()))
         })).collect();
         for i in -20i32..=20 {
             for j in -20i32..=20 {
@@ -1085,9 +1104,9 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
                     let off = |a: u32| (artifactgen::util::unit(artifactgen::util::hash3(i, j, k as i32, a)) - 0.5) * sz * 0.5;
                     let at = Transform::from_xyz(c.x + off(1), 0.0, c.y + off(2)).with_scale(Vec3::new(1.12, 1.0, 1.12)).with_rotation(Quat::from_rotation_y(off(3) * 9.0));
                     if rt {
-                        let Some((m, n)) = made.rings[k][ring(c)].and_then(|l| flat[k][l].clone()) else { continue };
+                        let Some((eye, m, n)) = made.rings[k][ring(c)].and_then(|l| flat[k][l].clone()) else { continue };
                         cost.placed += n;
-                        cmd.spawn((Content, Mesh3d(m.clone()), MeshMaterial3d(hr[k].material.clone()), at, RaytracingMesh3d(m)));
+                        cmd.spawn((Content, Mesh3d(eye), MeshMaterial3d(thin[k].1.clone()), at, RaytracingMesh3d(m)));
                         cost.copies += 1;
                         continue;
                     }
@@ -1106,7 +1125,7 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
             tris += made.cover[p.layer].1.variants[v][0].tris();
             if rt {
                 let m = hr[p.layer].variants[v][0].clone();
-                cmd.spawn((ChildOf(*e), Mesh3d(m.clone()), MeshMaterial3d(hr[p.layer].material.clone()), t, RaytracingMesh3d(m)));
+                cmd.spawn((ChildOf(*e), Mesh3d(thin[p.layer].0[v].clone()), MeshMaterial3d(thin[p.layer].1.clone()), t, RaytracingMesh3d(m)));
                 continue;
             }
             cover_parts(&hs[p.layer], v, 1.0, |part, casts| {
@@ -1124,7 +1143,7 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         if rt {
             let h = &hr[p.layer];
             let m = h.variants[v][0].clone();
-            cmd.spawn((Content, Mesh3d(m.clone()), MeshMaterial3d(h.material.clone()), t, RaytracingMesh3d(m)));
+            cmd.spawn((Content, Mesh3d(thin[p.layer].0[v].clone()), MeshMaterial3d(thin[p.layer].1.clone()), t, RaytracingMesh3d(m)));
             continue;
         }
         let h = &hs[p.layer];
@@ -1341,6 +1360,42 @@ mod tests {
         }
         app.world_mut().resource_mut::<Shots>().frame = 5;
         assert!(!next(&mut app), "a picture needs the smoothing in the end");
+    }
+    #[test]
+    fn a_late_draft_of_another_renderer_is_not_shown() {
+        let of = |renderer, sun_height| Spec { light: Light { renderer, sun_height, ..default() }, ..default() };
+        let draft = |spec| Made { spec, draft: true, ..default() };
+        assert!(Forge::new().takes(&draft(of(Renderer::RayTraced, 40.0)), &of(Renderer::RayTraced, 10.0)), "the sun needs no new meshes");
+        assert!(!Forge::new().takes(&draft(of(Renderer::Raster, 40.0)), &of(Renderer::RayTraced, 40.0)));
+        assert!(!Forge::new().takes(&draft(of(Renderer::PathTraced, 40.0)), &of(Renderer::Raster, 40.0)));
+    }
+    /// From the usual renderer to rays, back while they bake, and to rays again. Before, the rays counted as ready while the old meshes stood there.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_build_that_came_too_late_does_not_count_as_shown() {
+        let of = |renderer| Spec { show_rock: false, cover: vec![], ground: GroundParams { texture_size: 64, mesh_cells: 8, ..default() }, light: Light { renderer, ..default() }, ..default() };
+        let (a, b) = (of(Renderer::Raster), of(Renderer::RayTraced));
+        let mut app = App::new();
+        app.insert_resource(Forge::new()).insert_resource(Current(a.clone())).add_systems(Update, build);
+        // Lets it bake until a full build comes back, and says whether it goes on screen while `now` is chosen.
+        let next = |app: &mut App, ask: &Spec, now: &Spec| {
+            app.world_mut().resource_mut::<Current>().0 = ask.clone();
+            for _ in 0..3000 {
+                app.update();
+                let got = app.world().resource::<Forge>().rx.lock().unwrap().try_recv();
+                if let Ok(made) = got {
+                    let shown = app.world_mut().resource_mut::<Forge>().takes(&made, now);
+                    if !made.draft { return Some((shown, made.spec.light.renderer)) }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            None
+        };
+        assert!(next(&mut app, &a, &a) == Some((true, Renderer::Raster)));
+        assert!(next(&mut app, &b, &a) == Some((false, Renderer::RayTraced)), "back to the usual renderer while the rays bake");
+        assert!(app.world().resource::<Forge>().ready(&a) && !app.world().resource::<Forge>().ready(&b));
+        assert!(next(&mut app, &b, &b) == Some((true, Renderer::RayTraced)), "chosen again, the rays never came");
+        assert!(app.world().resource::<Forge>().ready(&b));
     }
     #[test]
     fn a_card_without_rays_draws_the_usual_way() {
