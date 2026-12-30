@@ -1,8 +1,9 @@
 //! Builds the scene for a spec: asset, sky, camera, renderer.
 use crate::smash::*;
 use crate::spec::*;
-use artifactgen::cover::ecology::{Obstacle, Plant, carpet, dress, plant, spot_area};
+use artifactgen::cover::ecology::{Layer, Obstacle, Plant, Site, carpet, dress, plant, spot_area};
 use artifactgen::cover::{CoverAsset, CoverParams, Ground, GroundParams, Species, generate_cover, generate_ground};
+use artifactgen::cover::meadow::{Density, Meadow, MeadowParams, meadow};
 use artifactgen::thing::{Baked, Thing};
 use artifactgen::rock::{Detail, FamilyParams, RockAsset, RockError, RockFamily, RockKind, RockParams, generate, generate_detail, generate_unless, generate_family, presets};
 use bevy::anti_alias::taa::TemporalAntiAliasing;
@@ -10,7 +11,7 @@ use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
 use bevy::camera::{CameraMainTextureUsages, Exposure, Hdr, RenderTarget};
 use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
 use bevy::core_pipeline::tonemapping::Tonemapping;
-use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, EnvironmentMapLight, GeneratedEnvironmentMapLight, ShadowFilteringMethod, Skybox};
+use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap, EnvironmentMapLight, GeneratedEnvironmentMapLight, ShadowFilteringMethod, Skybox};
 use bevy::pbr::{DefaultOpaqueRendererMethod, ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
 use bevy::post_process::bloom::Bloom;
 use bevy::post_process::dof::{DepthOfField, DepthOfFieldMode};
@@ -25,6 +26,13 @@ use bevy_artifactgen::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
+/// What a meadow grows from.
+type Sown = (MeadowParams, Vec<Layer>, GroundParams);
+fn sown(s: &Spec) -> Option<Sown> {
+    // One thread bakes it in a browser, so there it has half the tiles.
+    let variants = if cfg!(target_arch = "wasm32") { 2 } else { 4 };
+    (s.field != Field::None).then(|| (MeadowParams { site: Site { gaps: 0.0, ..s.site.clone() }, variants, ..default() }, s.cover.clone(), s.ground.clone()))
+}
 #[derive(Resource)]
 pub struct Current(pub Spec);
 
@@ -87,6 +95,8 @@ pub struct Made {
     draft: bool,
     /// The settings moved on before this was done.
     stopped: bool,
+    /// A worker failed, and why. The scene before this one stays.
+    lost: Option<String>,
     pub rock: Option<(RockParams, Arc<RockAsset>)>,
     debris: Option<(RockParams, Vec<Arc<RockAsset>>)>,
     /// The rock after hammer and saw, and a bake of every part.
@@ -101,6 +111,7 @@ pub struct Made {
     fault: Option<RockError>,
     pub ground: Option<(GroundParams, Arc<Ground>)>,
     pub cover: Vec<(CoverParams, Arc<CoverAsset>)>,
+    field: Option<(Sown, Arc<Meadow>)>,
     moss: Option<(CoverParams, Arc<CoverAsset>)>,
     plants: Arc<Vec<Plant>>,
     carpet: Arc<Vec<[artifactgen::MeshData; 3]>>,
@@ -118,6 +129,8 @@ pub struct Forge {
     /// Key of the last full build, and of the last draft.
     built: Option<String>,
     drafted: Option<String>,
+    /// Key of settings that no worker could bake. Other settings are a new try.
+    lost: Option<String>,
     seen: String,
     since: bevy::platform::time::Instant,
     last: Made,
@@ -126,6 +139,23 @@ pub struct Forge {
     stop: Arc<AtomicBool>,
 }
 impl Forge {
+    fn new() -> Forge {
+        let (tx, rx) = mpsc::channel();
+        Forge { tx, rx: Mutex::new(rx), busy: false, rough: false, drafting: false, built: None, drafted: None, lost: None, seen: String::new(), since: bevy::platform::time::Instant::now(), last: Made::default(), last_draft: Made::default(), stop: Arc::default() }
+    }
+    /// Takes in the settings of now. False if they did not work and nothing has changed since.
+    fn tries(&mut self, k: &str) -> bool {
+        if self.seen != k {
+            // Only one bake at a time keeps the computer quick.
+            self.stop.store(true, Ordering::Relaxed);
+            self.stop = Arc::default();
+            self.seen = k.into();
+            self.since = bevy::platform::time::Instant::now();
+            // Whoever comes back to settings that did not work gets a new try.
+            self.lost = None;
+        }
+        self.lost.as_deref() != Some(k)
+    }
     pub fn made(&self) -> &Made {
         &self.last
     }
@@ -211,16 +241,21 @@ fn median(v: &mut [f32]) -> f32 {
 }
 /// Leaves out what `Spec::off` names: ssao, contact, soft (sun shadows), dof, taa, bloom, sky_once (filters the sky's light every frame, as Bevy does), sun_shadow, prepass (needs ssao, contact, taa and dof off too).
 /// `receive` handles the parts of a thing: its part names, a name with a level such as leaves:2, turning (the old far tree), tree_shadow, through (light through leaves), cut (holes in leaves), cut_twice (see `ThingHandles::cut_once`).
+/// Is this a device that gives a shader no more than 16 textures? Browsers promise no more.
+#[derive(Resource)]
+struct Few(bool);
 #[allow(clippy::type_complexity)]
-fn without(mut cmd: Commands, cur: Option<Res<Current>>, cam: Single<Entity, With<MainCam>>, sun: Single<(Entity, &mut DirectionalLight), With<Sun>>, mut last: Local<Vec<String>>) {
+fn without(mut cmd: Commands, few: Res<Few>, turf: Query<(), With<MeshMaterial3d<TurfMaterial>>>, cur: Option<Res<Current>>, cam: Single<Entity, With<MainCam>>, sun: Single<(Entity, &mut DirectionalLight), With<Sun>>, mut last: Local<Vec<String>>) {
     let Some(cur) = cur else { return };
-    let off = &cur.0.off;
+    let mut off = cur.0.off.clone();
+    // The mixed ground with sky and SSAO takes 17 textures. What counts is the ground on screen: while the next scene bakes, the old one stays.
+    if few.0 && !turf.is_empty() { off.push("ssao".into()) }
     let has = |n: &str| off.iter().any(|o| o == n);
     let e = *cam;
     let (_, mut d) = sun.into_inner();
     // `light` turns the shadows on again whenever the light changes.
     if has("sun_shadow") && d.shadow_maps_enabled { d.shadow_maps_enabled = false }
-    if *off == *last { return }
+    if off == *last { return }
     if !has("sun_shadow") { d.shadow_maps_enabled = cur.0.light.renderer == Renderer::Raster }
     d.contact_shadows_enabled = !has("contact");
     #[cfg(not(target_arch = "wasm32"))]
@@ -232,7 +267,7 @@ fn without(mut cmd: Commands, cur: Option<Res<Current>>, cam: Single<Entity, Wit
     if has("bloom") { c.remove::<Bloom>(); } else { c.insert(Bloom { intensity: 0.04, ..Bloom::NATURAL }); }
     if has("dof") { c.remove::<DepthOfField>(); }
     if has("prepass") { c.remove::<(DepthPrepass, NormalPrepass, MotionVectorPrepass)>(); } else { c.insert((DepthPrepass, NormalPrepass, MotionVectorPrepass)); }
-    *last = off.clone();
+    *last = off;
 }
 fn ssao() -> ScreenSpaceAmbientOcclusion {
     ScreenSpaceAmbientOcclusion { quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Ultra, radius: 0.22, constant_object_thickness: 0.03 }
@@ -242,7 +277,6 @@ fn contact() -> ContactShadows {
 }
 impl Plugin for StagePlugin {
     fn build(&self, app: &mut App) {
-        let (tx, rx) = mpsc::channel();
         let calm = app.world().contains_resource::<Shots>();
         let film = app.world().get_resource::<Shots>().is_some_and(|s| s.film > 0);
         if film {
@@ -257,16 +291,17 @@ impl Plugin for StagePlugin {
         app.add_plugins((SolariPlugins, PathtracingPlugin));
         #[cfg(target_arch = "wasm32")]
         app.init_non_send::<Orders>().add_systems(Update, gather.after(build).before(receive));
-        app.add_plugins((CoverPlugin, StonePlugin, crate::sky_once::SkyOncePlugin))
+        app.add_plugins((CoverPlugin, MeadowPlugin, StonePlugin, crate::sky_once::SkyOncePlugin))
             .insert_resource(Wind { strength: std::env::var("WIND").ok().and_then(|w| w.parse().ok()).unwrap_or(if calm && !film { 0.0 } else { 0.35 }), ..default() })
             .insert_resource(DefaultOpaqueRendererMethod::forward())
-            .insert_resource(Forge { tx, rx: Mutex::new(rx), busy: false, rough: false, drafting: false, built: None, drafted: None, seen: String::new(), since: bevy::platform::time::Instant::now(), last: Made::default(), last_draft: Made::default(), stop: Arc::default() })
+            .insert_resource(Few(cfg!(target_arch = "wasm32")))
+            .insert_resource(Forge::new())
             .insert_resource(DirectionalLightShadowMap { size: 4096 })
             .insert_resource(GlobalAmbientLight::NONE)
             .init_resource::<Info>()
             .init_resource::<Falling>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (drive_shots, build, light, receive, drop_pieces, camera, without).chain());
+            .add_systems(Update, (drive_shots, build, light, receive, drop_pieces, camera, without, reach).chain());
     }
 }
 
@@ -276,6 +311,7 @@ fn section(contrast: f32) -> ColorGradingSection {
 fn setup(mut cmd: Commands, shots: Option<ResMut<Shots>>, mut images: ResMut<Assets<Image>>) {
     let mut cam = cmd.spawn((
         MainCam,
+        Walker,
         Camera3d::default(),
         Hdr,
         Msaa::Off,
@@ -297,9 +333,25 @@ fn setup(mut cmd: Commands, shots: Option<ResMut<Shots>>, mut images: ResMut<Ass
     cmd.spawn((
         Sun,
         DirectionalLight { shadow_maps_enabled: true, contact_shadows_enabled: true, #[cfg(not(target_arch = "wasm32"))] soft_shadow_size: Some(0.6), shadow_depth_bias: 0.01, shadow_normal_bias: 0.6, ..default() },
-        CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, maximum_distance: std::env::var("SHADOWS").ok().and_then(|m| m.parse().ok()).unwrap_or(40.0), first_cascade_far_bound: 2.5, overlap_proportion: 0.2 }.build(),
+        shadows_to(REACH),
         Transform::default(),
     ));
+}
+
+/// How far the sun's shadow maps reach, in metres. Bevy ends them without a fade. Over a wide meadow one sees that line from a hill, so there
+/// they reach further. They get coarser by that from 2.5 m on, and there are no more than four of them, so rocks and trees keep the sharp ones.
+const REACH: f32 = 40.0;
+const WIDE_REACH: f32 = 120.0;
+fn shadows_to(metres: f32) -> CascadeShadowConfig {
+    let metres = std::env::var("SHADOWS").ok().and_then(|m| m.parse().ok()).unwrap_or(metres);
+    CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, maximum_distance: metres, first_cascade_far_bound: 2.5, overlap_proportion: 0.2 }.build()
+}
+/// Goes by the ground on screen, as `without` does.
+fn reach(turf: Query<(), With<MeshMaterial3d<TurfMaterial>>>, mut sun: Single<&mut CascadeShadowConfig, With<Sun>>, mut last: Local<bool>) {
+    let wide = !turf.is_empty();
+    if wide == *last { return }
+    *last = wide;
+    **sun = shadows_to(if wide { WIDE_REACH } else { REACH });
 }
 
 fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge>, mut cur: Option<ResMut<Current>>, mut exit: MessageWriter<AppExit>, info: Res<Info>, busy: Query<(), With<bevy::render::view::screenshot::Capturing>>) {
@@ -381,20 +433,15 @@ fn build(cur: Option<Res<Current>>, mut forge: ResMut<Forge>, shots: Option<Res<
     let k = key(&cur.0);
     if forge.built.as_ref() == Some(&k) {
         forge.seen = k;
-        if forge.rough && !forge.busy {
-            // Back to settings that are already baked, while a draft of others is on screen.
+        if (forge.rough || forge.lost.is_some()) && !forge.busy {
+            // Back to settings that are already baked, while a draft of others is on screen, or word of others that did not work.
+            forge.lost = None;
             forge.busy = true;
             let _ = forge.tx.send(forge.last.clone());
         }
         return;
     }
-    if forge.seen != k {
-        // Only one bake at a time keeps the computer quick.
-        forge.stop.store(true, Ordering::Relaxed);
-        forge.stop = Arc::default();
-        forge.seen = k.clone();
-        forge.since = bevy::platform::time::Instant::now();
-    }
+    if !forge.tries(&k) { return }
     let s = &wanted(&cur.0);
     let has = |a: &Made| !s.show_rock || if s.hits.is_empty() { a.rock.as_ref().is_some_and(|r| r.0 == s.rock) } else { a.broken.as_ref().is_some_and(|b| b.hits == s.hits && b.rock == s.rock) };
     let (rock, ground) = (has(&forge.last), forge.last.ground.as_ref().is_some_and(|g| g.0 == s.ground));
@@ -453,7 +500,9 @@ fn start(f: &Forge, make_this: Spec, wanted: Spec, draft: bool) {
         if s.settle && s.grain { jobs.push(Job::Grain(s.rock.kind)); }
         if s.rock.moss > 0.0 && s.tufts { jobs.push(Job::Cover(moss_tufts())); }
     }
-    for l in &s.cover {
+    // Its plants come with it.
+    if let Some((p, layers, soil)) = sown(s).filter(|_| !draft) { jobs.push(Job::Meadow(p, layers, soil)); }
+    for l in s.cover.iter().filter(|_| s.field == Field::None) {
         let j = Job::Cover(l.plant.clone());
         if !jobs.contains(&j) { jobs.push(j); }
     }
@@ -474,6 +523,11 @@ fn gather(mut o: NonSendMut<Orders>, f: Res<Forge>) {
         if !w.collect() {
             return true;
         }
+        if let Some(why) = w.lost.take() {
+            // Not baked here instead: that would freeze the page.
+            let _ = f.tx.send(Made { spec: w.wanted.clone(), draft: w.draft, lost: Some(why), ..default() });
+            return false;
+        }
         // Everything heavy is here now, so the rest takes a moment.
         let made = make(&w.make_this, &[std::mem::take(&mut w.got), f.last.clone(), f.last_draft.clone()], w.draft, stop);
         let _ = f.tx.send(Made { spec: w.wanted.clone(), draft: w.draft, ..made });
@@ -490,9 +544,11 @@ impl Made {
             Job::Grain(k) => self.grain.as_ref().is_some_and(|r| r.0 == *k),
             Job::Cover(p) => self.cover.iter().chain(&self.moss).any(|c| c.0 == *p),
             Job::Thing(t) => self.thing.iter().chain(&self.among).any(|x| x.0 == *t),
+            Job::Meadow(p, l, g) => self.field.as_ref().is_some_and(|f| f.0 == (p.clone(), l.clone(), g.clone())),
         }
     }
-    pub fn keep(&mut self, j: &artifactgen::job::Job, d: artifactgen::job::Done) {
+    /// False if this is not what the job asked for.
+    pub fn keep(&mut self, j: &artifactgen::job::Job, d: artifactgen::job::Done) -> bool {
         use artifactgen::job::{Done, Job};
         match (j, d) {
             (Job::Rock(p), Done::Rock(Ok(r))) => self.rock = Some((p.clone(), Arc::new(r))),
@@ -504,9 +560,14 @@ impl Made {
                 self.cover.push((p.clone(), c));
             }
             (Job::Thing(t), Done::Thing(b)) => self.among.push((t.clone(), Arc::new(b))),
+            (Job::Meadow(p, l, g), Done::Meadow(m, covers)) => {
+                self.cover.extend(l.iter().map(|l| l.plant.clone()).zip(covers));
+                self.field = Some(((p.clone(), l.clone(), g.clone()), Arc::new(m)));
+            }
             (_, Done::Rock(Err(e))) => error!("{e}"),
-            _ => error!("a worker sent the wrong thing back"),
+            _ => return false,
         }
+        true
     }
 }
 #[cfg(not(target_arch = "wasm32"))]
@@ -582,7 +643,9 @@ fn make(s: &Spec, old: &[Made], draft: bool, stop: &AtomicBool) -> Made {
     let bake = |t: &Thing| old.iter().flat_map(|o| o.thing.iter().chain(&o.among)).find(|x| x.0 == *t).cloned().unwrap_or_else(|| (t.clone(), Arc::new(t.bake())));
     m.thing = s.thing.as_ref().map(bake);
     m.among = s.among.iter().map(bake).collect();
-    for l in &s.cover {
+    // A meadow takes its time. The first look is bare soil.
+    let bare = draft && s.field != Field::None;
+    for l in s.cover.iter().filter(|_| !bare) {
         let kept = old.iter().flat_map(|o| &o.cover).find(|c| c.0 == l.plant).cloned();
         m.cover.push(kept.unwrap_or_else(|| (l.plant.clone(), Arc::new(generate_cover(&l.plant)))));
     }
@@ -594,24 +657,39 @@ fn make(s: &Spec, old: &[Made], draft: bool, stop: &AtomicBool) -> Made {
             Obstacle::trace(Vec2::ZERO, r.1.lods[r.1.lods.len().min(2) - 1].mesh.pos.iter().copied(), lift + 0.05)
         })
         .collect();
-    if s.dress && s.show_rock {
+    if s.dress && s.show_rock && !bare {
         let grow = |r: &RockAsset| dress(&s.site, &s.cover, &r.spots(spot_area(&s.cover), s.site.seed));
         m.coat = if m.bits.is_empty() { m.rock.iter().map(|r| grow(&r.1)).collect() } else { m.bits.iter().map(|r| grow(&r.1)).collect() };
     }
-    m.plants = Arc::new(if s.dress { vec![] } else { plant(&s.site, &s.cover, &g.1, &blocks) });
     let covers: Vec<_> = m.cover.iter().map(|c| c.1.clone()).collect();
-    m.carpet = Arc::new(if s.dress { vec![Default::default(); s.cover.len()] } else { carpet(&s.site, &s.cover, &covers, &g.1) });
+    m.field = sown(s).filter(|_| !draft).map(|w| old.iter().filter_map(|o| o.field.clone()).find(|f| f.0 == w).unwrap_or_else(|| { let f = meadow(&w.0, &w.1, &covers, &g.1); (w, Arc::new(f)) }));
+    // The meadow brings its own plants.
+    let alone = s.dress || s.field != Field::None;
+    m.plants = Arc::new(if alone { vec![] } else { plant(&s.site, &s.cover, &g.1, &blocks) });
+    m.carpet = Arc::new(if alone { vec![Default::default(); s.cover.len()] } else { carpet(&s.site, &s.cover, &covers, &g.1) });
     m.ground = Some(g);
     m
 }
 
 #[allow(clippy::too_many_arguments)]
-fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<Content>>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut stones: ResMut<Assets<StoneMaterial>>, mut images: ResMut<Assets<Image>>, mut info: ResMut<Info>, cur: Option<Res<Current>>, (mut falling, time, mut far): (ResMut<Falling>, Res<Time>, ResMut<Assets<FarMaterial>>)) {
+fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<Content>>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut leaf: ResMut<Assets<CoverMaterial>>, mut stones: ResMut<Assets<StoneMaterial>>, mut images: ResMut<Assets<Image>>, mut info: ResMut<Info>, cur: Option<Res<Current>>, (mut falling, time, mut far, mut blades, mut turfs): (ResMut<Falling>, Res<Time>, ResMut<Assets<FarMaterial>>, ResMut<Assets<BladeMaterial>>, ResMut<Assets<TurfMaterial>>)) {
     let got = forge.rx.lock().unwrap().try_recv();
     let (Ok(made), Some(cur)) = (got, cur) else { return };
     let k = key(&made.spec);
     if made.stopped {
         forge.busy = false;
+        return;
+    }
+    if let Some(why) = &made.lost {
+        if made.draft { forge.drafting = false } else { forge.busy = false }
+        // A draft that fails is no loss yet: the real one comes next.
+        if made.draft { return }
+        if k == key(&cur.0) {
+            forge.lost = Some(k);
+            info.0 = format!("This scene did not work: {why}. {}", if forge.rough { "You see a rough preview" } else { "The one before it stays" });
+            #[cfg(target_arch = "wasm32")]
+            crate::web::lost(why, forge.rough);
+        }
         return;
     }
     if made.draft {
@@ -780,9 +858,10 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
     }
     let gm = meshes.add(to_mesh(&ground.mesh, false));
     let mat = to_material(&ground.tex, &mut images, true);
+    let bare = mat.clone();
     let mat = mats.add(mat);
     let far = meshes.add(to_mesh(&ground.mesh_far, false));
-    for i in -16i32..=16 {
+    for i in (-16i32..=16).filter(|_| made.field.is_none()) {
         for j in -16i32..=16 {
             let gm = if i.abs().max(j.abs()) <= 2 { &gm } else { &far };
             let mut e = cmd.spawn((Content, Mesh3d(gm.clone()), MeshMaterial3d(mat.clone()), Transform::from_xyz(i as f32 * s.ground.size, 0.0, j as f32 * s.ground.size)));
@@ -792,6 +871,19 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         }
     }
     let hs: Vec<_> = if rt { vec![] } else { made.cover.iter().map(|c| upload_cover(&c.1, &mut meshes, &mut leaf, &mut images)).collect() };
+    if let Some((_, m)) = &made.field {
+        // The path winds a little. Nothing grows inside the rock.
+        let (path, rock) = (s.field == Field::Path, if s.show_rock { s.rock.size * 0.4 } else { 0.0 });
+        let density = Density::new(Vec2::splat(-128.0), Vec2::splat(256.0), (512, 512), |p| if p.length() < rock || path && (p.x - 1.6 * (p.y * 0.13).sin()).abs() < 0.8 { 0.0 } else { 1.0 });
+        let h = upload_meadow(m, &density, &mut meshes, &mut blades, &mut images);
+        const WIDE: f32 = 900.0;
+        let soil = StandardMaterial { uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(WIDE / s.ground.size)), ..bare };
+        let sheet = Plane3d::default().mesh().size(WIDE, WIDE).build().with_generated_tangents().expect("a plane has all it needs");
+        cmd.spawn((Content, Mesh3d(meshes.add(sheet)), MeshMaterial3d(turfs.add(h.turf(soil))), bevy::light::TransmittedShadowReceiver));
+        cmd.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: hs.clone(), density, ground: Box::new(|_| 0.0) });
+    } else {
+        cmd.remove_resource::<MeadowField>();
+    }
     let hr: Vec<_> = if rt { made.cover.iter().map(|c| upload_cover_rt(&c.1, &mut meshes, &mut mats, &mut images)).collect() } else { vec![] };
     if !rt {
         // Beyond the planted circle, light tiles carry the cover to the horizon. Corners inside the circle are skipped.
@@ -852,7 +944,8 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
             }
         });
     }
-    text += &format!("ground {:.0} ms; {} plants of {} kinds in {:.0} ms; {:.1} M tris before LOD", ground.ms, made.plants.len(), made.cover.len(), made.cover.iter().map(|c| c.1.ms).sum::<f32>(), tris as f32 / 1e6);
+    if let Some((_, m)) = &made.field { text += &format!("a meadow to the horizon in {:.1} s; ", m.ms / 1e3); }
+    text += &format!("ground {:.0} ms; {} single plants of {} kinds in {:.0} ms; {:.1} M tris before LOD", ground.ms, made.plants.len(), made.cover.len(), made.cover.iter().map(|c| c.1.ms).sum::<f32>(), tris as f32 / 1e6);
     info.0 = text;
     // The ray tracers read the G-buffer; plain raster shades forward.
     let how = if s.light.renderer == Renderer::RayTraced { OpaqueRendererMethod::Deferred } else { OpaqueRendererMethod::Forward };
@@ -967,4 +1060,66 @@ fn camera(cur: Option<Res<Current>>, cam: Single<(Entity, &mut Transform, &mut P
     *p = Projection::Perspective(PerspectiveProjection { fov, near: 0.01, ..default() });
     cmd.entity(e).insert(DepthOfField { mode: DepthOfFieldMode::Bokeh, focal_distance: c.dist, sensor_height: 0.024, aperture_f_stops: c.fstop, max_circle_of_confusion_diameter: 48.0, max_depth: 60.0 });
     *last = Some((c.clone(), from));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_wide_meadow_has_far_shadows() {
+        let mut app = App::new();
+        app.add_systems(Update, reach);
+        let sun = app.world_mut().spawn((Sun, shadows_to(REACH))).id();
+        let far = |app: &mut App| { app.update(); *app.world().get::<CascadeShadowConfig>(sun).unwrap().bounds.last().unwrap() };
+        assert_eq!(far(&mut app).round(), REACH);
+        let ground = app.world_mut().spawn(MeshMaterial3d::<TurfMaterial>(Handle::default())).id();
+        assert_eq!(far(&mut app).round(), WIDE_REACH);
+        app.world_mut().despawn(ground);
+        assert_eq!(far(&mut app).round(), REACH);
+    }
+    /// A meadow's first draft has no plants yet, so none may grow on the rock either.
+    #[test]
+    fn a_dressed_rock_in_a_meadow_waits_for_its_plants() {
+        let rock = RockParams { texture_size: 256, mesh_resolution: 40, sim_resolution: 64, lods: 2, ..default() };
+        let layer = Layer { amount: 1.0, plant: CoverParams { species: Species::StarMoss, texture_size: 64, variants: 2, density: 2.0, ..default() } };
+        let s = Spec { rock, dress: true, field: Field::Path, cover: vec![layer], ground: GroundParams { texture_size: 128, mesh_cells: 32, ..default() }, ..default() };
+        let stands = |m: &Made| m.coat.iter().flatten().chain(m.plants.iter()).all(|p| p.layer < m.cover.len());
+        let draft = make(&s, &[], true, &AtomicBool::default());
+        assert!(draft.field.is_none() && draft.cover.is_empty() && draft.rock.is_some());
+        assert!(stands(&draft), "a plant without its mesh");
+        let full = make(&s, &[draft], false, &AtomicBool::default());
+        assert!(full.field.is_some() && full.coat.iter().any(|c| !c.is_empty()), "nothing grows on the rock");
+        assert!(stands(&full));
+    }
+    #[test]
+    fn a_scene_that_failed_gets_a_new_try_when_one_comes_back_to_it() {
+        let mut f = Forge::new();
+        assert!(f.tries("oak"));
+        f.lost = Some("oak".into());
+        assert!(!f.tries("oak") && !f.tries("oak"), "it must not bake again and again");
+        assert!(f.tries("lawn"));
+        assert!(f.tries("oak"), "it hangs");
+    }
+    /// The settings change at once, the picture only when the next scene is baked. SSAO must follow the picture.
+    #[test]
+    fn ssao_waits_until_the_mixed_ground_is_gone() {
+        for few in [true, false] {
+            let mut app = App::new();
+            app.insert_resource(Few(few)).insert_resource(Current(Spec::default())).add_systems(Update, without);
+            app.world_mut().spawn((Sun, DirectionalLight::default()));
+            let cam = app.world_mut().spawn(MainCam).id();
+            let has = |app: &mut App| { app.update(); app.world().get::<ScreenSpaceAmbientOcclusion>(cam).is_some() };
+            // The first run only notes that nothing is left out.
+            app.world_mut().entity_mut(cam).insert(ssao());
+            assert!(has(&mut app));
+            app.world_mut().resource_mut::<Current>().0.field = Field::Path;
+            assert!(has(&mut app), "the meadow still bakes");
+            let ground = app.world_mut().spawn(MeshMaterial3d::<TurfMaterial>(Handle::default())).id();
+            assert_eq!(has(&mut app), !few, "17 textures");
+            app.world_mut().resource_mut::<Current>().0.field = Field::None;
+            assert_eq!(has(&mut app), !few, "the old ground is still on screen");
+            app.world_mut().despawn(ground);
+            assert!(has(&mut app), "SSAO does not come back");
+        }
+    }
 }

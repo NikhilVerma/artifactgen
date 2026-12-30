@@ -339,6 +339,52 @@ fn the_ground_shows_the_tile_that_stands_there() {
     for a in &met { for b in &met { if a.0 < b.0 { assert!(a.2 + 10.0 < b.2, "the wrong tile: {a:?} {b:?}") } } }
     assert!((0..3).all(|t| met.iter().any(|m| m.0 == t)) && met.iter().map(|m| m.1).collect::<std::collections::HashSet<_>>().len() > 2, "not all tiles were met");
 }
+/// Where the blades end the ground takes over the colour of the flowers: nothing before, all behind, also if they end within a few metres.
+/// Without flowers it stays as it is, to the last bit.
+#[test]
+#[ignore = "needs a graphics card"]
+fn the_ground_takes_over_the_flowers_where_the_blades_end() {
+    use bevy_artifactgen::artifactgen::{cover::{ecology::Layer, meadow::*}, mesh::{Tex, TexKind}};
+    let layers = [Layer { amount: 1.0, plant: CoverParams { texture_size: 256, variants: 1, ..default() } }];
+    let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
+    let soil = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() });
+    // Each row of the picture looks one step further down, from 10 m up.
+    const N: usize = 256;
+    let down = |row: usize| ((row as f32 + 0.5) / N as f32 - 0.5) * 2.0 * 0.12;
+    let tilt = 0.14f32;
+    let far = |row: usize| 10.0 / (tilt + down(row).atan()).sin();
+    let take = |fade: (f32, f32), bloom: [f32; 2]| {
+        let mut m = meadow(&MeadowParams { variants: 1, uneven: 0.0, fade, ..default() }, &layers, &covers, &soil);
+        m.above = vec![flat_ground(Tex::new(64, 64, TexKind::Color, [60, 110, 30, 0].repeat(64 * 64)))];
+        m.bloom = bloom;
+        let mut app = app(16);
+        app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut turf: ResMut<Assets<TurfMaterial>>, mut images: ResMut<Assets<Image>>| {
+            let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut leaves, &mut images);
+            cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(2000.0, 2000.0))), MeshMaterial3d(turf.add(h.turf(StandardMaterial::default())))));
+            let mut picture = Image::new_target_texture(N as u32, N as u32, TextureFormat::Rgba8UnormSrgb, None);
+            picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+            let picture = images.add(picture);
+            cmd.spawn((Camera3d::default(), Msaa::Off, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(PerspectiveProjection { fov: 2.0 * 0.12f32.atan(), far: 3000.0, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 10.0, 0.0).with_rotation(Quat::from_rotation_x(-tilt))));
+            cmd.spawn((DirectionalLight { illuminance: 6000.0, ..default() }, Transform::from_xyz(0.2, 3.0, 0.3).looking_at(Vec3::ZERO, Vec3::Y)));
+            cmd.insert_resource(Target(picture));
+        });
+        photo(app).expect("the device refused").0
+    };
+    let bare = take((212.0, 400.0), [0.0; 2]);
+    assert!(bare == take((95.0, 100.0), [0.0; 2]), "no flowers, and the ground still changed");
+    for fade in [(212.0f32, 400.0f32), (95.0, 100.0), (90.0, 100.0)] {
+        let p = take(fade, [0.06, 0.02]);
+        // How much bluer than bare ground: only white does that.
+        let white: Vec<(f32, f32)> = (0..N).map(|y| (far(y), (0..N).map(|x| p[y * N + x][2] as f32 - bare[y * N + x][2] as f32).sum::<f32>() / N as f32)).collect();
+        let (start, end) = (fade.0, fade.0 + 0.9 * (fade.1 - fade.0));
+        let of = |from: f32, to: f32| { let v: Vec<f32> = white.iter().filter(|w| w.0 > from && w.0 < to).map(|w| w.1).collect(); (v.iter().sum::<f32>() / v.len() as f32, v.iter().fold(0f32, |a, b| a.max(b.abs())), v.len()) };
+        let (near, late) = (of(0.0, start - 1.0), of(end + 1.0, 500.0));
+        println!("blades end from {start} to {} m: {near:.2?} before, {late:.2?} behind", fade.1);
+        assert!(near.2 > 20 && late.2 > 2);
+        assert!(near.1 == 0.0, "flowers' colour before the blades end");
+        assert!(late.0 > 4.0, "no flowers' colour behind the blades");
+    }
+}
 /// The broad patches lie on the ground where `Meadow::broad` says, so blades, plants and other engines agree on them.
 #[test]
 #[ignore = "needs a graphics card"]

@@ -542,6 +542,10 @@ fn rock(ui: &mut egui::Ui, s: &mut Spec) {
 
 fn cover(ui: &mut egui::Ui, s: &mut Spec) {
     ui.checkbox(&mut s.dress, "grows over the rock").on_hover_text("Pick a shape for the rock and it becomes a bush of that shape. Break it to see bare stone");
+    ui.horizontal(|ui| {
+        ui.label("To the horizon");
+        pick(ui, "field", &mut s.field, &[Field::None, Field::Path, Field::Full]);
+    });
     ui.horizontal_wrapped(|ui| {
         ui.label("Bed");
         if ui.selectable_label(s.site.bed.is_none(), "everywhere").clicked() {

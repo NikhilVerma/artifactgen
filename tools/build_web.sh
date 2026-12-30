@@ -18,5 +18,10 @@ gzip -9 -n -c dist/web/playground_bg.wasm > dist/web/playground.pack && rm dist/
 cp docs/blender.jpg dist/web/cover.jpg
 cp web/index.html web/page.js web/worker.js dist/web/
 for s in meadow_2 alps_field autumn_park rainforest_trail; do cp "skies/$s.hdr" dist/web/skies/; done
+# All parts of one build carry its number, so a cache does not mix them. An old tab can still meet new workers: then the page says so.
+V=$(cat dist/web/*.js dist/web/*.wasm dist/web/*.pack | cksum | cut -d' ' -f1)
+sed -E -i.old "s#'(\./)?(worker\.js|baker\.js|playground\.js|baker_bg\.wasm|playground\.pack)'#'\1\2?v=$V'#g" dist/web/page.js dist/web/worker.js
+sed -E -i.old "s#src=\"page\.js\"#src=\"page.js?v=$V\"#" dist/web/index.html
+rm dist/web/*.old
 cp LICENSE THIRD_PARTY.md dist/web/ 2> /dev/null || true
 du -sh dist/web; ls -la dist/web/*.wasm dist/web/*.pack

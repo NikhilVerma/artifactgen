@@ -84,6 +84,8 @@ pub struct TurfUniform {
     area: Vec4,
     color: Vec4,
     mean: Vec4,
+    /// `Meadow::bloom`, and from where to where the blades end.
+    bloom: Vec4,
 }
 /// Lies over any `StandardMaterial` ground: your own colours show where the meadow is thin.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
@@ -141,6 +143,10 @@ pub fn blades_mesh(b: &Blades) -> Mesh {
 /// Pieces of this many tiles, and from how many metres on they stand in for single tiles. Every mesh costs its share in the picture and in
 /// each shadow map, so far off a few large ones do.
 const JOINED: [(i32, f32); 3] = [(4, 12.0), (8, 28.0), (REPEAT, 90.0)];
+/// A single tile ends where its square of four comes in, so on level ground nowhere further off than this. Up to there both must show the same
+/// blades and shadows. On a cliff a corner may lie further off: a few thin shadows change places if the ground falls 12 m within such a
+/// square, and blades themselves only from 41 m on.
+const _: () = assert!(JOINED[0].1 + JOINED[0].0 as f32 * TILE * 1.4143 + 1.0 < artifactgen::cover::meadow::OWN);
 /// Heights to each side in the map that large pieces stand on.
 const HEIGHTS: i32 = 256;
 /// A meadow on the graphics card.
@@ -226,7 +232,7 @@ pub fn upload_meadow(m: &Meadow, density: &Density, meshes: &mut Assets<Mesh>, m
         density: density_map,
         above: images.add(above),
         shape: images.add(shape),
-        turf: TurfUniform { b: Vec4::new(uneven, matter[1], TILE, 0.0), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((m.params.site.seed & 0xffff) as f32) },
+        turf: TurfUniform { b: Vec4::new(uneven, matter[1], TILE, 0.0), area: laws.area, color: m.ground.extend((seed >> 16) as f32), mean: mean.extend((m.params.site.seed & 0xffff) as f32), bloom: Vec4::new(m.bloom[0], m.bloom[1], l.fade.0, l.fade.0 + 0.9 * (l.fade.1 - l.fade.0).max(0.1)) },
     }
 }
 /// Single plants on the graphics card: `kinds[i][variant]`.
