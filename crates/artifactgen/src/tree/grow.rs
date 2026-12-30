@@ -1176,10 +1176,9 @@ fn pulls_of(nodes: &[Node], limbs: &[Vec<usize>], base: f32) -> Vec<(Vec3, f32)>
     pulls.push((lean, lean.x.hypot(lean.z) * base * base));
     pulls
 }
-/// How the limbs of this pine will pull once it is old. A width or stem you chose yourself stays, or the roots would turn on the last step to old age.
+/// How the limbs of an old pine pull. As on the oak it has the width and the stem of its old age, whatever this tree has today, so nothing one sets can turn the roots while it grows.
 fn old_pine_pulls(p: &TreeParams) -> Vec<(Vec3, f32)> {
-    let own = (p.spread, p.girth) != figure(p.ripe());
-    let p = &if own { TreeParams { age: Some(1.0), ..p.clone() } } else { p.clone().aged(1.0) };
+    let p = &p.clone().aged(1.0);
     let mut nodes = live_pine(p, 1.0).0;
     let mut kids: Vec<Vec<usize>> = vec![vec![]; nodes.len()];
     (1..nodes.len()).for_each(|i| kids[nodes[i].up].push(i));
@@ -1276,7 +1275,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let foot = {
         // On a live pine or oak the limbs of its old age decide. Otherwise the roots would turn each time another limb gets the heaviest.
         let turn = |v: Vec3| v.dot(Vec3::Y.cross(side)).atan2(v.dot(side));
-        if old_pulls.is_empty() { old_pulls = if alive && age < 1.0 && p.roots > 0.0 { old_pine_pulls(p) } else { pulls_of(&nodes, &limbs, base) } }
+        if old_pulls.is_empty() { old_pulls = if alive && p.roots > 0.0 && (age, p.spread, p.girth) != (1.0, figure(1.0).0, figure(1.0).1) { old_pine_pulls(p) } else { pulls_of(&nodes, &limbs, base) } }
         let pulls: Vec<(f32, f32)> = old_pulls.iter().map(|(v, w)| (turn(*v), *w)).collect();
         Foot::grow(p.kind, p.roots, base, &pulls, p.seed)
     };

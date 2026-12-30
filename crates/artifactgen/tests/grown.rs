@@ -1649,27 +1649,35 @@ fn the_foot_of_a_pine_never_hops() {
     println!("farthest step of a pine's foot: {:.4} of the height, seed {} at {} m", worst.0, worst.1, worst.2);
     assert!(worst.0 < 0.01, "the foot of seed {} hops by {:.4} of the height at {} m", worst.1, worst.0, worst.2);
 }
-/// The last step to old age turns no root, whoever chose the width and the stem. From there on the grown tree itself decides, as it always did.
+/// No step turns a root: not the first one, when a game takes a fitted pine and sets only its age, and not the last one to old age. Whoever chose the width and the stem.
 #[test]
-fn the_roots_of_a_pine_stay_on_the_last_step_to_old_age() {
+fn the_roots_of_a_pine_stay_on_the_first_and_the_last_step() {
     use rayon::prelude::*;
-    let trees: Vec<(u32, f32, usize)> = (1..=12).flat_map(|s| [8.0, 26.0].into_iter().flat_map(move |h| (0..4).map(move |k| (s, h, k)))).collect();
-    trees.into_par_iter().for_each(|(seed, h, k)| {
+    let trees: Vec<(u32, f32, usize)> = (1..=12).flat_map(|s| [8.0, 11.0, 26.0].into_iter().flat_map(move |h| (0..5).map(move |k| (s, h, k)))).collect();
+    let most = trees.into_par_iter().map(|(seed, h, k)| {
         let fit = TreeParams::fit(TreeKind::Pine, h, seed);
-        let foot = |age: f32| {
+        let foot = |age: Option<f32>| {
             let p = match k {
                 // Only the age set by hand, on the figure of the fitted tree.
-                0 => TreeParams { age: Some(age), ..fit.clone() },
-                1 => fit.clone().aged(age),
-                2 => TreeParams { age: Some(age), spread: 0.25, girth: 0.05, ..fit.clone() },
-                _ => TreeParams { age: Some(age), spread: 0.9, girth: 0.015, ..fit.clone() },
+                0 => TreeParams { age, ..fit.clone() },
+                1 => age.map_or(fit.clone(), |a| fit.clone().aged(a)),
+                2 => TreeParams { age, spread: 0.25, girth: 0.05, ..fit.clone() },
+                3 => TreeParams { age, spread: 0.9, girth: 0.015, ..fit.clone() },
+                // By chance the figure of a tree of age 0.5.
+                _ => TreeParams { age, spread: 0.51, girth: 0.0255, ..fit.clone() },
             };
             let t = generate_tree(&TreeParams { texture_size: 64, bark_size: Some(256), leaves: 0.0, ..p });
             (0..96).map(|i| t.foot.outline(i as f32 / 96.0 * std::f32::consts::TAU, 0.0)).collect::<Vec<f32>>()
         };
-        let (was, now) = (foot(0.999), foot(1.0));
-        assert!(now.iter().any(|r| *r > 1.3), "seed {seed}, {h} m, case {k}: no roots");
-        let hop = was.iter().zip(&now).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(hop < 0.05, "seed {seed}, {h} m, case {k}: the foot hops by {hop:.3} of its radius");
-    });
+        // The age it has by itself, and one step beside it.
+        let next = if h == 8.0 { 0.001 } else if h == 11.0 { 0.501 } else { 0.999 };
+        let feet = [None, Some(next), Some(0.499), Some(0.5), Some(0.501), Some(0.999), Some(1.0)].map(foot);
+        assert!(feet[6].iter().any(|r| *r > 1.3), "seed {seed}, {h} m, case {k}: no roots");
+        [(0, 1), (2, 3), (3, 4), (5, 6)].map(|(a, b)| {
+            let hop = feet[a].iter().zip(&feet[b]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(hop < 0.05, "seed {seed}, {h} m, case {k}, step {a} to {b}: the foot hops by {hop:.3} of its radius");
+            hop
+        }).into_iter().fold(0.0, f32::max)
+    }).reduce(|| 0.0, f32::max);
+    println!("farthest step of a pine's foot, whatever is set by hand: {most:.4} of its radius");
 }
