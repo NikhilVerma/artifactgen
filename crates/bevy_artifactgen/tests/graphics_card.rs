@@ -1354,6 +1354,7 @@ fn the_upper_rim_of_a_twig_takes_the_light_from_above() {
             tan: m.tan[..4].iter().map(|v| turn(v.truncate()).extend(v.w)).collect(),
             uv: m.uv[..4].to_vec(),
             aux: m.aux[..4].to_vec(),
+            below: vec![],
             idx: vec![0, 1, 3, 0, 3, 2],
         };
         let part = Part { name: "twigs".into(), at: glam::Vec3::ZERO, levels: vec![Level { mesh, tex: 0, until: 1e5 }], leafy: true, swings: 0.0 };
