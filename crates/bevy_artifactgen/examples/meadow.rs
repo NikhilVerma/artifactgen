@@ -266,14 +266,8 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
         if z < 0 && c.x.abs() < -c.y * 0.86 + 1.5 { in_view[1] += n }
     } }
     println!("blade triangles: {:.0} on 100 m2 round the eye, {:.0} in view", in_view[0], in_view[1]);
-    // The ground, as one sheet that follows the hills.
-    let mut g = MeshData::default();
-    let n = 800;
-    for j in 0..=n { for i in 0..=n {
-        let p = Vec2::new(i as f32 / n as f32 - 0.5, j as f32 / n as f32 - 0.5) * 1600.0 + Vec2::new(0.3, 0.0);
-        g.push(Vec3::new(p.x, hill(p), p.y), slope(p), p / 2.0, Vec4::new(1.0, 0.0, 0.0, -1.0), Vec2::ZERO);
-    } }
-    for j in 0..n { for i in 0..n { let a = j * (n + 1) + i; let b = a + n + 1; g.idx.extend([a, b, b + 1, a, b + 1, a + 1]) } }
+    let mixed = asked("mask") || word("clumps").is_some() || word("ground").as_deref() == Some("mixed");
+    let g = hills(800, !asked("plain") && !asked("average") && !mixed);
     let soil = to_material(&soil.tex, &mut images, true);
     let c = m.far.color;
     let average = StandardMaterial { base_color: Color::linear_rgb(c.x, c.y, c.z), perceptual_roughness: 1.0, reflectance: 0.0, ..default() };
@@ -282,7 +276,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaf: ResMut<A
         (true, _) => field.insert(MeshMaterial3d(plain.add(soil))),
         (_, true) => field.insert(MeshMaterial3d(plain.add(average))),
         // Paths and bare spots need the material that mixes. All else is an ordinary one.
-        _ if asked("mask") || word("clumps").is_some() || word("ground").as_deref() == Some("mixed") => field.insert(MeshMaterial3d(turfs.add(h.turf(soil)))),
+        _ if mixed => field.insert(MeshMaterial3d(turfs.add(h.turf(soil)))),
         _ => field.insert(MeshMaterial3d(plain.add(plain_ground(&m, 0, &mut images)))),
     };
     let plain_only = word("blades").as_deref() == Some("plain");
@@ -448,5 +442,32 @@ fn clock(mut cmd: Commands, mut p: ResMut<Plan>, cam: Single<(Entity, &mut Trans
         println!("triangles to 6, 12, 45, 100 m and beyond, [all, in front]: {sum:?}, together {} and {}, for shadows {shade}", sum.iter().map(|s| s[0]).sum::<usize>(), sum.iter().map(|s| s[1]).sum::<usize>());
         for (w, a) in WHAT.iter().zip(all.iter()) { println!("{w}: {a:.2?} ms") }
         exit.write(AppExit::Success);
+    }
+}
+
+
+fn hills(n: u32, meadow_tile: bool) -> MeshData {
+    // The meadow picture stores green towards -Z. Soil and the
+    // soil underneath mixed turf store it towards +Z.
+    let sign = if meadow_tile { 1.0 } else { -1.0 };
+    let mut g = MeshData::default();
+    for j in 0..=n { for i in 0..=n {
+        let p = Vec2::new(i as f32 / n as f32 - 0.5, j as f32 / n as f32 - 0.5) * 1600.0 + Vec2::new(0.3, 0.0);
+        g.push(Vec3::new(p.x, hill(p), p.y), slope(p), p / 2.0, Vec4::new(1.0, 0.0, 0.0, sign), Vec2::ZERO);
+    } }
+    for j in 0..n { for i in 0..n { let a = j * (n + 1) + i; let b = a + n + 1; g.idx.extend([a, b, b + 1, a, b + 1, a + 1]) } }
+    g
+}
+
+#[test]
+fn hills_light_the_same_ramp_on_soil_and_plain_meadow() {
+    for tile in [false, true] {
+        let mesh = hills(4, tile);
+        for (n, t) in mesh.nrm.iter().zip(&mesh.tan) {
+            // A slope facing -Z has positive green on the meadow tile.
+            let b = n.cross(t.truncate()) * t.w;
+            let exposed = b * if tile { 0.4 } else { -0.4 };
+            assert!(exposed.z < -0.25, "tile {tile}, bitangent {b}");
+        }
     }
 }

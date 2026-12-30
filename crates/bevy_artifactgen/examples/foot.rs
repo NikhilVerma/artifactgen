@@ -35,7 +35,7 @@ fn setup(mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<A
     let mound = tree.foot.mound(&Earth::fit(kind, &tree.foot, seed));
     let height = |p: Vec2| ground(TREE + p) - stand.y;
     // `None` would mean a hole in the ground here. This ground has none.
-    let [near, far] = mound.lay(height, |p| (TREE + p) / TILE).expect("ground everywhere");
+    let [near, far] = mound.lay_on_soil(height, |p| (TREE + p) / TILE).expect("ground everywhere");
     let places = mound.spots(height, 900, seed).expect("ground everywhere");
     let shows = |from: f32, to: f32| VisibilityRange { start_margin: from..from * 1.1, end_margin: to..to * 1.1, use_aabb: false };
     for (earth, range) in [(near, shows(0.0, 12.0)), (far, shows(12.0, 40.0))] {
@@ -71,17 +71,35 @@ fn land() -> Mesh {
     let at = |i: u32| Vec2::new((i % (N + 1)) as f32, (i / (N + 1)) as f32) / N as f32 * 16.0 - 8.0;
     let all = 0..(N + 1) * (N + 1);
     let idx = (0..N * N).flat_map(|i| { let a = i / N * (N + 1) + i % N; [a, a + N + 1, a + 1, a + 1, a + N + 1, a + N + 2] }).collect();
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, all.clone().map(|i| { let p = at(i); [p.x, ground(p), p.y] }).collect::<Vec<_>>())
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, all.map(|i| (at(i) / TILE).to_array()).collect::<Vec<_>>())
         .with_inserted_indices(Indices::U32(idx))
-        .with_computed_smooth_normals()
-        .with_generated_tangents()
-        .unwrap()
+        .with_computed_smooth_normals();
+    // Same frame as generate_ground and lay_on_soil. The UVs run with X,Z.
+    let Some(bevy::mesh::VertexAttributeValues::Float32x3(ns)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { unreachable!() };
+    let tangents: Vec<_> = ns.iter().map(|&v| {
+        let n = Vec3::from(v);
+        (Vec3::X - n * n.x).normalize().extend(-1.).to_array()
+    }).collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    mesh
 }
 fn picture(mut cmd: Commands, mut frame: Local<u32>) {
     *frame += 1;
     if *frame == 60 && let Some(name) = std::env::args().find(|a| a.ends_with(".png")) {
         cmd.spawn(Screenshot::primary_window()).observe(save_to_disk(name)).observe(|_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| { exit.write(AppExit::Success); });
+    }
+}
+
+#[test]
+fn land_uses_the_raw_soil_green_axis() {
+    use bevy::mesh::VertexAttributeValues::{Float32x3, Float32x4};
+    let mesh = land();
+    let Some(Float32x3(ns)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!() };
+    let Some(Float32x4(ts)) = mesh.attribute(Mesh::ATTRIBUTE_TANGENT) else { panic!() };
+    for (&n, &t) in ns.iter().zip(ts) {
+        let b = Vec3::from(n).cross(Vec4::from(t).truncate()) * t[3];
+        assert!(b.z > 0.8, "raw soil bitangent {b}");
     }
 }
