@@ -182,7 +182,8 @@ fn draw(pixels: &mut [u8], normal: &mut [u8], cell: usize, slot: usize, lines: &
                 if cover > pixels[i + 3] {
                     // The very rim is thinner than a pixel, so its normal does not lie quite flat.
                     let side = (off / half).clamp_length_max(1.) * 0.9;
-                    let round = Vec3::new(side.x, -side.y, (1. - side.length_squared()).sqrt()) * 0.5 + 0.5;
+                    // Both y point down here: that of the picture, and the bitangent of the card.
+                    let round = Vec3::new(side.x, side.y, (1. - side.length_squared()).sqrt()) * 0.5 + 0.5;
                     pixels[i..i + 3].copy_from_slice(&c);
                     pixels[i + 3] = cover;
                     normal[i..i + 3].copy_from_slice(&round.to_array().map(to_u8));

@@ -245,7 +245,7 @@ impl ThingHandles {
     }
 }
 pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, far_mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> ThingHandles {
-    let mut made: Vec<((usize, bool, u32), Handle<CoverMaterial>)> = vec![];
+    let mut made: Vec<((usize, bool, bool, u32), Handle<CoverMaterial>)> = vec![];
     let far = b.turning.as_ref().map(|t| {
         let (mesh, mat) = upload_far(t, b.parts.iter().map(|p| p.swings).fold(0.0, f32::max), meshes, far_mats, images);
         (mesh, mat, b.parts[0].levels[0].until, t.from)
@@ -254,7 +254,8 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
     // The turning picture replaces the crossed ones, which are there for engines without it.
     let parts = b.parts.iter().filter(|p| b.turning.is_none() || p.name != "far").map(|p| {
         let levels = p.levels.iter().map(|l| {
-            let key = (l.tex, p.leafy, p.swings.to_bits());
+            let twigs = p.name == "twigs";
+            let key = (l.tex, p.leafy, twigs, p.swings.to_bits());
             let mat = made.iter().find(|m| m.0 == key).map(|m| m.1.clone()).unwrap_or_else(|| {
                 let base = to_material(&b.tex[l.tex], images, !p.leafy);
                 // Our shaders do the wind, and Bevy's deferred path would skip them.
@@ -262,7 +263,7 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
                 let base = if p.leafy {
                     filter_less(&base, images);
                     // `twig.wesl` knows bare twigs by this: they let no light through.
-                    let through = if p.name == "twigs" { 0.0 } else { 1.0 };
+                    let through = if twigs { 0.0 } else { 1.0 };
                     StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: through, double_sided: true, cull_mode: None, occlusion_texture: None, ..base }
                 } else { base };
                 let m = mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, p.swings, 0.0, 0.0), ..default() }, shape: own.0, ..default() } });

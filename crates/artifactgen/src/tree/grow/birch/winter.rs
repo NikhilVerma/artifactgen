@@ -287,6 +287,51 @@ mod tests {
         generate_tree(&TreeParams { leaves: 0., bark_size: Some(256), texture_size: 512, ..TreeParams::fit(TreeKind::Birch, h, seed) })
     }
 
+    /// One card of this level, laid flat before the eye: its side goes right and its length goes up.
+    fn laid(t: &TreeAsset, level: usize, which: usize) -> MeshData {
+        let (m, i) = (&t.lods[level].leaves, which * 4);
+        let (x, n) = (m.tan[i].truncate(), m.nrm[i]);
+        let turn = |v: Vec3| Vec3::new(v.dot(x), v.dot(n.cross(x)), v.dot(n));
+        let mid = (m.pos[i] + m.pos[i + 3]) * 0.5;
+        let c = i..i + 4;
+        MeshData {
+            pos: m.pos[c.clone()].iter().map(|p| turn(*p - mid)).collect(),
+            nrm: m.nrm[c.clone()].iter().map(|v| turn(*v)).collect(),
+            tan: m.tan[c.clone()].iter().map(|v| turn(v.truncate()).extend(v.w)).collect(),
+            uv: m.uv[c.clone()].to_vec(),
+            aux: m.aux[c].to_vec(),
+            idx: vec![0, 1, 3, 0, 3, 2],
+        }
+    }
+    /// The upper rim of a twig faces up and the lower one down, the right one right and the left one left, from both sides of the card. The mean light cannot tell, for it stays the same when two rims change places.
+    #[test]
+    fn each_rim_of_a_twig_faces_its_own_way() {
+        let t = bare(12., 3);
+        for (level, which) in [(0, 0), (0, 5), (0, 11), (1, 0), (1, 7)] {
+            let m = laid(&t, level, which);
+            let reach = m.pos.iter().map(|p| p.x.abs().max(p.y.abs())).fold(0., f32::max) * 1.05;
+            for (face, x) in [("front", Vec3::X), ("back", Vec3::NEG_X)] {
+                const N: usize = 400;
+                let d = far::look(&[(&m, t.leaves.as_ref().unwrap())], (x, Vec3::Y, x.cross(Vec3::Y)), Vec2::ZERO, Vec2::splat(reach), N);
+                let on = |i: usize| d[i].0[3] > 0;
+                // Up, down, right, left: how the normals there lean that way.
+                let mut rim = [(0., 0); 4];
+                for y in 1..N - 1 {
+                    for x in 1..N - 1 {
+                        let i = y * N + x;
+                        if !on(i) { continue }
+                        let lean = |c: usize| d[i].1[c] as f32 / 127.5 - 1.;
+                        for (k, (out, back, v)) in [(i - N, i + N, lean(1)), (i + N, i - N, -lean(1)), (i + 1, i - 1, lean(0)), (i - 1, i + 1, -lean(0))].into_iter().enumerate() {
+                            if !on(out) && on(back) { rim[k] = (rim[k].0 + v, rim[k].1 + 1) }
+                        }
+                    }
+                }
+                let rim = rim.map(|(v, n)| v / n.max(1) as f32);
+                println!("level {level}, card {which}, {face}: the rims lean {rim:.2?} up, down, right and left");
+                assert!(rim.iter().all(|v| *v > 0.15), "level {level}, card {which}, {face}: {rim:.2?}");
+            }
+        }
+    }
     /// From 40 m a bare birch is the same tree as near by. The bar is the near tree itself: the far one must differ less from it than it differs from itself when one walks an eighth of the way round.
     #[test]
     fn a_bare_birch_is_the_same_tree_from_afar() {
