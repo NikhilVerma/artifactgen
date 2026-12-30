@@ -334,6 +334,14 @@ fn wider(m: &MeshData, by: f32) -> MeshData {
 }
 /// Leaves that share a texture and a swing share a material, so the finest level of the first part speaks for all of them.
 pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, far_mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> ThingHandles {
+    upload_parts(b, false, meshes, mats, far_mats, images)
+}
+/// What `upload_solids_rt` leaves out: leaves, twigs and the far card, for the usual way of drawing.
+pub fn upload_leaves(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, far_mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> ThingHandles {
+    upload_parts(b, true, meshes, mats, far_mats, images)
+}
+fn upload_parts(b: &Baked, only_leaves: bool, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, far_mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> ThingHandles {
+    let shown = |p: &&artifactgen::thing::Part| (b.turning.is_none() || p.name != "far") && (p.leafy || !only_leaves);
     let mut made: Vec<((usize, bool, bool, u32), Handle<CoverMaterial>)> = vec![];
     let far = b.turning.as_ref().map(|t| {
         let spread = b.parts.iter().filter(|p| p.leafy).find_map(|p| p.levels.first()).map_or(0.0, |l| hidden_spread(&l.mesh));
@@ -344,7 +352,7 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
     // All parts of a tree must change at one distance, so they need one origin. A part that stands to the side brings its place in its mesh.
     let one_place = |p: &artifactgen::thing::Part, m: &MeshData| if far.is_some() { MeshData { pos: m.pos.iter().map(|v| *v + p.at).collect(), ..m.clone() } } else { m.clone() };
     // The turning picture replaces the crossed ones, which are there for engines without it.
-    let parts = b.parts.iter().filter(|p| b.turning.is_none() || p.name != "far").map(|p| {
+    let parts = b.parts.iter().filter(shown).map(|p| {
         let levels = p.levels.iter().map(|l| {
             let twigs = p.name == "twigs";
             let key = (l.tex, p.leafy, twigs, p.swings.to_bits());
@@ -370,11 +378,35 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
     let leaves_cast_to = far.as_ref().map_or(0.0, |f| f.2 * LEAVES_CAST);
     // The third level casts behind the first, see `casters`.
     let bare = b.parts.iter().any(|p| p.name == "twigs");
-    let wide = b.parts.iter().filter(|p| b.turning.is_none() || p.name != "far").map(|p| {
+    let wide = b.parts.iter().filter(shown).map(|p| {
         let l = p.levels.get(2).filter(|l| p.leafy && !bare && far.is_some() && !l.mesh.idx.is_empty())?;
         Some(meshes.add(to_grown_mesh(&wider(&one_place(p, &l.mesh), WIDER), p.swings > 0.0)))
     }).collect();
     ThingHandles { parts, wide, bare, far, leaves_cast_to }
+}
+/// One solid part of a thing as Bevy's ray tracing takes it.
+#[derive(Clone)]
+pub struct SolidRt {
+    pub at: Vec3,
+    pub mesh: Handle<Mesh>,
+    pub material: Handle<StandardMaterial>,
+    /// From here on the far card of a tree shows its wood too, at scale 1. `INFINITY` where there is no card.
+    pub until: f32,
+    pub triangles: usize,
+}
+/// Ray-traced path for walls, beams, and the wood of trees: plain material and bare meshes, always the finest level. Leaves are missing, because
+/// Bevy's rays do not know cut-outs and would meet whole cards. Add `RaytracingMesh3d` yourself.
+pub fn upload_solids_rt(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Vec<SolidRt> {
+    let mut made: Vec<(usize, Handle<StandardMaterial>)> = vec![];
+    // A first level without a mesh belongs to a stand-in for the distance.
+    b.parts.iter().filter(|p| !p.leafy).filter_map(|p| p.levels.first().filter(|l| !l.mesh.idx.is_empty()).map(|l| (p, l))).map(|(p, l)| {
+        let material = made.iter().find(|m| m.0 == l.tex).map(|m| m.1.clone()).unwrap_or_else(|| {
+            let m = mats.add(to_material(&b.tex[l.tex], images, true));
+            made.push((l.tex, m.clone()));
+            m
+        });
+        SolidRt { at: p.at, mesh: meshes.add(to_mesh(&l.mesh, false)), material, until: b.turning.as_ref().map_or(f32::INFINITY, |t| t.from), triangles: l.mesh.tris() }
+    }).collect()
 }
 /// Over which metres one level hands over to the next at `d`: the last 7 %, but never before the change in front of it is over. Two changes at
 /// once would show two levels in full, or none.
@@ -594,6 +626,27 @@ mod tests {
         let four = [Mesh::ATTRIBUTE_POSITION.id, Mesh::ATTRIBUTE_NORMAL.id, Mesh::ATTRIBUTE_UV_0.id, Mesh::ATTRIBUTE_TANGENT.id];
         assert_eq!(has(to_mesh(wood, false)), four);
         assert!(has(to_grown_mesh(wood, false)).contains(&Mesh::ATTRIBUTE_UV_1.id), "a still tree lost its shares");
+    }
+    /// Wood and stone go to the rays with a plain material, leaves and empty first levels do not.
+    #[test]
+    fn rays_get_the_solid_parts_of_a_thing() {
+        use crate::artifactgen::{Tex, TexKind, thing::{Level, Part}};
+        let one = MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y], nrm: vec![Vec3::Z; 3], uv: vec![Default::default(); 3], tan: vec![Default::default(); 3], aux: vec![Default::default(); 3], below: vec![0.5; 3], idx: vec![0, 1, 2] };
+        let flat = |k| Tex::new(4, 4, k, vec![255; 64]);
+        let tex = PbrTextures { albedo: flat(TexKind::Color), normal: flat(TexKind::Normal), orm: flat(TexKind::Linear) };
+        let part = |name: &str, leafy, first: MeshData| Part { name: name.into(), at: Vec3::X, levels: vec![Level { mesh: first, tex: 0, until: 9.0 }, Level { mesh: one.clone(), tex: 0, until: 44.0 }], leafy, swings: 0.0 };
+        let b = Baked { parts: vec![part("wood", false, one.clone()), part("leaves", true, one.clone()), part("far", false, MeshData::default()), part("block", false, one.clone())], tex: vec![tex], turning: None, ms: 0.0 };
+        let (mut meshes, mut mats) = (Assets::<Mesh>::default(), Assets::<StandardMaterial>::default());
+        let got = upload_solids_rt(&b, &mut meshes, &mut mats, &mut Assets::default());
+        let rest = upload_leaves(&b, &mut Assets::default(), &mut Assets::default(), &mut Assets::default(), &mut Assets::default());
+        assert!(rest.parts.len() == 1 && rest.wide.len() == 1 && rest.parts[0].1, "the usual way of drawing keeps the leaves, and nothing stands there twice");
+        assert_eq!(got.len(), 2, "the wood and the block, not the leaves and not the stand-in");
+        assert_eq!(mats.len(), 1, "parts with one texture share a material");
+        for s in &got {
+            let m = meshes.get(&s.mesh).unwrap();
+            assert!(m.enable_raytracing && s.at == bevy::math::Vec3::X && s.until == f32::INFINITY && s.triangles == 1);
+            assert_eq!(m.attributes().count(), 4, "rays take only the four basic channels");
+        }
     }
     /// A ground without plants has empty tiles. Ray tracing must leave them alone.
     #[test]

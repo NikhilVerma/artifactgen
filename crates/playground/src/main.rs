@@ -19,7 +19,8 @@ use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use spec::Spec;
 
-fn main() {
+/// The exit value goes out to the shell, so a run that failed does not look like a good one.
+fn main() -> AppExit {
     let args: Vec<String> = std::env::args().collect();
     let shot = args.iter().position(|a| a == "--shot" || a == "--time" || a == "--film");
     let mut app = App::new();
@@ -68,5 +69,5 @@ fn main() {
             app.insert_resource(stage::Smoke::new(args[i + 1].clone())).add_systems(Update, stage::smoke);
         }
     }
-    app.add_plugins(stage::StagePlugin).run();
+    app.add_plugins(stage::StagePlugin).run()
 }

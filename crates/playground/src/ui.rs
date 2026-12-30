@@ -78,7 +78,7 @@ fn seed(ui: &mut egui::Ui, s: &mut u32) {
     });
 }
 
-fn panel(mut ctx: EguiContexts, mut p: ResMut<Panel>, cur: Option<ResMut<Current>>, forge: Res<Forge>, info: Res<Info>, mut wind: ResMut<Wind>, time: Res<Time<Real>>) -> Result {
+fn panel(mut ctx: EguiContexts, mut p: ResMut<Panel>, cur: Option<ResMut<Current>>, forge: Res<Forge>, info: Res<Info>, mut wind: ResMut<Wind>, time: Res<Time<Real>>, #[cfg(not(target_arch = "wasm32"))] rays: Res<crate::stage::HasRays>) -> Result {
     let Some(mut cur) = cur else { return Ok(()) };
     let ctx = ctx.ctx_mut()?;
     p.mouse = ctx.egui_wants_pointer_input() || ctx.is_pointer_over_egui();
@@ -124,7 +124,12 @@ fn panel(mut ctx: EguiContexts, mut p: ResMut<Panel>, cur: Option<ResMut<Current
         ui.collapsing("Light", |ui| {
             let l = &mut s.light;
             #[cfg(not(target_arch = "wasm32"))]
-            pick(ui, "renderer", &mut l.renderer, &[Renderer::Raster, Renderer::RayTraced, Renderer::PathTraced]);
+            if rays.0 {
+                pick(ui, "renderer", &mut l.renderer, &[Renderer::Raster, Renderer::RayTraced, Renderer::PathTraced]);
+                if !info.1.is_empty() { ui.small(&info.1); }
+            } else {
+                ui.small("This graphics card has no ray tracing that the playground can use.");
+            }
             ui.label("Sky");
             ui.horizontal_wrapped(|ui| {
                 if ui.selectable_label(l.hdri.is_empty(), "made up").clicked() {

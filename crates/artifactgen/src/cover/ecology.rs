@@ -294,6 +294,13 @@ pub const CARPET_METRES: [f32; 2] = [4.5, 11.0];
 const CARPET_BUDGET: f32 = 350_000.0;
 /// One repeating tile of thin, light plants for the distance, in three thicknesses. `[layer][level]`
 pub fn carpet(site: &Site, layers: &[Layer], covers: &[std::sync::Arc<super::CoverAsset>], ground: &Ground) -> Vec<[crate::MeshData; 3]> {
+    carpet_within(site, layers, covers, ground, &[])
+}
+/// Mushrooms and cones have a shape that must not be stretched.
+pub fn keeps_shape(s: Species) -> bool { matches!(s, Species::Mushroom | Species::Cones) }
+/// The same with a hard limit, for renderers without levels of detail: at most this many triangles, `[layer][level]`. Whole plants go, and
+/// those that stay spread out to cover for them, but for what `keeps_shape`. A layer without a limit keeps all.
+pub fn carpet_within(site: &Site, layers: &[Layer], covers: &[std::sync::Arc<super::CoverAsset>], ground: &Ground, most: &[[usize; 3]]) -> Vec<[crate::MeshData; 3]> {
     if site.bed.is_some() {
         // A bed ends at its edge. Nothing of it grows in the distance.
         return vec![Default::default(); layers.len()];
@@ -308,15 +315,32 @@ pub fn carpet(site: &Site, layers: &[Layer], covers: &[std::sync::Arc<super::Cov
         cost[p.layer] += v[p.variant % v.len()][super::LEVELS - 1].tris() as f32;
     }
     let keep: Vec<f32> = cost.iter().map(|c| (CARPET_BUDGET * 4.0 * half * half / c.max(1.0)).min(1.0)).collect();
-    for (i, p) in plants {
-        let c = &covers[p.layer];
-        let m = &c.variants[p.variant % c.variants.len()][super::LEVELS - 1];
-        for (tile, share) in out[p.layer].iter_mut().zip(CARPET_SHARE) {
-            let share = share.min(keep[p.layer]);
+    let chance = |i: usize| unit(hash_u32(i as u32 ^ 0xca4));
+    let of = |p: &Plant| { let v = &covers[p.layer].variants; &v[p.variant % v.len()][super::LEVELS - 1] };
+    // For each layer and level: the share that says how far plants spread, and what is left out for the limit.
+    let mut plan: Vec<[(f32, Vec<bool>); 3]> = keep.iter().map(|k| CARPET_SHARE.map(|s| (s.min(*k), vec![]))).collect();
+    for (k, most) in most.iter().enumerate().take(layers.len()) {
+        for (level, most) in most.iter().enumerate() {
+            let (share, gone) = &mut plan[k][level];
+            let mut mine: Vec<_> = plants.iter().enumerate().filter(|(_, (i, p))| p.layer == k && chance(*i) < *share).map(|(at, (i, p))| (at, chance(*i), of(p).tris())).collect();
+            let all: usize = mine.iter().map(|m| m.2).sum();
+            if all <= *most { continue }
+            mine.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let mut left = *most;
+            *gone = vec![false; plants.len()];
+            for (at, _, n) in mine { if n <= left { left -= n } else { gone[at] = true } }
+            *share *= (*most - left) as f32 / all as f32;
+        }
+    }
+    let shares = CARPET_SHARE.map(|s| keep.iter().map(|k| s.min(*k)).collect::<Vec<_>>());
+    for (at, (i, p)) in plants.iter().enumerate() {
+        let m = of(p);
+        for (level, tile) in out[p.layer].iter_mut().enumerate() {
+            let (share, gone) = &plan[p.layer][level];
             // The same plants stay at every level, and spread out to cover for the lost ones.
-            if unit(hash_u32(i as u32 ^ 0xca4)) < share {
+            if chance(*i) < shares[level][p.layer] && !gone.get(at).copied().unwrap_or(false) {
                 // A mushroom stretched wide is a plate, so solid things only grow fewer.
-                let w = if matches!(layers[p.layer].plant.species, Species::Mushroom | Species::Cones) { 1.0 } else { share.powf(-0.42).min(3.6) };
+                let w = if keeps_shape(layers[p.layer].plant.species) { 1.0 } else { share.powf(-0.42).min(3.6) };
                 let s = Vec3::new(w, 1.0, w) * p.scale;
                 tile.append(m, |v| p.rot * (v * s) + p.pos, |v| p.rot * v);
             }
@@ -343,6 +367,34 @@ pub fn afford(plants: Vec<Plant>, covers: &[std::sync::Arc<super::CoverAsset>], 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A lawn with mushrooms, for a renderer that needs a hard limit. Caps keep their stems: a plant stays whole or goes whole.
+    #[test]
+    fn a_carpet_within_a_limit_keeps_whole_plants() {
+        let layers = [Species::Lawn, Species::Mushroom].map(|species| Layer { amount: 1.0, plant: CoverParams { species, variants: 1, texture_size: 64, ..Default::default() } });
+        let covers: Vec<_> = layers.iter().map(|l| std::sync::Arc::new(super::super::generate_cover(&l.plant))).collect();
+        let ground = super::super::generate_ground(&super::super::GroundParams { texture_size: 64, mesh_cells: 8, ..Default::default() });
+        let site = Site { radius: 0.5, ..Default::default() };
+        let full = carpet(&site, &layers, &covers, &ground);
+        let one: Vec<usize> = covers.iter().map(|c| c.variants[0][super::super::LEVELS - 1].tris()).collect();
+        let n: Vec<usize> = full.iter().zip(&one).map(|(f, one)| f[0].tris() / one).collect();
+        assert!(n[0] > 20 && n[1] >= 3, "{n:?} plants say nothing");
+        let same = |a: &crate::MeshData, b: &crate::MeshData| a.pos == b.pos && a.idx == b.idx && a.nrm == b.nrm && a.uv == b.uv;
+        let loose = carpet_within(&site, &layers, &covers, &ground, &full.iter().map(|f| f.each_ref().map(|m| m.tris())).collect::<Vec<_>>());
+        assert!(full.iter().flatten().zip(loose.iter().flatten()).all(|(a, b)| same(a, b)), "a limit that nothing meets changes nothing");
+        let most = [[full[0][0].tris() / 4 + 1; 3], [one[1] * 2 + 1; 3]];
+        let few = carpet_within(&site, &layers, &covers, &ground, &most);
+        for k in 0..2 {
+            for l in 0..3 { assert!(few[k][l].tris() <= most[k][l] && few[k][l].tris() % one[k] == 0, "layer {k}, level {l}: {} triangles", few[k][l].tris()) }
+            assert!(few[k][0].tris() + one[k] > most[k][0], "layer {k} leaves room unused");
+        }
+        // Every mushroom that stays is one of the old ones, point for point. Grass stands where it stood, but wider.
+        let plants = |m: &crate::MeshData, n: usize| m.pos.chunks_exact(m.pos.len() / (m.tris() / n)).map(<[Vec3]>::to_vec).collect::<Vec<_>>();
+        let old = plants(&full[1][0], one[1]);
+        assert!(plants(&few[1][0], one[1]).iter().all(|p| old.contains(p)), "a mushroom changed its shape");
+        let wide = |p: &[Vec3]| { let (a, b) = p.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v))); (b - a).x.hypot((b - a).z) };
+        let mean = |m: &crate::MeshData| { let p = plants(m, one[0]); p.iter().map(|p| wide(p)).sum::<f32>() / p.len() as f32 };
+        assert!(mean(&few[0][0]) > mean(&full[0][0]) * 1.5, "grass does not cover for what is gone");
+    }
     /// Single needles keep within the triangles they may cost, use them up, and stay near their spots.
     #[test]
     fn needles_strew_as_a_mat() {

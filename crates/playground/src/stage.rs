@@ -1,7 +1,7 @@
 //! Builds the scene for a spec: asset, sky, camera, renderer.
 use crate::smash::*;
 use crate::spec::*;
-use artifactgen::cover::ecology::{Layer, Obstacle, Plant, Site, carpet, dress, plant, spot_area};
+use artifactgen::cover::ecology::{Layer, Obstacle, Plant, Site, carpet, carpet_within, dress, keeps_shape, plant, spot_area};
 use artifactgen::cover::{CoverAsset, CoverParams, Ground, GroundParams, Species, generate_cover, generate_ground};
 use artifactgen::cover::meadow::{Density, Meadow, MeadowParams, meadow};
 use artifactgen::thing::{Baked, Thing};
@@ -53,10 +53,12 @@ pub struct Shots {
     took: Vec<(f32, f32)>,
     /// Save this many frames of every scene, a thirtieth of a second apart, with the wind blowing.
     pub film: u32,
+    /// Since when this scene stands there and waits for the path tracer.
+    held: Option<bevy::platform::time::Instant>,
 }
 impl Shots {
     pub fn new(list: Vec<(String, Spec)>, out: String, quick: bool, time: bool) -> Self {
-        Shots { list, out, at: 0, frame: 0, size: UVec2::ZERO, target: Handle::default(), quick, time, from: bevy::platform::time::Instant::now(), took: vec![], film: 0 }
+        Shots { list, out, at: 0, frame: 0, size: UVec2::ZERO, target: Handle::default(), quick, time, from: bevy::platform::time::Instant::now(), took: vec![], film: 0, held: None }
     }
 }
 /// A shot is a spec plus optional "name", "preset", and "fit": {"kind", "box", "seed", "cliff"} for a rock that suits its size.
@@ -115,6 +117,8 @@ pub struct Made {
     moss: Option<(CoverParams, Arc<CoverAsset>)>,
     plants: Arc<Vec<Plant>>,
     carpet: Arc<Vec<[artifactgen::MeshData; 3]>>,
+    /// Which of them rays get in each ring, see `ray_lawn`. Empty without rays.
+    rings: Vec<[Option<usize>; 3]>,
     pub thing: Option<(Thing, Arc<Baked>)>,
     among: Vec<(Thing, Arc<Baked>)>,
 }
@@ -208,8 +212,96 @@ pub fn smoke(mut s: ResMut<Smoke>, forge: Res<Forge>, cur: Res<Current>, info: R
         exit.write(AppExit::Success);
     }
 }
+/// What was built, and what the ray tracers leave out of it.
 #[derive(Resource, Default)]
-pub struct Info(pub String);
+pub struct Info(pub String, pub String);
+/// Does this graphics card trace rays at all?
+#[derive(Resource, Default)]
+pub struct HasRays(pub bool);
+#[cfg(not(target_arch = "wasm32"))]
+fn look_for_rays(card: Option<Res<bevy::render::renderer::RenderDevice>>, mut has: ResMut<HasRays>) { has.0 = card.is_some_and(|c| c.features().contains(SolariPlugins::required_wgpu_features())) }
+/// Without rays a scene that asks for them is drawn the usual way. A picture for a file would pass for something else, so there it is an error.
+fn only_with_rays(has: Res<HasRays>, shots: Option<Res<Shots>>, cur: Option<ResMut<Current>>, mut exit: MessageWriter<AppExit>) {
+    let Some(mut cur) = cur else { return };
+    if has.0 || cur.0.light.renderer == Renderer::Raster { return }
+    if shots.is_some() {
+        error!("this graphics card has no ray tracing that the playground can use, and a scene asks for {:?}", cur.0.light.renderer);
+        exit.write(AppExit::error());
+    }
+    cur.0.light.renderer = Renderer::Raster;
+}
+/// The path tracer is still being asked to forget, so its picture does not grow yet. A picture for a file waits until that is over.
+#[derive(Resource, Default)]
+struct Renewing(bool);
+/// In how many ready frames the path tracer is asked to forget its samples after a change. A new shape reaches the rays a frame or two after it stands in the scene.
+#[cfg(not(target_arch = "wasm32"))]
+const ANEW: u32 = 8;
+/// Frames in which it was asked to, with its shader and the scene ready. Bevy does not report the clearing itself, so this is no proof of it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Resource, Clone, Default)]
+struct Forgot(Arc<std::sync::atomic::AtomicU32>);
+/// Runs after each frame on the drawing side. Bevy's path tracer passes over a frame, and its reset with it, while its shader or the scene is not ready.
+#[cfg(not(target_arch = "wasm32"))]
+fn count_forgotten(cam: Query<&Pathtracer>, scene: Option<Res<bevy::solari::scene::RaytracingSceneBindings>>, shaders: Res<bevy::render::render_resource::PipelineCache>, forgot: Res<Forgot>) {
+    use bevy::render::render_resource::{CachedPipelineState, PipelineDescriptor};
+    let ready = || shaders.pipelines().any(|p| matches!(&p.descriptor, PipelineDescriptor::ComputePipelineDescriptor(d) if d.label.as_deref() == Some("pathtracer_pipeline")) && matches!(p.state, CachedPipelineState::Ok(_)));
+    if cam.iter().any(|p| p.reset) && scene.is_some_and(|s| s.bind_group.is_some()) && ready() { forgot.0.fetch_add(1, Ordering::Relaxed); }
+}
+/// Bevy's path tracer averages all its samples, and forgets them only when the camera moves. So a new scene showed the old one for hundreds of frames.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::type_complexity)]
+fn start_anew(mut cam: Query<&mut Pathtracer, With<MainCam>>, moved: Query<(), (With<Content>, Or<(Added<Content>, Changed<GlobalTransform>)>)>, mut gone: RemovedComponents<Content>, cur: Option<Res<Current>>, rays: Query<(), With<RaytracingMesh3d>>, (forgot, mut renewing): (Res<Forgot>, ResMut<Renewing>), mut last: Local<Option<Light>>, mut since: Local<Option<u32>>) {
+    let light = cur.map(|c| c.0.light.clone());
+    let now = forgot.0.load(Ordering::Relaxed);
+    if gone.read().count() > 0 || !moved.is_empty() || *last != light {
+        *since = Some(now);
+        *last = light;
+    }
+    // Without any shape for rays Bevy leaves the usual picture alone, so there is nothing to wait for.
+    if rays.is_empty() || since.is_some_and(|s| now.wrapping_sub(s) >= ANEW) { *since = None }
+    renewing.0 = since.is_some() && !cam.is_empty();
+    for mut p in &mut cam { if p.reset != since.is_some() { p.reset = since.is_some() } }
+}
+/// What the panel says about rays in this scene. `leafy`: something here has leaves or twigs on cards. `some`: something here has a shape for
+/// rays. Bevy's path tracer draws over the usual picture only then.
+fn rays_lack(r: Renderer, field: Field, leafy: bool, some: bool) -> String {
+    let r = if some || r == Renderer::Raster { r } else { Renderer::RayTraced };
+    let mut out = vec![];
+    if r != Renderer::Raster && field != Field::None { out.push(if r == Renderer::RayTraced { "The wide meadow is drawn the usual way here, without shadows." } else { "The wide meadow is not shown here: its grass exists only in the usual way of drawing." }) }
+    if r != Renderer::Raster && leafy { out.push(if r == Renderer::RayTraced { "Leaves and fine twigs of trees, hedges, reeds and ivy are drawn the usual way here. They cast no shadow yet." } else { "Leaves and fine twigs of trees, hedges, reeds and ivy are not shown here yet." }) }
+    out.join(" ")
+}
+/// Is there something on cards that rays leave out? A stand-in for the distance does not count: near by nothing of it shows.
+fn on_cards(b: &Baked) -> bool { b.parts.iter().any(|p| p.leafy && p.levels.first().is_some_and(|l| !l.mesh.idx.is_empty())) }
+/// Rays meet both sides of every blade at every distance. The most triangles in one lawn tile, both sides counted, and in all tiles together.
+const RAY_TILE: usize = 600_000;
+const RAY_LAWN: usize = 60_000_000;
+/// Does a lawn tile lie here at all? The smallest circle means: tiles alone, for wide views.
+fn tile_at(s: &Spec, c: Vec2) -> bool { !(s.site.radius > 0.5 && c.length() < s.site.radius + s.ground.size * 0.2) && c.length() <= 36.0 }
+/// Near the middle of the scene, further out, or far away.
+fn ring(c: Vec2) -> usize { artifactgen::cover::ecology::CARPET_METRES.iter().filter(|d| c.length() > **d).count() }
+/// Rays have no levels of detail, so each place keeps one thickness of its lawn tile, by its ring: that is the first list. The second: how many
+/// triangles each thickness may have at most. `tris`: what they have, one side. `solid`: this kind `keeps_shape`. `places`: tiles in each ring.
+/// Grass gives way first. Solid things grow fewer only where they alone take more than half of everything.
+fn ray_lawn(tris: &[[usize; 3]], solid: &[bool], places: [usize; 3]) -> Vec<([Option<usize>; 3], [usize; 3])> {
+    let tile = (RAY_TILE / 2) as f64;
+    let rings: Vec<[Option<usize>; 3]> = tris.iter().map(|t| std::array::from_fn(|ring| {
+        let some = || (ring..3).filter(|l| t[*l] > 0);
+        some().find(|l| t[*l] as f64 <= tile).or(some().last())
+    })).collect();
+    let cost = |k: usize| rings[k].iter().zip(places).map(|(l, n)| l.map_or(0.0, |l| (tris[k][l] as f64).min(tile) * 2.0 * n as f64)).sum::<f64>();
+    let of = |s: bool| (0..tris.len()).filter(|k| solid[*k] == s).map(cost).sum::<f64>();
+    let (firm, grass, all) = (of(true), of(false), RAY_LAWN as f64);
+    let firm_share = ((all - grass).max(all * 0.5) / firm.max(1.0)).min(1.0);
+    let grass_share = ((all - firm * firm_share) / grass.max(1.0)).min(1.0);
+    rings.into_iter().zip(tris).zip(solid).map(|((r, t), s)| (r, t.map(|n| ((n as f64).min(tile) * if *s { firm_share } else { grass_share }) as usize))).collect()
+}
+/// What the rays' own shapes add up to: shapes, triangles, bytes of mesh, and how often they stand in the scene, with the triangles of all places.
+#[derive(Default)]
+struct RayCost { shapes: usize, tris: usize, bytes: usize, copies: usize, placed: usize }
+impl RayCost {
+    fn shape(&mut self, m: &artifactgen::MeshData) { self.shapes += 1; self.tris += m.tris(); self.bytes += m.pos.len() * 48 + m.idx.len() * 4 }
+}
 #[derive(Component)]
 struct Content;
 /// A part of the rock that may still be falling.
@@ -301,7 +393,15 @@ impl Plugin for StagePlugin {
             .init_resource::<Info>()
             .init_resource::<Falling>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (drive_shots, build, light, receive, drop_pieces, camera, without, reach).chain());
+            .init_resource::<HasRays>()
+            .init_resource::<Renewing>()
+            .add_systems(Update, (drive_shots, only_with_rays, build, light, receive, drop_pieces, camera, without, reach).chain());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let forgot = Forgot::default();
+            app.insert_resource(forgot.clone()).add_systems(PreStartup, look_for_rays).add_systems(Update, start_anew.after(reach));
+            if let Some(r) = app.get_sub_app_mut(bevy::render::RenderApp) { r.insert_resource(forgot).add_systems(bevy::render::Render, count_forgotten.in_set(bevy::render::RenderSystems::Cleanup)); }
+        }
     }
 }
 
@@ -361,7 +461,9 @@ fn reach(turf: Query<(), With<MeshMaterial3d<TurfMaterial>>>, mut sun: Single<&m
     **sun = shadows_to(if wide { WIDE_REACH } else { REACH });
 }
 
-fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge>, mut cur: Option<ResMut<Current>>, mut exit: MessageWriter<AppExit>, info: Res<Info>, busy: Query<(), With<bevy::render::view::screenshot::Capturing>>) {
+/// So long may the path tracer take to get ready for a picture. Then the run ends with an error. In our runs a scene was ready within seconds.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge>, mut cur: Option<ResMut<Current>>, mut exit: MessageWriter<AppExit>, info: Res<Info>, busy: Query<(), With<bevy::render::view::screenshot::Capturing>>, renewing: Res<Renewing>) {
     let Some(mut s) = shots else { return };
     if s.at >= s.list.len() {
         if busy.is_empty() {
@@ -384,9 +486,18 @@ fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge
             None => cmd.insert_resource(Current(spec.clone())),
         }
         s.frame = 1;
+        s.held = None;
         return;
     }
     if forge.busy || forge.built.as_deref() != Some(&key(&spec)) {
+        return;
+    }
+    // Samples count from here on.
+    if renewing.0 {
+        if s.held.get_or_insert_with(bevy::platform::time::Instant::now).elapsed() > PATIENCE {
+            error!("{}: the path tracer did not get ready in {} s, so there is no picture", s.list[s.at].0, PATIENCE.as_secs());
+            exit.write(AppExit::error());
+        }
         return;
     }
     s.frame += 1;
@@ -420,7 +531,7 @@ fn drive_shots(mut cmd: Commands, shots: Option<ResMut<Shots>>, forge: Res<Forge
     }
     if s.frame == wait {
         let path = if s.list.len() == 1 { s.out.clone() } else { format!("{}/{}.png", s.out, s.list[s.at].0) };
-        println!("{path}: {}", info.0);
+        println!("{path}: {} {}", info.0, info.1);
         cmd.spawn(Screenshot::image(s.target.clone())).observe(save_to_disk(path));
     }
     if s.frame == wait + 4 {
@@ -674,6 +785,16 @@ fn make(s: &Spec, old: &[Made], draft: bool, stop: &AtomicBool) -> Made {
     let alone = s.dress || s.field != Field::None;
     m.plants = Arc::new(if alone { vec![] } else { plant(&s.site, &s.cover, &g.1, &blocks) });
     m.carpet = Arc::new(if alone { vec![Default::default(); s.cover.len()] } else { carpet(&s.site, &s.cover, &covers, &g.1) });
+    m.rings = vec![];
+    if s.light.renderer != Renderer::Raster {
+        let mut places = [0; 3];
+        for c in (-20i32..=20).flat_map(|i| (-20i32..=20).map(move |j| Vec2::new(i as f32, j as f32) * s.ground.size)).filter(|c| tile_at(s, *c)) { places[ring(c)] += 1 }
+        let tris: Vec<_> = m.carpet.iter().map(|c| c.each_ref().map(|m| m.tris())).collect();
+        let solid: Vec<_> = s.cover.iter().map(|l| keeps_shape(l.plant.species)).collect();
+        let (rings, most): (Vec<_>, Vec<_>) = ray_lawn(&tris, &solid, places).into_iter().unzip();
+        if most != tris { m.carpet = Arc::new(carpet_within(&s.site, &s.cover, &covers, &g.1, &most)); }
+        m.rings = rings;
+    }
     m.ground = Some(g);
     m
 }
@@ -724,6 +845,7 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
     let rt = s.light.renderer != Renderer::Raster;
     let mut text = String::new();
     let mut tris = 0usize;
+    let mut cost = RayCost::default();
     let Some((_, ground)) = &made.ground else { return };
     if let Some(e) = &made.fault {
         text += &format!("NO ROCK: {e}. ");
@@ -810,11 +932,21 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
             }
         }
     }
-    if let (Some((_, f)), Some((_, r)), false) = (&made.family, &made.rock, rt) {
-        let hs = upload_family(f, &place, grain.as_ref(), &mut meshes, &mut stones, &mut images);
+    if let (Some((_, f)), Some((_, r))) = (&made.family, &made.rock) {
+        let hs = if rt { vec![] } else { upload_family(f, &place, grain.as_ref(), &mut meshes, &mut stones, &mut images) };
+        let hr = if rt { upload_family_rt(f, &mut meshes, &mut mats, &mut images) } else { vec![] };
+        if rt { f.stones.iter().for_each(|s| cost.shape(&s.lods[0])) }
         for p in f.scatter(Some(&r.lods[r.lods.len() - 1].mesh), s.rock.size * 1.1 + 0.3, s.rubble, s.rock.seed) {
             let at = p.pos + Vec3::Y * ground.height(p.pos.x, p.pos.z);
-            let e = spawn_rock(&mut cmd, &hs[p.stone], Transform { translation: at, rotation: p.rot, scale: Vec3::splat(p.scale) }, 1.0);
+            let t = Transform { translation: at, rotation: p.rot, scale: Vec3::splat(p.scale) };
+            if rt {
+                let (m, mat) = hr[p.stone].lods[0].clone();
+                cmd.spawn((Content, Mesh3d(m.clone()), MeshMaterial3d(mat), t, RaytracingMesh3d(m)));
+                cost.copies += 1;
+                cost.placed += f.stones[p.stone].lods[0].tris();
+                continue;
+            }
+            let e = spawn_rock(&mut cmd, &hs[p.stone], t, 1.0);
             cmd.entity(e).insert(Content);
         }
     }
@@ -836,13 +968,25 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
     }
     if let Some((_, b)) = &made.thing {
         let has = |n: &str| s.off.iter().any(|o| o == n);
-        let mut b = Baked::clone(b);
-        for p in &mut b.parts {
-            for (_, l) in p.levels.iter_mut().enumerate().filter(|(i, _)| has(&p.name) || has(&format!("{}:{i}", p.name))) { l.mesh = Default::default() }
+        let mut b = std::borrow::Cow::Borrowed(&**b);
+        if !s.off.is_empty() {
+            for p in &mut b.to_mut().parts {
+                for (_, l) in p.levels.iter_mut().enumerate().filter(|(i, _)| has(&p.name) || has(&format!("{}:{i}", p.name))) { l.mesh = Default::default() }
+            }
         }
-        if has("far") || has("turning") { b.turning = None }
-        let b = &b;
-        let hs: Vec<_> = std::iter::once(b).chain(made.among.iter().map(|m| &*m.1)).map(|b| upload_thing(b, &mut meshes, &mut leaf, &mut far, &mut images)).collect();
+        if has("far") || has("turning") { b.to_mut().turning = None }
+        let b = &*b;
+        let all: Vec<&Baked> = std::iter::once(b).chain(made.among.iter().map(|m| &*m.1)).collect();
+        // Rays get what is solid. Leaves stay with the usual way of drawing.
+        let solid: Vec<_> = all.iter().filter(|_| rt).map(|b| {
+            b.parts.iter().filter(|p| !p.leafy).filter_map(|p| p.levels.first()).filter(|l| !l.mesh.idx.is_empty()).for_each(|l| cost.shape(&l.mesh));
+            upload_solids_rt(b, &mut meshes, &mut mats, &mut images)
+        }).collect();
+        // The path tracer draws over everything that is not a ray's, so leaves would only cost time there and blur what stands behind them.
+        let hs: Vec<_> = all.iter().filter(|_| s.light.renderer != Renderer::PathTraced).map(|b| {
+            if !rt { return upload_thing(b, &mut meshes, &mut leaf, &mut far, &mut images) }
+            upload_leaves(b, &mut meshes, &mut leaf, &mut far, &mut images)
+        }).collect();
         if has("cut_twice") { hs.iter().for_each(|h| h.cut_once(&mut leaf, &mut far)) }
         for (_, m) in leaf.iter_mut().filter(|_| has("through") || has("cut")) {
             if has("through") { m.base.diffuse_transmission = 0.0 }
@@ -856,8 +1000,17 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
             let (x, z) = if i == 0 { (0.0, 0.0) } else { let c = (i % row) as f32; ((if i % 2 == 0 { c } else { -c }) * 0.5 * wide, -((i / row) as f32 + 0.5) * wide) };
             let r = |k: u32| artifactgen::util::unit(artifactgen::util::hash3(i as i32, k as i32, 0, 7));
             let t = if i == 0 { Transform::default() } else { Transform::from_xyz(x + (r(1) - 0.5) * wide * 0.5, 0.0, z + (r(2) - 0.5) * wide * 0.5).with_rotation(Quat::from_rotation_y(r(3) * 6.28)).with_scale(Vec3::splat(0.8 + 0.4 * r(4))) };
-            let e = spawn_thing(&mut cmd, &hs[if i == 0 { 0 } else { (r(5) * hs.len() as f32) as usize }], t, 1.0);
+            let which = if i == 0 { 0 } else { (r(5) * all.len() as f32) as usize };
+            let e = match hs.get(which) { Some(h) => spawn_thing(&mut cmd, h, t, 1.0), None => cmd.spawn((t, Visibility::default())).id() };
             cmd.entity(e).insert(Content);
+            for p in solid.get(which).into_iter().flatten() {
+                let mut q = cmd.spawn((ChildOf(e), Mesh3d(p.mesh.clone()), MeshMaterial3d(p.material.clone()), Transform::from_translation(p.at), RaytracingMesh3d(p.mesh.clone())));
+                let end = p.until * t.scale.max_element();
+                // The far card shows the wood too.
+                if end.is_finite() { q.insert(bevy::camera::visibility::VisibilityRange { start_margin: 0.0..0.0, end_margin: end * 0.93..end, use_aabb: false }); }
+                cost.copies += 1;
+                cost.placed += p.triangles;
+            }
             if has("tree_shadow") { cmd.entity(e).insert_recursive::<Children>(bevy::light::NotShadowCaster); }
         }
         tris += b.parts.iter().map(|p| p.levels[0].mesh.tris()).sum::<usize>();
@@ -891,23 +1044,35 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         cmd.remove_resource::<MeadowField>();
     }
     let hr: Vec<_> = if rt { made.cover.iter().map(|c| upload_cover_rt(&c.1, &mut meshes, &mut mats, &mut images)).collect() } else { vec![] };
-    if !rt {
+    {
         // Beyond the planted circle, light tiles carry the cover to the horizon. Corners inside the circle are skipped.
-        let tiles: Vec<_> = made.carpet.iter().map(|c| c.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect();
+        let tiles: Vec<_> = made.carpet.iter().filter(|_| !rt).map(|c| c.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect();
         let ranges = carpet_ranges();
         let sz = s.ground.size;
+        // For each kind the thicknesses that some ring uses, with both sides.
+        let flat: Vec<[Option<(Handle<Mesh>, usize)>; 3]> = made.carpet.iter().zip(&made.rings).map(|(own, rings)| std::array::from_fn(|l| {
+            if own[l].idx.is_empty() || !rings.contains(&Some(l)) { return None }
+            let m = two_sided(&own[l]);
+            cost.shape(&m);
+            Some((meshes.add(to_mesh(&m, false)), m.tris()))
+        })).collect();
         for i in -20i32..=20 {
             for j in -20i32..=20 {
                 let c = Vec2::new(i as f32, j as f32) * sz;
-                // The smallest circle means: tiles alone, for wide views.
-                if (s.site.radius > 0.5 && c.length() < s.site.radius + sz * 0.2) || c.length() > 36.0 {
-                    continue;
-                }
-                for (k, t) in tiles.iter().enumerate().filter(|(k, _)| made.carpet[*k][0].tris() > 0) {
+                if !tile_at(s, c) { continue }
+                for (k, own) in made.carpet.iter().enumerate().filter(|(_, c)| rt || c[0].tris() > 0) {
                     // Shifted at random and slightly overlapping, so no rows show.
                     let off = |a: u32| (artifactgen::util::unit(artifactgen::util::hash3(i, j, k as i32, a)) - 0.5) * sz * 0.5;
-                    for (l, r) in ranges.iter().enumerate().filter(|(l, _)| made.carpet[k][*l].tris() > 0) {
-                        cmd.spawn((Content, Mesh3d(t[l].clone()), MeshMaterial3d(hs[k].material.clone()), Transform::from_xyz(c.x + off(1), 0.0, c.y + off(2)).with_scale(Vec3::new(1.12, 1.0, 1.12)).with_rotation(Quat::from_rotation_y(off(3) * 9.0)), bevy::light::NotShadowCaster, r.clone()));
+                    let at = Transform::from_xyz(c.x + off(1), 0.0, c.y + off(2)).with_scale(Vec3::new(1.12, 1.0, 1.12)).with_rotation(Quat::from_rotation_y(off(3) * 9.0));
+                    if rt {
+                        let Some((m, n)) = made.rings[k][ring(c)].and_then(|l| flat[k][l].clone()) else { continue };
+                        cost.placed += n;
+                        cmd.spawn((Content, Mesh3d(m.clone()), MeshMaterial3d(hr[k].material.clone()), at, RaytracingMesh3d(m)));
+                        cost.copies += 1;
+                        continue;
+                    }
+                    for (l, r) in ranges.iter().enumerate().filter(|(l, _)| own[*l].tris() > 0) {
+                        cmd.spawn((Content, Mesh3d(tiles[k][l].clone()), MeshMaterial3d(hs[k].material.clone()), at, bevy::light::NotShadowCaster, r.clone()));
                     }
                 }
             }
@@ -952,7 +1117,12 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
     }
     if let Some((_, m)) = &made.field { text += &format!("a meadow to the horizon in {:.1} s; ", m.ms / 1e3); }
     text += &format!("ground {:.0} ms; {} single plants of {} kinds in {:.0} ms; {:.1} M tris before LOD", ground.ms, made.plants.len(), made.cover.len(), made.cover.iter().map(|c| c.1.ms).sum::<f32>(), tris as f32 / 1e6);
+    if rt { text += &format!("; lawn, loose stones, walls and wood for rays: {} shapes, {:.2} M tris, {:.0} MB of mesh, {} places with {:.1} M tris", cost.shapes, cost.tris as f32 / 1e6, cost.bytes as f32 / 1e6, cost.copies, cost.placed as f32 / 1e6); }
     info.0 = text;
+    let leafy = made.thing.iter().map(|t| &t.1).chain(made.among.iter().map(|t| &t.1)).any(|b| on_cards(b));
+    // Outside a wide meadow the ground itself is there for rays.
+    let some = s.field == Field::None || !hosts.is_empty() || cost.copies > 0;
+    info.1 = rays_lack(s.light.renderer, s.field, leafy, some);
     // The ray tracers read the G-buffer; plain raster shades forward.
     let how = if s.light.renderer == Renderer::RayTraced { OpaqueRendererMethod::Deferred } else { OpaqueRendererMethod::Forward };
     for (_, m) in mats.iter_mut() {
@@ -1082,6 +1252,124 @@ mod tests {
         assert_eq!(far(&mut app).round(), WIDE_REACH);
         app.world_mut().despawn(ground);
         assert_eq!(far(&mut app).round(), REACH);
+    }
+    #[test]
+    fn the_panel_says_what_rays_leave_out() {
+        use Renderer::*;
+        for (leafy, field) in [(false, Field::None), (true, Field::None), (false, Field::Path), (true, Field::Path)] { for some in [false, true] {
+            assert_eq!(rays_lack(Raster, field, leafy, some), "");
+            for r in [RayTraced, PathTraced] {
+                let says = rays_lack(r, field, leafy, some);
+                assert_eq!((says.contains("Leaves"), says.contains("wide meadow")), (leafy, field != Field::None), "{r:?}: {says}");
+                // Alone in the scene the meadow is drawn the usual way, whatever one asks for.
+                assert_eq!(says.contains("not shown"), r == PathTraced && some && !says.is_empty(), "{r:?}, rays {some}: {says}");
+            }
+        } }
+    }
+    #[test]
+    fn a_lawn_for_rays_stays_within_its_budget() {
+        let one = |t, places| ray_lawn(&[t], &[false], places).remove(0);
+        assert_eq!(one([100_000, 24_000, 6_000], [9, 40, 900]), ([Some(0), Some(1), Some(2)], [100_000, 24_000, 6_000]));
+        assert_eq!(one([1_400_000, 290_000, 80_000], [9, 0, 0]).0[0], Some(1), "the thick one is too large");
+        assert_eq!(one([50, 9, 0], [1, 1, 1]).0, [Some(0), Some(1), None], "nothing grows there without rays either");
+        assert_eq!(one([0; 3], [1, 1, 1]).0, [None; 3]);
+        assert!(ray_lawn(&[], &[], [1, 1, 1]).is_empty());
+        // 1,009 tiles of 2 m lie within 36 m.
+        let places = [21, 74, 914];
+        let worst = [1_400_000, 336_000, 84_000];
+        for (tris, solid) in [(vec![worst; 3], vec![false; 3]), (vec![[9_000_000, 2_000_000, 400_000]], vec![false]), (vec![worst; 4], vec![true; 4]), (vec![worst, worst, [9_000, 2_000, 500]], vec![false, true, true])] {
+            let plan = ray_lawn(&tris, &solid, places);
+            let mut all = 0;
+            for (rings, most) in &plan { for (l, n) in rings.iter().zip(places) { let l = l.unwrap(); assert!(most[l] > 0 && most[l] * 2 <= RAY_TILE); all += most[l] * 2 * n } }
+            assert!(all <= RAY_LAWN && all > RAY_LAWN * 9 / 10, "{all} triangles in all places");
+        }
+        let mixed = ray_lawn(&[worst, [9_000, 2_000, 500]], &[false, true], places);
+        assert_eq!(mixed[1].1, [9_000, 2_000, 500], "grass gives way, mushrooms stay");
+        assert!(mixed[0].1[2] < 84_000);
+    }
+    #[test]
+    fn a_stand_in_for_the_distance_is_not_missing_near_by() {
+        use artifactgen::thing::{Level, Part};
+        let one = artifactgen::MeshData { idx: vec![0, 1, 2], ..Default::default() };
+        let part = |leafy, first: &artifactgen::MeshData| Part { name: "p".into(), at: default(), levels: vec![Level { mesh: first.clone(), tex: 0, until: 9.0 }, Level { mesh: one.clone(), tex: 0, until: 99.0 }], leafy, swings: 0.0 };
+        let has = |parts| on_cards(&Baked { parts, tex: vec![], turning: None, ms: 0.0 });
+        assert!(!has(vec![part(false, &one), part(true, &default())]), "a dead tree's far card");
+        assert!(has(vec![part(false, &one), part(true, &one)]));
+    }
+    #[test]
+    fn a_card_without_rays_draws_the_usual_way() {
+        let mut app = App::new();
+        app.add_message::<AppExit>().init_resource::<HasRays>().add_systems(Update, only_with_rays);
+        let ask = |app: &mut App| {
+            app.insert_resource(Current(Spec { light: Light { renderer: Renderer::PathTraced, ..default() }, ..default() }));
+            app.update();
+            app.world().resource::<Current>().0.light.renderer
+        };
+        assert!(ask(&mut app) == Renderer::Raster);
+        app.world_mut().resource_mut::<HasRays>().0 = true;
+        assert!(ask(&mut app) == Renderer::PathTraced);
+        assert!(app.should_exit().is_none(), "only pictures for a file end in an error");
+        app.world_mut().resource_mut::<HasRays>().0 = false;
+        app.insert_resource(Shots::new(vec![], String::new(), false, false));
+        ask(&mut app);
+        assert!(app.should_exit().is_some_and(|e| e.is_error()));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_picture_waits_for_the_path_tracer_but_not_for_ever() {
+        let spec = Spec::default();
+        let mut app = App::new();
+        let mut forge = Forge::new();
+        forge.built = Some(key(&spec));
+        app.add_message::<AppExit>().insert_resource(forge).init_resource::<Info>().insert_resource(Renewing(true));
+        app.insert_resource(Shots::new(vec![("one".into(), spec)], String::new(), false, false)).add_systems(Update, drive_shots);
+        for _ in 0..6000 { app.update(); }
+        assert_eq!(app.world().resource::<Shots>().frame, 1, "no frame counts before the path tracer is ready");
+        assert!(app.should_exit().is_none(), "many quick frames are not a long time");
+        app.world_mut().resource_mut::<Shots>().held = bevy::platform::time::Instant::now().checked_sub(PATIENCE * 2);
+        app.update();
+        assert!(app.should_exit().is_some_and(|e| e.is_error()));
+        let asked = |app: &mut App| app.world_mut().query::<&Screenshot>().iter(app.world()).count();
+        assert_eq!((app.world().resource::<Shots>().at, asked(&mut app)), (0, 0), "no picture was asked for");
+        // With a path tracer that is ready the same run does ask for one.
+        app.insert_resource(Renewing(false));
+        for _ in 0..600 { app.update(); }
+        assert_eq!(asked(&mut app), 1);
+    }
+    /// The camera stands still. Before, only its moves made the path tracer forget the scene before.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_new_scene_starts_the_path_tracer_anew() {
+        let mut app = App::new();
+        app.insert_resource(Current(Spec::default())).init_resource::<Forgot>().init_resource::<Renewing>().add_systems(Update, start_anew);
+        let cam = app.world_mut().spawn((MainCam, Pathtracer::default())).id();
+        // For how many frames does it start anew, and is it over then?
+        // `idle`: for so many frames the graphics card is not ready and passes over them.
+        let wait = |app: &mut App, idle: u32| (0..90).filter(|i| {
+            app.update();
+            let reset = app.world().get::<Pathtracer>(cam).unwrap().reset;
+            assert_eq!(app.world().resource::<Renewing>().0, reset, "pictures for a file must wait just as long");
+            if reset && *i >= idle { app.world().resource::<Forgot>().0.fetch_add(1, Ordering::Relaxed); }
+            reset
+        }).count();
+        let anew = |app: &mut App| wait(app, 0);
+        let shape = || (Content, GlobalTransform::default(), RaytracingMesh3d(Handle::default()));
+        let one = app.world_mut().spawn(shape()).id();
+        assert_eq!(anew(&mut app), ANEW as usize);
+        assert_eq!(anew(&mut app), 0, "samples must add up while nothing changes");
+        app.world_mut().despawn(one);
+        let two = app.world_mut().spawn(shape()).id();
+        app.world_mut().spawn(shape());
+        assert_eq!(anew(&mut app), ANEW as usize, "a new scene");
+        app.world_mut().despawn(two);
+        assert_eq!(anew(&mut app), ANEW as usize, "something gone");
+        app.world_mut().resource_mut::<Current>().0.light.exposure += 1.0;
+        assert_eq!(anew(&mut app), ANEW as usize, "another light");
+        app.world_mut().resource_mut::<Current>().0.light.exposure += 1.0;
+        assert_eq!(wait(&mut app, 50), 50 + ANEW as usize, "nothing is forgotten before the graphics card is ready");
+        let all: Vec<_> = app.world_mut().query_filtered::<Entity, With<Content>>().iter(app.world()).collect();
+        all.into_iter().for_each(|e| { app.world_mut().despawn(e); });
+        assert_eq!(wait(&mut app, 1000), 0, "nothing for rays: Bevy leaves the usual picture alone, so nobody waits");
     }
     /// The path in the wide meadow is lit like the same soil elsewhere.
     #[test]

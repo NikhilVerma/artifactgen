@@ -4,8 +4,9 @@ The same settings and seed give the same asset in the same build and environment
 
 ## Unreleased
 
+- **Ray tracing shows more.** In the playground the lawn, loose stones, walls, beams and the wood of trees are there now, with their shadows. The panel says what is still missing. For your game: `upload_solids_rt`, `upload_family_rt` and `upload_leaves`, and `ecology::carpet_within` makes lawn tiles with a hard limit of triangles. The lawn costs time: on our Mac a tree or a wall on a lawn takes some 75 ms a frame in "Ray traced", where 20 to 25 ms were enough without the lawn. The usual way of drawing does not use any of this.
+- **Playground, path traced:** after a change of scene or light it now asks Bevy to drop the old samples, until eight frames have passed in which its shader and the scene were ready. Bevy does not report the clearing itself. Before, the old scene showed through for hundreds of frames. A graphics card without ray tracing says so, and draws the usual way.
 - **GLB export says what is wrong.** A mesh whose normals, UVs or tangents don't match its corners in number, or a texture that is compressed or cut short, now gives a clear error instead of a broken file or a crash. Export the full, uncompressed maps.
-
 - **Moss added with `overgrow`** now catches light from the right side on rocks and other meshes where green follows increasing V. Run `overgrow` again on the original host for moss already painted onto those surfaces.
 - **Ground normals.** The meadow and foot examples now match the mesh tangents to the material. Use `Mound::lay_on_soil` with `generate_ground` so the soil catches the same light across the join on both levels.
 - **Meadow, near by:** with the default `near` of 1.1 m real plants dissolve within 8 cm instead of 33, and no setting shows two levels of a plant at once there. Whoever stood still saw plants a good metre away as dots

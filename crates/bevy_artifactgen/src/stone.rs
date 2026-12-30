@@ -124,6 +124,12 @@ pub fn upload_family(f: &RockFamily, place: &Place, detail: Option<&DetailHandle
         })
         .collect()
 }
+/// Ray-traced path for loose stones: the finest level of each, with one plain material, without the grain and the soil of `StoneMaterial`.
+pub fn upload_family_rt(f: &RockFamily, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Vec<RockHandles> {
+    let m = to_material(&f.tex, images, true);
+    let m = mats.add(m);
+    f.stones.iter().map(|s| RockHandles { lods: s.lods.iter().take(1).map(|l| (meshes.add(to_mesh(l, false)), m.clone())).collect(), size: s.params.size }).collect()
+}
 pub struct StonePlugin;
 impl Plugin for StonePlugin {
     fn build(&self, app: &mut App) {
