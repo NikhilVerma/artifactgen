@@ -976,9 +976,7 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Enti
 
     let mut left = std::mem::take(&mut now.plants);
     let near = m.laws.near;
-    // Bevy fades by leaving out pixels in a fixed pattern, and whoever stands still sees it. So the change-over is short, 8 cm at 1.1 m:
-    // only a few plants are in it at a time, and at walking pace each one for a twelfth of a second. The blades grow in over a longer way.
-    let to = near * 1.01..near * 1.08;
+    let to = change_over(near);
     if !f.covers.is_empty() {
         for c in within(to.end + STEP + TILE * 0.71) {
             let (tile, turns) = m.at(c.x, c.y);
@@ -996,9 +994,8 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Enti
                 let t = Transform { translation: at, rotation: spin * q.rot, scale: q.scale * Vec3::new(1.0, m.lift(tile, i) * (0.4 + 0.6 * up) * (1.0 + 0.6 * m.broad(at.xz(), at.distance(e)).y), 1.0) };
                 let id = cmd.spawn((Root, t, Visibility::default())).with_children(|k| {
                     cover_parts(&f.covers[q.layer], q.variant, NEAR_QUALITY, |(mesh, mat, range, layer), casts| {
-                        if range.start_margin.start >= to.start { return }
-                        let end = if range.end_margin.end > to.start { to.clone() } else { range.end_margin.clone() };
-                        let mut e = k.spawn((mesh, mat, VisibilityRange { end_margin: end, ..range }, layer));
+                        let Some(range) = real_until(range, &to) else { return };
+                        let mut e = k.spawn((mesh, mat, range, layer));
                         e.insert(TransmittedShadowReceiver);
                         if !casts { e.insert(NotShadowCaster); }
                     });
@@ -1008,6 +1005,18 @@ fn stand_up(mut cmd: Commands, field: Option<Res<MeadowField>>, eye: Query<(Enti
         }
     }
     for id in left.into_values() { cmd.entity(id).despawn() }
+}
+/// Bevy fades by leaving out pixels in a fixed pattern, and whoever stands still sees it. So the change-over is short, 8 cm at 1.1 m:
+/// only a few plants are in it at a time, and at walking pace each one for a twelfth of a second. The blades grow in over a longer way.
+fn change_over(near: f32) -> std::ops::Range<f32> {
+    near * 1.01..near * 1.08
+}
+/// Where one level of a real plant shows, if the blades take over at `to`. None: this level never does. Only a level that is whole before `to`
+/// counts, and the last of those stays until then, so no two levels go at once, wherever a game sets `near`.
+fn real_until(level: VisibilityRange, to: &std::ops::Range<f32>) -> Option<VisibilityRange> {
+    if level.start_margin.end > to.start { return None }
+    let end_margin = if level.end_margin.end > to.start { to.clone() } else { level.end_margin.clone() };
+    Some(VisibilityRange { end_margin, ..level })
 }
 pub struct MeadowPlugin;
 impl Plugin for MeadowPlugin {
@@ -1415,6 +1424,38 @@ mod tests {
             // They are drawn as soon as they have any width, and nine tenths grown when half of the real plant is gone.
             if let Some(b) = grown.first() { assert!(b.0.start_margin.start <= near_here * 0.85 && artifactgen::util::smoothstep(near_here * 0.85, near_here * 1.15, from * 1.1) > 0.9) }
         } }
+    }
+    /// At 1.2 the third level comes in just where the plants go. It must not flash up beside the second.
+    #[test]
+    fn one_level_of_a_real_plant_at_a_time_wherever_blades_begin() {
+        let (_, h, _) = plant_app(artifactgen::cover::Species::Daisy, 1);
+        assert!(!h.shadows.is_empty() && h.far_shadows.is_empty());
+        // Only feather moss has a stand-in for the shadow of level 2 as well. Its level 3 casts none.
+        let moss = CoverHandles { variants: h.variants.clone(), shadows: h.shadows.clone(), far_shadows: h.shadows.clone(), material: h.material.clone() };
+        // How much of a level Bevy draws at a distance.
+        let share = |r: &VisibilityRange, d: f32| {
+            let up = |m: &std::ops::Range<f32>| if m.end > m.start { ((d - m.start) / (m.end - m.start)).clamp(0.0, 1.0) } else { f32::from(d >= m.end) };
+            if d < r.end_margin.start { up(&r.start_margin) } else { 1.0 - up(&r.end_margin) }
+        };
+        for (h, near) in [&h, &moss].into_iter().flat_map(|h| [1.1, 1.2].into_iter().chain((6..80).map(|i| i as f32 * 0.05)).map(move |n| (h, n))) {
+            let to = change_over(near);
+            let (mut seen, mut shades) = (vec![], vec![]);
+            cover_parts(h, 0, NEAR_QUALITY, |(_, _, range, layer), casts| {
+                let Some(r) = real_until(range, &to) else { return };
+                if casts { shades.push(r.clone()) }
+                if layer != RenderLayers::layer(SHADOW_ONLY) { seen.push(r) }
+            });
+            for (what, levels) in [("levels", &seen), ("shadows", &shades)] {
+                let last = levels.iter().filter(|r| r.end_margin == to).count();
+                assert!(last == 1 || last == 0 && what == "shadows" && !h.far_shadows.is_empty() && near > 3.0, "near {near}: {last} {what} go at the change-over");
+                for i in 0..2000 {
+                    let d = i as f32 * near * 1.1 / 2000.0;
+                    let all: f32 = levels.iter().map(|r| share(r, d)).sum();
+                    assert!(all < 1.001, "near {near}: {all} {what} at {d} m");
+                    if last == 1 && d < to.start { assert!(all > 0.999, "near {near}: only {all} {what} at {d} m") }
+                }
+            }
+        }
     }
     fn plant_app(species: artifactgen::cover::Species, variants: u32) -> (App, CoverHandles<CoverMaterial>, Vec<SingleHandle>) {
         use artifactgen::cover::single::{SingleParams, singles};
