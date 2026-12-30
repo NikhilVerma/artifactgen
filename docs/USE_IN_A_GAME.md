@@ -199,7 +199,7 @@ let grown = overgrow(Host { mesh: &mesh, tex: sheet.tex.clone(), mask: Some(&she
 
 - `amount` goes from 0, untouched, to 1, all that can live there. 0.3 looks like a dry place. There is no wetter setting than 1.
 - **Every place on the mesh needs a spot of its own in the picture.** UVs from 0 to 1, no repeats, no two faces on one spot, at most two million triangles, maps and mask not packed or compressed yet. Otherwise you get a `GrowError` that says what is wrong. The check for overlaps is approximate: it looks at a grid of 1024 x 1024 points and lets half a percent pass, so it can miss thin overlaps. Leave a gap of some 16 pixels between the pieces of an atlas.
-- Keep the host mesh tangents, including the fourth component. The added moss follows their green direction on each triangle. Without tangents it assumes positive green points towards smaller V.
+- Keep the host mesh tangents, including the fourth component. The added moss follows their green direction on each triangle. For moss already painted by an older version of `overgrow`, run it again on the original host to update the normal map and its smaller copies. Without tangents it assumes positive green points towards smaller V.
 - **Panels that meet: join them into one mesh with one picture first**, and grow them together. Grown one by one, water, moss and plants stop at the joint.
 - Draw the cliff with `grown.tex` in place of the old maps, and clamp them at the rim, don't repeat them. In Bevy, `upload_grained` does that and adds the grain of the stone.
 - `grown.stands` says where each plant stands: `kind` and `variant` pick a mesh from `grown.kinds[kind].variants[variant]`, finest level first. Draw them as instances. Kinds with `cutout` need an alpha cut at one half. Kinds that stand nowhere are not in the list.
@@ -398,7 +398,7 @@ let near = generate_sheet(&SheetParams { material: Material::Cliff(Cliff::of(Roc
 
 - **Room for one layer only?** Lay one 16 m tile of limestone or granite with `laying()` and `LAY_WGSL`. Their blocks are deep, so plain repeating UVs show the tile from afar. `cargo run --release --example one_tile -- FOLDER limestone` shows a wall and a hill both ways. For a calmer one lower `relief`, or `cracks` and `ledges` of the `Cliff`.
 - Materials: `Cliff`, `Masonry` (rubble, slates, cut, ashlar, brick), `Plaster`, `Metal`, `Bark` (pine, oak, beech, birch), `Roof` (slate, shingle, thatch), `Road`, `Ice`, `Powder` (snow).
-- **Normal maps:** red points to the right of the picture and green points **up** it, as in OpenGL, glTF, Bevy, Unity, Godot and Blender. For Unreal and other DirectX-style engines turn the green round: `g = 1 - g`. This holds for every normal map that artifactgen makes.
+- **Normal maps.** Keep the mesh tangents, including their fourth component. Positive red follows the tangent T. Positive green follows the bitangent, `T.w * cross(N, T.xyz)`. On these repeating sheets green points up the picture. On raw soil it points down. A global green flip would reverse bumps on some meshes.
 - `relief` is one strength for height, normals and occlusion together: 1 is natural, 0.6 makes a calm wall, 0 is flat.
 - `Masonry::vary` says how much stones differ in colour. Stone starts at a calm 0.3, as in real walls; 1 mixes many quarries. `tint` moves all stones together.
 - `growth.moss` needs a cause: the foot, water from above, shade, joints. On a wall of known size (`spread`, `broad_over`, `weather`, `generate_wall`) it gathers there and leaves the rest bare. The bottom of the surface counts as the ground. A plain tile knows no foot, so moss sits mostly in its joints.
@@ -510,8 +510,8 @@ let here = my_ground.height(tree_at);
 let height = |p: Vec2| my_ground.height(tree_at + p) - here;
 let uv = |p: Vec2| (tree_at + p) / metres_per_tile;
 // None: a hole in the ground was met near this tree. Draw no earth and no litter there.
-if let (Some([near, far]), Some(places)) = (mound.lay(height, uv), mound.spots(height, 900, seed)) {
-    // Draw `near` and `far` with the material of your ground.
+if let (Some([near, far]), Some(places)) = (mound.lay_on_soil(height, uv), mound.spots(height, 900, seed)) {
+    // Draw both levels with the soil from generate_ground. For an up-green sheet use mound.lay instead.
 
     let leaves = generate_cover(&CoverParams { species: Species::LeafLitter, tree: Some(Tree::Oak), ..Default::default() });
     let litter = strew(&leaves, 2, &places, LITTER, seed);   // draw with the material of `leaves`
@@ -520,7 +520,7 @@ if let (Some([near, far]), Some(places)) = (mound.lay(height, uv), mound.spots(h
 
 - `near` has at most 672 triangles, `far` at most 96. Further off, draw none. `strew` stops at the number of triangles you give it. `LITTER` is 2,230, so one tree stays under 3,000 also while `near` fades into `far` and both show.
 - Move all of it to where the tree stands, height included. Make the leaves once and strew them under many trees.
-- Return NaN where your ground has a hole or ends. `lay` and `spots` give `None` when one of their samples meets it, and never a broken mesh. A hole of a few centimetres can slip between the samples. If your ground has holes, keep trees at least `Earth::reach` away from them.
+- Return NaN where your ground has a hole or ends. `lay_on_soil`, `lay` and `spots` give `None` when one of their samples meets it, and never a broken mesh. A hole of a few centimetres can slip between the samples. If your ground has holes, keep trees at least `Earth::reach` away from them.
 - Made for ground that rises up to 20 degrees, and tested there. On steeper ground the wood may end above the ground. Beside a cliff, draw no earth.
 - Use it with wood drawn near. The coarser levels of the wood have fewer sides and can leave a gap of some millimetres on a slope.
 - Made for stems 2 cm to 3 m thick.
