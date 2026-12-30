@@ -1497,15 +1497,32 @@ mod veil {
             out
         }).min_by(|a, b| { let far = |s: &[f32; 3]| (v[0] * s[0] + v[1] * s[1] + v[2] * s[2]).distance_squared(q); far(a).total_cmp(&far(b)) }).unwrap()
     }
-    /// Where a place of a twig picture is on its card, on one of the two triangles that are drawn. A place just outside goes on from the nearer one.
-    fn on_card(uv: &[Vec2], pos: &[Vec3; 4], q: Vec2) -> Vec3 {
+    /// Which of the two triangles of a card shows a place of its picture, and the share of each corner. Beside the card one share is below 0.
+    fn sit(uv: &[Vec2], q: Vec2) -> ([usize; 3], [f32; 3]) {
+        let least = |s: &[f32; 3]| s.iter().copied().fold(f32::MAX, f32::min);
         [[0usize, 1, 3], [0, 3, 2]].into_iter().map(|f| {
             let [a, b, c] = f.map(|i| uv[i]);
             let (e, g, d) = (b - a, c - a, q - a);
             let (x, y) = (d.perp_dot(g) / e.perp_dot(g), e.perp_dot(d) / e.perp_dot(g));
-            let s = [1. - x - y, x, y];
-            (s.into_iter().fold(f32::MAX, f32::min), pos[f[0]] * s[0] + pos[f[1]] * s[1] + pos[f[2]] * s[2])
-        }).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1
+            (f, [1. - x - y, x, y])
+        }).max_by(|a, b| least(&a.1).total_cmp(&least(&b.1))).unwrap()
+    }
+    fn mix(pos: &[Vec3; 4], (f, s): &([usize; 3], [f32; 3])) -> Vec3 { pos[f[0]] * s[0] + pos[f[1]] * s[1] + pos[f[2]] * s[2] }
+    /// Where a place of a twig picture is. A place just outside its card goes on from the nearer triangle.
+    fn on_card(uv: &[Vec2], pos: &[Vec3; 4], q: Vec2) -> Vec3 { mix(pos, &sit(uv, q)) }
+    /// The clear pixels between a twig and its branch in one view, with a whole card and with a cut one: does the cut take the twig off?
+    fn comes_off([whole, cut]: [f32; 2]) -> bool { cut > 1. && (whole <= 1. || cut - whole > 1.) }
+    /// Each view is judged by itself, so no other view can hide it. Of those that fail the worst is kept.
+    fn worst(kept: Option<[f32; 2]>, view: [f32; 2]) -> Option<[f32; 2]> {
+        if comes_off(view) && kept.is_none_or(|k| view[1] - view[0] > k[1] - k[0]) { Some(view) } else { kept }
+    }
+    #[test]
+    fn no_view_hides_a_twig_that_came_off() {
+        let (off, wider, on) = ([0.9, 1.2], [1.2, 1.8], [0.2, 0.9]);
+        assert!(comes_off(off) && comes_off([1.5, 2.6]) && comes_off([1.5, f32::INFINITY]) && !comes_off(wider) && !comes_off(on));
+        for views in [[off, wider, on], [wider, off, on], [on, wider, off]] { assert_eq!(views.into_iter().fold(None, worst), Some(off), "{views:?}") }
+        for views in [[off, [0.5, 1.9]], [[0.5, 1.9], off]] { assert_eq!(views.into_iter().fold(None, worst), Some([0.5, 1.9])) }
+        assert_eq!([wider, on].into_iter().fold(None, worst), None);
     }
     /// How far a point is from a flat triangle. Inside it is 0.
     fn beside(v: [Vec2; 3], q: Vec2) -> f32 {
@@ -1522,24 +1539,24 @@ mod veil {
 
     /// In full wind no twig comes off its branch because its card is cut. The branch is the drawn wood, whose corners bend and carry the rest along.
     ///
-    /// The rule, by cx-check, set before the first run on the fresh seeds: a foot that slips over a pixel further than with a whole card, seen from one
-    /// tree height away, is only a flag, for it may slide along the bark. For each flagged foot the clear pixels between the lowest tenth of the twig
-    /// and its own branch are counted, at every moment and from eight sides, from the nearest place where that level shows. A new gap of more than a
-    /// pixel is wrong, and so is one that got wider by more than a pixel.
+    /// The rule, by cx-check, set before the first run on the fresh seeds: the clear pixels between the lowest tenth of the twig and its own branch are
+    /// counted, at every moment and from eight sides, from the nearest place where that level shows. A new gap of more than a pixel is wrong, and so is
+    /// one that got wider by more than a pixel. At first only feet that slipped further than with a whole card were looked at. That missed a foot that
+    /// slips as far another way, so now all are. Only what a triangle really shows counts, in the finest copy of the picture and in the one for that size.
+    /// The wind of grass has to take some twig off a tall tree, or this sees nothing.
     #[test]
     fn a_cut_card_stays_on_its_branch_in_the_wind() {
-        let mut bad = vec![];
+        let (mut bad, mut seen) = (vec![], 0);
         for (h, seed) in FRESH.into_iter().chain(TREES) {
             let t = bare(h, seed);
             let sheet = &t.leaves.as_ref().unwrap().albedo;
             let at_height = 2. * 22.5f32.to_radians().tan() / 1080.;
-            let stretch = stretch(&t);
-            // The lowest tenth of each twig picture, as the filter shows it.
-            let base: [Vec<Vec2>; 4] = std::array::from_fn(|k| {
+            // For each copy, the lowest tenth of each twig picture as the filter shows it.
+            let base: Vec<[Vec<Vec2>; 4]> = (0..sheet.mips.len()).map(|copy| std::array::from_fn(|k| {
                 let (low, high) = (foliage::slot(k, -1., 0.), foliage::slot(k, 1., 1.));
-                (0..128 * 13).map(|o| low + (high - low) * ((Vec2::new((o % 128) as f32, (o / 128) as f32) + 0.5) / 128.)).filter(|p| solid(sheet, 0, *p) >= 0.5).collect()
-            });
-            assert!(base.iter().all(|b| b.len() > 3), "a picture has no foot");
+                (0..128 * 13).map(|o| low + (high - low) * ((Vec2::new((o % 128) as f32, (o / 128) as f32) + 0.5) / 128.)).filter(|p| solid(sheet, copy, *p) >= 0.5).collect()
+            })).collect();
+            assert!(base[0].iter().all(|b| b.len() > 3), "a picture has no foot");
             for level in [0, 1] {
                 let (wood, m) = (&t.lods[level].wood, &t.lods[level].leaves);
                 let full = whole(m);
@@ -1551,59 +1568,87 @@ mod veil {
                 let limb: Vec<usize> = (0..limb.len()).map(|i| root(&mut limb, i)).collect();
                 let mut own = std::collections::HashMap::<usize, Vec<[usize; 3]>>::new();
                 for f in &corners { own.entry(limb[f[0]]).or_default().push(*f) }
-                let winds: Vec<(f32, (Vec2, f32, f32))> = [Vec2::new(0.8, 0.6), Vec2::new(-0.28, 0.96)].into_iter().flat_map(|dir| (0..40).map(move |i| (i as f32 * 0.83, (dir, 0.35, stretch)))).collect();
-                let blow = |m: &MeshData, c: usize, (time, wind): (f32, (Vec2, f32, f32))| [0, 1, 2, 3].map(|i| blown(m.pos[c + i], m.aux[c + i].x, time, wind));
-                // The worst slip with a whole and with a cut card, how much worse the cut one is, and for a flagged foot the worst gaps: whole, cut.
-                let feet: Vec<([f32; 2], f32, Option<[f32; 2]>)> = (0..m.pos.len()).step_by(4).collect::<Vec<_>>().into_par_iter().map(|c| {
-                    let mid = (m.uv[c] + m.uv[c + 3]) * 0.5 * SIDE as f32;
-                    let k = mid.y as usize * SIDE + mid.x as usize;
-                    let foot = foliage::slot(k, 0., 0.);
-                    let cards = [&full, m];
-                    let rest = on_card(&full.uv[c..c + 4], &[0, 1, 2, 3].map(|i| full.pos[c + i]), foot);
-                    let (tri, at) = corners.iter().map(|f| {
-                        let v = f.map(|i| wood.pos[i]);
-                        let s = nearest(v, rest);
-                        (*f, s, (v[0] * s[0] + v[1] * s[1] + v[2] * s[2]).distance_squared(rest))
-                    }).min_by(|a, b| a.2.total_cmp(&b.2)).map(|b| (b.0, b.1)).unwrap();
-                    let bark = |p: &dyn Fn(usize) -> Vec3| p(tri[0]) * at[0] + p(tri[1]) * at[1] + p(tri[2]) * at[2];
-                    let still = bark(&|i| wood.pos[i]);
-                    let (mut most, mut worse) = ([0f32; 2], f32::MIN);
-                    for w in &winds {
-                        let branch = bark(&|i| blown(wood.pos[i], wood.aux[i].x, w.0, w.1)) - still;
-                        let slip = cards.map(|m| (on_card(&m.uv[c..c + 4], &blow(m, c, *w), foot) - rest - branch).length());
-                        most = [most[0].max(slip[0]), most[1].max(slip[1])];
-                        worse = worse.max(slip[1] - slip[0])
-                    }
-                    if worse <= h * at_height { return (most, worse, None) }
-                    // From the trunk that level shows from here on, and the twig may stand on the near side of the crown.
-                    let pixel = (h * [1., 1.488][level] - rest.with_y(0.).length()) * at_height;
-                    // Only the wood round the foot can touch it.
-                    let near: Vec<&[usize; 3]> = own[&limb[tri[0]]].iter().filter(|f| { let v = f.map(|i| wood.pos[i]); let s = nearest(v, rest); (v[0] * s[0] + v[1] * s[1] + v[2] * s[2]).distance(rest) < 0.06 * h }).collect();
-                    let mut gap = [0f32; 2];
-                    for w in &winds {
-                        let bent: Vec<[Vec3; 3]> = near.iter().map(|f| f.map(|i| blown(wood.pos[i], wood.aux[i].x, w.0, w.1))).collect();
-                        let twigs = cards.map(|m| { let pos = blow(m, c, *w); base[k].iter().map(|q| on_card(&m.uv[c..c + 4], &pos, *q)).collect::<Vec<_>>() });
-                        for side in 0..8 {
-                            let (sin, cos) = (side as f32 * std::f32::consts::TAU / 8.).sin_cos();
-                            let flat = |p: Vec3| Vec2::new(p.x * cos - p.z * sin, p.y);
-                            let wood: Vec<[Vec2; 3]> = bent.iter().map(|v| v.map(flat)).collect();
-                            let clear = [0, 1].map(|i| twigs[i].iter().map(|p| { let q = flat(*p); wood.iter().map(|v| beside(*v, q)).fold(f32::MAX, f32::min) }).fold(f32::MAX, f32::min) / pixel);
-                            // Kept is the moment and the side where the cut card is worse by most.
-                            if clear[1] - clear[0] > gap[1] - gap[0] || clear[1] > 1. && clear[0] <= 1. && !(gap[1] > 1. && gap[0] <= 1.) { gap = clear }
+                let inside = |v: [Vec3; 3], s: [f32; 3]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2];
+                let run = |stretch: f32| {
+                    let winds: Vec<(f32, (Vec2, f32, f32))> = [Vec2::new(0.8, 0.6), Vec2::new(-0.28, 0.96)].into_iter().flat_map(|dir| (0..40).map(move |i| (i as f32 * 0.83, (dir, 0.35, stretch)))).collect();
+                    let blow = |m: &MeshData, c: usize, (time, wind): (f32, (Vec2, f32, f32))| [0, 1, 2, 3].map(|i| blown(m.pos[c + i], m.aux[c + i].x, time, wind));
+                    // The most slip with a whole and with a cut card, how many views had a gap with the cut one, the most that a gap grew, and the worst that fails.
+                    (0..m.pos.len()).step_by(4).collect::<Vec<_>>().into_par_iter().map(|c| {
+                        let mid = (m.uv[c] + m.uv[c + 3]) * 0.5 * SIDE as f32;
+                        let k = mid.y as usize * SIDE + mid.x as usize;
+                        let foot = foliage::slot(k, 0., 0.);
+                        let cards = [&full, m];
+                        let rest = on_card(&full.uv[c..c + 4], &[0, 1, 2, 3].map(|i| full.pos[c + i]), foot);
+                        let hit = |f: &[usize; 3], q: Vec3| { let v = f.map(|i| wood.pos[i]); let s = nearest(v, q); (s, inside(v, s).distance_squared(q)) };
+                        let (tri, at) = corners.iter().map(|f| { let (s, d) = hit(f, rest); (*f, s, d) }).min_by(|a, b| a.2.total_cmp(&b.2)).map(|b| (b.0, b.1)).unwrap();
+                        let still = inside(tri.map(|i| wood.pos[i]), at);
+                        let mut most = [0f32; 2];
+                        for w in &winds {
+                            let branch = inside(tri.map(|i| blown(wood.pos[i], wood.aux[i].x, w.0, w.1)), at) - still;
+                            let slip = cards.map(|m| (on_card(&m.uv[c..c + 4], &blow(m, c, *w), foot) - rest - branch).length());
+                            most = [most[0].max(slip[0]), most[1].max(slip[1])];
                         }
-                    }
-                    (most, worse, Some(gap))
-                }).collect();
-                let worst = |k: usize| feet.iter().map(|s| s.0[k]).fold(0., f32::max) * 1e3;
+                        // From the trunk that level shows from here on, and the twig may stand on the near side of the crown.
+                        let pixel = (h * [1., 1.488][level] - rest.with_y(0.).length()) * at_height;
+                        // Only the wood round the foot can touch it.
+                        let near: Vec<&[usize; 3]> = own[&limb[tri[0]]].iter().filter(|f| **f == tri || hit(f, rest).1.sqrt() < 0.06 * h).collect();
+                        // The copy of the picture that a card of this size shows.
+                        let tall = (full.pos[c + 2] - full.pos[c]).length() / pixel;
+                        let copy = ((sheet.size as usize / SIDE) as f32 / tall).log2().clamp(0., sheet.mips.len() as f32 - 1.) as usize;
+                        let (mut gaps, mut grew, mut fails) = (0, 0f32, None);
+                        for copy in if copy == 0 { vec![0] } else { vec![0, copy] } {
+                            let shown = cards.map(|m| base[copy][k].iter().map(|q| sit(&m.uv[c..c + 4], *q)).filter(|s| s.1.iter().all(|s| *s >= -1e-4)).collect::<Vec<_>>());
+                            // Such a small copy may show no foot at all, with either card.
+                            if shown[0].is_empty() { continue }
+                            // The cut took the whole foot.
+                            if shown[1].is_empty() { fails = worst(fails, [0., f32::INFINITY]); continue }
+                            // One shown place of the cut card and the bark next to it. No picture makes their distance longer, so where that is a pixel or less there is no gap.
+                            let flat_card = [0, 1, 2, 3].map(|i| m.pos[c + i]);
+                            let pair = shown[1].iter().flat_map(|s| { let q = mix(&flat_card, s); near.iter().map(move |&f| (s, f, hit(f, q))) }).min_by(|a, b| a.2.1.total_cmp(&b.2.1)).map(|p| (p.0, p.1, p.2.0)).unwrap();
+                            for w in &winds {
+                                let cut = blow(m, c, *w);
+                                let apart = mix(&cut, pair.0) - inside(pair.1.map(|i| blown(wood.pos[i], wood.aux[i].x, w.0, w.1)), pair.2);
+                                if apart.length() <= pixel { continue }
+                                let whole = blow(&full, c, *w);
+                                let bent: Vec<[Vec3; 3]> = near.iter().map(|f| f.map(|i| blown(wood.pos[i], wood.aux[i].x, w.0, w.1))).collect();
+                                for side in 0..8 {
+                                    let (sin, cos) = (side as f32 * std::f32::consts::TAU / 8.).sin_cos();
+                                    let flat = |p: Vec3| Vec2::new(p.x * cos - p.z * sin, p.y);
+                                    if flat(apart).length() <= pixel { continue }
+                                    let bent: Vec<[Vec2; 3]> = bent.iter().map(|v| v.map(flat)).collect();
+                                    // Stops as soon as the twig is within `enough` of the wood.
+                                    let clear = |pos: &[Vec3; 4], shown: &[([usize; 3], [f32; 3])], enough: f32| {
+                                        let mut least = f32::MAX;
+                                        for s in shown {
+                                            let q = flat(mix(pos, s));
+                                            least = bent.iter().map(|v| beside(*v, q)).fold(least, f32::min);
+                                            if least <= enough { break }
+                                        }
+                                        least / pixel
+                                    };
+                                    let now = clear(&cut, &shown[1], pixel);
+                                    if now <= 1. { continue }
+                                    let view = [clear(&whole, &shown[0], 0.), now];
+                                    gaps += 1;
+                                    grew = grew.max(view[1] - view[0]);
+                                    fails = worst(fails, view)
+                                }
+                            }
+                        }
+                        (most, gaps, grew, fails)
+                    }).collect::<Vec<([f32; 2], usize, f32, Option<[f32; 2]>)>>()
+                };
+                let feet = run(stretch(&t));
+                let most = |k: usize| feet.iter().map(|s| s.0[k]).fold(0., f32::max) * 1e3;
                 let mean = |k: usize| feet.iter().map(|s| s.0[k]).sum::<f32>() / feet.len() as f32 * 1e3;
-                let flagged: Vec<[f32; 2]> = feet.iter().filter_map(|f| f.2).collect();
-                let open: Vec<[f32; 2]> = flagged.iter().copied().filter(|g| g[1] > 1. && (g[0] <= 1. || g[1] - g[0] > 1.)).collect();
-                let widest = flagged.iter().map(|g| g[1] - g[0]).fold(0., f32::max);
-                println!("wind, {h} m seed {seed}, level {level}: slip at most {:.1} mm with whole cards, {:.1} mm with cut ones, mean {:.2} and {:.2} mm; {} of {} feet flagged, one by {:.1} mm; gaps wider by at most {widest:.2} pixels, {} feet come off", worst(0), worst(1), mean(0), mean(1), flagged.len(), feet.len(), feet.iter().map(|f| f.1).fold(f32::MIN, f32::max) * 1e3, open.len());
+                let open: Vec<[f32; 2]> = feet.iter().filter_map(|f| f.3).collect();
+                println!("wind, {h} m seed {seed}, level {level}: slip at most {:.1} mm with whole cards, {:.1} mm with cut ones, mean {:.2} and {:.2} mm; {} of {} feet have a gap in some view, {} views; gaps wider by at most {:.2} pixels, {} feet come off", most(0), most(1), mean(0), mean(1), feet.iter().filter(|f| f.1 > 0).count(), feet.len(), feet.iter().map(|f| f.1).sum::<usize>(), feet.iter().map(|f| f.2).fold(0., f32::max), open.len());
                 assert!(mean(1) <= mean(0), "{h} m seed {seed}, level {level}: cut cards slip more on the whole");
                 if !open.is_empty() { bad.push((h, seed, level, open.len(), open.into_iter().max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0]))).unwrap())) }
+                if h == 20. && seen == 0 { seen = run(1.).iter().filter(|f| f.3.is_some()).count(); println!("wind of grass, {h} m seed {seed}, level {level}: {seen} feet come off") }
             }
         }
+        assert!(seen > 0, "no foot comes off in the wind of grass either, so this test sees nothing");
         assert!(bad.is_empty(), "height, seed, level, feet that come off, widest gap in pixels with a whole and a cut card: {bad:.2?}");
     }
     /// Level 1 had twigs on the outer fans only. It showed 0.67 to 0.82 of the near ones, and the side branches stood there like sticks.
