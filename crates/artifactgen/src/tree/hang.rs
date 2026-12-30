@@ -1,12 +1,13 @@
 //! Where each leaf card of a tree hangs. The code that grows a card knows it and writes it down here, so nothing later has to guess.
-//! A tree needs the record only until its flutter is set. `tree_and_hangs` hands it out, to check a tree.
+//! A tree needs the record only until it is finished. `tree_and_hangs` hands it out, to check a tree.
 use super::foliage::SIDE;
 use super::{TreeAsset, TreeParams};
 use crate::MeshData;
 use glam::{Vec2, Vec3};
 use std::ops::{Deref, DerefMut, Range};
 
-/// A place on a triangle of the leaf mesh: its corners, and the share of each.
+/// A place on a triangle of the leaf mesh: its corners, and the share of each. A share is below 0 where the air round a twig was cut off, and the
+/// place with it. It still moves with the card.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spot {
     pub corners: [u32; 3],
@@ -24,6 +25,17 @@ impl Spot {
             if best.is_none_or(|b| d < b.0) { best = Some((d, s)) }
         }
         best.map(|b| b.1)
+    }
+    /// The same place in the plane of a flat card, also beside it.
+    fn over<'a>(pos: &[Vec3], faces: impl IntoIterator<Item = &'a [u32]>, q: Vec3) -> Option<Spot> {
+        faces.into_iter().filter_map(|f| {
+            let corners = [f[0], f[1], f[2]];
+            let v = corners.map(|i| pos[i as usize]);
+            let (e, f, d) = (v[1] - v[0], v[2] - v[0], q - v[0]);
+            let n = e.cross(f);
+            let (x, y) = (d.cross(f).dot(n) / n.length_squared(), e.cross(d).dot(n) / n.length_squared());
+            (x + y).is_finite().then_some(Spot { corners, shares: [1.0 - x - y, x, y] })
+        }).max_by(|a, b| { let least = |s: &Spot| s.shares.into_iter().fold(f32::MAX, f32::min); least(a).total_cmp(&least(b)) })
     }
 }
 /// Shares of the corners at the place of a triangle nearest to `q`.
@@ -62,7 +74,7 @@ pub struct Hang {
     /// The place it hangs by. That is not always its foot: some cards of a far level start further back.
     pub by: Spot,
     pub on: HangsOn,
-    /// How far the corner that moves most would sway if each card swayed for itself, in metres of full wind.
+    /// How far the corner that moves most would sway if each card swayed for itself, in metres of full wind, before any cut.
     pub alone: f32,
 }
 /// A mesh of leaf cards that remembers how they hang.
@@ -128,6 +140,16 @@ pub(super) fn settle(m: &mut MeshData, hangs: &mut [Hang], give: &dyn Fn(Vec3) -
             let fits = corners.iter().all(|i| (0.0..=0.99).contains(&new(m.aux[*i].x)));
             for i in corners { m.aux[i].x = if fits { new(m.aux[i].x) } else { want.clamp(0.0, 0.99) } }
         }
+    }
+}
+/// Flat cards were cut in their planes, and `before` are the old places of their corners. Each card still hangs where it hung.
+pub(super) fn follow(m: &MeshData, before: &[Vec3], hangs: &mut [Hang]) {
+    let mut faces = vec![0..0; before.len()];
+    for h in hangs.iter() { for i in &m.idx[h.faces.clone()] { faces[*i as usize] = h.faces.clone() } }
+    for h in hangs {
+        let now = |s: Spot| Spot::over(&m.pos, m.idx[faces[s.corners[0] as usize].clone()].chunks_exact(3), s.at(before)).unwrap_or(s);
+        h.by = now(h.by);
+        if let HangsOn::Spray(s) = h.on { h.on = HangsOn::Spray(now(s)) }
     }
 }
 /// The tree of `generate_tree`, and for each level how its leaf cards hang. This is for tests.

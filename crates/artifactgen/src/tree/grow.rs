@@ -1227,7 +1227,7 @@ fn sprays_of(young: &[usize], much: &dyn Fn(usize) -> f32, names: &[u32], want: 
     }).collect()
 }
 fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset { grow_tree(p, carve_detail, None) }
-/// `record` takes how the cards of each level hang. Else that is dropped as soon as the flutter is set.
+/// `record` takes how the cards of each level hang. Else that is dropped when the tree is finished.
 pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut [Vec<Hang>; 3]>) -> TreeAsset {
     p.validate().expect("invalid tree parameters");
     let clock = Clock::start();
@@ -1617,7 +1617,7 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
     let oak_scale = oak_scale(p);
     let winter = (silver && !full).then(|| birch::winter::plan(&nodes, stem, &limbs, &load, &gone, [1, 2].map(|l| wood(l, None, &gone, None).tris()), h));
     let winter_beech = beech && !full;
-    let (mut curtain, fans, held) = if winter_beech { let (levels, fans) = beech::winter(p,&nodes,&names,stem,&give); (levels, fans, vec![]) } else if silver { birch::curtain(p,&nodes,&young,&load,mid,demand,&give,stem,&bends,&limbs,&gone,winter.as_ref()) } else { Default::default() };
+    let (mut curtain, fans, held) = if winter_beech { let (levels, fans) = beech::winter(p,&nodes,&names,stem,&limbs,&load,&give); (levels, fans, vec![]) } else if silver { birch::curtain(p,&nodes,&young,&load,mid,demand,&give,stem,&bends,&limbs,&gone,winter.as_ref()) } else { Default::default() };
     // In leaf only the stem is wood at level 2.
     let lines = winter.map(|w| w.wood).or_else(|| silver.then(|| [held, vec![None; limbs.len()]]));
     // How much larger the sprays of a beech are on the middle level, see `beech::wider`.
@@ -1759,7 +1759,6 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
     // How far a leaf flutters on top of the tree's sway. Those of a birch hang on thin stalks and move most, needles hardly do. Bare twigs only sway.
     let much = if p.dead || !full { 0.0 } else { match p.kind { TreeKind::Birch => 0.017, TreeKind::Beech => 0.012, TreeKind::Oak => 0.01, TreeKind::Pine => 0.004 } };
     if much > 0.0 { lods.iter_mut().zip(&hangs).for_each(|(l, h)| hang::flutter(&mut l.leaves, h, much)) }
-    match record { Some(r) => *r = hangs, None => drop(hangs) }
     // Show only the buried wood a 20 degree slope can expose.
     let mut above = lods[1].wood.clone();
     above.pos.iter_mut().for_each(|p| p.y = p.y.max(-0.04 - 0.38 * p.x.hypot(p.z)));
@@ -1774,6 +1773,9 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
     // The same way from 52 and 68 m, as a player sees it: the crown comes nearer to its own leaves, but a birch moves away from them.
     // For a pine judges chose, without knowing which was which: the crown's soft direction won 10 to 5 (a draw at 46 m, 6 to 1 at 60 m). Leaf by leaf its tips looked dusty.
     let turning = Turning { nearer, every_way: matches!(p.kind, TreeKind::Oak | TreeKind::Beech), ..Turning::draw(&whole, p.texture_size.min(2048) * 2, give(Vec3::Y * h), h * 4.0) };
+    // A bare twig fills a sixteenth of its picture, and the graphics card tests all the air round it. The far pictures are drawn by now, from whole cards.
+    if winter_beech && let Some(t) = &tex { let cuts = beech::cuts(&t.albedo, beech::SMALLEST); lods.iter_mut().zip(&mut hangs).for_each(|(l, h)| beech::trim(&mut l.leaves, h, &cuts)) }
+    if let Some(r) = record { *r = hangs }
     TreeAsset { params: p.clone(), bark, leaves: tex, lods, far, turning, trunk: base, foot, ms: clock.ms() }
 }
 
