@@ -158,9 +158,7 @@ pub(super) fn winter_mips(tex: &mut PbrTextures, seed: u32, tint: Vec3, fans: &F
     let fans: Vec<(f32, Vec<Line>)> = fans.iter().map(|(metres, f)| (*metres, f.iter().map(|&(a, b, r, c)| (on(a), on(b), r / span.x * 0.94, c)).collect())).collect();
     let mut cell = tex.albedo.size as usize / SIDE;
     for (pixels, normal) in tex.albedo.mips.iter_mut().zip(&mut tex.normal.mips) {
-        if cell < 4 {
-            break;
-        }
+        if cell < 4 { break }
         for id in 0..4 {
             let lines: Vec<Line> = sprig(seed, id).into_iter().filter(|l| cell >= l.1).map(|l| l.0).collect();
             draw(pixels, normal, cell, id, &lines, tint)
@@ -173,6 +171,31 @@ pub(super) fn winter_mips(tex: &mut PbrTextures, seed: u32, tint: Vec3, fans: &F
             draw(pixels, normal, cell, 4 + k, &lines[..count.max(lines.len().min(3))], tint)
         }
         cell /= 2;
+    }
+    smallest(&mut tex.albedo);
+}
+/// Fills the sizes that are too small to draw a stroke. Each picture keeps the share it covers at four pixels, and never less than one pixel, or a small or slanting card would lose all its twigs.
+fn smallest(t: &mut Tex) {
+    let size = |m: &[u8]| (m.len() / 4).isqrt();
+    let Some(first) = t.mips.iter().position(|m| size(m) < 4 * SIDE) else { return };
+    let block = |m: &[u8], cell: usize, k: usize| -> Vec<usize> { let n = size(m); (0..cell * cell).map(|i| ((k / SIDE * cell + i / cell) * n + k % SIDE * cell + i % cell) * 4 + 3).collect() };
+    let share: Vec<f32> = (0..SLOTS).map(|k| { let m = &t.mips[first - 1]; let b = block(m, 4, k); b.iter().filter(|i| m[**i] >= 128).count() as f32 / 16. }).collect();
+    for l in first..t.mips.len() {
+        let (before, now) = t.mips.split_at_mut(l);
+        let (from, to) = (&before[l - 1], &mut now[0]);
+        let (big, n) = (size(from), size(to));
+        let mean = |i: usize| { let (x, y) = (i / 4 % n * 2, i / 4 / n * 2); [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(a, b)| from[((y + b) * big + x + a) * 4 + 3] as u32).sum::<u32>() };
+        // Below one pixel for each picture they run together, and the whole texture counts as one.
+        let cell = n / SIDE;
+        let all: Vec<(f32, Vec<usize>)> = if cell > 0 { (0..SLOTS).map(|k| (share[k], block(to, cell, k))).collect() } else {
+            let used = share.iter().filter(|s| **s > 0.).count().max(1);
+            vec![(share.iter().sum::<f32>() / used as f32, (0..n * n).map(|i| i * 4 + 3).collect())]
+        };
+        for (share, mut b) in all {
+            b.sort_by_key(|i| std::cmp::Reverse(mean(*i)));
+            let keep = if share > 0. { ((share * b.len() as f32).round() as usize).max(1) } else { 0 };
+            for (j, i) in b.into_iter().enumerate() { to[i] = if j < keep { 255 } else { 0 } }
+        }
     }
 }
 /// Draws round twigs into one picture, `cell` pixels wide. No line gets thinner than a pixel and a half.
@@ -213,6 +236,33 @@ fn draw(pixels: &mut [u8], normal: &mut [u8], cell: usize, slot: usize, lines: &
                 }
             }
         }
+    }
+}
+
+/// The smallest copies of a real bare birch's pictures still show its twigs at the cut-off of the material, also half way between two sizes.
+#[test]
+fn no_copy_of_the_twig_pictures_is_empty() {
+    for (h, seed) in [(6., 1), (12., 3), (20., 2)] {
+        let t = crate::tree::generate_tree(&TreeParams { leaves: 0., bark_size: Some(256), texture_size: 1024, ..TreeParams::fit(crate::skin::TreeKind::Birch, h, seed) });
+        let mips = &t.leaves.as_ref().unwrap().albedo.mips;
+        assert_eq!(mips.len(), 11);
+        let used: Vec<usize> = (0..SLOTS).filter(|&k| { let n = 1024 / SIDE; (0..n * n).any(|i| mips[0][((k / SIDE * n + i / n) * 1024 + k % SIDE * n + i % n) * 4 + 3] >= 128) }).collect();
+        assert!(used.len() > 8);
+        let cover = |l: usize, k: usize, cut: f32, next: f32| {
+            let n = 1024usize >> l;
+            let cell = (n / SIDE).max(1);
+            let at = |m: usize, x: usize, y: usize| { let s = 1024usize >> m; mips[m][((y >> (m - l)) * s + (x >> (m - l))) * 4 + 3] as f32 };
+            let (x0, y0) = ((k % SIDE * n) / SIDE, (k / SIDE * n) / SIDE);
+            let on = (0..cell * cell).filter(|i| { let (x, y) = (x0 + i % cell, y0 + i / cell); at(l, x, y) * (1. - next) + if next > 0. { at(l + 1, x, y) * next } else { 0. } >= cut }).count();
+            on as f32 / (cell * cell) as f32
+        };
+        for &k in &used {
+            let four = cover(6, k, 127.5, 0.);
+            for l in 0..=10 { assert!(l > 8 || cover(l, k, 127.5, 0.) > 0., "{h} m, picture {k}, size {}", 1024 >> l) }
+            for l in 6..8 { assert!(cover(l, k, 127.5, 0.5) > 0., "{h} m, picture {k}, between {} and {}", 1024 >> l, 512 >> l) }
+            assert!((cover(7, k, 127.5, 0.) - four).abs() <= 0.25, "{h} m, picture {k}: {four} at four pixels, {} at two", cover(7, k, 127.5, 0.));
+        }
+        for l in 9..=10 { assert!(mips[l].chunks_exact(4).any(|p| p[3] >= 128), "{h} m, size {}", 1024 >> l) }
     }
 }
 
