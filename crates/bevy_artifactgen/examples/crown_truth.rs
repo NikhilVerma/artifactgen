@@ -169,6 +169,7 @@ fn main() {
     let thirty = a.iter().any(|w| w == "thirty");
     let level = number("level=").unwrap_or(0.0) as usize;
     let walk = number("walk=").map(|n| 68.0 - 2.0 * n);
+    assert!(!(walk.is_some() && thirty), "`walk=` and `thirty` are two different views: name one");
     if walk.is_some() { let oak = stand.remove(4); stand.insert(0, oak) }
     if thirty { stand.insert(0, (stand[0].0, 60.0, -36.0)) }
     for (n, (kind, x, z)) in stand.into_iter().enumerate() {

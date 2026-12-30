@@ -387,7 +387,7 @@ pub fn spawn_thing(cmd: &mut Commands, h: &ThingHandles, at: Transform, quality:
     let first = |leafy: bool| h.parts.iter().filter(|p| p.1 || !leafy).filter_map(|p| p.2.first().filter(|l| l.0.is_some()).map(|_| ends(&p.2)[0])).reduce(f32::max);
     let from_card = card.map(|c| (h.leaves_cast_to * q).max(first(true).or(first(false)).unwrap_or(0.0)).min(c));
     let who_casts = |levels: &[(Option<Handle<Mesh>>, Handle<CoverMaterial>, f32)], x: f32| casters(&levels.iter().map(|l| (l.0.is_some(), l.2 * q)).collect::<Vec<_>>(), x);
-    // The leaves hand their shadow over to the card little by little: 6 m for an oak of 11 m.
+    // The leaves hand their shadow over to the card little by little: over 5.2 m for an oak of 11 m, from 23.4 to 28.6 m.
     let hand_over = from_card.map_or(0.0..0.0, |x| {
         let before = last_before(x, &mut h.parts.iter().flat_map(|p| who_casts(&p.2, x)).map(|c| c.2));
         if x > first(true).or(first(false)).unwrap_or(0.0) && card.is_some_and(|c| x * 1.1 <= c) { (x * 0.9).max(before)..x * 1.1 } else { change(x, before) }
@@ -507,6 +507,23 @@ mod tests {
                 if quality == 1.0 && what == "an oak" { assert_eq!(all.len(), 8, "an oak takes more entities than it did") }
             }
         }
+    }
+    /// The multiplier itself, from a tree as a game uploads it: a caster of leaves ends where the card's begins.
+    #[test]
+    fn leaves_of_an_11_m_oak_cast_to_26_m() {
+        use crate::artifactgen::{Tex, TexKind, thing::{Level, Part}};
+        let leaf = MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y], nrm: vec![Vec3::Z; 3], uv: vec![Default::default(); 3], tan: vec![Default::default(); 3], idx: vec![0, 1, 2], ..Default::default() };
+        let one = |k| Tex::new(64, 64, k, vec![255; 64 * 64 * 4]);
+        let tex = PbrTextures { albedo: one(TexKind::Color), normal: one(TexKind::Normal), orm: one(TexKind::Linear) };
+        let turning = Turning::draw(&[(&leaf, &tex)], 1024, 0.0, 44.0);
+        let part = Part { name: "leaves".into(), at: Vec3::ZERO, levels: [17.6, 44.0, 99.0].map(|until| Level { mesh: leaf.clone(), tex: 0, until }).into(), leafy: true, swings: 0.0 };
+        let h = upload_thing(&Baked { parts: vec![part], tex: vec![tex], turning: Some(turning), ms: 0.0 }, &mut Assets::default(), &mut Assets::default(), &mut Assets::default(), &mut Assets::default());
+        let (mut world, mut queue) = (World::new(), bevy::ecs::world::CommandQueue::default());
+        spawn_thing(&mut Commands::new(&mut queue, &world), &h, Transform::default(), 1.0);
+        queue.apply(&mut world);
+        let casts: Vec<VisibilityRange> = world.query_filtered::<&VisibilityRange, (With<RenderLayers>, Without<NotShadowCaster>)>().iter(&world).cloned().collect();
+        let here = |r: &std::ops::Range<f32>| (r.start - 23.364).abs() < 0.01 && (r.end - 28.556).abs() < 0.01;
+        assert_eq!((casts.iter().filter(|r| here(&r.end_margin)).count(), casts.iter().filter(|r| here(&r.start_margin)).count()), (1, 1), "leaves stop and the card starts: {:?}", casts.iter().map(|r| (r.start_margin.clone(), r.end_margin.clone())).collect::<Vec<_>>());
     }
     #[test]
     fn a_part_to_the_side_changes_with_its_tree() {
