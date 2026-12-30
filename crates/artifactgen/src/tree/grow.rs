@@ -1176,7 +1176,7 @@ fn pulls_of(nodes: &[Node], limbs: &[Vec<usize>], base: f32) -> Vec<(Vec3, f32)>
     pulls.push((lean, lean.x.hypot(lean.z) * base * base));
     pulls
 }
-/// How the limbs of an old pine pull. As on the oak it has the width and the stem of its old age, whatever this tree has today, so nothing one sets can turn the roots while it grows.
+/// How the limbs of an old pine pull. As on the oak it has the width and the stem of its old age, whatever this tree has today, so no age, width or stem one sets can turn the roots. Its `gnarl` counts, like its seed: it is the character of a tree and does not change while it grows.
 fn old_pine_pulls(p: &TreeParams) -> Vec<(Vec3, f32)> {
     let p = &p.clone().aged(1.0);
     let mut nodes = live_pine(p, 1.0).0;
