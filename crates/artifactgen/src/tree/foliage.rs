@@ -1,4 +1,5 @@
 //! Paints sprigs, leaves, reeds and beard moss into one cut-out texture. A tree has too many leaves to model each.
+use super::{TreeParams, grow::oak_scale};
 use crate::mesh::*;
 use crate::rock::bake::bleed;
 use crate::util::*;
@@ -104,30 +105,29 @@ fn line(out: &mut Vec<Leaf>, a: Vec2, b: Vec2, half: f32, color: Vec3) {
 }
 /// How much smaller things are on a far twig, so that they keep their true size on its larger card.
 fn far_scale(k: Leafage) -> f32 { if k == Leafage::Pine { 0.54 } else { 0.49 } }
-/// A whole twig with many small tufts or rosettes, spread evenly with a ragged rim.
-fn far_twig(k: Leafage, i: usize, r: &mut Rng, out: &mut Vec<Leaf>) {
-    let pine = k == Leafage::Pine;
+/// The emptiest of a few places for a new bud on a whole twig.
+fn bud(tips: &[Vec2], low: Vec2, high: Vec2, span: Vec2, r: &mut Rng) -> Option<Vec2> {
+    let mut best = (-1f32, Vec2::ZERO);
+    for _ in 0..12 {
+        let q = Vec2::new(r.range(low.x, high.x), r.range(low.y, high.y));
+        // The twig is narrow at its root and round at its end.
+        let wide = 0.44 * (((q.y + 0.06) * 1.02).clamp(0.0, 1.0) * std::f32::consts::PI).sin().max(0.0).sqrt();
+        if q.x.abs() > wide { continue }
+        let q = q * span;
+        let room = tips.iter().map(|t| t.distance(q)).fold(1.0, f32::min);
+        if room > best.0 { best = (room, q) }
+    }
+    (best.0 > 0.0).then_some(best.1)
+}
+/// A whole twig of a pine with many small tufts, spread evenly with a ragged rim.
+fn far_twig(r: &mut Rng, out: &mut Vec<Leaf>) {
+    let k = Leafage::Pine;
     let span = k.span();
     let (young, old, _) = k.colors();
     let twig = hex(0x54432f);
     let small = far_scale(k);
-    let shoots = if pine { 9 } else { 15 };
-    let (low, high) = if pine { (Vec2::new(-0.42, 0.30), Vec2::new(0.42, 0.93)) } else { (Vec2::new(-0.40, 0.11), Vec2::new(0.40, 0.89)) };
-    // Each new bud takes the emptiest of a few places.
     let mut tips: Vec<Vec2> = vec![];
-    for _ in 0..shoots {
-        let mut best = (-1f32, Vec2::ZERO);
-        for _ in 0..12 {
-            let q = Vec2::new(r.range(low.x, high.x), r.range(low.y, high.y));
-            // The twig is narrow at its root and round at its end.
-            let wide = 0.44 * (((q.y + 0.06) * 1.02).clamp(0.0, 1.0) * std::f32::consts::PI).sin().max(0.0).sqrt();
-            if q.x.abs() > wide { continue }
-            let q = q * span;
-            let room = tips.iter().map(|t| t.distance(q)).fold(1.0, f32::min);
-            if room > best.0 { best = (room, q) }
-        }
-        if best.0 > 0.0 { tips.push(best.1) }
-    }
+    for _ in 0..9 { tips.extend(bud(&tips, Vec2::new(-0.42, 0.30), Vec2::new(0.42, 0.93), span, r)) }
     tips.sort_by(|a, b| a.y.total_cmp(&b.y));
     let age = r.f();
     let mut blades = vec![];
@@ -135,60 +135,212 @@ fn far_twig(k: Leafage, i: usize, r: &mut Rng, out: &mut Vec<Leaf>) {
     let lean = r.range(-0.07, 0.07);
     let leader = |y: f32| Vec2::new(lean * span.x * (y / span.y * 2.6).sin(), y);
     for s in 0..5 { wood(out, leader(span.y * 0.15 * s as f32), leader(span.y * 0.15 * (s + 1) as f32), 0.0011, twig) }
-    for (j, &tip) in tips.iter().enumerate() {
+    for tip in tips {
         let fork = leader((tip.y - tip.x.abs() * 0.75).clamp(tip.y * 0.25, span.y * 0.75));
         let axis = ((tip - fork).normalize_or(Vec2::Y) + Vec2::Y * 0.35).normalize();
         // The end of a pine shoot turns up. Its needles grow on that end, so the twig follows it.
-        let long = if pine { r.range(0.070, 0.110) } else { 0.0 };
+        let long = r.range(0.070, 0.110);
         let root = tip - axis * long.min(tip.y / axis.y.max(0.2) * 0.9);
         wood(out, fork, root, 0.0007, twig);
-        if pine { wood(out, root, tip, 0.0007, twig) }
-        let edge = |at: Vec2, d: Vec2, len: f32| {
-            let end = at + d * len;
-            end.x.abs() < span.x * 0.485 && end.y > 0.0 && end.y < span.y * 0.985
-        };
-        if pine {
-            let flush = young.lerp(old, (0.55 + 0.35 * (age - 0.5) + r.range(-0.12, 0.12)).clamp(0.0, 1.0));
-            // A pine carries its needles at the ends of its shoots: long soft brushes, with air and bare twig between them.
-            let n = 38 + r.int(8);
-            for q in 0..n {
-                let v = (q as f32 + r.f()) / n as f32;
-                let side = if q % 2 == 0 { 1.0 } else { -1.0 };
-                let d = axis.rotate(Vec2::from_angle(side * lerp(0.95, 0.12, v * v) * r.range(0.7, 1.15)));
-                let len = small * r.range(0.036, 0.056) * lerp(1.0, 0.8, v);
-                let at = root.lerp(tip, v);
-                if at.y > 0.0 && edge(at, d, len) {
-                    line(&mut blades, at, at + d * len, 0.00095, flush * r.range(0.79, 1.08));
-                    // Needles stand all round the shoot, so each side faces its own way.
-                    let round = axis.perp() * side * r.range(0.35, 1.25) + Vec2::new(r.normal(), r.normal()) * 0.25;
-                    if let Some(l) = blades.last_mut() { l.lean = round }
-                }
-            }
-        } else {
-            let flush = if i == NEAR && j % 5 == 2 { hex(0x968143) } else { young.lerp(old, (age + r.range(-0.3, 0.3)).clamp(0.0, 1.0)) };
-            let n = 7 + r.int(3);
-            for q in 0..n {
-                let a = 4.6 * ((q as f32 + r.f()) / n as f32 - 0.5);
-                let dir = axis.rotate(Vec2::from_angle(a));
-                // The cards differ in size too. On a tree of 12 m that makes leaves of 5 to 12 cm.
-                let size = small * r.range(0.74, 1.10);
-                let (len, half) = (size * 0.084, size * r.range(0.020, 0.028));
-                let at = tip + dir * r.range(0.004, 0.020);
-                if !edge(at, dir, len + half * 0.5) { continue }
-                wood(out, tip, at, 0.0006, twig);
-                blades.push(Leaf { at, dir, len, half, color: flush * r.range(0.82, 1.20),
-                    lean: Vec2::new(r.normal(), r.normal()) * 0.50, seed: r.u32(), line: false, wood: false });
+        wood(out, root, tip, 0.0007, twig);
+        let flush = young.lerp(old, (0.55 + 0.35 * (age - 0.5) + r.range(-0.12, 0.12)).clamp(0.0, 1.0));
+        // A pine carries its needles at the ends of its shoots: long soft brushes, with air and bare twig between them.
+        let n = 38 + r.int(8);
+        for q in 0..n {
+            let v = (q as f32 + r.f()) / n as f32;
+            let side = if q % 2 == 0 { 1.0 } else { -1.0 };
+            let d = axis.rotate(Vec2::from_angle(side * lerp(0.95, 0.12, v * v) * r.range(0.7, 1.15)));
+            let len = small * r.range(0.036, 0.056) * lerp(1.0, 0.8, v);
+            let at = root.lerp(tip, v);
+            if at.y > 0.0 && inside(at, d, len, span) {
+                line(&mut blades, at, at + d * len, 0.00095, flush * r.range(0.79, 1.08));
+                // Needles stand all round the shoot, so each side faces its own way.
+                let round = axis.perp() * side * r.range(0.35, 1.25) + Vec2::new(r.normal(), r.normal()) * 0.25;
+                if let Some(l) = blades.last_mut() { l.lean = round }
             }
         }
     }
     out.extend(blades);
 }
+/// Does a leaf end inside its picture?
+fn inside(at: Vec2, d: Vec2, len: f32, span: Vec2) -> bool {
+    let end = at + d * len;
+    end.x.abs() < span.x * 0.485 && end.y > 0.0 && end.y < span.y * 0.985
+}
+/// How large the leaf cards of an oak of 13.5 m are, `growth` below. Its far pictures are the pattern for all others.
+fn pattern() -> f32 { oak_scale(&TreeParams::fit(crate::skin::TreeKind::Oak, 13.5, 0)) }
+/// Between these sizes the sprays of a growing oak move, one after the other, to the far pictures of tall trees.
+const FAR_MOVE: (f32, f32) = (1.0, 1.2);
+/// How far that move has got when far picture `i` is drawn anew. No spray shows it just before or after. Two pictures never change, and guests find room there.
+fn redrawn(i: usize) -> Option<f32> { [Some(0.2), None, None, Some(0.25), Some(0.5), Some(0.75)][i - NEAR] }
+fn far_move(growth: f32) -> f32 { (growth - FAR_MOVE.0) / (FAR_MOVE.1 - FAR_MOVE.0) }
+/// The size at which near picture `i` changes from three shoots to seven. They take turns, all above the oak of 13.5 m.
+fn near_turn(i: usize) -> f32 { 1.43 + 0.015 * if i == 0 { 4.0 } else { (i - 1) as f32 } }
+/// The time in which the sprays leave a near picture before its turn, and in which they come back.
+const AWAY: f32 = 0.02;
+/// For so long before and after its turn nobody shows it. That is more than one step of 0.001 of the age.
+const EMPTY: f32 = 0.004;
+/// Which picture a spray of an oak shows on a level. `golden` ones show the picture with old leaves. Each spray has dice of its own, so while the tree grows they change one by one.
+pub(super) fn oak_slot(level: usize, golden: bool, r: &mut Rng, growth: f32) -> usize {
+    let count = if level == 0 { NEAR } else { SLOTS - NEAR };
+    let first = if golden { 0 } else { 1 + r.int(count - 1) };
+    if level == 0 {
+        let (u, v) = (r.f(), r.f());
+        let turn = near_turn(first);
+        if growth < turn - EMPTY - AWAY * u || growth >= turn + EMPTY + AWAY * v { return first }
+        // A guest of a picture whose own turn is far off. The golden picture has its turn together with the fifth.
+        let place = if golden { 5 } else { first };
+        return 1 + (place - 1 + if u < 0.5 { 4 } else { 5 }) % (NEAR - 1)
+    }
+    if growth <= 1.0 { return NEAR + first }
+    // Reserve the last three sprays for the largest cards.
+    let (first, last) = (NEAR + first, NEAR + (level - 1) * 3 + r.int(3));
+    let (u, v, t) = (r.f(), r.f(), far_move(growth));
+    let empty = EMPTY / (FAR_MOVE.1 - FAR_MOVE.0);
+    let leave = redrawn(first).map(|at| at - empty - 0.17 * u);
+    let arrive = match redrawn(last) { Some(at) => lerp(at + empty, 1.0, v), None => leave.unwrap_or(1.0).min(v) };
+    if t >= arrive || t >= 1.0 { last } else if leave.is_some_and(|at| t >= at) { NEAR + 1 + (v * 64.0) as usize % 2 } else { first }
+}
+/// A whole twig of an oak with many small rosettes. Larger cards carry more and smaller ones.
+/// Each shoot keeps its place and its leaves while the tree grows, so a new one leaves the others as they are.
+fn oak_twig(i: usize, r: &mut Rng, out: &mut Vec<Leaf>, growth: f32) {
+    let k = Leafage::Oak;
+    let span = k.span();
+    let (young, old, _) = k.colors();
+    let twig = hex(0x54432f);
+    // Hold blade length close to ten centimetres. Extra shoots
+    // compensate for the smaller footprint of each rosette.
+    let new = redrawn(i).is_some_and(|at| far_move(growth) >= at);
+    let dense = i >= NEAR + 3 && new;
+    let thick = |growth: f32| if dense { growth * 1.24 } else { (growth / 1.45).max(1.) };
+    let (density, usual) = (thick(growth), thick(if dense { pattern() } else { 1.0 }));
+    // Stalks keep a minimum pixel width. Their share of a dense spray
+    // grows faster than blade area, so use slightly fewer than density squared.
+    let shoots = |density: f32| (15. * density.powf(1.74)).round() as usize;
+    let (n, known) = (shoots(density), shoots(usual));
+    let (low, high) = (Vec2::new(-0.40, 0.11), Vec2::new(0.40, 0.89));
+    // The shoots of the pattern come first, in the order they were found. Then more, if the tree is larger.
+    let mut tips: Vec<Vec2> = vec![];
+    for _ in 0..known { tips.extend(bud(&tips, low, high, span, r)) }
+    let known = tips.len();
+    let own = r.clone().u32();
+    for q in known..n { tips.extend(bud(&tips, low, high, span, &mut Rng::new((own ^ hash_u32(q as u32)) as u64))) }
+    let mut order: Vec<usize> = (0..known).collect();
+    order.sort_by(|a, b| tips[*a].y.total_cmp(&tips[*b].y));
+    let age = r.f();
+    // One leader carries all side twigs.
+    let lean = r.range(-0.07, 0.07);
+    let leader = |y: f32| Vec2::new(lean * span.x * (y / span.y * 2.6).sin(), y);
+    for s in 0..5 { wood(out, leader(span.y * 0.15 * s as f32), leader(span.y * 0.15 * (s + 1) as f32), 0.0011, twig) }
+    let shoot = |j: usize, tip: Vec2, r: &mut Rng, name: u32| {
+        let (mut stalks, mut blades) = (vec![], vec![]);
+        let fork = leader((tip.y - tip.x.abs() * 0.75).clamp(tip.y * 0.25, span.y * 0.75));
+        let axis = ((tip - fork).normalize_or(Vec2::Y) + Vec2::Y * 0.35).normalize();
+        wood(&mut stalks, fork, tip, 0.0007, twig);
+        let flush = if i == NEAR && j % 5 == 2 && !new { hex(0x968143) } else { young.lerp(old, (age + r.range(-0.3, 0.3)).clamp(0.0, 1.0)) };
+        let n = 7 + r.int(3);
+        for q in 0..n {
+            let a = 4.6 * ((q as f32 + r.f()) / n as f32 - 0.5);
+            let dir = axis.rotate(Vec2::from_angle(a));
+            // The cards differ in size too. On a tree of 12 m that makes leaves of 5 to 12 cm.
+            let (large, broad, off) = (r.range(0.74, 1.10), r.range(0.020, 0.028), r.range(0.004, 0.020));
+            let leaf = |density: f32, wide: f32| {
+                let size = far_scale(k) / density * large;
+                let (len, half) = (size * 0.084, size * broad * wide);
+                let at = tip + dir * off / density;
+                (at, len, half, inside(at, dir, len + half * 0.5, span))
+            };
+            let (at, len, half, fits) = leaf(density, if i < NEAR + 3 { 1. + 0.05 * smoothstep(1.39, 1.52, growth) } else { 1. });
+            // The pattern has no dice for a leaf that does not fit on it. Such a leaf brings its own.
+            // Nothing in this question may depend on the size of the tree, or one leaf at the edge shifts the dice of the whole twig.
+            let mut spare = Rng::new(hash_u32(name ^ hash_u32(q as u32)) as u64);
+            let r = if leaf(usual, 1.).3 { &mut *r } else { &mut spare };
+            let blade = Leaf { at, dir, len, half, color: flush * r.range(0.82, 1.20),
+                lean: Vec2::new(r.normal(), r.normal()) * 0.50, seed: r.u32(), line: false, wood: false };
+            if !fits { continue }
+            wood(&mut stalks, tip, at, 0.0006, twig);
+            blades.push(blade);
+        }
+        (tip.y, stalks, blades)
+    };
+    // A shoot that is left out still uses up its dice.
+    let mut all = vec![];
+    for (j, &q) in order.iter().enumerate() { let one = shoot(j, tips[q], r, own ^ hash_u32(q as u32 ^ 0x51)); if q < n { all.push(one) } }
+    for q in known..tips.len() { let name = own ^ hash_u32(q as u32 ^ 0x51); all.push(shoot(0, tips[q], &mut Rng::new(name as u64), name)) }
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut top = vec![];
+    for (_, stalks, blades) in all { out.extend(stalks); top.extend(blades) }
+    out.extend(top);
+}
+// Seven shoots instead of three once a near card exceeds about a metre.
+fn oak_fan(r: &mut Rng, i: usize, growth: f32) -> Vec<Leaf> {
+    let mut out = Vec::new();
+    let mut blades = vec![];
+    let (young, old, _) = Leafage::Oak.colors();
+    let twig = hex(0x54432f);
+    let start = Vec2::new(r.range(-0.019, 0.019), r.range(0.057, 0.093));
+    wood(&mut out, Vec2::ZERO, start, 0.002, twig);
+    let age = r.f();
+    for side in [-1f32, 0., 1.] {
+        let joint = start
+            + Vec2::new(
+                0.077 * side + r.range(-0.018, 0.018),
+                if side == 0. { 0.142 } else { 0.071 },
+            );
+        wood(&mut out, start, joint, 0.0013, twig);
+        for q in 0..if side == 0. { 3 } else { 2 } {
+            let tip = if side == 0. {
+                Vec2::new((q as f32 - 1.) * 0.061, if q == 1 { 0.369 } else { 0.304 })
+            } else {
+                Vec2::new(
+                    side * if q == 0 { 0.155 } else { 0.122 },
+                    if q == 0 { 0.177 } else { 0.256 },
+                )
+            } + Vec2::new(r.range(-0.009, 0.009), r.range(-0.016, 0.016));
+            wood(&mut out, joint, tip, 0.00105, twig);
+            let flush = if i == 0 && side > 0. && q == 0 {
+                hex(0x968143)
+            } else {
+                young.lerp(old, (age + r.range(-0.22, 0.22)).clamp(0., 1.))
+            };
+            let scale = 1.92 / growth;
+            // Every leaf has dice and a direction of its own, so a new one leaves the others as they are.
+            let (own, turn) = (r.u32(), r.f());
+            let n = (17. / (scale * scale) + r.range(-0.5, 2.5)).round() as u32;
+            for j in 0..n {
+                let r = &mut Rng::new((own ^ hash_u32(j)) as u64);
+                let a = (tip.x - joint.x).atan2(tip.y - joint.y)
+                    + 4.25 * ((turn + j as f32 * 0.618_034).fract() - 0.5);
+                let dir = Vec2::new(a.sin(), a.cos());
+                let base = joint.lerp(tip, r.range(0.36, 1.));
+                let at = base + dir * r.range(0.005, 0.013);
+                let len = r.range(0.027, 0.040) * scale;
+                let half = len * r.range(0.24, 0.34);
+                wood(&mut out, base, at, 0.00060, twig);
+                blades.push(Leaf {
+                    at,
+                    dir,
+                    len,
+                    half,
+                    color: flush * r.range(0.85, 1.17),
+                    lean: Vec2::new(r.normal(), r.normal()) * 0.50,
+                    seed: r.u32(),
+                    line: false,
+                    wood: false,
+                });
+            }
+        }
+    }
+    out.extend(blades);
+    out
+}
+
 fn wood(out: &mut Vec<Leaf>, a: Vec2, b: Vec2, half: f32, color: Vec3) {
     line(out, a, b, half, color);
     if let Some(l) = out.last_mut() { l.wood = true }
 }
 /// What one picture holds, in metres: x across, y up from the root. Later things lie on top.
-fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
+fn arrange(k: Leafage, i: usize, r: &mut Rng, growth: f32) -> Vec<Leaf> {
     let span = k.span();
     let (young, old, _) = k.colors();
     let mut out = vec![];
@@ -197,7 +349,9 @@ fn arrange(k: Leafage, i: usize, r: &mut Rng) -> Vec<Leaf> {
     let spine = |v: f32| Vec2::new(sway * span.x * (v * 2.6).sin(), v * span.y);
     let grown = |r: &mut Rng| { let t = r.f(); young.lerp(old, t) * r.range(0.82, 1.18) };
     match k {
-        Leafage::Pine | Leafage::Oak if i >= NEAR => far_twig(k, i, r, &mut out),
+        Leafage::Pine if i >= NEAR => far_twig(r, &mut out),
+        Leafage::Oak if i >= NEAR => oak_twig(i, r, &mut out, growth),
+        Leafage::Oak if growth >= near_turn(i) => return oak_fan(r, i, growth),
         Leafage::Pine => {
             // A leader and three side shoots. Each is a round brush: its needles stand all round it, and we see them from the side.
             let fork = spine(r.range(0.14, 0.20));
@@ -347,13 +501,16 @@ fn ivy(p: Vec2, seed: u32) -> (f32, f32) {
 const FLAT: f32 = 0.875;
 /// Nothing drawn.
 const NONE: u16 = u16::MAX;
-/// All sixteen pictures of one kind. Cut-out: alpha is 1 on the leaf and 0 beside it. The packed map's alpha says how much light passes.
+/// All sixteen pictures of one kind. Cut-out, for an alpha cut at one half: alpha is 1 on the leaf and 0 beside it. Only along a twig does it fall softly, over one pixel of the full size. The packed map's alpha says how much light passes.
 pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures {
+    paint_tree(k, seed, size, tint, 1.)
+}
+pub(super) fn paint_tree(k: Leafage, seed: u32, size: u32, tint: Vec3, growth: f32) -> PbrTextures {
     let n = size.next_power_of_two().clamp(256, 4096) as usize;
     let cell = n / SIDE;
     let span = k.span();
     let through = k.colors().2;
-    let things: Vec<Vec<Leaf>> = (0..SLOTS).map(|i| arrange(k, i, &mut Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf))).collect();
+    let things: Vec<Vec<Leaf>> = (0..SLOTS).map(|i| arrange(k, i, &mut Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf), growth)).collect();
     let texel = (span.x / 0.94 / cell as f32).max(span.y / 0.97 / cell as f32);
     let dots: Vec<([u8; 4], [u8; 4], [u8; 4], u16)> = (0..n * n).into_par_iter().map(|o| {
         let (x, y) = (o % n, o / n);
@@ -363,6 +520,7 @@ pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures
         let p = Vec2::new(u * span.x * 0.5, v * span.y);
         let mut hit: Option<(Vec3, Vec3, f32)> = None;
         let mut owner = NONE;
+        let mut wood_alpha = 0u8;
         if u.abs() <= 1.0 && (0.0..=1.0).contains(&v) {
             for (j, l) in things[i].iter().enumerate() {
                 let q = p - l.at;
@@ -375,6 +533,12 @@ pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures
                     let half = if k == Leafage::Pine {
                         half * smoothstep(1.0, 0.90, along)
                     } else { half };
+                    if l.wood && half > 0. {
+                        // A one-texel ramp across the edge of a twig.
+                        // Keep the same side of the cut even at a tie.
+                        let a = to_u8(0.5 + (half - side.abs()) / texel);
+                        wood_alpha = wood_alpha.max(if side.abs() < half { a.max(128) } else { a.min(127) });
+                    }
                     if side.abs() < half {
                         let t = side / half;
                         let across = Vec2::new(l.dir.y, -l.dir.x) * t * 0.7;
@@ -422,20 +586,23 @@ pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures
         }
         match hit {
             Some((c, m, r)) => {
+                let alpha = if owner != NONE && things[i][owner as usize].wood { wood_alpha } else { 255 };
                 let c = c * tint;
                 let m = m * 0.5 + 0.5;
-                ([to_srgb8(c.x), to_srgb8(c.y), to_srgb8(c.z), 255], [to_u8(m.x), to_u8(m.y), to_u8(m.z), 255], [255, to_u8(r), 0, to_u8(through)], owner)
+                ([to_srgb8(c.x), to_srgb8(c.y), to_srgb8(c.z), alpha], [to_u8(m.x), to_u8(m.y), to_u8(m.z), 255], [255, to_u8(r), 0, to_u8(through)], owner)
             }
-            None => ([0; 4], [128, 128, 255, 255], [255, 150, 0, 0], NONE),
+            None => ([0, 0, 0, wood_alpha], [128, 128, 255, 255], [255, 150, 0, 0], NONE),
         }
     }).collect();
-    let mut full: Vec<bool> = dots.iter().map(|d| d.0[3] > 0).collect();
-    let cut = full.clone();
+    // Build every smaller mip from the original solid mask, so a thin
+    // twig cannot lose its place in the distance through averaging.
+    let coverage: Vec<_> = dots.iter().map(|d| d.0[3]).collect();
+    let mut full: Vec<bool> = coverage.iter().map(|&a| a >= 128).collect();
     let owner: Vec<u16> = dots.iter().map(|d| d.3).collect();
     let mut maps = [0, 1, 2].map(|k| dots.iter().flat_map(|d| [d.0, d.1, d.2][k]).collect::<Vec<u8>>());
     let [a, b, c] = &mut maps;
     bleed(&mut [a, b, c], &mut full, n);
-    a.chunks_exact_mut(4).zip(&cut).for_each(|(t, c)| t[3] = if *c { 255 } else { 0 });
+    a.chunks_exact_mut(4).zip(&dots).for_each(|(t, d)| t[3] = if d.0[3] >= 128 { 255 } else { 0 });
     let [a, b, c] = maps;
     let mut tex = PbrTextures {
         albedo: Tex::new(n as u32, n as u32, TexKind::Color, a),
@@ -443,6 +610,9 @@ pub(super) fn paint(k: Leafage, seed: u32, size: u32, tint: Vec3) -> PbrTextures
         orm: Tex::new(n as u32, n as u32, TexKind::Linear, c),
     };
     if matches!(k, Leafage::Pine | Leafage::Oak) { spray_mips(&mut tex, k, &things, &owner, tint) } else { keep_cover(&mut tex.albedo) }
+    for (p, d) in tex.albedo.mips[0].chunks_exact_mut(4).zip(coverage) {
+        p[3] = d;
+    }
     tex
 }
 /// Which stroke shows in each pixel of picture `i`, `cell` pixels wide, and how deep inside it the pixel lies, in pixels.
@@ -607,5 +777,120 @@ pub(super) fn keep_cover(t: &mut Tex) {
         }
         let k = 128.0 / hi;
         m.chunks_exact_mut(4).for_each(|p| p[3] = (p[3] as f32 * k).min(255.0) as u8);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{skin::TreeKind, tree::generate_tree};
+    /// The cards of an oak grow with the tree, but its leaves must not: once a 20 m oak had leaves of 14 cm.
+    #[test]
+    fn leaves_of_tall_oaks_keep_their_size() {
+        for height in [12.0, 16.0, 20.0] {
+            let p = TreeParams { bark_size: Some(256), texture_size: 256, ..TreeParams::fit(TreeKind::Oak, height, 1) };
+            // Six corners make a near card, folded by 0.52 on both sides of its middle.
+            let tree = generate_tree(&p);
+            let mut cards: Vec<f32> = tree.lods[0].leaves.pos.chunks_exact(6).map(|c| c[0].distance(c[2]) / 0.52f32.cos()).collect();
+            cards.sort_by(f32::total_cmp);
+            let metres = cards[cards.len() / 2] / Leafage::Oak.span().x;
+            let blades: Vec<f32> = (0..NEAR)
+                .flat_map(|i| arrange(Leafage::Oak, i, &mut Rng::new((p.seed as u64) << 8 ^ i as u64 ^ 0x1eaf), oak_scale(&p)))
+                .filter(|l| !l.wood)
+                .map(|l| l.len)
+                .collect();
+            let long = blades.iter().sum::<f32>() / blades.len() as f32 * metres;
+            assert!((0.07..0.12).contains(&long), "leaves of an oak of {height} m are {:.1} cm long", long * 100.0);
+        }
+    }
+    /// The leaves of a growing oak stay where they are, so their pictures must not all change at one step. Once every picture of a level was drawn anew whenever its number of shoots went up by one.
+    #[test]
+    fn a_growing_oak_changes_its_leaves_one_by_one() {
+        let mut bad = vec![];
+        for h in [12.0f32, 13.5, 16.0, 20.0, 25.0] {
+            // For each step of 0.001 the share of leaves on each level that come, go or move in their picture.
+            // Three dozen trees. On seed 25 one leaf at the edge of a picture once shifted the dice of its whole twig.
+            let trees: Vec<(Vec<[f32; 3]>, Vec<String>)> = (1..=36u32).into_par_iter().map(|seed| {
+                let size = |k: usize| oak_scale(&TreeParams::fit(TreeKind::Oak, h, seed).aged(k as f32 / 1000.0));
+                let leaves = |growth: f32| (0..SLOTS).map(|i| arrange(Leafage::Oak, i, &mut Rng::new((seed as u64) << 8 ^ i as u64 ^ 0x1eaf), growth).iter().filter(|l| !l.wood).map(|l| (l.seed, l.dir)).collect::<Vec<_>>()).collect::<Vec<_>>();
+                let shows = |growth: f32| [0, 1, 2].map(|level| (0..[3000u32, 1500, 1000][level]).map(|q| oak_slot(level, q % 214 == 0, &mut Rng::new((seed as u64) << 32 | hash_u32(q * 3 + level as u32) as u64), growth)).collect::<Vec<_>>());
+                let (mut was, mut pictures, mut shown) = (size(0), leaves(size(0)), shows(size(0)));
+                let mut seen = vec![];
+                let shares = (1..=1000).map(|k| {
+                    let now = size(k);
+                    if now == was { return [0.0; 3] }
+                    let (new, shows) = (leaves(now), shows(now));
+                    // Of the leaves of a picture, the share that is not there before and after at the same turn.
+                    let other: Vec<f32> = pictures.iter().zip(&new).map(|(a, b)| {
+                        let same = a.iter().filter(|x| b.iter().any(|y| y.0 == x.0 && y.1.dot(x.1) > 0.999)).count() as f32;
+                        1.0 - same / a.len().max(b.len()) as f32
+                    }).collect();
+                    // A picture that a spray shows before or after this step may get a leaf or a shoot, no more.
+                    for i in 0..SLOTS { if other[i] > 0.12 && shown.iter().chain(&shows).any(|s| s.contains(&i)) { seen.push(format!("{h} m, seed {seed}, growth {was} to {now}: {:.2} of picture {i} is new in plain sight", other[i])) } }
+                    let out = [0, 1, 2].map(|level| shown[level].iter().zip(&shows[level]).map(|(a, b)| if a == b { other[*a] } else { 1.0 }).sum::<f32>() / shows[level].len() as f32);
+                    (was, pictures, shown) = (now, new, shows);
+                    out
+                }).collect();
+                (shares, seen)
+            }).collect();
+            bad.extend(trees.iter().flat_map(|t| t.1.iter().cloned()));
+            for level in 0..3 {
+                let mean = trees.chunks_exact(12).flat_map(|dozen| (0..1000).map(|k| dozen.iter().map(|t| t.0[k][level]).sum::<f32>() / 12.0)).fold(0.0, f32::max);
+                let most = trees.iter().flat_map(|t| &t.0).map(|t| t[level]).fold(0.0, f32::max);
+                println!("oak of {h} m, level {level}: at one step at most {mean:.4} of the leaves change on the mean of twelve trees, {most:.4} on one tree");
+                if mean > 0.12 || most > 0.15 { bad.push(format!("{h} m, level {level}: {mean:.3}, {most:.3}")) }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+    /// Tall oaks got new dice for their leaves so that they can grow leaf by leaf. They must look as they did before: here are the cover and the mean colour their pictures had then, close by, on the middle level and on the farthest.
+    /// The mean of twelve trees counts. Single pictures always differed, by about 4 percent in cover and 8 in colour, for each has dice of its own.
+    /// The colour may differ by 2 percent close by and by 4 further away, where only three pictures count.
+    #[test]
+    fn tall_oaks_kept_their_look_with_new_dice() {
+        let was = [
+        (14.5, [[0.1651, 82.67, 101.95, 47.95], [0.2526, 81.06, 99.34, 47.28], [0.2482, 81.90, 96.64, 47.37]]),
+        (16., [[0.1604, 82.34, 101.49, 47.81], [0.2617, 80.32, 98.42, 47.00], [0.2455, 80.44, 94.50, 46.72]]),
+        (20., [[0.1486, 82.46, 101.25, 47.85], [0.2497, 81.76, 98.85, 47.48], [0.2494, 82.54, 94.82, 47.43]]),
+        (25., [[0.1426, 82.44, 101.00, 47.81], [0.2564, 78.56, 95.17, 46.18], [0.2517, 81.18, 92.53, 46.84]]),
+        ];
+        for (h, was) in was {
+            let trees: Vec<[[f64; 4]; 3]> = (1..=12u32).into_par_iter().map(|seed| {
+                let a = paint_tree(Leafage::Oak, seed, 1024, Vec3::ONE, oak_scale(&TreeParams::fit(TreeKind::Oak, h, seed))).albedo;
+                [1..NEAR, NEAR..NEAR + 3, NEAR + 3..SLOTS].map(|which| {
+                    let (mut green, mut colour, count) = (0f64, [0f64; 3], which.len() * 256 * 256);
+                    for i in which { for o in 0..256 * 256 {
+                        let q = &a.mips[0][((i / SIDE * 256 + o / 256) * 1024 + i % SIDE * 256 + o % 256) * 4..][..4];
+                        if q[3] >= 128 { green += 1.0; for k in 0..3 { colour[k] += q[k] as f64 } }
+                    } }
+                    [green / count as f64, colour[0] / green, colour[1] / green, colour[2] / green]
+                })
+            }).collect();
+            for level in 0..3 {
+                let off = [0, 1, 2, 3].map(|k| trees.iter().map(|t| t[level][k]).sum::<f64>() / 12.0 / was[level][k] - 1.0);
+                println!("oak of {h} m, level {level}: cover and colour against the former pictures {off:+.4?}");
+                // From 14 to 15 m an oak stands in the middle of the move to larger twigs, and part of its pictures still show the smaller ones. They cover 6 percent less. Before, all changed at one size.
+                let cover = if h == 14.5 && level == 0 { 0.07 } else { 0.02 };
+                assert!(off[0].abs() < cover && off[1..].iter().all(|c| c.abs() < if level == 0 { 0.02 } else { 0.04 }), "an oak of {h} m, level {level}: {off:+.4?}");
+            }
+        }
+    }
+    /// No spray shows a picture just before or just after it is drawn anew, not one, and the golden ones are no exception.
+    #[test]
+    fn a_picture_is_drawn_anew_only_while_no_spray_shows_it() {
+        for i in 0..SLOTS {
+            let turn = if i < NEAR { near_turn(i) } else if let Some(at) = redrawn(i) { lerp(FAR_MOVE.0, FAR_MOVE.1, at) } else { continue };
+            // A step of 0.001 of the age is less than 0.0025 of the size, so it cannot jump over this stretch.
+            for off in [-0.0038, -0.002, -0.0005, 0.0005, 0.002, 0.0038] {
+                for level in if i < NEAR { 0..1 } else { 1..3 } { for golden in [false, true] {
+                    let shown = (0..20_000u32).filter(|q| oak_slot(level, golden, &mut Rng::new(hash_u32(*q) as u64), turn + off) == i).count();
+                    assert_eq!(shown, 0, "of 20000 sprays, golden: {golden}, show picture {i} on level {level} at {} from its turn", off);
+                } }
+            }
+        }
+        for h in [12.0f32, 13.5, 14.5, 16.0, 20.0, 25.0, 30.0, 40.0] { for k in 0..1000 {
+            let size = |k: usize| oak_scale(&TreeParams::fit(TreeKind::Oak, h, 1).aged(k as f32 / 1000.0));
+            assert!((size(k + 1) - size(k)).abs() < 0.0025, "an oak of {h} m grows by {} at age {k}", size(k + 1) - size(k));
+        } }
     }
 }
