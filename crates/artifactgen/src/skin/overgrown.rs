@@ -25,7 +25,7 @@ impl Default for Overgrown {
 }
 /// The bare cliff: its final triangles in metres, Y up, and its maps before they are packed. Bake it without moss of its own.
 ///
-/// UVs from 0 to 1, no repeats, no two faces on one spot. Faces flattened to a line or point in the picture are skipped.
+/// UVs from 0 to 1, no repeats. Flattened faces and conflicting patches stay bare. Specks up to four texels share the first surface.
 /// Panels that meet have to come as one mesh, or water, moss and plants stop at the joint.
 pub struct Host<'a> {
     pub mesh: &'a MeshData,
@@ -42,7 +42,7 @@ pub enum GrowError {
     Repeats,
     /// No face can be painted, or more than a fifth of the surface has collapsed UVs.
     Collapsed,
-    /// This share of the used picture belongs to more than one face, 0..1.
+    /// Share of surface lost to collapsed UVs and conflicting overlaps together, 0..1.
     Overlaps(f32),
     /// More than two million triangles. Hand over a lighter mesh, or grow parts of the cliff that do not touch.
     Large,
@@ -55,7 +55,7 @@ impl std::fmt::Display for GrowError {
             GrowError::Mesh => write!(f, "the mesh is broken: every corner needs a position and a UV that are numbers, and every triangle three corners that exist"),
             GrowError::Repeats => write!(f, "UVs have to stay between 0 and 1: moss grows into the picture, so the picture cannot repeat"),
             GrowError::Collapsed => write!(f, "too little room for moss: unwrap the mesh so at least 80% of its surface has area in the picture"),
-            GrowError::Overlaps(s) => write!(f, "{:.1} % of the picture is used by more than one face: unwrap the mesh so that each has its own spot", s * 100.0),
+            GrowError::Overlaps(s) => write!(f, "{:.1} % of the surface has collapsed or conflicting UVs: unwrap the mesh so that each face has its own spot", s * 100.0),
             GrowError::Large => write!(f, "more than {LIMIT} triangles: use a lighter mesh, or grow parts of the cliff that do not touch"),
             GrowError::Maps => write!(f, "grow over the maps before they are packed or compressed: RGBA with 8 bits, all three of one size"),
         }
@@ -72,44 +72,213 @@ fn has_room(m: &MeshData, t: &[u32]) -> bool {
     let long = (u[1] - u[0]).length().max((u[2] - u[1]).length()).max((u[0] - u[2]).length());
     (u[1] - u[0]).perp_dot(u[2] - u[0]).abs() > long * 3e-7
 }
-// Atlas cuts can fold a little of one island back onto itself. Count those
-// samples separately only within one growth spacing on the same island.
-fn overlaps(m: &MeshData, usable: &[bool], piece: &[u32]) -> (f32, f32) {
-    const GRID: usize = 1024;
-    // Use the faces themselves. Smoothed vertex normals can hide a thin ledge.
-    let normal = |i: usize| face_cross(m, &m.idx[3 * i..][..3]).normalize();
-    let mut seen = vec![u32::MAX; GRID * GRID];
-    let (mut used, mut twice, mut distant) = (0u32, 0u32, 0u32);
-    let uv = |i: usize| [0, 1, 2].map(|k| m.uv[m.idx[3 * i + k] as usize] * GRID as f32 - 0.5);
-    let at = |i: usize, w: Vec3| {
-        let p = [0, 1, 2].map(|k| m.pos[m.idx[3 * i + k] as usize]);
-        p[0] * w.x + p[1] * w.y + p[2] * w.z
-    };
-    for (i, &ok) in usable.iter().enumerate() {
-        if !ok { continue }
-        let t = uv(i);
-        let (lo, hi) = (t[0].min(t[1]).min(t[2]).ceil().max(Vec2::ZERO), t[0].max(t[1]).max(t[2]).floor().min(Vec2::splat(GRID as f32 - 1.0)));
-        for y in lo.y as i64..=hi.y as i64 { for x in lo.x as i64..=hi.x as i64 {
-            let p = Vec2::new(x as f32, y as f32);
-            let Some(w) = weights(t, p).filter(|w| w.min_element() > 0.02) else { continue };
-            let first = &mut seen[y as usize * GRID + x as usize];
-            if *first == u32::MAX {
-                *first = i as u32;
-                used += 1;
-            } else {
-                let j = *first as usize;
-                twice += 1;
-                if piece[i] != piece[j] || at(i, w).distance(at(j, weights(uv(j), p).unwrap())) > SPACING
-                    || normal(i).dot(normal(j)) < -0.5 {
-                    distant += 1;
+// The same buffer first records the host face at each texel, then the
+// growth triangle. A shared texel stays bare through both passes and padding.
+const BARE: u32 = u32::MAX - 1;
+// The growth field has at most LIMIT triangles. Use the spare high byte
+// for distance during padding, then for the remaining tilt during paint.
+// Store the complement so untouched triangle indices mean full coverage.
+const INDEX: u32 = 0x00ff_ffff;
+const _: () = assert!(LIMIT < INDEX as usize - 1);
+fn triangle(sample: u32) -> usize { (sample & INDEX) as usize }
+fn strength(sample: u32) -> u8 { 255 - (sample >> 24) as u8 }
+fn with_strength(sample: u32, value: u8) -> u32 { (sample & INDEX) | ((255 - value as u32) << 24) }
+struct Layout {
+    usable: Vec<bool>,
+    piece: Vec<u32>,
+    pixels: Vec<u32>,
+    width: usize,
+    height: usize,
+    skipped_area: f32,
+    skipped_share: f32,
+}
+impl Layout {
+    // Distance to a conflict in 200ths of the maximum fade width. Two sweeps along the
+    // surface, stopping at chart edges. Start halfway to a blocked sample.
+    fn fringe(&mut self, mesh: &MeshData, field: &GrowthField) {
+        if !self.pixels.contains(&BARE) { return }
+        let w = self.width;
+        let size = Vec2::new(w as f32, self.height as f32);
+        // At most 0.5% of the longest dimension, capped at 2 cm.
+        let (low, high) = mesh.bounds();
+        let units_per_metre = 200. / (0.005 * (high - low).max_element()).min(0.02);
+        let len = self.pixels.len();
+        let mut visit = |o: usize, x: Option<usize>, y: Option<usize>| {
+            let Some(bit) = field.bits.get(triangle(self.pixels[o])) else { return };
+            let face = bit.of as usize;
+            let from = |i: usize| {
+                let other = self.pixels[i];
+                if other == BARE { 0 }
+                else if other < BARE && strength(other) < 200 && self.piece[field.bits[triangle(other)].of as usize] == self.piece[face] { strength(other) }
+                else { 255 }
+            };
+            let (a, b) = (x.map_or(255, from), y.map_or(255, from));
+            let d = strength(self.pixels[o]);
+            if a.min(b) >= d { return }
+            let ids = [0, 1, 2].map(|k| mesh.idx[3 * face + k] as usize);
+            let [p, q, r] = ids.map(|i| mesh.pos[i]);
+            let [t, u, v] = ids.map(|i| mesh.uv[i] * size);
+            let (u, v) = (u - t, v - t);
+            let units = units_per_metre / u.perp_dot(v).abs();
+            let step = |d: u8, axis: Vec3| {
+                let length = axis.length() * units * if d == 0 { 0.5 } else { 1. };
+                d.saturating_add((length.round() as u8).max(1))
+            };
+            let d = d.min(step(a, (q - p) * v.y - (r - p) * u.y)).min(step(b, (r - p) * u.x - (q - p) * v.x));
+            self.pixels[o] = with_strength(self.pixels[o], d);
+        };
+        for i in 0..len {
+            visit(i, (!i.is_multiple_of(w)).then(|| i - 1), i.checked_sub(w));
+        }
+        for i in (0..len).rev() {
+            visit(i, (i % w + 1 < w).then_some(i + 1), (i + w < len).then_some(i + w));
+        }
+    }
+    fn pixel(&self, uv: Vec2) -> usize {
+        let x = ((uv.x * self.width as f32) as usize).min(self.width - 1);
+        let y = ((uv.y * self.height as f32) as usize).min(self.height - 1);
+        y * self.width + x
+    }
+}
+fn taper(d: u8, q: Vec3, seed: u32) -> f32 {
+    if d >= 200 { return 1. }
+    let width = 155. + 45. * fbm(q * 86., 3, 0.65, seed ^ 0x316).clamp(-1., 1.);
+    smoothstep(0., width, d as f32)
+}
+impl Layout {
+    fn growth(&self, uv: Vec2, at: Vec3, seed: u32) -> f32 {
+        let pixel = self.pixel(uv);
+        if self.pixels[pixel] == BARE { return 0. }
+        if self.pixels[pixel] == u32::MAX { return 1. }
+        taper(strength(self.pixels[pixel]), at, seed)
+    }
+    // A hanging tuft's pad can land on a different face from the tuft.
+    fn pad_growth(&self, m: &MeshData, tri: u32, at: Vec3, seed: u32) -> f32 {
+        if !self.usable[tri as usize] { return 0. }
+        let ids = [0, 1, 2].map(|k| m.idx[3 * tri as usize + k] as usize);
+        let [a, b, c] = ids.map(|v| m.pos[v]);
+        let n = (b - a).cross(c - a);
+        let [u, v, w] = ids.map(|v| m.uv[v]);
+        let q = at - a;
+        let uv = u + ((v - u) * q.cross(c - a).dot(n) + (w - u) * (b - a).cross(q).dot(n)) / n.length_squared();
+        self.growth(uv, at, seed)
+    }
+}
+// Twice the area of the triangle inside one texel. Clipping a triangle to
+// four half planes leaves at most seven vertices, even for a thin sliver.
+fn inside_texel(t: [glam::DVec2; 3], x: usize, y: usize) -> f64 {
+    use glam::DVec2;
+    let mut polygon = [DVec2::ZERO; 8];
+    polygon[..3].copy_from_slice(&t);
+    let mut len = 3;
+    let centre = DVec2::new(x as f64, y as f64);
+    for axis in [DVec2::X, DVec2::NEG_X, DVec2::Y, DVec2::NEG_Y] {
+        let old = polygon;
+        let mut a = old[len - 1];
+        let mut da = (a - centre).dot(axis) - 0.5;
+        let input = &old[..len];
+        len = 0;
+        for &b in input {
+            let db = (b - centre).dot(axis) - 0.5;
+            if da * db < 0. {
+                polygon[len] = a.lerp(b, da / (da - db));
+                len += 1;
+            }
+            if db <= 0. { polygon[len] = b; len += 1 }
+            (a, da) = (b, db);
+        }
+        if len < 3 { return 0. }
+    }
+    let a = polygon[0];
+    polygon[1..len].windows(2).map(|e| (e[0] - a).perp_dot(e[1] - a).abs()).sum()
+}
+fn samples(t: [Vec2; 3], width: usize, height: usize, margin: f32, mut visit: impl FnMut(usize, Vec2, Vec3)) {
+    let lo = t[0].min(t[1]).min(t[2]).ceil().max(Vec2::ZERO);
+    let hi = t[0].max(t[1]).max(t[2]).floor().min(Vec2::new(width as f32, height as f32) - 1.);
+    for y in lo.y as i64..=hi.y as i64 { for x in lo.x as i64..=hi.x as i64 {
+        let p = Vec2::new(x as f32, y as f32);
+        if let Some(w) = weights(t, p).filter(|w| w.min_element() >= -margin) {
+            visit(y as usize * width + x as usize, p, w)
+        }
+    } }
+}
+impl Layout {
+    // Stop searching as soon as a fifth touching texel is found. Count
+    // diagonal neighbours too, so a slanting cut is not a row of specks.
+    fn release_speck(&mut self, start: usize) {
+        let mut group = [start; 4];
+        let (mut count, mut next) = (1, 0);
+        while next < count {
+            let (x, y) = (group[next] % self.width, group[next] / self.width);
+            next += 1;
+            for row in y.saturating_sub(1)..=(y + 1).min(self.height - 1) {
+                for col in x.saturating_sub(1)..=(x + 1).min(self.width - 1) {
+                    let i = row * self.width + col;
+                    if self.pixels[i] != BARE || group[..count].contains(&i) { continue }
+                    if count == group.len() { return }
+                    group[count] = i;
+                    count += 1;
                 }
             }
-        } }
+        }
+        // Raster fills these in original face order, first owner wins.
+        for &i in &group[..count] { self.pixels[i] = u32::MAX }
     }
-    (twice as f32 / used.max(1) as f32, distant as f32 / used.max(1) as f32)
+    // Returns twice the estimated world area lost to conflicts, in the same units as face_cross.
+    fn overlaps(&mut self, m: &MeshData) -> f64 {
+        let (lo, hi) = m.bounds();
+        let reach = SPACING.min((hi - lo).max_element() * 0.1);
+        let size = Vec2::new(self.width as f32, self.height as f32);
+        let face = |i: usize| &m.idx[3*i..3*i+3];
+        let uv = |i: usize| [0, 1, 2].map(|k| m.uv[face(i)[k] as usize] * size - 0.5);
+        let at = |i: usize, w: Vec3| {
+            let p = [0, 1, 2].map(|k| m.pos[face(i)[k] as usize]);
+            p[0] * w.x + p[1] * w.y + p[2] * w.z
+        };
+        let normal = |i| face_cross(m, face(i)).normalize();
+        let mut any = false;
+        for (i, &ok) in self.usable.iter().enumerate() {
+            if !ok { continue }
+            samples(uv(i), self.width, self.height, 0., |o, p, w| {
+                let first = self.pixels[o];
+                if first == u32::MAX { self.pixels[o] = i as u32; return }
+                if first == BARE { return }
+                let j = first as usize;
+                let v = weights(uv(j), p).unwrap();
+                let distance = at(i, w).distance(at(j, v));
+                // Adjacent triangles can both own a sample on their common edge.
+                if w.min_element() <= 1e-6 && v.min_element() <= 1e-6 && distance < 1e-5 { return }
+                if self.piece[i] != self.piece[j] || distance > reach || normal(i).dot(normal(j)) < -0.5 {
+                    self.pixels[o] = BARE;
+                    any = true;
+                }
+            });
+        }
+        if !any { return 0. }
+        for o in 0..self.pixels.len() {
+            if self.pixels[o] == BARE { self.release_speck(o) }
+        }
+        if !self.pixels.contains(&BARE) { return 0. }
+        // Both sides lose surface. Weight texels within each face by its own
+        // world area, so a stretched island cannot win by taking more pixels.
+        let mut lost = 0.;
+        for (i, &ok) in self.usable.iter().enumerate() {
+            if !ok { continue }
+            let t = uv(i).map(|p| p.as_dvec2());
+            let lo = (t[0].min(t[1]).min(t[2]) + 0.5).floor();
+            let hi = (t[0].max(t[1]).max(t[2]) + 0.5).ceil();
+            let mut bare = 0.;
+            for y in lo.y as usize..(hi.y as usize).min(self.height) { for x in lo.x as usize..(hi.x as usize).min(self.width) {
+                if self.pixels[y * self.width + x] == BARE { bare += inside_texel(t, x, y) }
+            } }
+            let area = (t[1] - t[0]).perp_dot(t[2] - t[0]).abs();
+            if bare > 0. && area > 0. { lost += face_cross(m, face(i)).as_dvec3().length() * (bare / area).min(1.) }
+        }
+        lost
+    }
 }
 impl Host<'_> {
-    fn check(&self) -> Result<(Vec<bool>, Vec<u32>), GrowError> {
+    fn check(&self) -> Result<Layout, GrowError> {
         let m = self.mesh;
         let n = m.pos.len();
         if m.tris() > LIMIT { return Err(GrowError::Large) }
@@ -130,9 +299,14 @@ impl Host<'_> {
         }).collect();
         if kept == 0. || lost * 4. > kept { return Err(GrowError::Collapsed) }
         let piece = pieces(m, &usable);
-        let (all, distant) = overlaps(m, &usable, &piece);
-        if distant > 0.005 || all > 0.05 { return Err(GrowError::Overlaps(all.min(1.0))) }
-        Ok((usable, piece))
+        let (width, height) = (t.albedo.size as usize, t.albedo.height as usize);
+        let mut layout = Layout { usable, piece, width, height, pixels: vec![u32::MAX; width * height], skipped_area: 0., skipped_share: 0. };
+        let total = kept + lost;
+        lost += layout.overlaps(m);
+        layout.skipped_area = (lost * 0.5) as f32;
+        layout.skipped_share = (lost / total).min(1.) as f32;
+        if layout.skipped_share > 0.2 { return Err(GrowError::Overlaps(layout.skipped_share)) }
+        Ok(layout)
     }
 }
 /// What one point of the surface offers. All 0..1 but `slope` and `ledge`.
@@ -260,6 +434,10 @@ pub struct Stand {
     pub on: u32,
 }
 pub struct Grown {
+    /// Estimated square metres left bare by collapsed or conflicting UVs. Zero when growth was not requested.
+    pub skipped_area: f32,
+    /// The same loss as a fraction of the whole surface, 0..1.
+    pub skipped_share: f32,
     pub tex: PbrTextures,
     /// Red: moss, 0..1. Green: how wet the stone is. None where nothing was asked for.
     pub moss: Option<Tex>,
@@ -541,29 +719,32 @@ fn mat(l: &Habitat, p: Vec3, amount: f32, seed: u32) -> (f32, [f32; 2]) {
 pub fn overgrow(host: Host, p: &Overgrown) -> Result<Grown, GrowError> {
     let amount = if p.amount > 0.0 { p.amount.min(1.0) } else { 0.0 };
     if amount == 0.0 || host.mesh.idx.is_empty() {
-        return Ok(Grown { tex: host.tex, moss: None, kinds: vec![], stands: vec![], field: None });
+        return Ok(Grown { skipped_area: 0., skipped_share: 0., tex: host.tex, moss: None, kinds: vec![], stands: vec![], field: None });
     }
-    let (usable, piece) = host.check()?;
-    let field = GrowthField::build(host.mesh, host.mask, p.seed, &usable);
-    let (kinds, mut stands) = settle(&field, host.mesh, amount, p);
-    let (tex, cover) = paint(&field, &host, &stands, amount, p.seed, &piece);
+    let mut layout = host.check()?;
+    let field = GrowthField::build(host.mesh, host.mask, p.seed, &layout.usable);
+    // Use exactly the paint samples for the fade, including the narrow
+    // tolerance where two triangles meet. Plant roots see the same edge.
+    layout.pixels = raster(&field, host.mesh, layout.width, layout.height, layout.pixels);
+    layout.fringe(host.mesh, &field);
+    let (kinds, mut stands) = settle(&field, host.mesh, amount, p, &layout);
+    let (skipped_area, skipped_share) = (layout.skipped_area, layout.skipped_share);
+    let (tex, cover) = paint(&field, &host, &stands, amount, p.seed, layout);
     // Kinds without a place are gone, so the others move up.
     let mut name = [0u32; KINDS];
     let kinds = kinds.into_iter().enumerate().filter_map(|(i, k)| stands.iter().any(|s| s.kind == i as u32).then_some((i, k?))).enumerate().map(|(to, (i, k))| { name[i] = to as u32; k }).collect();
     stands.iter_mut().for_each(|s| s.kind = name[s.kind as usize]);
-    Ok(Grown { tex, moss: Some(cover), kinds, stands, field: Some(field) })
+    Ok(Grown { skipped_area, skipped_share, tex, moss: Some(cover), kinds, stands, field: Some(field) })
 }
 /// Which small triangle each pixel lies on. The first one wins.
-fn raster(f: &GrowthField, mesh: &MeshData, w: usize, h: usize) -> Vec<u32> {
-    let mut own = vec![u32::MAX; w * h];
+fn raster(f: &GrowthField, mesh: &MeshData, w: usize, h: usize, mut own: Vec<u32>) -> Vec<u32> {
+    for i in &mut own { if *i != BARE { *i = u32::MAX } }
     let size = Vec2::new(w as f32, h as f32);
     for (i, b) in f.bits.iter().enumerate() {
         let t = b.at.map(|a| f.uv(mesh, b, a) * size - 0.5);
-        let (lo, hi) = (t[0].min(t[1]).min(t[2]).ceil().max(Vec2::ZERO), t[0].max(t[1]).max(t[2]).floor().min(size - 1.0));
-        for y in lo.y as i64..=hi.y as i64 { for x in lo.x as i64..=hi.x as i64 {
-            let o = y as usize * w + x as usize;
-            if own[o] == u32::MAX && weights(t, Vec2::new(x as f32, y as f32)).is_some_and(|w| w.min_element() >= -1e-4) { own[o] = i as u32 }
-        } }
+        samples(t, w, h, 1e-4, |o, _, _| {
+            if own[o] == u32::MAX { own[o] = i as u32 }
+        });
     }
     own
 }
@@ -584,23 +765,26 @@ fn weights(t: [Vec2; 3], p: Vec2) -> Option<Vec3> {
     let (a, b) = ((t[1] - p).perp_dot(t[2] - p) / d, (t[2] - p).perp_dot(t[0] - p) / d);
     Some(Vec3::new(a, b, 1.0 - a - b))
 }
-fn paint(f: &GrowthField, host: &Host, stands: &[Stand], amount: f32, seed: u32, piece: &[u32]) -> (PbrTextures, Tex) {
+fn paint(f: &GrowthField, host: &Host, stands: &[Stand], amount: f32, seed: u32, layout: Layout) -> (PbrTextures, Tex) {
     let tex = &host.tex;
     let (w, h) = (tex.albedo.size as usize, tex.albedo.height as usize);
-    let mut own = raster(f, host.mesh, w, h);
+    let mut own = layout.pixels;
     // Moss runs on past the rim of each piece of the picture, or smaller copies would mix bare stone into the seam.
     for _ in 0..RIM {
         if !own.contains(&u32::MAX) { break }
         let old = own.clone();
-        own.par_iter_mut().enumerate().filter(|(_, b)| **b == u32::MAX).for_each(|(o, b)| {
+        let source = |o: usize| {
             let (x, y) = (o % w, o / w);
             let near = [(x > 0).then(|| o - 1), (x + 1 < w).then(|| o + 1), (y > 0).then(|| o - w), (y + 1 < h).then(|| o + w)];
-            if let Some(n) = near.into_iter().flatten().map(|n| old[n]).find(|n| *n != u32::MAX) { *b = n }
+            near.into_iter().flatten().find(|&i| old[i] < BARE)
+        };
+        own.par_iter_mut().enumerate().filter(|(_, b)| **b == u32::MAX).for_each(|(o, b)| {
+            if let Some(i) = source(o) { *b = old[i] }
         });
     }
     let size = Vec2::new(w as f32, h as f32);
-    let spot = |o: usize| -> Option<(Vec3, Habitat)> {
-        let b = f.bits.get(own[o] as usize)?;
+    let spot = |o: usize, sample: u32| -> Option<(Vec3, Habitat)> {
+        let b = f.bits.get(triangle(sample))?;
         let k = weights(b.at.map(|a| f.uv(host.mesh, b, a) * size - 0.5), Vec2::new((o % w) as f32, (o / w) as f32))?;
         let q = b.nodes.map(|i| f.points[i as usize]);
         let inside = k.max(Vec3::ZERO);
@@ -621,25 +805,29 @@ fn paint(f: &GrowthField, host: &Host, stands: &[Stand], amount: f32, seed: u32,
         let fray = (0.09 * fbm(q * 22.0, 3, 0.65, seed ^ 0x316)).clamp(-0.045, 0.0);
         v.iter().map(|p| smoothstep(0.100, 0.070, ((q - *p) * Vec3::new(1.0, 1.35, 1.0)).length() + fray)).fold(0.0, f32::max)
     });
-    let grown: Vec<([f32; 4], Vec3)> = (0..w * h).into_par_iter().map(|o| {
-        let Some((q, l)) = spot(o) else { return ([0.0; 4], Vec3::ZERO) };
+    let grown: Vec<([f32; 4], Vec3)> = own.par_iter_mut().enumerate().map(|(o, sample)| {
+        let Some((q, l)) = spot(o, *sample) else { return ([0.0; 4], Vec3::ZERO) };
         let (inner, [big, small]) = mat(&l, q, amount, seed);
         let inner = inner.max(pad(q));
-        let m = inner.max(big).max(small);
+        let edge = taper(strength(*sample), q, seed);
+        *sample = with_strength(*sample, to_u8(edge));
+        let cover = inner.max(big).max(small);
+        let m = cover * edge;
         // Water finds the same ways down for years, so what it wets are streaks.
         let streak = fbm(q * Vec3::new(5.0, 0.55, 5.0), 4, 0.65, seed ^ 0x314);
-        let wet = smoothstep(0.16, 0.52, l.damp + 0.55 * streak * smoothstep(0.05, 0.25, l.damp));
+        let wet = edge * smoothstep(0.16, 0.52, l.damp + 0.55 * streak * smoothstep(0.05, 0.25, l.damp));
         if m <= 0.0 { return ([0.0, 0.0, wet, 0.0], Vec3::ZERO) }
         let swell = 0.5 + 0.5 * fbm(q * 9.0, 3, 0.7, seed ^ 0x311);
         let shoot = fbm(q * 160.0, 2, 0.5, seed ^ 0x312);
         let tone = 0.5 + 0.5 * fbm(q * 4.0, 4, 0.6, seed ^ 0x313);
-        // A small cushion is a low one.
-        let high = (inner * (0.006 + 0.022 * swell)).max(big * 0.13 * LOOSE[0]).max(small * 0.10 * LOOSE[1]) + m * 0.0022 * shoot;
+        // A fade in coverage is not a cliff. Differentiate the full
+        // cushion, then attenuate just its tilt in finish.
+        let high = (inner * (0.006 + 0.022 * swell)).max(big * 0.13 * LOOSE[0]).max(small * 0.10 * LOOSE[1]) + cover * 0.0022 * shoot;
         ([m, high, wet, tone],
             // The same green as moss on rocks and walls. A tip is young growth.
             crate::moss::pigment(&solid, q, 0.5 + 0.5 * solid.noise(q, 0.02, 213), lerp(0.60, 0.42, inner) + 0.75 * shoot, m, smoothstep(0.4, 0.9, l.crack)))
     }).collect();
-    finish(f, host, &own, &grown, amount, piece)
+    finish(f, host, &own, &grown, amount, &layout.piece)
 }
 
 // Combine cushion heights with the grain of the host.
@@ -647,12 +835,12 @@ fn finish(f: &GrowthField, host: &Host, own: &[u32], grown: &[([f32; 4], Vec3)],
     let tex = &host.tex;
     let (w, h) = (tex.albedo.size as usize, tex.albedo.height as usize);
     let size = Vec2::new(w as f32, h as f32);
-    let piece = |o: usize| f.bits.get(own[o] as usize).map(|b| piece[b.of as usize]);
+    let piece = |o: usize| f.bits.get(triangle(own[o])).map(|b| piece[b.of as usize]);
     let (mut al, mut no, mut or, mut co) = (tex.albedo.mips[0].clone(), tex.normal.mips[0].clone(), tex.orm.mips[0].clone(), vec![0u8; w * h * 4]);
     al.par_chunks_mut(4).zip(no.par_chunks_mut(4)).zip(or.par_chunks_mut(4)).zip(co.par_chunks_mut(4)).enumerate().for_each(|(o, (((al, no), or), co))| {
         let ([m, _, wet, tone], green) = grown[o];
         co.copy_from_slice(&[to_u8(m), to_u8(wet), 0, 255]);
-        let Some(b) = f.bits.get(own[o] as usize) else { return };
+        let Some(b) = f.bits.get(triangle(own[o])) else { return };
         // Water darkens stone and makes it smoother. That is the stone itself, not a shadow.
         let wet = amount.sqrt() * wet * (1.0 - m);
         if m <= 0.0 && wet <= 0.0 { return }
@@ -671,6 +859,9 @@ fn finish(f: &GrowthField, host: &Host, own: &[u32], grown: &[([f32; 4], Vec3)],
             // The next pixel may belong to another part of the cliff. Then this side counts alone.
             let mine = piece(o);
             let rise = |back: Option<usize>, on: Option<usize>| {
+                // A one-sided difference across a cut can be steeper than
+                // the original central difference. Keep only the other axis.
+                if [back, on].into_iter().flatten().any(|i| own[i] == BARE) { return 0. }
                 let [a, b] = [back, on].map(|n| n.filter(|n| piece(*n) == mine));
                 (grown[b.unwrap_or(o)].0[1] - grown[a.unwrap_or(o)].0[1]) / (a.is_some() as u32 + b.is_some() as u32).max(1) as f32
             };
@@ -688,7 +879,8 @@ fn finish(f: &GrowthField, host: &Host, own: &[u32], grown: &[([f32; 4], Vec3)],
                 }
             }
             let green = if bitangent.dot(dv) > 0. { -slope.y } else { slope.y };
-            let s = Vec2::new(n.x, n.y) / n.z.max(0.1) * (1.0 - 0.6 * m) + Vec2::new(-slope.x, green).clamp(Vec2::splat(-1.6), Vec2::splat(1.6));
+            let tilt = strength(own[o]) as f32 / 255.;
+            let s = Vec2::new(n.x, n.y) / n.z.max(0.1) * (1.0 - 0.6 * m) + tilt * Vec2::new(-slope.x, green).clamp(Vec2::splat(-1.6), Vec2::splat(1.6));
             let n = Vec3::new(s.x, s.y, 1.0).normalize() * 0.5 + 0.5;
             for k in 0..3 { no[k] = to_u8(n[k]) }
         }
@@ -816,8 +1008,8 @@ struct Try { first: f32, id: u32, on: u32, idea: Idea }
 /// Places tried on each square metre, and on a whole cliff at the most.
 const TRIES: f32 = 700.0;
 const MOST_TRIES: f32 = 3e6;
-fn settle(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown) -> (Vec<Option<Kind>>, Vec<Stand>) {
-    let ideas = ideas(f, mesh, amount, p);
+fn settle(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown, layout: &Layout) -> (Vec<Option<Kind>>, Vec<Stand>) {
+    let ideas = ideas(f, mesh, amount, p, layout);
     // Only what is asked for gets made.
     let kinds: Vec<Option<Kind>> = (0..KINDS as u32).map(|k| ideas.iter().any(|t| match &t.idea { Idea::Fern { .. } => k == FERN, Idea::Beard { .. } => k == BEARD || k == FEATHER, Idea::Tuft(s) => k == s.kind }).then(|| make(k, p.seed))).collect();
     let bodies: Vec<Vec<Body>> = kinds.iter().enumerate().map(|(i, k)| k.iter().flat_map(|k| (0..k.variants.len()).map(move |v| Body::new(k, i as u32, v))).collect()).collect();
@@ -884,7 +1076,7 @@ fn settle(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown) -> (Vec<
     debug_assert!(out.iter().all(|s| (s.on as usize) < mesh.tris()));
     (kinds, out)
 }
-fn ideas(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown) -> Vec<Try> {
+fn ideas(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown, layout: &Layout) -> Vec<Try> {
     let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
     let free = |o: Vec3, d: Vec3, far: f32| f.bvh.hit(o, d, far).is_none();
     let foot = f.points.iter().map(|p| p.y).fold(f32::MAX, f32::min);
@@ -910,7 +1102,10 @@ fn ideas(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown) -> Vec<Tr
             // The smallest cushions are only painted.
             let m = inner.max(cushion);
             let id = (i as u32).wrapping_mul(64).wrapping_add(k as u32);
-            let mut add = |first: f32, idea: Idea| out.push(Try { first, id, on: b.of, idea });
+            // Keep drawing the same dice for the rest of the face.
+            let edge = layout.growth(f.uv(mesh, b, b.at[0] * w.x + b.at[1] * w.y + b.at[2] * w.z), at, p.seed);
+            let blocked = edge < 0.2;
+            let mut add = |first: f32, idea: Idea| if !blocked { out.push(Try { first, id, on: b.of, idea }) };
             let away = flat(n).normalize_or_zero();
             // Ferns: rare, on a damp shelf or in a real crack, with room over them.
             let soil = (smoothstep(0.10, 0.28, l.ledge) * smoothstep(0.35, 0.6, l.slope)).max(0.8 * smoothstep(0.5, 0.9, l.crack) * smoothstep(0.35, 0.8, l.shelter) * smoothstep(-0.15, 0.1, l.slope));
@@ -954,9 +1149,12 @@ fn ideas(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown) -> Vec<Tr
                             let far = (k as f32 / 9.0).sqrt();
                             let o = at + side * (c * far * HALF * 1.1) + Vec3::Y * (0.022 + s * far * 0.030) + away * 0.10;
                             let Some((d, tri)) = f.bvh.hit(o, -away, 0.16) else { continue };
+                            let variant = r.int(4) as u32;
+                            let fringe = layout.pad_growth(mesh, tri, o - away * d, p.seed);
+                            if fringe < 0.2 { continue }
                             let c = [0, 1, 2].map(|k| mesh.pos[mesh.idx[tri as usize * 3 + k] as usize]);
                             let n = (c[1] - c[0]).cross(c[2] - c[0]).normalize_or(away);
-                            pad.push((Stood { kind: FEATHER, variant: r.int(4) as u32, pos: o - away * d - n * 0.004, rot: Quat::from_rotation_arc(Vec3::Y, (n + Vec3::Y * 0.3).normalize_or(n)) * Quat::from_rotation_y(k as f32 * 1.7), scale: lerp(1.0, 0.6, far), flat: Quat::from_rotation_arc(Vec3::Y, n) * Quat::from_rotation_y(k as f32 * 1.7) }, tri));
+                            pad.push((Stood { kind: FEATHER, variant, pos: o - away * d - n * 0.004, rot: Quat::from_rotation_arc(Vec3::Y, (n + Vec3::Y * 0.3).normalize_or(n)) * Quat::from_rotation_y(k as f32 * 1.7), scale: fringe * lerp(1.0, 0.6, far), flat: Quat::from_rotation_arc(Vec3::Y, n) * Quat::from_rotation_y(k as f32 * 1.7) }, tri));
                         }
                         add(sort, Idea::Beard { pos, away, side, fits, which, pad });
                     }
@@ -972,7 +1170,7 @@ fn ideas(f: &GrowthField, mesh: &MeshData, amount: f32, p: &Overgrown) -> Vec<Tr
                 let (s, c) = basis(n);
                 let fall = s * (here - swell(at + s * 0.015)) + c * (here - swell(at + c * 0.015));
                 let up = (n + Vec3::Y * 0.15 + fall.clamp_length_max(0.8)).normalize_or(n);
-                add(sort + 1.0 - here, Idea::Tuft(Stood { kind, variant: r.int(4) as u32, pos: at - n * 0.004, rot: Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(turn), scale: big * lerp(0.50, 1.20, here.clamp(0.0, 1.0)) * lerp(0.55, 1.0, inner), flat: Quat::from_rotation_arc(Vec3::Y, n) * Quat::from_rotation_y(turn) }));
+                add(sort + 1.0 - here, Idea::Tuft(Stood { kind, variant: r.int(4) as u32, pos: at - n * 0.004, rot: Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(turn), scale: edge * big * lerp(0.50, 1.20, here.clamp(0.0, 1.0)) * lerp(0.55, 1.0, inner), flat: Quat::from_rotation_arc(Vec3::Y, n) * Quat::from_rotation_y(turn) }));
             }
         }
         out
@@ -996,7 +1194,7 @@ mod tests {
                 }
                 mesh.idx.extend([0, 1, 2, 1, 3, 2]);
                 let field = GrowthField::new(&mesh, None, 1);
-                let own = raster(&field, &mesh, 8, 8);
+                let own = raster(&field, &mesh, 8, 8, vec![u32::MAX; 64]);
                 let map = |kind, c: [u8; 4]| Tex::new(8, 8, kind, c.repeat(64));
                 let tex = PbrTextures {
                     albedo: map(TexKind::Color, [80, 80, 80, 255]),

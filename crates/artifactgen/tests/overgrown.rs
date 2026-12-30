@@ -273,22 +273,78 @@ fn limestone_with_a_thread_face_grows_moss() {
 }
 
 #[test]
+fn moss_skips_only_the_shared_strip_on_both_surfaces() {
+    let mut m = shelves();
+    let first = m.tris();
+    let area = m.idx.chunks_exact(3).map(|t| {
+        let [a, b, c] = [0, 1, 2].map(|k| m.pos[t[k] as usize]);
+        (b - a).cross(c - a).length() * 0.5
+    }).sum::<f32>();
+    let mut strip = wall(&[(0., 0.), (0., 1.)], 0.5, false);
+    for uv in &mut strip.uv { uv.x = 0.4375 + uv.x * 0.125 }
+    m.append(&strip, |p| p + Vec3::X * 8., |n| n);
+    let clean = maps(256);
+    let g = overgrow(Host { mesh: &m, tex: clean.clone(), mask: None }, &much(1.)).unwrap();
+    // The entire small panel and an eighth of the large one lose their place.
+    assert!((g.skipped_area - (0.5 + area / 8.)).abs() < 0.02, "{}", g.skipped_area);
+    assert!((g.skipped_share - g.skipped_area / (area + 0.5)).abs() < 1e-5);
+    assert!(!g.stands.is_empty());
+    for s in &g.stands {
+        assert!((s.on as usize) < first && s.pos.x.abs() >= 0.3125 - 0.009);
+    }
+    let mut outside = 0;
+    for (i, rgba) in g.moss.unwrap().mips[0].chunks_exact(4).enumerate() {
+        if (112..144).contains(&(i % 256)) {
+            assert_eq!(&rgba[..2], &[0, 0]);
+            for (a, b) in [(&clean.albedo, &g.tex.albedo), (&clean.normal, &g.tex.normal), (&clean.orm, &g.tex.orm)] {
+                assert_eq!(a.mips[0][4*i..4*i+4], b.mips[0][4*i..4*i+4]);
+            }
+        } else if rgba[0] > 0 { outside += 1 }
+    }
+    assert!(outside > 100);
+}
+
+fn grow_overlapping_rock(name: &str, seed: u32, size: f32) {
+    use artifactgen::rock::{RockParams, generate, presets};
+    let p = RockParams { seed, size, texture_size: 2048, lods: 1, moss: 0., lichen: 0.,
+        ..presets().into_iter().find(|p| p.0 == name).unwrap().1 };
+    let rock = generate(&p).unwrap().lods.remove(0);
+    let g = overgrow(Host { mesh: &rock.mesh, tex: rock.tex, mask: None },
+        &Overgrown { amount: 0.9, seed: 3, ..Default::default() }).unwrap();
+    assert!(g.skipped_area > 0. && g.skipped_share > 0. && g.skipped_share <= 0.20);
+    eprintln!("{name}: {} m² skipped, {}%", g.skipped_area, g.skipped_share * 100.);
+    assert!(g.moss.unwrap().mips[0].chunks_exact(4).any(|p| p[0] > 0), "{name}");
+}
+
+#[test]
+fn overlapping_slate_still_grows_moss() {
+    grow_overlapping_rock("Slate", 1, 4.8);
+}
+
+#[test]
+fn overlapping_granite_still_grows_moss() {
+    grow_overlapping_rock("Granite tor", 7, 0.4);
+}
+
+#[test]
 fn a_small_fold_can_share_moss_only_with_its_neighbour() {
     // Positive back turns the lip under the panel. Negative folds only the UVs.
-    let lip = |back: f32, depth: f32| {
+    let lip = |back: f32, depth: f32, scale: f32| {
         let mut m = MeshData::default();
         for (x, z) in [(0., 0.), (0.9, 0.), (1., 0.), (1. - back, depth)] {
             for y in [0., 1.] {
-                m.push(Vec3::new(x, y, z), Vec3::Z, Vec2::new(1. - (1. - x).abs(), y), Vec3::X.extend(1.), Vec2::ONE);
+                m.push(Vec3::new(x, y, z) * scale, Vec3::Z, Vec2::new(1. - (1. - x).abs(), y), Vec3::X.extend(1.), Vec2::ONE);
             }
         }
         m.idx.extend([0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5, 4, 6, 5, 5, 6, 7]);
         overgrow(Host { mesh: &m, tex: maps(128), mask: None }, &much(0.1))
     };
-    assert!(lip(-0.02, 0.02).is_ok());
-    assert!(matches!(lip(0.02, 0.02), Err(GrowError::Overlaps(_))));
-    assert!(matches!(lip(-0.02, 0.5), Err(GrowError::Overlaps(_))));
-    assert!(matches!(lip(-0.1, 0.02), Err(GrowError::Overlaps(_))));
+    assert_eq!(lip(-0.02, 0.02, 1.).unwrap().skipped_share, 0.);
+    assert!(lip(0.02, 0.02, 1.).unwrap().skipped_share > 0.);
+    assert!(matches!(lip(-0.02, 0.5, 1.), Err(GrowError::Overlaps(_))));
+    // A 10 cm host cannot treat every fold within 9 cm as a neighbour.
+    let small = lip(-0.08, 0.08, 0.1).unwrap();
+    assert!(small.skipped_share > 0.04 && small.skipped_share < 0.20);
 }
 
 #[test]
@@ -304,9 +360,25 @@ fn collapsed_area_counts_in_metres_instead_of_faces() {
         m.idx.extend([0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5]);
         overgrow(Host { mesh: &m, tex: maps(128), mask: None }, &much(0.1))
     };
-    assert!(panels(0.25).is_ok()); // Exactly a fifth of the surface.
+    let fifth = panels(0.25).unwrap();
+    assert_eq!((fifth.skipped_area, fifth.skipped_share), (0.25, 0.2));
     assert!(matches!(panels(0.26), Err(GrowError::Collapsed)));
     assert!(matches!(panels(4.), Err(GrowError::Collapsed)));
+}
+
+#[test]
+fn overlaps_and_collapsed_faces_share_one_limit() {
+    // 1 square metre, plus 0.125 collapsed. An extra panel shares
+    // 1/16 of the picture, so either loss alone is within the budget.
+    let mut m = wall(&[(0., 0.), (0., 1.)], 1., false);
+    let mut flat = wall(&[(0., 0.), (0., 0.5)], 0.25, false);
+    flat.uv.fill(Vec2::ZERO);
+    m.append(&flat, |p| p + Vec3::X * 3., |n| n);
+    let mut shared = wall(&[(0., 0.), (0., 0.25)], 0.25, false);
+    for uv in &mut shared.uv { uv.x *= 0.0625 }
+    m.append(&shared, |p| p + Vec3::X * 6., |n| n);
+    let result = overgrow(Host { mesh: &m, tex: maps(256), mask: None }, &much(1.));
+    assert!(matches!(result, Err(GrowError::Overlaps(s)) if (0.20..0.22).contains(&s)));
 }
 
 /// A panel of strips 0.08 mm high, all on one spot of the picture. Thin faces carry plants like any others.
@@ -560,4 +632,110 @@ fn a_thin_wall_keeps_its_sides_apart() {
     let f = GrowthField::new(&m, None, 5);
     let ledge = |back: bool| f.points.iter().zip(&f.places).filter(|(p, _)| (p.z < -0.02) == back).map(|(_, l)| l.ledge).fold(0f32, f32::max);
     assert!(ledge(false) > 0.2 && ledge(true) == 0.0);
+}
+
+#[test]
+fn a_single_texel_conflict_has_a_soft_moss_edge_in_metres() {
+    let mut m = wall(&[(0.9, 0.), (0.9, 1.2), (0.45, 1.25), (0.40, 1.9), (0.95, 2.2)], 1., false);
+    // One column in 256, about 4 mm on the host. Sample all the way down the shelf.
+    let mut strip = wall(&[(0., 0.), (0., 0.25)], 0.25, false);
+    for uv in &mut strip.uv { uv.x = (128. + uv.x) / 256. }
+    m.append(&strip, |p| p + Vec3::X * 8., |n| n);
+    let bake = |m: &MeshData| grow(Host { mesh: m, tex: maps(256), mask: None }, &much(1.)).moss.unwrap();
+    let faded = bake(&m);
+    // Move just the conflict to the far left. Keep geometry and water identical.
+    let begin = m.uv.len() - strip.uv.len();
+    for uv in &mut m.uv[begin..] { uv.x -= 0.5 }
+    let control = bake(&m);
+    for channel in [0, 1] {
+        let total = |mask: &Tex, x: usize| mask.mips[0].chunks_exact(256 * 4).map(|row| row[4*x + channel] as f32).sum::<f32>();
+        assert_eq!(total(&faded, 128), 0.);
+        for step in [-1isize, 1] {
+            let [first, middle, full] = [1, 2, 6].map(|i| {
+                let x = (128 + i * step) as usize;
+                let before = total(&control, x);
+                assert!(before > 100., "need moss and moisture in the control");
+                total(&faded, x) / before
+            });
+            assert!(first < 0.12 && middle > first && middle < 0.65 && full > 0.95,
+                "channel {channel}, side {step}: {first}, {middle}, {full}");
+        }
+    }
+}
+
+// A panel starts at column 16. A second one takes column 17, leaving
+// exactly one texel from which the twelve columns of padding must grow.
+fn panel_conflict(height: f32, rows: usize) -> Grown {
+    let mut m = wall(&[(0., 0.), (0., height)], 0.4, false);
+    for uv in &mut m.uv { uv.x = (16. + 240. * uv.x) / 256. }
+    let mut strip = wall(&[(0., 0.), (0., 0.02)], 0.25, false);
+    for uv in &mut strip.uv {
+        uv.x = (17. + uv.x) / 256.;
+        uv.y = 1. - uv.y * rows as f32 / 256.;
+    }
+    m.append(&strip, |p| p - Vec3::Z * 0.1, |n| n);
+    grow(Host { mesh: &m, tex: maps(256), mask: None }, &much(1.))
+}
+
+#[test]
+fn seam_padding_carries_the_fade_all_twelve_pixels() {
+    let g = panel_conflict(4., 256);
+    let mask = &g.moss.as_ref().unwrap().mips[0];
+    let wet = |x: usize| mask.chunks_exact(256 * 4).map(|row| row[4*x + 1]).max().unwrap();
+    assert!(wet(32) > 100);
+    assert_eq!(wet(17), 0);
+    for x in 4..=16 { assert!(wet(x) < 8, "column {x} has moisture {}", wet(x)) }
+}
+
+#[test]
+fn a_small_stone_recovers_within_half_a_percent_of_its_size() {
+    let g = panel_conflict(0.4, 256);
+    let mask = &g.moss.as_ref().unwrap().mips[0];
+    let wet = |x: usize| mask.chunks_exact(256 * 4).map(|row| row[4*x + 1]).max().unwrap();
+    assert_eq!(wet(17), 0);
+    assert!(wet(19) > 100, "still dry 2.5 mm from the conflict");
+}
+
+#[test]
+fn tiny_specks_keep_the_first_surface_without_a_fringe() {
+    let g = panel_conflict(4., 4);
+    assert_eq!(g.skipped_area, 0.);
+    let control = panel_conflict(4., 1);
+    assert_eq!(control.skipped_area, 0.);
+    let original = control.moss.unwrap();
+    let mask = g.moss.unwrap();
+    assert!(mask.mips[0][4 * (255 * 256 + 17) + 1] > 100);
+    assert_eq!(mask.mips[0], original.mips[0]);
+    assert!(panel_conflict(4., 5).skipped_area > 0.);
+}
+
+#[test]
+fn a_fading_cushion_never_steepens_the_flat_stone() {
+    // Keep the same shelf, seed and water. Move a narrow UV conflict from
+    // the middle to the far left to see the same cushion without its fade.
+    let mut m = wall(&[(0.9, 0.), (0.9, 1.2), (0.45, 1.25), (0.40, 1.9), (0.95, 2.2)], 1., false);
+    let mut strip = wall(&[(0., 0.), (0., 0.25)], 0.25, false);
+    for uv in &mut strip.uv { uv.x = (128. + uv.x) / 256. }
+    let begin = m.uv.len();
+    m.append(&strip, |p| p + Vec3::X * 8., |n| n);
+    let bake = |m: &MeshData| grow(Host { mesh: m, tex: maps(256), mask: None }, &much(1.));
+    let faded = bake(&m);
+    for uv in &mut m.uv[begin..] { uv.x -= 0.5 }
+    let full = bake(&m);
+    let mut checked = 0;
+    for y in 0..256 {
+        for x in 123..=133 {
+            if x == 128 { continue }
+            let i = (y * 256 + x) * 4;
+            let tilt = |g: &Grown| {
+                let p = &g.tex.normal.mips[0][i..];
+                let v = Vec2::new(p[0] as f32, p[1] as f32) - Vec2::splat(127.5);
+                v.length().atan2(p[2] as f32 - 127.5).to_degrees()
+            };
+            if faded.moss.as_ref().unwrap().mips[0][i] < full.moss.as_ref().unwrap().mips[0][i] { checked += 1 }
+            // Allow for rounding both normals to 8 bits.
+            assert!(tilt(&faded) <= tilt(&full) + 1., "({x},{y}) {} vs {} degrees", tilt(&faded), tilt(&full));
+        }
+    }
+    assert!(checked > 20, "only {checked} samples actually faded");
 }
