@@ -69,14 +69,36 @@ pub fn write_glb(path: &std::path::Path, parts: &[GlbPart]) -> std::io::Result<(
     let nodes: Vec<_> = parts.iter().enumerate().map(|(i, p)| GlbNode { name: format!("part{i}"), mesh: p.mesh, material: i, at: Vec3::ZERO }).collect();
     std::fs::write(path, glb_bytes(&mats, &nodes)?)
 }
-/// A whole .glb file in memory.
+/// A whole .glb file in memory. Supply one normal, UV and tangent per position
+/// and a complete RGBA8 base level for each map. Export before compression.
 pub fn glb_bytes(materials: &[GlbMaterial], nodes: &[GlbNode]) -> std::io::Result<Vec<u8>> {
     use serde_json::{Value, json};
-    if materials.iter().any(|p| p.tex.albedo.format != TexFormat::Rgba8) {
-        return Err(std::io::Error::other("GLB needs plain textures: export before compress()"));
+    use std::io::{Error, ErrorKind::InvalidInput};
+    // All accessors use the position count. Keep the supplied frame, including
+    // its handedness, even on surfaces whose tangents do not follow the UVs.
+    for node in nodes {
+        let m = node.mesh;
+        let n = m.pos.len();
+        if node.material >= materials.len() || m.idx.is_empty() || n == 0 {
+            return Err(Error::new(InvalidInput, format!("GLB object {} needs vertices, triangles and a material", node.name)));
+        }
+        for (field, count) in [("NORMAL", m.nrm.len()), ("TEXCOORD_0", m.uv.len()), ("TANGENT", m.tan.len())] {
+            if count != n {
+                return Err(Error::new(InvalidInput, format!("GLB object {} {field} has {count} entries for {n} positions", node.name)));
+            }
+        }
     }
-    if nodes.iter().any(|n| n.material >= materials.len() || n.mesh.idx.is_empty()) {
-        return Err(std::io::Error::other("an object has no triangles or no material"));
+    // PNG reads the largest level of each map as four bytes per pixel.
+    for mat in materials {
+        for (name, t) in [("albedo", &mat.tex.albedo), ("normal", &mat.tex.normal), ("orm", &mat.tex.orm)] {
+            if t.format != TexFormat::Rgba8 {
+                return Err(Error::new(InvalidInput, format!("GLB material {} {name} is {:?}. Export RGBA8 before compress()", mat.name, t.format)));
+            }
+            let bytes = (t.size as usize).checked_mul(t.height as usize).and_then(|n| n.checked_mul(4));
+            if !bytes.is_some_and(|n| n > 0 && t.mips.first().is_some_and(|m| m.len() == n)) {
+                return Err(Error::new(InvalidInput, format!("GLB material {} {name} needs a complete {} by {} RGBA8 image", mat.name, t.size, t.height)));
+            }
+        }
     }
     let mut bin: Vec<u8> = vec![];
     let (mut views, mut acc, mut mats, mut imgs, mut texs) = (vec![], vec![], vec![], vec![], vec![]);

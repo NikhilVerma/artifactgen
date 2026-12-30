@@ -75,6 +75,35 @@ fn same_seed_same_rock() {
     assert!(a.lods[0].mesh.pos == b.lods[0].mesh.pos && a.lods[0].tex.albedo.mips == b.lods[0].tex.albedo.mips);
     assert!(a.lods[0].mesh.pos != c.lods[0].mesh.pos);
 }
+fn check_glb(change: impl FnOnce(&mut MeshData, &mut artifactgen::PbrTextures), field: &str) {
+    use artifactgen::export::{GlbMaterial, GlbNode, glb_bytes};
+    let mut g = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 8, ..Default::default() });
+    change(&mut g.mesh, &mut g.tex);
+    let mat = GlbMaterial { name: "soil".into(), tex: &g.tex, double_sided: false };
+    let node = GlbNode { name: "hill".into(), mesh: &g.mesh, material: 0, at: Vec3::ZERO };
+    let err = glb_bytes(&[mat], &[node]).err().expect("invalid GLB input accepted");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(err.to_string().contains(field), "{err}");
+}
+
+#[test]
+fn glb_checks_vertex_streams_against_positions() {
+    check_glb(|m, _| m.tan.clear(), "hill TANGENT");
+    check_glb(|m, _| { m.tan.pop(); }, "hill TANGENT");
+    check_glb(|m, _| { m.nrm.pop(); }, "hill NORMAL");
+    check_glb(|m, _| m.uv.push(Vec2::ZERO), "hill TEXCOORD_0");
+}
+
+#[test]
+fn glb_checks_each_texture_before_png() {
+    use artifactgen::TexFormat::{Bc5, Bc7};
+    check_glb(|_, t| t.normal.compress(Bc5), "soil normal");
+    check_glb(|_, t| t.orm.compress(Bc7), "soil orm");
+    check_glb(|_, t| t.albedo.compress(Bc7), "soil albedo");
+    check_glb(|_, t| t.normal.mips.clear(), "soil normal");
+    check_glb(|_, t| { t.orm.mips[0].pop(); }, "soil orm");
+}
+
 #[test]
 fn glb_is_well_formed() {
     let g = generate_ground(&GroundParams { texture_size: 256, mesh_cells: 20, ..Default::default() });
