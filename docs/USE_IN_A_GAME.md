@@ -547,6 +547,8 @@ The 4.2 m limit includes the width of every root, measured horizontally from the
 
 The first level has at most `triangles`, and each next one a quarter. On a trunk 5 m wide, 2000 triangles look like 8000 from 6 m away, and 500 come close. The 125 level loses the smaller roots, so keep it for far away. The roots form one closed skirt that overlaps the trunk and dips under the terrain. It adds no collider.
 
+For these roots, snapped limbs and ivy stems, use a bark sheet with green pointing towards smaller V. Keep all four tangent components.
+
 Draw `limb.idx[..wood.start]` with bark and `limb.idx[wood]` with pale wood. Both use the same vertex buffers. The limb extends along +Z from zero to 0.75 m including splinters. Embed the base a little way into the trunk. For one material, use `broken_limb`.
 
 ## 5. What it costs

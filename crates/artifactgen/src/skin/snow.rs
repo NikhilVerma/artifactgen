@@ -30,7 +30,12 @@ impl Default for Snow {
 fn cloak(pos: Vec<Vec3>, idx: Vec<u32>) -> MeshData {
     let mut m = smooth_shaded(pos, idx);
     m.uv = m.pos.iter().map(|p| Vec2::new(p.x, p.z) / SNOW_METRES).collect();
-    m.tan = m.nrm.iter().map(|n| (Vec3::X - *n * n.x).normalize_or(Vec3::Z).extend(-1.0)).collect();
+    // On an upward face the sheet's green points towards -Z.
+    // An overhanging rim reverses the projected UV frame.
+    m.tan = m.nrm.iter().map(|n| {
+        let t = (Vec3::X - *n * n.x).normalize_or(Vec3::Z);
+        t.extend(if n.y < 0.0 { -1.0 } else { 1.0 })
+    }).collect();
     m
 }
 /// One repeat of `snow_sheet` covers this many metres.
@@ -222,7 +227,8 @@ pub fn icicles(edge: &[Vec3], longest: f32, amount: f32, seed: u32) -> MeshData 
                     let d = Vec3::new(a.cos(), 0.0, a.sin());
                     m.pos.push(c + d * w);
                     m.nrm.push((d + Vec3::NEG_Y * (base / len)).normalize());
-                    m.tan.push(Vec3::new(-a.sin(), 0.0, a.cos()).extend(1.0));
+                    // V grows down the icicle. Green points back to the eave.
+                    m.tan.push(Vec3::new(-a.sin(), 0.0, a.cos()).extend(-1.0));
                     m.uv.push(Vec2::new(k as f32 / sides as f32 * 0.05 + (place * 0.37).fract(), v * len * 0.25));
                 }
             }

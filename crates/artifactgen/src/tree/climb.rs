@@ -28,7 +28,7 @@ pub struct Climber {
 }
 impl Ivy {
     /// Grows over `mesh`, starting at the surface nearest to `from`. It follows walls round corners and over ledges.
-    /// The mesh is in metres, Y up. The stems want any bark: one tile a metre.
+    /// The mesh is in metres, Y up. Use a bark sheet with green towards smaller V, one tile a metre.
     pub fn climb(&self, mesh: &MeshData, from: Vec3, texture_size: u32) -> Climber {
         let bvh = Bvh::new(&mesh.pos, &mesh.idx);
         let face = |t: u32| { let v = [0, 1, 2].map(|k| mesh.pos[mesh.idx[t as usize * 3 + k] as usize]); (v[1] - v[0]).cross(v[2] - v[0]).normalize_or(Vec3::Y) };
@@ -86,7 +86,11 @@ impl Ivy {
                 if path.len() > 2 {
                     let l = path.len() as f32;
                     let pts: Vec<(Vec3, f32)> = path.iter().enumerate().filter(|(i, _)| i % 2 == 0 || *i + 1 == path.len()).map(|(i, p)| (*p, r0 * lerp(1.0, 0.25, i as f32 / l))).collect();
+                    let first = stems.tan.len();
                     tube(&mut stems, &Tube { pts: &pts, sides: if r0 > 0.006 { 5 } else { 3 }, tile: Vec2::ONE, round: 1.0, swell: &|_, _| 1.0, give: &|_| 0.0, torn: None });
+                    // Sheet bark faces up the stem. Leave the bud centre alone.
+                    let end = stems.tan.len() - 1;
+                    for t in &mut stems.tan[first..end] { t.w = -t.w }
                 }
                 if buds.is_empty() && left > 0.0 && !spots.is_empty() {
                     // Start again from somewhere that is already grown over.
