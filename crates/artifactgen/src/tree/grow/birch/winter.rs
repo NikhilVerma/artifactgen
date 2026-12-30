@@ -308,12 +308,12 @@ pub(super) fn hang(plan: &Plan, nodes: &[Node], stem: usize, limbs: &[Vec<usize>
             let at = g.base + g.axis * (size.x * (0.5 - foot.x)) - Vec3::Y * (size.y * foot.y);
             // A stroke is a pixel and a half wide at least, whichever way the card is stretched. So what it covers goes with its length in the picture.
             #[cfg(test)]
-            {
+            if tests::CARDS.with_borrow(|v| v.is_some()) {
                 // What the card really shows: the strokes of its picture, laid on the card in space, in the order a small picture drops them from the end.
                 let stretch = size / (q.hi - q.lo);
                 let lay = |p: Vec3| { let v = Vec2::new((p - q.base).dot(q.axis), p.y - q.base.y) * stretch; g.base + g.axis * v.x + Vec3::Y * v.y };
                 let wood: Vec<Vec<(Vec3, f32)>> = std::iter::once(nodes[..stem].iter().map(|n| (n.p, n.r)).collect()).chain(plan.wood[level].iter().flatten().cloned()).collect();
-                tests::CARDS.with_borrow_mut(|v| v.push((level + 1, q.twigs.iter().map(|t| (lay(t.0), lay(t.1))).collect(), wood)));
+                tests::CARDS.with_borrow_mut(|v| v.as_mut().unwrap().push((level + 1, q.twigs.iter().map(|t| (lay(t.0), lay(t.1))).collect(), wood)));
             }
             let long = |of: &Group, on: Vec2| of.twigs.iter().map(|t| (Vec2::new((t.1 - t.0).dot(of.axis), t.1.y - t.0.y) / on).length()).sum::<f32>();
             metres[pick].0 += long(g, Vec2::ONE);
@@ -483,16 +483,18 @@ mod tests {
     }
     type Card = (usize, Vec<(Vec3, Vec3)>, Vec<Vec<(Vec3, f32)>>);
     thread_local! {
-        /// For each far card: its level, the strokes one sees on it, and the wood drawn on that level.
-        pub(super) static CARDS: std::cell::RefCell<Vec<Card>> = const { std::cell::RefCell::new(vec![]) };
+        /// For each far card: its level, the strokes one sees on it, and the wood drawn on that level. Only the test that needs them switches it on.
+        pub(super) static CARDS: std::cell::RefCell<Option<Vec<Card>>> = const { std::cell::RefCell::new(None) };
     }
     /// On the finished far cards every twig has a way to drawn wood, whatever side one looks from and however small the picture is.
+    /// It follows the strokes, not the painted pixels, and lets pass 3 cm between two strokes and 15 cm to the wood.
     #[test]
     fn every_far_twig_hangs_on_drawn_wood() {
         let near = |q: Vec3, a: Vec3, b: Vec3| { let d = b - a; q.distance(a + d * ((q - a).dot(d) / d.length_squared().max(1e-12)).clamp(0., 1.)) };
         let mut bad = vec![];
         for h in [12., 20.] {
-            let trees: Vec<Vec<Card>> = (1..=12u32).into_par_iter().map(|seed| { CARDS.take(); bare(h, seed); CARDS.take() }).collect();
+            // One after another: a waiting thread would start the next tree and empty the list of this one.
+            let trees: Vec<Vec<Card>> = (1..=12u32).map(|seed| { CARDS.set(Some(vec![])); bare(h, seed); CARDS.take().unwrap() }).collect();
             for level in [1, 2] { for share in [1f32, 0.5, 0.25, 0.1] {
                 let all: Vec<(f32, f32)> = trees.par_iter().map(|cards| {
                     let (mut loose, mut sum) = (0., 0.);
@@ -510,8 +512,9 @@ mod tests {
                     }
                     (loose, sum)
                 }).collect();
+                assert!(all.iter().all(|a| a.1 > 0.), "{h} m level {level}: a tree without twigs");
                 let worst = all.iter().map(|(l, s)| l / s).fold(0., f32::max);
-                println!("far twigs {h} m level {level}, {share} of the strokes: {:.3} of their length hangs on nothing, at worst {worst:.3}", all.iter().map(|a| a.0).sum::<f32>() / all.iter().map(|a| a.1).sum::<f32>());
+                println!("far twigs {h} m level {level}, {share} of the strokes, {} trees, {:.0} m: {:.3} of their length hangs on nothing, at worst {worst:.3}", all.len(), all.iter().map(|a| a.1).sum::<f32>(), all.iter().map(|a| a.0).sum::<f32>() / all.iter().map(|a| a.1).sum::<f32>());
                 if worst > 0.02 { bad.push(format!("{h} m level {level}, {share}: {worst:.3}")) }
             } }
         }
