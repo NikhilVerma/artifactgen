@@ -13,7 +13,7 @@ import bevy_pbr::render::{
 import bevy_artifactgen::crown::past_shadow_maps;
 import bevy_artifactgen::wind::{bend, wind};
 
-import bevy_artifactgen::leaf::{card_normal, light_crown, light_leaf, rougher, unpushed};
+import bevy_artifactgen::leaf::{card_normal, leaned, light_crown, light_leaf, rougher, unpushed};
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -95,12 +95,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if !leaf { card = pbr.N; }
     var color: vec4<f32>;
     if shape.y > 0.0 {
+        var shine = vec4<f32>(leaned(card, normalize(pbr.world_normal), pbr.N, pbr.V), pbr.material.perceptual_roughness);
         pbr.material.perceptual_roughness = rougher(pbr.material.perceptual_roughness, wind.before.z);
+@if(LIGHTMAP)
+        shine = vec4<f32>(pbr.N, pbr.material.perceptual_roughness);
+        if !leaf { shine = vec4<f32>(pbr.N, pbr.material.perceptual_roughness); }
         pbr.world_normal = unpushed(pbr.world_normal, leaf);
 @if(VERTEX_UVS_B)
         sky *= in.uv_b;
-        let past = past_shadow_maps(pbr, card, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
-        let lit = light_crown(pbr, sky, leaf, card);
+        let past = past_shadow_maps(pbr, card, shine, false, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
+        let lit = light_crown(pbr, sky, leaf, card, shine, false);
         color = vec4<f32>(max(lit.rgb + past, vec3<f32>(0.0)), lit.a);
     } else {
         // No tree: the same light as the blades of a meadow, which take over from these plants further off.

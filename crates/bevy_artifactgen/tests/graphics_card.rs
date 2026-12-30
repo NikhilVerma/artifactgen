@@ -1256,6 +1256,52 @@ fn leaves_bounce_sky_light_and_wood_and_walls_do_not() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The sun's gloss on a black card of leaves that all lean by `lean` to the right, as one sees them, 20 degrees being 0.34. The sun stands 40 degrees to the right.
+fn glint(lean: f32, behind: bool) -> f32 {
+    use bevy_artifactgen::artifactgen::{glam, mesh::*, thing::*};
+    let mut app = app(16);
+    app.insert_resource(bevy::light::GlobalAmbientLight::NONE).insert_resource(Wind { strength: 0.0, ..default() });
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let mut picture = Image::new_target_texture(200, 200, TextureFormat::Rgba16Float, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::BLACK.into(), ..default() }, Hdr, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, bevy::core_pipeline::tonemapping::DebandDither::Disabled, Projection::from(PerspectiveProjection { fov: 0.1, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 1.0, 10.0).looking_at(Vec3::Y, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+        let to_sun = Quat::from_rotation_y(40f32.to_radians()) * Vec3::Z;
+        cmd.spawn((DirectionalLight { illuminance: 10_000.0, ..default() }, Transform::from_translation(to_sun).looking_at(Vec3::ZERO, Vec3::Y)));
+        let fill = |t: [u8; 4]| t.repeat(64 * 64);
+        let mut color = fill([0, 0, 0, 255]);
+        // A cut-out picture has a hole somewhere. The card does not show it.
+        for t in color[..64 * 4 * 4].chunks_exact_mut(4) { t[3] = 0 }
+        let bump = [127.5 + 127.5 * lean, 127.5, 127.5 + 127.5 * (1.0 - lean * lean).sqrt()].map(|v| v.round() as u8);
+        let tex = PbrTextures { albedo: Tex::new(64, 64, TexKind::Color, color), normal: Tex::new(64, 64, TexKind::Normal, fill([bump[0], bump[1], bump[2], 255])), orm: Tex::new(64, 64, TexKind::Linear, fill([255, 102, 0, 128])) };
+        let mut mesh = MeshData::default();
+        for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (1.0, 2.0), (-1.0, 2.0)] {
+            // As in a crown, the direction of the mesh is not the one of the card.
+            mesh.push(glam::Vec3::new(x, y, 0.0), glam::Vec3::new(0.0, 0.5, 1.0).normalize(), glam::Vec2::new(0.5 + x * 0.2, 0.7 - y * 0.2), glam::Vec4::new(1.0, 0.0, 0.0, 1.0), glam::Vec2::new(0.0, 1.0));
+        }
+        mesh.idx = vec![0, 1, 2, 0, 2, 3];
+        let turning = Some(Turning::draw(&[(&mesh, &tex)], 256, 0.0, 1e4));
+        let part = Part { name: "card".into(), at: glam::Vec3::ZERO, levels: vec![Level { mesh, tex: 0, until: 1e4 }], leafy: true, swings: 0.001 };
+        let h = upload_thing(&Baked { parts: vec![part], tex: vec![tex], turning, ms: 0.0 }, &mut meshes, &mut leaves, &mut far, &mut images);
+        let turn = Transform::from_rotation(Quat::from_rotation_y(if behind { std::f32::consts::PI } else { 0.0 }));
+        spawn_thing(&mut cmd, &h, turn, 1.0);
+    });
+    let image = shot(app).expect("the device refused");
+    let v: Vec<f32> = image.data.as_ref().unwrap().chunks_exact(2).map(|b| half::f16::from_le_bytes([b[0], b[1]]).to_f32()).collect();
+    (80..120).flat_map(|y| (80..120).map(move |x| (y * 200 + x) * 4)).map(|i| v[i + 1]).sum::<f32>() / 1600.0
+}
+/// A bend that leans to the right on the front of a leaf leans to the left in the world when the leaf is turned round, and the back of it to the
+/// right again. Once all leaves of a card seen from behind shone along the one direction of the card, and whole sprays flashed white.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_leaf_from_behind_keeps_its_own_lean() {
+    let [front, back] = [false, true].map(|behind| [0.34, -0.34].map(|lean| glint(lean, behind)));
+    println!("leaning to the sun and away from it: front {front:.5?}, back {back:.5?}");
+    for [to, away] in [front, back] { assert!(to > 0.0 && to > 5.0 * away, "the lean does not count: {to} and {away}") }
+    assert!((back[0] / front[0] - 1.0).abs() < 0.05, "the back shines otherwise than the front");
+}
+
 /// Light volumes light a tree too, alone or in a colour that the sky does not have.
 #[test]
 #[ignore = "needs a graphics card"]

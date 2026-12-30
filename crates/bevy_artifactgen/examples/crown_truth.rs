@@ -100,6 +100,8 @@ impl Scene {
 /// `way`: 1 straight from the sun, 2 straight from the sky, 3 sun by leaves, 4 sky by leaves, 5 by the ground.
 fn add(sum: &mut [f64; OUT], light: Vec3, way: usize) { for c in 0..3 { sum[c] += light[c] as f64; sum[way * 3 + c] += light[c] as f64 } }
 fn about(n: Vec3, r: &mut Rng) -> Vec3 { (n + r.round() * 0.9999).normalize_or(n) }
+/// What a leaf mirrors when one looks straight at it: `reflectance: 0.45` of `cover_base`, by Bevy's rule 0.16 r².
+const MIRROR: f32 = 0.16 * 0.45 * 0.45;
 /// The way a dull mirror with this roughness faces, as seen along `d`, and how much light it gives back that way (Schlick).
 fn facet(n: Vec3, d: Vec3, alpha: f32, r: &mut Rng) -> (Vec3, f32) {
     // Heitz 2018, "Sampling the GGX Distribution of Visible Normals".
@@ -116,7 +118,7 @@ fn facet(n: Vec3, d: Vec3, alpha: f32, r: &mut Rng) -> (Vec3, f32) {
     let m = t1 * x + t2 * y + v * (1.0 - x * x - y * y).max(0.0).sqrt();
     let m = Vec3::new(m.x * alpha, m.y * alpha, m.z.max(1e-6)).normalize();
     let m = (t * m.x + b * m.y + n * m.z).normalize();
-    (m, 0.04 + 0.96 * (1.0 + d.dot(m)).clamp(0.0, 1.0).powi(5))
+    (m, MIRROR + (1.0 - MIRROR) * (1.0 + d.dot(m)).clamp(0.0, 1.0).powi(5))
 }
 /// Smith's share of facets that others do not hide, for one way.
 fn seen(cos: f32, alpha: f32) -> f32 { 2.0 * cos / (cos + (alpha * alpha + (1.0 - alpha * alpha) * cos * cos).sqrt()) }
@@ -247,7 +249,8 @@ fn main() {
                         // The picture's rows run down.
                         let up = ((f * a[0] - e * b[0]) / -det).normalize_or_zero();
                         let [x, y] = k.turn[x].map(|v| v as f32 / 127.0);
-                        // Seen from behind, a bump leans the same way in the world and only faces the eye.
+                        // Seen from behind, a bump is a dent and leans the other way.
+                        let (x, y) = if right.cross(up).dot(n) < 0.0 { (-x, -y) } else { (x, y) };
                         lean = (right * x + up * y + n * (1.0 - x * x - y * y).max(0.05).sqrt()).normalize();
                         if lean.dot(d) > -0.02 { lean = n }
                     }
@@ -259,7 +262,7 @@ fn main() {
                         let h = (to_sun - d).normalize();
                         let (nh, a2) = (lean.dot(h), alpha * alpha);
                         let spread = a2 / (std::f32::consts::PI * (nh * nh * (a2 - 1.0) + 1.0).powi(2));
-                        let fresnel = 0.04 + 0.96 * (1.0 - to_sun.dot(h)).clamp(0.0, 1.0).powi(5);
+                        let fresnel = MIRROR + (1.0 - MIRROR) * (1.0 - to_sun.dot(h)).clamp(0.0, 1.0).powi(5);
                         add(&mut sum, w * sun * (spread * fresnel * seen(nl, alpha) * seen(nv, alpha) / (4.0 * nv) * show), if soil { 5 } else if step == 0 { 1 } else { 3 });
                     }
                     if r.f() < mirrors {

@@ -384,6 +384,14 @@ The passes below were traced before the last changes, at 3.5 and 5.8 ms.
 
 Of the light a leaf passes on, how much goes through it? In green, medians, with 0.04 taken off for the gloss of its skin (a usual value, not measured here): ANGERS 0.66 (93 leaves with 35 to 70 micrograms of chlorophyll per cm2), LOPEX 0.61 and 0.65 (14 and 17 fresh leaves). With 0.03 or 0.05 for the gloss it is 0.58 to 0.72. Neither file names the species. We use 0.65 for oak, beech and birch. Sources: Jacquemoud et al. 2003 (ANGERS), Hosgood et al. 1993 (LOPEX93), both listed at https://data.ecosis.org. Only our averages are kept, not the tables.
 
+## Gloss of tree leaves (30 December 2026)
+
+- **How rough a leaf is: 0.35, for beech, and we have not read the paper.** The number comes from search excerpts of papers by Bousquet, Jacquemoud and others (2005 and later). One excerpt says about 0.35 for beech at all wavelengths, another gives 0.32 with a refractive index of 1.42 and does not name the leaf clearly. The papers themselves did not open for us. Whoever can open them should check: https://www.ipgp.fr/~jacquemoud/publications/bousquet2005a.pdf and bousquet2005b.pdf.
+- **What we did read:** Habel et al. 2007 quote the range of those fits as 0.078 to 0.5 for roughness and 1.2 to 1.7 for the refractive index (https://www.cg.tuwien.ac.at/research/publications/2007/Habel_2007_RTT/Habel_2007_RTT-Preprint.pdf). Our index is 1.44, which mirrors 0.032 of the light from straight ahead.
+- **Oak and birch have no value of their own.** We take the one for beech. A paper on red oak, maple and sweetgum fits light through the leaf, and its roughness says nothing about the gloss (Roth et al. 2021, "Leaf Bidirectional Transmittance Distribution Function Estimates and Models for Select Deciduous Tree Species", https://doi.org/10.1109/TGRS.2021.3052877).
+- **The paper's roughness counts as `alpha` here.** Engines store its root: 0.592. We did not check whether their formula and the GGX formula of engines mean quite the same by it.
+- **How much a leaf is bent.** We measured six scanned sets by ambientCG (CC0, https://ambientcg.com, LeafSet012, 014, 016, 018, 023, 024) and use none of their pictures. The spread `s = 2 (1 - m²) / (3m - m³)`, with `m` the length of the mean direction over one leaf: green oak 0.045 to 0.050 without its rim, which a scan rounds off, autumn oak 0.064 to 0.070, four other sets of green leaves 0.023 to 0.051. Our painted oak leaf has 0.046.
+
 ## Meadows, 27 December 2026
 
 Goal: grass to the horizon without a line, a pop or a change of colour, for 200,000 triangles per 100 m². Judged beside the truth: the full plants everywhere, at a hundred times the triangles and more.

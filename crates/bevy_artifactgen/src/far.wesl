@@ -117,8 +117,10 @@ fn fragment(in: Out) -> FragmentOutput {
         let right = right_of(in.eye.xyz);
         card = normalize(turned * one_leaf(right * in.card.x + cross(in.eye.xyz, right) * in.card.y + in.eye.xyz * surface.z, facing.xyz, in.eye.xyz, pixel));
     }
-    let past = past_shadow_maps(pbr, card, metallic_roughness_texture, base_color_sampler, shape, m);
-    let color = vec4<f32>(max(light_crown(pbr, vec2<f32>(select(facing.w, surface.x, facing.w < 0.0), surface.x), leaf, card).rgb + past, vec3<f32>(0.0)), 1.0);
+    // The gloss of a whole clump goes by its soft direction.
+    let shine = vec4<f32>(pbr.N, pbr.material.perceptual_roughness);
+    let past = past_shadow_maps(pbr, card, shine, true, metallic_roughness_texture, base_color_sampler, shape, m);
+    let color = vec4<f32>(max(light_crown(pbr, vec2<f32>(select(facing.w, surface.x, facing.w < 0.0), surface.x), leaf, card, shine, true).rgb + past, vec3<f32>(0.0)), 1.0);
     out.color = main_pass_post_lighting_processing(pbr, color);
     return out;
 }

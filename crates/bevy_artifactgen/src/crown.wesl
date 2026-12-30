@@ -10,7 +10,7 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_view,
 };
 
-import bevy_artifactgen::leaf::{far_side, glossy_side, near_side, sun_seen};
+import bevy_artifactgen::leaf::{sun_on_leaf, sun_seen};
 
 const VIEWS = 8.0;
 const RIM = 6.0 / 256.0;
@@ -65,8 +65,8 @@ fn own_shade(to: vec3<f32>, depths: texture_2d<f32>, way: sampler, shape: vec4<f
 
 // What to add to Bevy's light so that each sun keeps its shade past its shadow maps, on both sides of a leaf. Never above zero: it can
 // only take away sunlight that Bevy has let through, so a real shadow stays a shadow. It fades in over the last fifth of their range,
-// so there is no edge to walk through. `card`: as in `light_crown`.
-fn past_shadow_maps(pbr: PbrInput, card: vec3<f32>, depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<f32>) -> vec3<f32> {
+// so there is no edge to walk through. `card`, `shine` and `clump`: as in `light_crown`.
+fn past_shadow_maps(pbr: PbrInput, card: vec3<f32>, shine: vec4<f32>, clump: bool, depths: texture_2d<f32>, way: sampler, shape: vec4<f32>, m: mat4x4<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     if shape.y * shape.z <= 0.0 || (pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u { return sum; }
     let z = position_world_to_view(pbr.world_position.xyz).z;
@@ -85,11 +85,7 @@ fn past_shadow_maps(pbr: PbrInput, card: vec3<f32>, depths: texture_2d<f32>, way
         let diffuse = (flags & DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT) != 0u;
 @else
         let diffuse = true;
-        // The two sides of a leaf. Its gloss goes by the soft direction, all else by the card, see `sun_by_card`.
-        var front = glossy_side(pbr);
-        var own = near_side(pbr, card);
-        var back = far_side(pbr, pbr.world_position.xyz, card);
-        sum -= ((directional_light(i, &front, false) + directional_light(i, &own, diffuse)) * there.x + directional_light(i, &back, diffuse) * there.y) * hidden;
+        sum -= sun_on_leaf(pbr, i, card, shine, clump, there, diffuse) * hidden;
     }
     return sum * view.exposure;
 }

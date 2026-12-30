@@ -70,6 +70,9 @@ impl Leafage {
 pub(super) fn slot(k: usize, u: f32, v: f32) -> Vec2 {
     Vec2::new((k % SIDE) as f32 + 0.5 + 0.47 * u, (k / SIDE) as f32 + 0.985 - 0.97 * v) / SIDE as f32
 }
+/// How rough the blade of a tree's leaf is, as engines count it: the root of the roughness that a gloss formula takes. That is 0.35 for beech,
+/// after Bousquet and others (2005), read in excerpts only. For oak and birch we found no value, so they take the same.
+const BLADE: f32 = 0.592;
 struct Leaf {
     at: Vec2,
     dir: Vec2,
@@ -610,7 +613,7 @@ pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth:
                         tilt + l.dir * (curl * 1.6 * along.powi(3)) + across * (curl * s * s + 0.18 * s)
                     } else { tilt };
                     let c = l.color * (1.0 + 0.10 * noise(Vec3::new(p.x * 90.0, p.y * 90.0, i as f32), seed)) * (1.0 - 0.12 * smoothstep(0.7, 1.0, along));
-                    hit = Some((c.lerp(c * 1.5 + 0.02, vein * 0.5), tilt.extend(1.0).normalize(), if k == Leafage::Hedge { 0.42 } else { 0.55 }));
+                    hit = Some((c.lerp(c * 1.5 + 0.02, vein * 0.5), tilt.extend(1.0).normalize(), if k == Leafage::Hedge { 0.42 } else { BLADE }));
                     owner = j as u16;
                 }
             }
@@ -640,11 +643,37 @@ pub(super) fn paint_sprays(k: Leafage, seed: u32, size: u32, tint: Vec3, growth:
         normal: Tex::new(n as u32, n as u32, TexKind::Normal, b),
         orm: Tex::new(n as u32, n as u32, TexKind::Linear, c),
     };
-    if matches!(k, Leafage::Pine | Leafage::Oak) { spray_mips(&mut tex, k, &things, &owner, tint) } else { keep_cover(&mut tex.albedo) }
+    if matches!(k, Leafage::Pine | Leafage::Oak) { spray_mips(&mut tex, k, &things, &owner, tint) } else {
+        rough_mips(&mut tex, &coverage);
+        keep_cover(&mut tex.albedo)
+    }
     for (p, d) in tex.albedo.mips[0].chunks_exact_mut(4).zip(coverage) {
         p[3] = d;
     }
     tex
+}
+/// A real leaf is bent, so its glint is spread. In a smaller copy of the picture the bends of a leaf average to flat, and it would flash like a
+/// scrap of paper. What the mean direction lost in length says how far the directions under it spread (von Mises-Fisher), and that much
+/// rougher the copy has to be. `mean` is the plain mean of unit directions. The same sum as for the leaves of a crown in `bevy_artifactgen`.
+fn rougher(own: f32, mean: Vec3) -> f32 {
+    let m = mean.length().clamp(0.05, 1.0);
+    (own.powi(4) + 2.0 * (1.0 - m * m) / (3.0 * m - m.powi(3))).sqrt().sqrt().min(1.0)
+}
+/// That for pictures whose smaller copies are plain averages. `solid`: the cut-out of the full picture.
+fn rough_mips(tex: &mut PbrTextures, solid: &[u8]) {
+    let side = tex.normal.size as usize;
+    // Sums over four pixels of the copy before: directions, roughness, how many.
+    let mut sums: Vec<(Vec3, f32, f32)> = tex.normal.mips[0].chunks_exact(4).zip(tex.orm.mips[0].chunks_exact(4)).zip(solid).map(|((n, r), a)| {
+        if *a < 128 { return (Vec3::ZERO, 0.0, 0.0) }
+        ((Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) / 127.5 - 1.0).normalize_or(Vec3::Z), r[1] as f32 / 255.0, 1.0)
+    }).collect();
+    let mut wide = side;
+    for m in tex.orm.mips.iter_mut().skip(1) {
+        let n = wide / 2;
+        sums = (0..n * n).map(|o| [0, 1, wide, wide + 1].iter().map(|k| sums[(o / n * wide + o % n) * 2 + k]).fold((Vec3::ZERO, 0.0, 0.0), |t, s| (t.0 + s.0, t.1 + s.1, t.2 + s.2))).collect();
+        for (p, s) in m.chunks_exact_mut(4).zip(&sums).filter(|(_, s)| s.2 > 0.0) { p[1] = to_u8(rougher(s.1 / s.2, s.0 / s.2)) }
+        wide = n;
+    }
 }
 /// Which stroke shows in each pixel of picture `i`, `cell` pixels wide, and how deep inside it the pixel lies, in pixels.
 /// As in the full picture, later strokes cover earlier ones.
@@ -724,7 +753,7 @@ fn spray_mips(tex: &mut PbrTextures, kind: Leafage, sprays: &[Vec<Leaf>], owner:
             }
         }
         for (t, l) in sums.iter_mut().zip(&sprays[i]).filter(|(t, _)| t.3 == 0.0) {
-            *t = (l.color * tint * if l.line { FLAT } else { 1.0 }, l.lean.extend(if l.line { 0.7 } else { 1.0 }).normalize(), if l.line { 178.0 } else { 140.0 }, 1.0);
+            *t = (l.color * tint * if l.line { FLAT } else { 1.0 }, l.lean.extend(if l.line { 0.7 } else { 1.0 }).normalize(), if l.line { 178.0 } else { BLADE * 255.0 }, 1.0);
         }
         (sums, seen)
     }).collect();
@@ -755,7 +784,7 @@ fn spray_mips(tex: &mut PbrTextures, kind: Leafage, sprays: &[Vec<Leaf>], owner:
             };
             let look = |t: Sum| {
                 let bump = t.1.normalize_or(Vec3::Z) * 0.5 + 0.5;
-                (t.0 / t.3, bump.to_array().map(to_u8), (t.2 / t.3).round() as u8)
+                (t.0 / t.3, bump.to_array().map(to_u8), to_u8(rougher(t.2 / t.3 / 255.0, t.1 / t.3)))
             };
             let (score, mut looks): (Vec<f32>, Vec<_>) = strokes(kind, i, &sprays[i], cell).into_iter().enumerate().map(|(o, (value, j))| (value, (j != NONE).then(|| {
                 let t = under(o, j);
@@ -815,6 +844,30 @@ pub(super) fn keep_cover(t: &mut Tex) {
 mod tests {
     use super::*;
     use crate::{skin::TreeKind, tree::generate_tree};
+    /// What a smaller copy of a bent leaf loses in bends it must gain in roughness, or whole leaves flash white.
+    #[test]
+    fn a_smaller_picture_of_a_bent_leaf_is_rougher() {
+        assert!((rougher(0.55, Vec3::Z) - 0.55).abs() < 1e-6, "a flat leaf changes");
+        // Two halves folded up by 0.28 each, with a leaf's own roughness: by hand from the formula.
+        let fold = (Vec3::new(0.28, 0.0, 1.0).normalize() + Vec3::new(-0.28, 0.0, 1.0).normalize()) * 0.5;
+        let m = 1.0 / (1.0f32 + 0.28 * 0.28).sqrt();
+        let want = (0.55f32.powi(4) + 2.0 * (1.0 - m * m) / (3.0 * m - m * m * m)).powf(0.25);
+        assert!((rougher(0.55, fold) - want).abs() < 1e-5 && want > 0.62 && want < 0.66, "{want}");
+        let mut wrong = vec![];
+        for k in [Leafage::Oak, Leafage::Pine, Leafage::Beech, Leafage::Birch, Leafage::Hedge, Leafage::Ivy, Leafage::Reed, Leafage::Beard] {
+            let t = paint_tree(k, 3, 512, Vec3::ONE, 1.0);
+            let mean = |i: usize| {
+                let v: Vec<f32> = t.orm.mips[i].chunks_exact(4).zip(t.albedo.mips[i].chunks_exact(4)).filter(|(_, a)| a[3] >= 128).map(|(p, _)| p[1] as f32 / 255.0).collect();
+                v.iter().sum::<f32>() / v.len() as f32
+            };
+            let all: Vec<f32> = (0..5).map(mean).collect();
+            println!("{k:?}: {all:.3?}");
+            // The leaf of an ivy is almost flat, and the two halves of a reed stay apart even in small copies. They have little to lose.
+            let least = if matches!(k, Leafage::Ivy | Leafage::Reed) { 0.005 } else { 0.015 };
+            if !(all.windows(2).all(|w| w[1] > w[0] - 0.01) && all[4] > all[0] + least && all[4] < 0.95) { wrong.push(k) }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
     /// The cards of an oak grow with the tree, but its leaves must not: once a 20 m oak had leaves of 14 cm.
     #[test]
     fn leaves_of_tall_oaks_keep_their_size() {
