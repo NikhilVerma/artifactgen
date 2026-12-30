@@ -23,7 +23,15 @@ const OUT: usize = 25;
 const BOUNCES: usize = 24;
 
 struct Skin { rgba: Vec<u8>, pass: Vec<u8>, rough: Vec<u8>, turn: Vec<[i8; 2]>, w: usize, h: usize, leaf: bool }
-struct Tri { p: [Vec3; 3], uv: [[f32; 2]; 3], skin: u16, near: bool }
+/// `axes`: does red of the normal map lean to the right of the picture (1) or to the left (-1), and green up (1) or down (-1)? From the tangents of the mesh.
+struct Tri { p: [Vec3; 3], uv: [[f32; 2]; 3], axes: [f32; 2], skin: u16, near: bool }
+/// Right and up of the picture on a triangle with the sides `e` and `f`, if its corners show any picture at all.
+fn picture(uv: &[[f32; 2]; 3], e: Vec3, f: Vec3) -> Option<(Vec3, Vec3)> {
+    let (a, b) = ([0, 1].map(|i| uv[1][i] - uv[0][i]), [0, 1].map(|i| uv[2][i] - uv[0][i]));
+    let det = a[0] * b[1] - a[1] * b[0];
+    // The picture's rows run down.
+    (det.abs() > 1e-12).then(|| (((e * b[1] - f * a[1]) / det).normalize_or_zero(), ((f * a[0] - e * b[0]) / -det).normalize_or_zero()))
+}
 struct Node { lo: Vec3, hi: Vec3, at: u32, n: u32 }
 struct Scene { tris: Vec<Tri>, nodes: Vec<Node>, skins: Vec<Skin>, tint: Option<([f32; 3], f32)>, mean: Vec<[f32; 3]>, linear: [f32; 256] }
 struct Rng(u64);
@@ -100,8 +108,9 @@ impl Scene {
 /// `way`: 1 straight from the sun, 2 straight from the sky, 3 sun by leaves, 4 sky by leaves, 5 by the ground.
 fn add(sum: &mut [f64; OUT], light: Vec3, way: usize) { for c in 0..3 { sum[c] += light[c] as f64; sum[way * 3 + c] += light[c] as f64 } }
 fn about(n: Vec3, r: &mut Rng) -> Vec3 { (n + r.round() * 0.9999).normalize_or(n) }
-/// What a leaf mirrors when one looks straight at it: `reflectance: 0.45` of `cover_base`, by Bevy's rule 0.16 r².
-const MIRROR: f32 = 0.16 * 0.45 * 0.45;
+/// What leaves and wood of a tree mirror when one looks straight at them. `upload_thing` keeps Bevy's own reflectance of 0.5, and Bevy's rule
+/// is 0.16 r². The 0.45 of `cover_base` is for small plants only.
+const MIRROR: f32 = 0.16 * 0.5 * 0.5;
 /// The way a dull mirror with this roughness faces, as seen along `d`, and how much light it gives back that way (Schlick).
 fn facet(n: Vec3, d: Vec3, alpha: f32, r: &mut Rng) -> (Vec3, f32) {
     // Heitz 2018, "Sampling the GGX Distribution of Visible Normals".
@@ -181,6 +190,7 @@ fn main() {
     if walk.is_some() { let oak = stand.remove(4); stand.insert(0, oak) }
     if thirty { stand.insert(0, (stand[0].0, 60.0, -36.0)) }
     if seventy.is_some() { stand = vec![(0, 0.0, 0.0)] }
+    let mut ways = [[0usize; 2]; 2];
     for (n, (kind, x, z)) in stand.into_iter().enumerate() {
         let turn = bevy::math::Quat::from_rotation_y(x * 1.7 + z);
         for p in baked[kind].parts.iter().filter(|p| p.name != "far") {
@@ -189,14 +199,20 @@ fn main() {
             for t in l.mesh.idx.chunks_exact(3) {
                 let at = |i: u32| { let v: artifactgen::glam::Vec3 = l.mesh.pos[i as usize] + p.at; turn * Vec3::new(v.x, v.y, v.z) + Vec3::new(x, 0.0, z) };
                 let uv = |i: u32| { let u = l.mesh.uv[i as usize]; [u.x, u.y] };
-                s.tris.push(Tri { p: [at(t[0]), at(t[1]), at(t[2])], uv: [uv(t[0]), uv(t[1]), uv(t[2])], skin: (first[kind] + l.tex) as u16, near: n == 0 && p.leafy });
+                let (p3, uv3) = ([at(t[0]), at(t[1]), at(t[2])], [uv(t[0]), uv(t[1]), uv(t[2])]);
+                let (normal, tangent) = (l.mesh.nrm[t[0] as usize], l.mesh.tan[t[0] as usize]);
+                let world = |v: artifactgen::glam::Vec3| turn * Vec3::new(v.x, v.y, v.z);
+                let across = normal.cross(tangent.truncate()) * tangent.w;
+                let axes = picture(&uv3, p3[1] - p3[0], p3[2] - p3[0]).map_or([1.0, -1.0], |(right, up)| [world(tangent.truncate()).dot(right), world(across).dot(up)].map(|d| if d < 0.0 { -1.0 } else { 1.0 }));
+                if n == 0 && p.leafy { ways[(axes[0] < 0.0) as usize][(axes[1] < 0.0) as usize] += 1 }
+                s.tris.push(Tri { p: p3, uv: uv3, axes, skin: (first[kind] + l.tex) as u16, near: n == 0 && p.leafy });
             }
         }
     }
     let mut nodes = vec![];
     build(&mut s.tris, 0, &mut nodes);
     s.nodes = nodes;
-    println!("{} triangles, {paths} paths a pixel", s.tris.len());
+    println!("{} triangles, {paths} paths a pixel; on the near leaves green leans up on {} and down on {}, red to the left on {}", s.tris.len(), ways[0][0] + ways[1][0], ways[0][1] + ways[1][1], ways[1][0] + ways[1][1]);
     let (eye, to, fov) = if seventy.is_some() { (Vec3::new(0.0, 3.0, 70.0), Vec3::new(0.0, 3.0, 0.0), 0.12) } else if let Some(far) = walk { (Vec3::new(-52.0, 1.7, far - 112.0), Vec3::new(-52.0, 5.5, -112.0), number("lens=").unwrap_or(0.26)) } else if thirty { (Vec3::new(78.0, 1.7, -12.0), Vec3::new(60.0, 5.2, -36.0), 0.45f32) } else if a.iter().any(|w| w == "canopy") { (Vec3::new(4.9, 1.5, -10.6), Vec3::new(6.9, 7.0, -13.4), 1.0) } else { (Vec3::new(0.0, 1.7, 1.0), Vec3::new(5.4, 5.4, -13.0), 0.85) };
     let front = (to - eye).normalize();
     let right = front.cross(Vec3::Y).normalize();
@@ -241,16 +257,11 @@ fn main() {
                     // The way the picture says this spot leans. Right and up on it follow from the corners.
                     let (t, k) = (&s.tris[j as usize], &s.skins[s.tris[j as usize].skin as usize]);
                     let (e, f) = (t.p[1] - t.p[0], t.p[2] - t.p[0]);
-                    let (a, b) = ([0, 1].map(|i| t.uv[1][i] - t.uv[0][i]), [0, 1].map(|i| t.uv[2][i] - t.uv[0][i]));
-                    let det = a[0] * b[1] - a[1] * b[0];
                     let mut lean = n;
-                    if det.abs() > 1e-12 {
-                        let right = ((e * b[1] - f * a[1]) / det).normalize_or_zero();
-                        // The picture's rows run down.
-                        let up = ((f * a[0] - e * b[0]) / -det).normalize_or_zero();
-                        let [x, y] = k.turn[x].map(|v| v as f32 / 127.0);
+                    if let Some((right, up)) = picture(&t.uv, e, f) {
                         // Seen from behind, a bump is a dent and leans the other way.
-                        let (x, y) = if right.cross(up).dot(n) < 0.0 { (-x, -y) } else { (x, y) };
+                        let side = if e.cross(f).dot(n) < 0.0 { -1.0 } else { 1.0 };
+                        let [x, y] = [0, 1].map(|i| k.turn[x][i] as f32 / 127.0 * t.axes[i] * side);
                         lean = (right * x + up * y + n * (1.0 - x * x - y * y).max(0.05).sqrt()).normalize();
                         if lean.dot(d) > -0.02 { lean = n }
                     }

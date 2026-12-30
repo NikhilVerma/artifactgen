@@ -1256,8 +1256,9 @@ fn leaves_bounce_sky_light_and_wood_and_walls_do_not() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The sun's gloss on a black card of leaves that all lean by `lean` to the right, as one sees them, 20 degrees being 0.34. The sun stands 40 degrees to the right.
-fn glint(lean: f32, behind: bool) -> f32 {
+/// The gloss on a black card of leaves that all lean by `lean` to the right, as one sees them, 20 degrees being 0.34. The sun stands `sun` degrees to
+/// the right, over 90 behind the card. The lamp, if there is one, stands three metres off, 40 degrees to the right.
+fn glint(lean: f32, behind: bool, sun: Option<f32>, lamp: bool) -> f32 {
     use bevy_artifactgen::artifactgen::{glam, mesh::*, thing::*};
     let mut app = app(16);
     app.insert_resource(bevy::light::GlobalAmbientLight::NONE).insert_resource(Wind { strength: 0.0, ..default() });
@@ -1267,8 +1268,9 @@ fn glint(lean: f32, behind: bool) -> f32 {
         let picture = images.add(picture);
         cmd.spawn((Camera3d::default(), Camera { clear_color: Color::BLACK.into(), ..default() }, Hdr, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, bevy::core_pipeline::tonemapping::DebandDither::Disabled, Projection::from(PerspectiveProjection { fov: 0.1, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 1.0, 10.0).looking_at(Vec3::Y, Vec3::Y)));
         cmd.insert_resource(Target(picture));
-        let to_sun = Quat::from_rotation_y(40f32.to_radians()) * Vec3::Z;
-        cmd.spawn((DirectionalLight { illuminance: 10_000.0, ..default() }, Transform::from_translation(to_sun).looking_at(Vec3::ZERO, Vec3::Y)));
+        let to = |degrees: f32| Quat::from_rotation_y(degrees.to_radians()) * Vec3::Z;
+        if let Some(sun) = sun { cmd.spawn((DirectionalLight { illuminance: 10_000.0, ..default() }, Transform::from_translation(to(sun)).looking_at(Vec3::ZERO, Vec3::Y))); }
+        if lamp { cmd.spawn((PointLight { intensity: 200_000.0, range: 20.0, ..default() }, Transform::from_translation(Vec3::Y + to(40.0) * 3.0))); }
         let fill = |t: [u8; 4]| t.repeat(64 * 64);
         let mut color = fill([0, 0, 0, 255]);
         // A cut-out picture has a hole somewhere. The card does not show it.
@@ -1296,10 +1298,34 @@ fn glint(lean: f32, behind: bool) -> f32 {
 #[test]
 #[ignore = "needs a graphics card"]
 fn a_leaf_from_behind_keeps_its_own_lean() {
-    let [front, back] = [false, true].map(|behind| [0.34, -0.34].map(|lean| glint(lean, behind)));
+    let [front, back] = [false, true].map(|behind| [0.34, -0.34].map(|lean| glint(lean, behind, Some(40.0), false)));
     println!("leaning to the sun and away from it: front {front:.5?}, back {back:.5?}");
     for [to, away] in [front, back] { assert!(to > 0.0 && to > 5.0 * away, "the lean does not count: {to} and {away}") }
     assert!((back[0] / front[0] - 1.0).abs() < 0.05, "the back shines otherwise than the front");
+}
+/// With the sun behind it a leaf does not shine, even where its bend leans towards the sun. The card is black, so nothing comes through either.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_leaf_does_not_shine_with_the_sun_behind_it() {
+    for behind in [false, true] {
+        let v = glint(0.34, behind, Some(100.0), false);
+        println!("sun behind the card, seen from the {}: {v:.6}", if behind { "back" } else { "front" });
+        assert!(v < 1e-4, "a leaf shines with the sun behind it: {v}");
+    }
+}
+/// Near a lamp the suns go another way through the shader. Sun and lamp together must still be the sum of both.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_lamp_close_by_leaves_the_sun_on_a_leaf_alone() {
+    for behind in [false, true] {
+        let lamp = glint(0.34, behind, None, true);
+        assert!(lamp > 0.01, "the lamp does not reach the card: {lamp}");
+        for sun in [40.0, 100.0] {
+            let (alone, both) = (glint(0.34, behind, Some(sun), false), glint(0.34, behind, Some(sun), true));
+            println!("sun at {sun} degrees {alone:.5}, lamp {lamp:.5}, both {both:.5}");
+            assert!((both - lamp - alone).abs() < 0.01 * (lamp + alone), "sun {alone} and lamp {lamp} make {both}");
+        }
+    }
 }
 
 /// Light volumes light a tree too, alone or in a colour that the sky does not have.

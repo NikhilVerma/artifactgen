@@ -661,16 +661,25 @@ fn rougher(own: f32, mean: Vec3) -> f32 {
 }
 /// That for pictures whose smaller copies are plain averages. `solid`: the cut-out of the full picture.
 fn rough_mips(tex: &mut PbrTextures, solid: &[u8]) {
-    let side = tex.normal.size as usize;
-    // Sums over four pixels of the copy before: directions, roughness, how many.
-    let mut sums: Vec<(Vec3, f32, f32)> = tex.normal.mips[0].chunks_exact(4).zip(tex.orm.mips[0].chunks_exact(4)).zip(solid).map(|((n, r), a)| {
-        if *a < 128 { return (Vec3::ZERO, 0.0, 0.0) }
-        ((Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) / 127.5 - 1.0).normalize_or(Vec3::Z), r[1] as f32 / 255.0, 1.0)
-    }).collect();
-    let mut wide = side;
-    for m in tex.orm.mips.iter_mut().skip(1) {
+    // Direction, roughness and count, summed over solid pixels.
+    type Sum = (Vec3, f32, f32);
+    fn four(wide: usize, at: impl Fn(usize) -> Sum) -> Vec<Sum> {
         let n = wide / 2;
-        sums = (0..n * n).map(|o| [0, 1, wide, wide + 1].iter().map(|k| sums[(o / n * wide + o % n) * 2 + k]).fold((Vec3::ZERO, 0.0, 0.0), |t, s| (t.0 + s.0, t.1 + s.1, t.2 + s.2))).collect();
+        (0..n * n).map(|o| [0, 1, wide, wide + 1].iter().map(|k| at((o / n * wide + o % n) * 2 + k)).fold((Vec3::ZERO, 0.0, 0.0), |t, s| (t.0 + s.0, t.1 + s.1, t.2 + s.2))).collect()
+    }
+    let mut wide = tex.normal.size as usize;
+    let (base, copies) = tex.orm.mips.split_first_mut().unwrap();
+    let bump = &tex.normal.mips[0];
+    // The full picture is read pixel by pixel. Sums of its size would take 320 MiB at 4096.
+    let full = |o: usize| {
+        if solid[o] < 128 { return (Vec3::ZERO, 0.0, 0.0) }
+        let n = Vec3::new(bump[o * 4] as f32, bump[o * 4 + 1] as f32, bump[o * 4 + 2] as f32) / 127.5 - 1.0;
+        (n.normalize_or(Vec3::Z), base[o * 4 + 1] as f32 / 255.0, 1.0)
+    };
+    let mut sums = vec![];
+    for (level, m) in copies.iter_mut().enumerate() {
+        let n = wide / 2;
+        sums = if level == 0 { four(wide, full) } else { four(wide, |o| sums[o]) };
         for (p, s) in m.chunks_exact_mut(4).zip(&sums).filter(|(_, s)| s.2 > 0.0) { p[1] = to_u8(rougher(s.1 / s.2, s.0 / s.2)) }
         wide = n;
     }
@@ -862,6 +871,12 @@ mod tests {
             };
             let all: Vec<f32> = (0..5).map(mean).collect();
             println!("{k:?}: {all:.3?}");
+            // The blades of trees have the roughness of a beech leaf, and most of their full picture is blade.
+            if matches!(k, Leafage::Oak | Leafage::Beech | Leafage::Birch) {
+                let blade = t.orm.mips[0].chunks_exact(4).zip(t.albedo.mips[0].chunks_exact(4)).filter(|(p, a)| a[3] >= 128 && p[1] == 151).count();
+                let solid = t.albedo.mips[0].chunks_exact(4).filter(|a| a[3] >= 128).count();
+                if blade * 2 < solid { wrong.push(k) }
+            }
             // The leaf of an ivy is almost flat, and the two halves of a reed stay apart even in small copies. They have little to lose.
             let least = if matches!(k, Leafage::Ivy | Leafage::Reed) { 0.005 } else { 0.015 };
             if !(all.windows(2).all(|w| w[1] > w[0] - 0.01) && all[4] > all[0] + least && all[4] < 0.95) { wrong.push(k) }
