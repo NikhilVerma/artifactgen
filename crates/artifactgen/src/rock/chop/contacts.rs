@@ -6,6 +6,37 @@ const DT: f32 = 1.0 / 240.0;
 // Start solving half a millimetre early. A positive gap still permits closing.
 const SKIN: f32 = 0.0005;
 
+impl Body {
+    pub(super) fn near(&self, other: &Body) -> bool {
+        self.x.distance(other.x) <= self.reach + other.reach + SKIN
+    }
+}
+
+// A blow can reach a second pile later in the fall. Flood through
+// overlapping bounds before applying gravity, even up a stack whose
+// pieces arrived in reverse order. Keep indices stable for warm starts.
+fn wake(b: &mut [Body], step: usize) {
+    while b.iter().any(|body| body.sleeping) {
+        let mut changed = false;
+        for i in 0..b.len() {
+            if b[i].sleeping {
+                continue;
+            }
+            for j in 0..b.len() {
+                if b[j].sleeping && b[i].near(&b[j]) {
+                    b[j].sleeping = false;
+                    let pose = b[j].path[0];
+                    b[j].path.resize(1 + (step - 1) / 4, pose);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Hit {
     key: usize,
@@ -191,6 +222,9 @@ fn spread_support(points: &[Point], supported: &mut [bool]) {
 fn advance(b: &mut [Body], points: &[Point], supported: &mut [bool], step: usize) {
     spread_support(points, supported);
     for (i, body) in b.iter_mut().enumerate() {
+        if body.sleeping {
+            continue;
+        }
         body.w = body.w.clamp_length_max(25.);
         body.x += body.v * DT;
         body.q = (Quat::from_scaled_axis(body.w * DT) * body.q).normalize();
@@ -226,24 +260,32 @@ pub(super) fn tumble(
     let n = b.len();
     // A convex wrap can bridge a hollow. Subtract only the interlock
     // present in the intact rock, separately for each direction.
-    let mut slack = vec![0f32; n * n];
+    // Keep only actual overlaps. A long replay can leave many isolated stones.
+    let mut slack = vec![Vec::new(); n];
     for i in 0..n {
         for j in 0..n {
-            if i != j {
-                slack[i * n + j] = b[i]
+            if i != j && b[i].near(&b[j]) {
+                let depth = b[i]
                     .corners
                     .iter()
                     .filter_map(|c| b[j].inside(b[i].x + b[i].q * *c, 0., &dirs))
                     .map(|h| h.0)
                     .fold(0.0, f32::max);
+                if depth > 0. {
+                    slack[i].push((j, depth));
+                }
             }
         }
     }
     let mut solver = Solver::default();
     let mut supported = vec![false; n];
     for step in 1..=240 * 9 {
+        wake(&mut b, step);
         for i in 0..n {
             let body = &mut b[i];
+            if body.sleeping {
+                continue;
+            }
             body.v.y -= 9.81 * DT;
             fixed_contacts(body, ground, rock, rot0, shift, step, &mut solver.hits);
             if !solver.hits.is_empty() {
@@ -253,14 +295,17 @@ pub(super) fn tumble(
             solver.patch(&b, i, None);
         }
         for i in 0..n {
+            if b[i].sleeping {
+                continue;
+            }
             for j in i + 1..n {
-                if b[i].x.distance(b[j].x) > b[i].reach + b[j].reach + SKIN {
+                if b[j].sleeping || !b[i].near(&b[j]) {
                     continue;
                 }
                 // Collect the overlap from both sets of extreme corners.
                 // The low bit of the key names the side of the fracture.
                 for (a, c, sign) in [(i, j, 1.), (j, i, -1.)] {
-                    let room = slack[a * n + c];
+                    let room = slack[a].iter().find(|t| t.0 == c).map_or(0., |t| t.1);
                     for (key, v) in b[a].corners.iter().enumerate() {
                         let at = b[a].x + b[a].q * *v;
                         if let Some((d, normal)) = b[c].inside(at, SKIN, &dirs) {
@@ -291,7 +336,7 @@ pub(super) fn tumble(
         advance(&mut b, &solver.points, &mut supported, step);
         // Sleep the whole pile together. A later impact can still disturb
         // any individual piece until every one has support and is quiet.
-        if step % 4 == 0 && b.iter().all(asleep) {
+        if step % 4 == 0 && b.iter().all(|body| body.sleeping || asleep(body)) {
             break;
         }
         std::mem::swap(&mut solver.points, &mut solver.previous);
@@ -410,7 +455,7 @@ mod tests {
         assert!(median < 2., "median fall took {median} s");
     }
 
-    fn block(half: f32, y: f32, v: Vec3) -> Body {
+    fn cube(half: f32, y: f32) -> super::super::Piece {
         let mut piece = super::super::Piece {
             params: limestone(),
             at: Vec3::Y * y,
@@ -426,7 +471,63 @@ mod tests {
                 Vec3::new(sign(1), sign(2), sign(4))
             })
             .collect();
-        Body::new(&piece, v, Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO, false)
+        piece
+    }
+
+    fn block(half: f32, y: f32, v: Vec3) -> Body {
+        Body::new(&cube(half, y), v, Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO, false)
+    }
+
+    #[test]
+    fn an_old_chip_follows_the_remnant_down() {
+        // Knock away 25 cm under a slab. Its passenger must drop with it
+        // and hit it, even if it subsequently rolls off the edge.
+        let mut rock = limestone().shatter(3, 1).unwrap();
+        rock.rest = cube(0.25, 0.50);
+        rock.pieces.clear();
+        let chip = cube(0.06, 5.);
+        let pos = Vec3::Y * 0.81;
+        let q = Quat::from_rotation_y(0.5);
+        let far = Vec3::new(10., 0.06, 0.);
+        let old = [(&chip, far, q), (&chip, pos, q)];
+        let (base, _, paths) = rock.fall_with(Vec3::X, Quat::IDENTITY, Vec3::ZERO, |_, _| 0., 1, &old);
+        assert_eq!(paths[0], [(far, q)]);
+        assert_eq!(paths[1][0], (pos, q));
+        assert_eq!(paths[1].len(), base.len());
+        // After a third of a second a chip in free fall would be at 26 cm.
+        // A sleeping one would still be at 81 cm. The slab catches it.
+        let y = paths[1][20].0.y;
+        assert!((0.45..0.75).contains(&y), "chip at {y} m");
+        let (end, turn) = *paths[1].last().unwrap();
+        let low = chip.corners.iter().map(|v| (end + turn * *v).y).fold(f32::MAX, f32::min);
+        assert!(low.abs() < 0.005 || (low - 0.50).abs() < 0.005, "chip bottom at {low}, centre {end}");
+    }
+
+    #[test]
+    fn a_late_impact_wakes_the_whole_stack() {
+        // The hammer reaches the base just after the third displayed frame.
+        // The top precedes its support in the list. A distant piece stays put.
+        let mut pile = [
+            block(0.10, 0.60, Vec3::ZERO),
+            block(0.25, 0.25, Vec3::ZERO),
+            block(0.10, 0.25, Vec3::ZERO),
+            block(0.10, 0.25, Vec3::ZERO),
+        ];
+        pile[2].x.x = 10.;
+        pile[3].x.x = -2.;
+        for body in &mut pile[..3] {
+            body.sleeping = true;
+        }
+        wake(&mut pile, 1);
+        assert!(pile[..3].iter().all(|b| b.sleeping));
+        pile[3].x.x = -0.50;
+        wake(&mut pile, 14);
+        for b in &pile[..2] {
+            assert!(!b.sleeping);
+            assert_eq!(b.path, vec![b.path[0]; 4]);
+        }
+        assert!(pile[2].sleeping);
+        assert_eq!(pile[2].path.len(), 1);
     }
 
     #[test]

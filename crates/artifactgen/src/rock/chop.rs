@@ -324,6 +324,27 @@ impl Struck {
     /// Pieces bounce off the ground, the rock that is left, and each other.
     /// The fall ends once the heap is supported and quiet, or after nine seconds.
     pub fn fall(&self, push: Vec3, rot: Quat, shift: Vec3, ground: impl Fn(f32, f32) -> f32 + Sync, seed: u32) -> (Fall, Vec<Fall>) {
+        let (rest, falls, _) = self.fall_with(push, rot, shift, ground, seed, &[]);
+        (rest, falls)
+    }
+
+    /// A blow in a heap. Supply every other piece of the same rock, in stable order,
+    /// with its current world foot position and rotation. Exclude the part being split.
+    /// Keep the original [Piece] alongside its last pose between blows.
+    ///
+    /// As in [Self::fall], `rot` and `shift` place the original rock frame for the
+    /// part being split. For a part at `pos` use `shift = pos - rot * part.at`.
+    /// The third result holds paths for the neighbours in input order. A single
+    /// pose means the neighbour slept through the blow. Play all paths together.
+    pub fn fall_with(
+        &self,
+        push: Vec3,
+        rot: Quat,
+        shift: Vec3,
+        ground: impl Fn(f32, f32) -> f32 + Sync,
+        seed: u32,
+        neighbours: &[(&Piece, Vec3, Quat)],
+    ) -> (Fall, Vec<Fall>, Vec<Fall>) {
         // The rest only moves when nothing holds it: does its middle stand over what touches the ground?
         let world = |v: Vec3| rot * v + shift;
         let foot = |p: &Piece| -> Vec<Vec3> { p.corners.iter().map(|c| world(p.at + *c)).filter(|c| c.y < ground(c.x, c.z) + 0.03 * self.rock.size).collect() };
@@ -341,9 +362,23 @@ impl Struck {
             let spin = if p.out { rng.dir() * push.length() * 3.0 } else { Vec3::ZERO };
             bodies.push(Body::new(p, v, spin, rot, shift, p.out && holds));
         }
+        // The fixed remnant is absent from the moving bodies. Wake its
+        // neighbours too, even for a cut that left no loose fragments.
+        let fixed = (holds && !neighbours.is_empty()).then(|| Body::new(&self.rest, Vec3::ZERO, Vec3::ZERO, rot, shift, false));
+        let fresh = bodies.len();
+        for &(piece, pos, q) in neighbours {
+            let mut body = Body::new(piece, Vec3::ZERO, Vec3::ZERO, q, Vec3::ZERO, holds);
+            // Avoid a round trip through the original rock frame. The first
+            // pose must agree exactly with the last pose from the previous hit.
+            body.x = pos + q * piece.middle;
+            body.path[0] = (pos, q);
+            body.sleeping = !fixed.as_ref().is_some_and(|r| r.near(&body));
+            bodies.push(body);
+        }
         let mut paths = tumble(bodies, rot, shift, &ground, self);
+        let old = paths.split_off(fresh);
         let rest = if holds { vec![(world(self.rest.at), rot)] } else { paths.remove(0) };
-        (rest, paths)
+        (rest, paths, old)
     }
 }
 /// A stiff body that touches things with its corners.
@@ -361,6 +396,7 @@ struct Body {
     reach: f32,
     /// It bounces off the rock it came from.
     off_rock: bool,
+    sleeping: bool,
     calm: u32,
     path: Fall,
 }
@@ -381,7 +417,7 @@ impl Body {
         let inv = 1.0 / Vec3::new(e.y + e.z, e.x + e.z, e.x + e.y).max(Vec3::splat(reach * reach * 0.03));
         let wrap = std::array::from_fn(|i| corners.iter().map(|c| c.dot(way(i))).fold(f32::MIN, f32::max));
         let x = rot * (p.at + p.middle) + shift;
-        Body { x, q: rot, v, w, mass: p.heft.max(1e-6), middle: p.middle, corners, wrap, inv, reach, off_rock, calm: 0, path: vec![(x - rot * p.middle, rot)] }
+        Body { x, q: rot, v, w, mass: p.heft.max(1e-6), middle: p.middle, corners, wrap, inv, reach, off_rock, sleeping: false, calm: 0, path: vec![(x - rot * p.middle, rot)] }
     }
     fn turn(&self, l: Vec3) -> Vec3 {
         self.q * ((self.q.inverse() * l) * self.inv)

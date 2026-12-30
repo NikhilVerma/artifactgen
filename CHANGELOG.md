@@ -59,6 +59,7 @@ The same settings and seed give the same asset in the same build and environment
 - The crossed pictures of far trees no longer cut off a crown that hangs over to one side. Trees with such a crown get slightly wider pictures
 
 - **Snow from `Snow::settle` is now the same in every run.** Before, a few corners could differ between two runs on one computer, by about a ten-thousandth of a millimetre. So some snow meshes get new last digits once. They look the same
+- **A second blow in the playground wakes the stones resting on and around the part you hit.** Existing scenes replay from their saved hits, so later falls can change. Games can pass resting pieces to `Struck::fall_with`. Single blows still use `Struck::fall`.
 - **Broken rocks settle on several points of contact.** Paths, resting places and end times can differ from the last version. On the same system and version, the same blow with the same seed still gives the same fall. The heap comes to rest when all pieces are supported and quiet. Play each path from `Struck::fall` to its own end, up to nine seconds (541 places including the start)
 - **`Piece::share` has other numbers.** It is now the share of the rock that was hit, so all pieces of one blow add up to 1, but for grit. Before it was measured against half the box round the rock, and a limestone added up to 1.08
 
