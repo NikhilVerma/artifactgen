@@ -1443,7 +1443,7 @@ mod tests {
             cover_parts(h, 0, NEAR_QUALITY, |(_, _, range, layer), casts| {
                 let Some(r) = real_until(range, &to) else { return };
                 if casts { shades.push(r.clone()) }
-                if layer != RenderLayers::layer(SHADOW_ONLY) { seen.push(r) }
+                if layer != RenderLayers::layer(crate::SHADOW_ONLY) { seen.push(r) }
             });
             for (what, levels) in [("levels", &seen), ("shadows", &shades)] {
                 let last = levels.iter().filter(|r| r.end_margin == to).count();
