@@ -30,6 +30,8 @@ pub fn to_mesh(m: &MeshData, sway: bool) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, m.tan.iter().map(|v| v.to_array()).collect::<Vec<_>>())
         .with_inserted_indices(Indices::U32(m.idx.clone()));
     if sway && !(m.aux.is_empty() && m.below.is_empty()) { add_shares(&mut out, m, true) }
+    // Bevy's ray tracing takes an empty mesh with these four for a real one, finds no data of it on the card, and stops the program.
+    out.enable_raytracing = !m.idx.is_empty();
     out
 }
 /// For our own shaders. A tree without wind still shades itself, so it sends its shares, but no way to move.
@@ -550,6 +552,16 @@ mod tests {
         let four = [Mesh::ATTRIBUTE_POSITION.id, Mesh::ATTRIBUTE_NORMAL.id, Mesh::ATTRIBUTE_UV_0.id, Mesh::ATTRIBUTE_TANGENT.id];
         assert_eq!(has(to_mesh(wood, false)), four);
         assert!(has(to_grown_mesh(wood, false)).contains(&Mesh::ATTRIBUTE_UV_1.id), "a still tree lost its shares");
+    }
+    /// A ground without plants has empty tiles. Ray tracing must leave them alone.
+    #[test]
+    fn rays_never_look_for_an_empty_mesh() {
+        let full = MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y], nrm: vec![Vec3::Z; 3], uv: vec![Default::default(); 3], tan: vec![Default::default(); 3], idx: vec![0, 1, 2], ..Default::default() };
+        for sway in [false, true] {
+            assert!(!to_mesh(&MeshData::default(), sway).enable_raytracing, "rays look for an empty mesh, sway {sway}");
+            assert!(to_mesh(&full, sway).enable_raytracing, "rays miss a real mesh, sway {sway}");
+        }
+        assert!(!to_grown_mesh(&MeshData::default(), true).enable_raytracing);
     }
     #[test]
     fn a_shift_that_is_no_number_does_nothing() {
