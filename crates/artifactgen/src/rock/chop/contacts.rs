@@ -156,18 +156,61 @@ impl Solver {
     }
 }
 
+pub(super) struct Anchor {
+    pub slot: usize,
+    pub pos: Vec3,
+    pub rot: Quat,
+    pub shift: Vec3,
+    pub cuts: Vec<super::Cell>,
+}
+
+struct Surface<'a> {
+    rot: Quat,
+    shift: Vec3,
+    cuts: &'a [super::Cell],
+}
+
+impl Surface<'_> {
+    fn depth(&self, rock: &Struck, at: Vec3) -> Option<(Vec3, f32)> {
+        let l = (self.rot.inverse() * (at - self.shift)) / rock.k + rock.foot;
+        (l.abs().max_element() < 1.2).then(|| (l, -rock.field.coarse_with(l, self.cuts) * rock.k.min_element()))
+    }
+}
+
+// Resting stones already have a fit to the ground and to each cut
+// surface. Keep that fit instead of opening the crack a second time.
+#[derive(Default)]
+struct Fit {
+    soil: f32,
+    stone: Vec<f32>,
+}
+
+fn initial_fit(body: &Body, ground: &impl Fn(f32, f32) -> f32, rock: &Struck, faces: &[Surface]) -> Fit {
+    let mut fit = Fit { soil: 0., stone: vec![0.; faces.len()] };
+    for c in &body.corners {
+        let at = body.x + body.q * *c;
+        fit.soil = fit.soil.max(ground(at.x, at.z) - at.y);
+        for (face, room) in faces.iter().zip(&mut fit.stone) {
+            if let Some((_, d)) = face.depth(rock, at) {
+                *room = room.max(d);
+            }
+        }
+    }
+    fit
+}
+
 fn fixed_contacts(
     body: &Body,
     ground: &impl Fn(f32, f32) -> f32,
     rock: &Struck,
-    rot0: Quat,
-    shift: Vec3,
+    faces: &[Surface],
+    fit: &Fit,
     step: usize,
     hits: &mut Vec<Hit>,
 ) {
     for (key, c) in body.corners.iter().enumerate() {
         let at = body.x + body.q * *c;
-        let depth = ground(at.x, at.z) - at.y;
+        let depth = ground(at.x, at.z) - at.y - fit.soil;
         if depth >= -SKIN {
             let e = 0.001;
             let normal = Vec3::new(
@@ -178,15 +221,18 @@ fn fixed_contacts(
             .normalize_or(Vec3::Y);
             hits.push(Hit { key, at, normal, depth: depth * normal.y });
         }
-        if body.off_rock {
-            let l = (rot0.inverse() * (at - shift)) / rock.k + rock.foot;
-            if l.abs().max_element() < 1.2 {
-                let room = 0.012 * rock.rock.size * (1.0 - step as f32 / 120.0).max(0.0);
-                let depth = -rock.field.coarse(l) * rock.k.min_element() - room;
-                if depth >= -SKIN {
-                    let normal = rot0 * (rock.field.coarse_normal(l) / rock.k).normalize_or(Vec3::Y);
-                    hits.push(Hit { key: key + body.corners.len(), at, normal, depth });
-                }
+        for (i, face) in faces.iter().enumerate() {
+            if i == 0 && !body.off_rock {
+                continue;
+            }
+            let Some((l, d)) = face.depth(rock, at) else { continue };
+            let room = fit.stone.get(i).copied().unwrap_or_else(|| {
+                if i == 0 { 0.012 * rock.rock.size * (1.0 - step as f32 / 120.0).max(0.0) } else { 0. }
+            });
+            let depth = d - room;
+            if depth >= -SKIN {
+                let normal = face.rot * (rock.field.normal_with(l, face.cuts) / rock.k).normalize_or(Vec3::Y);
+                hits.push(Hit { key: key + (i + 1) * body.corners.len(), at, normal, depth });
             }
         }
     }
@@ -255,7 +301,16 @@ pub(super) fn tumble(
     shift: Vec3,
     ground: &(impl Fn(f32, f32) -> f32 + Sync),
     rock: &Struck,
+    fresh: usize,
+    anchors: &[Anchor],
 ) -> Vec<Fall> {
+    // Slot zero is the current fracture. Only its own fresh chips may
+    // use temporary clearance there. Later slots are standing neighbours.
+    let mut faces = vec![Surface { rot: rot0, shift, cuts: &rock.field.chops }];
+    faces.extend(anchors.iter().map(|a| Surface { rot: a.rot, shift: a.shift, cuts: &a.cuts }));
+    let fits: Vec<_> = b.iter().enumerate().map(|(i, body)| {
+        if i < fresh { Fit::default() } else { initial_fit(body, ground, rock, &faces) }
+    }).collect();
     let dirs: [Vec3; WAYS] = std::array::from_fn(way);
     let n = b.len();
     // A convex wrap can bridge a hollow. Subtract only the interlock
@@ -287,7 +342,7 @@ pub(super) fn tumble(
                 continue;
             }
             body.v.y -= 9.81 * DT;
-            fixed_contacts(body, ground, rock, rot0, shift, step, &mut solver.hits);
+            fixed_contacts(body, ground, rock, &faces, &fits[i], step, &mut solver.hits);
             if !solver.hits.is_empty() {
                 body.w *= 1.0 - 2.5 * DT;
                 body.v *= 1.0 - 0.6 * DT;
@@ -364,6 +419,67 @@ mod tests {
         let (rest, falls) = rock.fall(Vec3::Z, Quat::IDENTITY, Vec3::ZERO, |_, _| 0., 2);
         let frames = falls.iter().chain(std::iter::once(&rest)).map(Vec::len).max().unwrap();
         assert!(frames < 541, "granite took {frames} frames");
+    }
+
+    fn limestone_block() -> RockParams {
+        use crate::rock::{Carve, How, Outline};
+        limestone().carved(Carve { outline: Outline::Block, how: How::Cut, ..Default::default() }, 1.)
+    }
+
+    #[test]
+    fn hitting_a_chip_leaves_the_rock_in_the_ground() {
+        let first = limestone_block().strike(Vec3::new(0.2, 0.5, 0.3), Vec3::NEG_Z, 0.35, 4).unwrap();
+        let base = -0.05 * Vec3::Y;
+        let (rest, _) = first.fall(Vec3::ZERO, Quat::IDENTITY, base, |_, _| 0., 4);
+        assert_eq!(rest.len(), 1);
+        let (pos, q) = rest[0];
+        let chip = &first.pieces[0];
+        // Set the chip beside the foot on level soil. The two bounding
+        // spheres overlap, independent of the chip's flight on this CPU.
+        let (on, rot) = (Vec3::Z * 0.53, Quat::IDENTITY);
+        let second = chip.params.strike(chip.at + chip.middle, Vec3::NEG_Z, 0.08, 2).unwrap();
+        let (_, _, paths) = second.fall_with(Vec3::Z, rot, on - rot * chip.at, |_, _| 0., 2, &[(&first.rest, pos, q)]);
+        let rise = paths[0].iter().map(|(p, _)| p.distance(pos)).fold(0., f32::max);
+        eprintln!("anchored rock moved {rise} m");
+        assert!(rise < 0.001, "anchored rock moved {rise} m");
+    }
+
+    #[test]
+    fn an_old_stone_does_not_dip_into_a_fixed_face() {
+        // A horizontal saw cut gives a known flat shelf. Remove the offcut.
+        let p = limestone_block();
+        let shelf = Vec3::Y * p.extent().y * 0.55;
+        let mut cut = p.halve(shelf, Vec3::Y, false, 1).unwrap();
+        cut.pieces.clear();
+        let passenger = cube(0.03, 0.);
+        for sunk in [0., 0.004] {
+            let pos = shelf + Vec3::Y * (0.03 - sunk);
+            let (base, _, paths) = cut.fall_with(Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO, |_, _| 0., 1, &[(&passenger, pos, Quat::IDENTITY)]);
+            assert_eq!(base.len(), 1);
+            assert!(paths[0].len() > 1);
+            let drift = paths[0].iter().map(|(p, _)| p.distance(pos)).fold(0., f32::max);
+            eprintln!("stone set {sunk} m into shelf moved {drift} m");
+            assert!(drift < 0.002, "stone on shelf moved {drift} m");
+        }
+    }
+
+    #[test]
+    fn a_fresh_piece_lands_on_the_old_base() {
+        let p = limestone_block();
+        let shelf = Vec3::Y * p.extent().y * 0.55;
+        let mut cut = p.halve(shelf, Vec3::Y, false, 1).unwrap();
+        let anchor = cut.rest.clone();
+        let at = anchor.at - 0.05 * Vec3::Y;
+        // Drop a known cube onto the sawn face of the previous remnant.
+        // Merely leaving the base out of the heap lets it fall through.
+        cut.rest = cube(0.03, 0.50);
+        cut.pieces.clear();
+        let (fall, _, old) = cut.fall_with(Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO, |_, _| 0., 1, &[(&anchor, at, Quat::IDENTITY)]);
+        assert_eq!(old[0].len(), 1);
+        assert_eq!(old[0][0], (at, Quat::IDENTITY));
+        let (end, q) = *fall.last().unwrap();
+        let low = cut.rest.corners.iter().map(|v| (end + q * *v).y).fold(f32::MAX, f32::min);
+        assert!((low - (shelf.y - 0.05)).abs() < 0.002, "cube bottom at {low} m");
     }
 
     fn limestone() -> RockParams {
@@ -463,6 +579,7 @@ mod tests {
             share: 1.,
             heft: half.powi(3),
             out: false,
+            remnant: false,
             corners: vec![],
         };
         piece.corners = (0..8)
@@ -565,7 +682,7 @@ mod tests {
         hammer.path[0].0 = hammer.x;
         let base = slab.corners.clone();
         let ground = |x: f32, _: f32| if x < 0.35 { 0. } else { -0.5 };
-        let paths = tumble(vec![slab, chip, hammer], Quat::IDENTITY, Vec3::ZERO, &ground, &rock);
+        let paths = tumble(vec![slab, chip, hammer], Quat::IDENTITY, Vec3::ZERO, &ground, &rock, 3, &[]);
         assert!(paths[0].len() > 300 && paths[0].len() < 541);
         for (f, vertices) in paths.iter().zip([base, corners]) {
             let (x, q) = *f.last().unwrap();

@@ -760,12 +760,16 @@ impl RockField {
         s
     }
     pub fn coarse(&self, p: Vec3) -> f32 {
-        self.chopped(p, self.whole(p)).0
+        self.coarse_with(p, &self.chops)
+    }
+    // A standing neighbour has the same original field, with different cuts.
+    pub(super) fn coarse_with(&self, p: Vec3, chops: &[Cell]) -> f32 {
+        Self::chopped(p, self.whole(p), chops).0
     }
     /// What the chops leave, and whether the nearest face is a saw cut.
-    fn chopped(&self, p: Vec3, d: f32) -> (f32, f32, f32) {
+    fn chopped(p: Vec3, d: f32, chops: &[Cell]) -> (f32, f32, f32) {
         let mut out = (d, 0.0, 1.0);
-        for c in &self.chops {
+        for c in chops {
             if let Some(v) = c.d(p, out.0)
                 && v.0 > out.0
             {
@@ -784,7 +788,7 @@ impl RockField {
         if self.chops.is_empty() {
             return (d, (0.0, 0.0, 0.0, 1.0));
         }
-        let c = self.chopped(p, d);
+        let c = Self::chopped(p, d, &self.chops);
         let deep = c.0 - d;
         (c.0, (smoothstep(0.0, 0.010, deep), if deep > 0.0 { c.1 } else { 0.0 }, deep, c.2))
     }
@@ -1207,9 +1211,13 @@ impl RockField {
         [a, Vec3::new(-1.0, -1.0, 1.0), Vec3::new(-1.0, 1.0, -1.0), Vec3::ONE].iter().map(|t| *t * self.smooth(&self.phi, p + *t * e)).sum::<Vec3>().normalize_or(Vec3::Y)
     }
     pub fn coarse_normal(&self, p: Vec3) -> Vec3 {
+        self.normal_with(p, &self.chops)
+    }
+    pub(super) fn normal_with(&self, p: Vec3, chops: &[Cell]) -> Vec3 {
+        let distance = |at| self.coarse_with(at, chops);
         let e = 2.0 * EXT / self.n as f32;
         let (a, b, c, d) = (Vec3::new(1.0, -1.0, -1.0), Vec3::new(-1.0, -1.0, 1.0), Vec3::new(-1.0, 1.0, -1.0), Vec3::ONE);
-        (a * self.coarse(p + a * e) + b * self.coarse(p + b * e) + c * self.coarse(p + c * e) + d * self.coarse(p + d * e)).normalize_or(Vec3::Y)
+        (a * distance(p + a * e) + b * distance(p + b * e) + c * distance(p + c * e) + d * distance(p + d * e)).normalize_or(Vec3::Y)
     }
     /// Share of the sky a point can see through the rock itself. Goes to the occlusion channel only.
     pub fn sky(&self, p: Vec3, n: Vec3) -> f32 {

@@ -110,6 +110,8 @@ pub struct Piece {
     corners: Vec<Vec3>,
     /// It broke out of the rock, rather than being part of it that lost its hold.
     out: bool,
+    // Only the remnant of a blow can still be planted in the soil.
+    remnant: bool,
 }
 /// What a blow does: the rock that is left, and everything that came off.
 pub struct Struck {
@@ -280,7 +282,7 @@ fn settle(before: &RockParams, rock: RockParams, wish: Vec<RockParams>) -> Resul
                 let middle = (m.pos.iter().sum::<Vec3>() / m.pos.len() as f32 - own) * k;
                 // The outermost point in each direction: enough corners to roll on.
                 let corners = (0..90).map(|i| { let y = 1.0 - (i as f32 + 0.5) / 45.0; let a = i as f32 * 2.399_963; let d = Vec3::new((1.0 - y * y).sqrt() * a.cos(), y, (1.0 - y * y).sqrt() * a.sin()); (*m.pos.iter().max_by(|a, b| a.dot(d).total_cmp(&b.dot(d))).unwrap() - own) * k }).collect();
-                Some(Piece { params: RockParams { part: i as u32, ..p.clone() }, at: (own - foot) * k, share, heft, middle, corners, out })
+                Some(Piece { params: RockParams { part: i as u32, ..p.clone() }, at: (own - foot) * k, share, heft, middle, corners, out, remnant: false })
             })
             .collect())
     };
@@ -288,7 +290,8 @@ fn settle(before: &RockParams, rock: RockParams, wish: Vec<RockParams>) -> Resul
     if pieces.is_empty() {
         return Err(RockError::WornAway);
     }
-    let rest = pieces.remove(0);
+    let mut rest = pieces.remove(0);
+    rest.remnant = true;
     for w in &wish {
         pieces.extend(look(w, true)?);
     }
@@ -331,6 +334,8 @@ impl Struck {
     /// A blow in a heap. Supply every other piece of the same rock, in stable order,
     /// with its current world foot position and rotation. Exclude the part being split.
     /// Keep the original [Piece] alongside its last pose between blows.
+    /// A remnant still standing on its foot acts as ground until hit again.
+    /// Run this off the frame thread. A large heap can take hundreds of milliseconds.
     ///
     /// As in [Self::fall], `rot` and `shift` place the original rock frame for the
     /// part being split. For a part at `pos` use `shift = pos - rot * part.at`.
@@ -345,12 +350,9 @@ impl Struck {
         seed: u32,
         neighbours: &[(&Piece, Vec3, Quat)],
     ) -> (Fall, Vec<Fall>, Vec<Fall>) {
-        // The rest only moves when nothing holds it: does its middle stand over what touches the ground?
         let world = |v: Vec3| rot * v + shift;
-        let foot = |p: &Piece| -> Vec<Vec3> { p.corners.iter().map(|c| world(p.at + *c)).filter(|c| c.y < ground(c.x, c.z) + 0.03 * self.rock.size).collect() };
-        let feet = foot(&self.rest);
-        let mid = world(self.rest.at + self.rest.middle);
-        let holds = !feet.is_empty() && (0..16).all(|i| { let d = glam::Vec2::from_angle(i as f32 * 0.3927); feet.iter().map(|q| (q.x - mid.x) * d.x + (q.z - mid.z) * d.y).fold(f32::MIN, f32::max) > -0.02 * self.rock.size });
+        let holds = self.rest.holds(rot, shift, &ground);
+        let mut anchors = Vec::new();
         let mut bodies: Vec<Body> = vec![];
         if !holds {
             bodies.push(Body::new(&self.rest, Vec3::ZERO, Vec3::ZERO, rot, shift, false));
@@ -366,7 +368,17 @@ impl Struck {
         // neighbours too, even for a cut that left no loose fragments.
         let fixed = (holds && !neighbours.is_empty()).then(|| Body::new(&self.rest, Vec3::ZERO, Vec3::ZERO, rot, shift, false));
         let fresh = bodies.len();
-        for &(piece, pos, q) in neighbours {
+        for (slot, &(piece, pos, q)) in neighbours.iter().enumerate() {
+            let origin = pos - q * piece.at;
+            if piece.remnant && piece.holds(q, origin, &ground) {
+                // Use the original surface, including hollows. A convex body
+                // here would seal archways and climb out of the ground.
+                anchors.push(contacts::Anchor {
+                    slot, pos, rot: q, shift: origin,
+                    cuts: piece.params.chops.iter().map(|c| Cell::new(c, self.foot, self.k)).collect(),
+                });
+                continue;
+            }
             let mut body = Body::new(piece, Vec3::ZERO, Vec3::ZERO, q, Vec3::ZERO, holds);
             // Avoid a round trip through the original rock frame. The first
             // pose must agree exactly with the last pose from the previous hit.
@@ -375,8 +387,11 @@ impl Struck {
             body.sleeping = !fixed.as_ref().is_some_and(|r| r.near(&body));
             bodies.push(body);
         }
-        let mut paths = tumble(bodies, rot, shift, &ground, self);
-        let old = paths.split_off(fresh);
+        let mut paths = tumble(bodies, rot, shift, &ground, self, fresh, &anchors);
+        let mut old = paths.split_off(fresh);
+        for a in anchors {
+            old.insert(a.slot, vec![(a.pos, a.rot)]);
+        }
         let rest = if holds { vec![(world(self.rest.at), rot)] } else { paths.remove(0) };
         (rest, paths, old)
     }
@@ -456,6 +471,14 @@ impl Body {
 mod contacts;
 use contacts::tumble;
 impl Piece {
+    fn holds(&self, rot: Quat, shift: Vec3, ground: &impl Fn(f32, f32) -> f32) -> bool {
+        // The rest only moves when nothing holds it: does its middle stand over what touches the ground?
+        let world = |v: Vec3| rot * v + shift;
+        let feet: Vec<_> = self.corners.iter().map(|c| world(self.at + *c)).filter(|c| c.y < ground(c.x, c.z) + 0.03 * self.params.size).collect();
+        let mid = world(self.at + self.middle);
+        !feet.is_empty() && (0..16).all(|i| { let d = glam::Vec2::from_angle(i as f32 * 0.3927); feet.iter().map(|q| (q.x - mid.x) * d.x + (q.z - mid.z) * d.y).fold(f32::MIN, f32::max) > -0.02 * self.params.size })
+    }
+
     /// Bakes this piece. It stands on its own foot; put it at `at` to see it where it came from.
     /// Its textures shrink with it, so a texel stays about as large as on the whole rock.
     pub fn generate(&self) -> Result<RockAsset, RockError> {

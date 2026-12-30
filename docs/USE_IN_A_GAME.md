@@ -677,6 +677,19 @@ for piece in &hit.pieces {
 - **Levers in `Carve`:** `strict` (broken rock: 0 hints at the shape, 1 keeps to it), `age` (cut rock: 0 today, 1 covered in stains and lichen), `marks` (saw grooves), `puff` (how far flat outlines swell).
 - **Other ways to break:** `shatter(count, seed)` for the whole rock, `halve(at, normal, rough, seed)` for one plane.
 - **`Struck::fall`** works out how the pieces drop and come to rest, if you have no physics engine. Each path holds 60 places a second. Play each path to its own end and then keep its last place. The heap settles when every piece has support and moves less than a millimetre over the last fifth of a second. The simulation stops after nine seconds even if a piece is still moving.
+- **`Struck::fall_with`** solves another blow after the pile has settled. Keep each original `Piece` with the last position and rotation of its foot. Supply every other piece of the same rock in stable order, including the standing base. A remnant that still stands over its foothold acts as ground. Hit the base itself to test whether the new cut has undermined it.
+
+For example, `hit` is the part to replace, `pos` and `rot` are its resting pose, and `cut` is the result of breaking it in the original rock frame.
+
+```rust,ignore
+let shift = pos - rot * hit.at;
+let others = [(&base, base_pos, base_rot), (&chip, chip_pos, chip_rot)];
+let (rest, fresh, old) = cut.fall_with(push, rot, shift, ground, seed, &others);
+```
+
+Play all three sets together. Replace the hit slot with `cut.rest`, append `cut.pieces`, and match `old` to `others` in order. A one-pose path stays put. Work off the frame thread. A 30-piece fall can take hundreds of milliseconds. Pieces carry collision data and have no built-in save format. Rebuilding them from saved blows can take tens of seconds. A later hit stored at a world position can miss after a version change.
+
+Loose stones use convex bounds. A stone balanced over a hollow in a loose part can miss the wake-up if every new fragment lies beyond its reach. The fixed base uses its cut surface, including hollows.
 - **Bake at load or compile time.** Working out a blow takes about half a second, and each piece then bakes like a small rock. For breakables, bake whole and broken versions ahead and swap them.
 - **Meshes and jobs saved with `serde` belong to one version.** `MeshData` has a new field `below` in the middle. A file or a browser worker from before cannot read what the new version writes, nor the other way round. Bake again, and update the page and its worker together.
 - **Pieces rely on the same version of the generator.** A saved `RockParams` with chops looks different after an update.
