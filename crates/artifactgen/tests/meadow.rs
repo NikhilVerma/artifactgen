@@ -278,6 +278,65 @@ fn a_piece_is_its_tiles() {
     } }
     assert!(tris > 0 && tris == b.tris() && b.idx.iter().all(|i| (*i as usize) < b.pos.len()) && b.root.iter().all(|r| r.abs().max_element() < 4.5));
 }
+/// From a hill or a tower one looks over many tiles at once. Were the few blades that stand far off the same in each tile, they would stand in
+/// rows. How much denser than the mean they stand on lines that repeat with the tiles, or twice or three times on each, along and across.
+#[test]
+fn far_blades_do_not_stand_in_rows() {
+    let m = &made().meadow;
+    // Each blade that stands, with its width.
+    let stand = |b: &Blades, mid: Vec3, d: f32| -> Vec<(Vec3, f64)> {
+        b.idx.chunks_exact(3).map(|t| (t.iter().map(|i| b.pos[*i as usize]).sum::<Vec3>() / 3.0 + mid, m.laws.width(d, b.rank[t[0] as usize].x) as f64)).filter(|b| b.1 > 0.0).collect()
+    };
+    let rows = |all: &[(Vec3, f64)]| (0..6).map(|k| {
+        let (mut x, mut y, mut sum) = (0.0, 0.0, 0.0);
+        for (p, w) in all {
+            let (sin, cos) = (std::f64::consts::TAU / TILE as f64 * (k / 2 + 1) as f64 * if k % 2 == 0 { p.x } else { p.z } as f64).sin_cos();
+            (x, y, sum) = (x + w * cos, y + w * sin, sum + w);
+        }
+        2.0 * (x * x + y * y).sqrt() / sum
+    }).fold(0.0, f64::max);
+    for d in [60.0, 90.0, 120.0, 200.0, 300.0] {
+        let new = stand(&m.piece(0, 0, REPEAT, d), Vec3::ZERO, d);
+        // The same with the tiles as they are.
+        let mut old = vec![];
+        for x in 0..REPEAT { for z in 0..REPEAT {
+            let (tile, turns) = m.at(x, z);
+            let l = &m.tiles[tile].levels.iter().rfind(|l| l.0 <= d).unwrap().1;
+            let mut b = Blades { rank: l.rank.clone(), idx: l.idx.clone(), ..Default::default() };
+            b.pos = l.pos.iter().map(|p| artifactgen::glam::Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2) * *p).collect();
+            old.extend(stand(&b, Vec3::new(x as f32 + 0.5, 0.0, z as f32 + 0.5) * TILE, d));
+        } }
+        println!("{d} m: {:.2} denser in rows, {:.2} with the same blades in each tile; {} and {} triangles", rows(&new), rows(&old), new.len(), old.len());
+        assert!((new.len() as f32 / old.len() as f32 - 1.0).abs() < 0.05, "another number of blades");
+        // At 60 m all tiles still show nearly all that they can choose from, and with 0.18 nobody sees rows there, from 8 or 15 m up. With 0.33
+        // one does.
+        assert!(rows(&new) < 0.22, "rows at {d} m");
+        if d >= 90.0 { assert!(rows(&old) > 0.25, "this test does not see rows") }
+    }
+}
+/// Up to `OWN` metres a piece shows just what the tiles show, shadows too.
+#[test]
+fn nobody_sees_a_place_choose_its_own_blades() {
+    let m = &made().meadow;
+    let (tile, turns) = m.at(3, 5);
+    let l = &m.tiles[tile].levels.iter().rfind(|l| l.0 <= 12.0).unwrap().1;
+    let b = m.piece(3, 5, 1, 12.0);
+    assert!(b.pos.len() == l.pos.len() && b.idx == l.idx);
+    let spin = artifactgen::glam::Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
+    let mut other = 0;
+    for i in 0..b.pos.len() {
+        assert!(b.pos[i].distance(spin * l.pos[i]) < 1e-5);
+        for d in [12.0, 16.0, 20.0, OWN] {
+            assert_eq!(m.laws.width(d, b.rank[i].x), m.laws.width(d, l.rank[i].x));
+            let share = m.laws.share(d) * 0.4;
+            let shade = |r: f32| ((share - r) / (0.2 * share)).clamp(0.0, 1.0);
+            assert_eq!(shade(b.rank[i].x), shade(l.rank[i].x));
+        }
+        other += (b.rank[i].x != l.rank[i].x) as usize;
+    }
+    println!("{other} of {} corners have another rank", b.pos.len());
+    assert!(other > 100);
+}
 fn flowers() -> &'static (Made, Meadow) {
     static M: OnceLock<(Made, Meadow)> = OnceLock::new();
     M.get_or_init(|| {

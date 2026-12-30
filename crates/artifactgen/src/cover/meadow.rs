@@ -45,6 +45,9 @@ impl Default for MeadowParams {
 pub const TILE: f32 = 2.0;
 /// After this many tiles the order of the tiles begins anew.
 pub const REPEAT: i32 = 16;
+/// Up to this many metres every tile keeps the same blades wherever it lies. Further off each place keeps others of its tile, or the few that
+/// are left would stand in rows, one bunch for each tile.
+pub const OWN: f32 = 26.0;
 /// Room for an eye on the move, between one look at the distances and the next.
 const SLACK: f32 = 0.25;
 /// How high the eye of one who stands is. The budget counts for it.
@@ -577,15 +580,56 @@ impl Meadow {
         let h = hash3(x.rem_euclid(REPEAT), z.rem_euclid(REPEAT), 5, self.params.site.seed);
         (h as usize % self.tiles.len(), (h >> 16) % 4)
     }
+    /// The blades of a tile that stand from `from` metres on, with new ranks for those that stand at `OWN` metres in full width: the same ranks,
+    /// dealt out anew for each place. Up to there no blade's width depends on them, and no shadow's either, which come from the first four
+    /// in ten. So nobody sees the change.
+    fn own_choice(&self, b: &Blades, from: f32, seed: u32) -> Blades {
+        let full = self.laws.share(OWN) * 0.8 * 0.4;
+        // Each blade once: its rank, and where it stands.
+        let mut left: Vec<(f32, Vec2)> = b.idx.chunks_exact(3).map(|t| t[0] as usize).filter(|i| b.rank[*i].x < full).map(|i| (b.rank[i].x, b.pos[i].xz())).collect();
+        left.sort_by(|a, b| a.0.total_cmp(&b.0));
+        left.dedup_by(|b, a| b.0 == a.0);
+        let ranks: Vec<f32> = left.iter().map(|l| l.0).collect();
+        // The plants of a tile stand in tufts, and those are in the same spots wherever the tile lies. So the first ranks, which stand furthest
+        // off, go to whoever is nearest to a spot picked at random anywhere on the tile.
+        let mut dealt = vec![0.0; ranks.len()];
+        for (k, rank) in ranks.iter().enumerate() {
+            let spot = (Vec2::new(unit(hash3(k as i32, 0, 1, seed)), unit(hash3(k as i32, 0, 2, seed))) - 0.5) * TILE;
+            let near = (0..left.len()).min_by(|a, b| left[*a].1.distance_squared(spot).total_cmp(&left[*b].1.distance_squared(spot))).unwrap();
+            let was = left.remove(near).0;
+            dealt[ranks.binary_search_by(|r| r.total_cmp(&was)).unwrap()] = *rank;
+        }
+        let mut out = b.clone();
+        for r in &mut out.rank { if let Ok(i) = ranks.binary_search_by(|k| k.total_cmp(&r.x)) { r.x = dealt[i] } }
+        if from <= OWN { return out }
+        // Of the finer mesh only those stay that stand this far off.
+        let most = self.laws.share(from - SLACK);
+        let stays: Vec<bool> = out.rank.iter().map(|r| r.x < most).collect();
+        let mut to = vec![0u32; stays.len()];
+        let mut n = 0;
+        for (t, s) in to.iter_mut().zip(&stays) { *t = n; n += *s as u32 }
+        fn keep<T>(v: &mut Vec<T>, stays: &[bool]) { let mut s = stays.iter(); v.retain(|_| *s.next().unwrap()) }
+        keep(&mut out.pos, &stays);
+        keep(&mut out.spread, &stays);
+        keep(&mut out.nrm, &stays);
+        keep(&mut out.uv, &stays);
+        keep(&mut out.aux, &stays);
+        keep(&mut out.root, &stays);
+        keep(&mut out.rank, &stays);
+        out.idx = out.idx.chunks_exact(3).filter(|t| stays[t[0] as usize]).flatten().map(|i| to[*i as usize]).collect();
+        out
+    }
     /// The blades of `n` x `n` tiles as one mesh, from the tile `x`, `z` on, for `from` metres and further. Places are from the middle of
-    /// the piece, on level ground. It holds what the single tiles hold, so nothing jumps where one takes over from the other. Tiles
-    /// repeat after `REPEAT`, so a few pieces do for a whole field.
+    /// the piece, on level ground. Up to `OWN` metres it shows what the single tiles show, so nothing jumps where one takes over from the
+    /// other. Further off each place keeps other blades of its tile, as many as before. Tiles repeat after `REPEAT`, so a few pieces do
+    /// for a whole field.
     pub fn piece(&self, x: i32, z: i32, n: i32, from: f32) -> Blades {
         let mut all = Blades::default();
         for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
             let (tile, turns) = self.at(x + i, z + j);
             let levels = &self.tiles[tile].levels;
-            let b = &levels.iter().rfind(|l| l.0 <= from).unwrap_or(&levels[0]).1;
+            let b = &levels.iter().rfind(|l| l.0 <= from.min(OWN)).unwrap_or(&levels[0]).1;
+            let b = &self.own_choice(b, from, hash3((x + i).rem_euclid(REPEAT), (z + j).rem_euclid(REPEAT), 9, self.params.site.seed));
             let spin = Quat::from_rotation_y(turns as f32 * std::f32::consts::FRAC_PI_2);
             let mid = Vec3::new(i as f32 + 0.5 - n as f32 * 0.5, 0.0, j as f32 + 0.5 - n as f32 * 0.5) * TILE;
             let first = all.pos.len() as u32;
