@@ -24,7 +24,8 @@ pub struct WindUniform {
 pub struct Sway {
     #[uniform(100)]
     pub wind: WindUniform,
-    /// For trees, as in `Turn`: what they need to shade themselves past the range of the sun's shadow maps.
+    /// For trees, as in `Turn`: what they need to shade themselves past the range of the sun's shadow maps. Without a turning picture only `z` is set,
+    /// half the tree's height: the wind runs over a tree in one long wave.
     #[uniform(101)]
     pub shape: Vec4,
     /// See `ThingHandles::cut_once`.

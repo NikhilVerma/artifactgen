@@ -373,7 +373,7 @@ Gravel and twigs have no blades worth making: their lightest mesh has 60 and 84 
 
 **Soil**: `GroundParams`, from `generate_ground`. The tile repeats. `Ground::height(x, z)` gives the height anywhere.
 
-**Wind**: change the `Wind` resource. `strength: 0.0` stops it, 0.35 is a light breeze, 1 is a strong wind. Long grass gives most, moss hardly moves, and mushrooms, litter and stones stay put (`Species::give`). If you write your own shader: in `aux` (the second UV), the fraction of `x` is how far a point moves in full wind, in metres, and the whole part numbers the stem it belongs to.
+**Wind**: change the `Wind` resource. `strength: 0.0` stops it, 0.35 is a light breeze, 1 is a strong wind. Long grass gives most, moss hardly moves, and mushrooms, litter and stones stay put (`Species::give`). If you write your own shader: in `aux` (the second UV), the fraction of `x` is how far a point moves in full wind, in metres, and the whole part numbers the stem it belongs to. A tree asks the wind at one long wave: not at each point, but at `foot + (point - foot) * share`, see `tree_at` in `wind.wesl`. Without that its twigs slip off their branches. `flutter` of the mesh says how far a tree's leaves flutter on top, in metres of full wind. You may leave it out. Only our own upload for Bevy puts it into the second UV, as whole millimetres before the fraction.
 
 **Plants without our shader.** Turn on your engine's screen-space occlusion and set the light that passes through leaves to about 0.1. In Bevy: `ScreenSpaceAmbientOcclusion` on the camera and `diffuse_transmission: 0.1` on a `StandardMaterial`. Why so little: engines add sky light through a leaf without any occlusion, so with the true share (about 0.3) plants glow and look flat under a cloudy sky. Our `CoverMaterial` dims that light as well, so it can use the true share; it looks best together with the engine's occlusion.
 
@@ -700,7 +700,7 @@ Play all three sets together. Replace the hit slot with `cut.rest`, append `cut.
 
 Loose stones use convex bounds. A stone balanced over a hollow in a loose part can miss the wake-up if every new fragment lies beyond its reach. The fixed base uses its cut surface, including hollows.
 - **Bake at load or compile time.** Working out a blow takes about half a second, and each piece then bakes like a small rock. For breakables, bake whole and broken versions ahead and swap them.
-- **Meshes and jobs saved with `serde` belong to one version.** `MeshData` has a new field `below` in the middle. A file or a browser worker from before cannot read what the new version writes, nor the other way round. Bake again, and update the page and its worker together.
+- **Meshes and jobs saved with `serde` belong to one version.** `MeshData` has the new fields `below` and `flutter` in the middle. A file or a browser worker from before cannot read what the new version writes, nor the other way round. Bake again, and update the page and its worker together.
 - **Pieces rely on the same version of the generator.** A saved `RockParams` with chops looks different after an update.
 - **Plants:** `Site.bed` keeps planting inside an outline, and leaves at the rim lean out over it. `ecology::dress(site, layers, &asset.spots(ecology::spot_area(layers), seed))` grows plants over a rock. Fresh breaks stay bare. Parent the plants to the rock, so they move with it.
 

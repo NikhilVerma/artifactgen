@@ -284,7 +284,7 @@ const THICK: f32 = 0.005;
 
 /// Hangs the cards of levels 1 and 2, and returns the pictures on them.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn hang(plan: &Plan, nodes: &[Node], stem: usize, limbs: &[Vec<usize>], load: &[f32], gone: &[bool], buds: &[Bud], mid: Vec3, give: &dyn Fn(Vec3) -> f32, levels: &mut [MeshData; 3]) -> Fans {
+pub(super) fn hang(plan: &Plan, nodes: &[Node], stem: usize, limbs: &[Vec<usize>], load: &[f32], gone: &[bool], buds: &[Bud], mid: Vec3, give: &dyn Fn(Vec3) -> f32, levels: &mut [HungCards; 3]) -> Fans {
     let mut fans = vec![];
     let span = Leafage::Birch.span();
     for (level, slots) in [(0, 6), (1, 6)] {
@@ -324,6 +324,9 @@ pub(super) fn hang(plan: &Plan, nodes: &[Node], stem: usize, limbs: &[Vec<usize>
             let away = (at + Vec3::Y * size.y * 0.5 - mid).normalize_or(Vec3::Y);
             let wind = give(g.base);
             twig_card(&mut levels[level + 1], at, Vec3::Y, g.axis.cross(Vec3::Y), size, first + pick, [wind, wind + 0.04 * size.y], 0.78 + 0.20 * away.y);
+            // The base of its picture lies on the wood, not the foot of the card.
+            let to = levels[level + 1].idx.len();
+            levels[level + 1].hang(to - 6..to, g.base, None);
             #[cfg(test)]
             {
                 let cm = |of: &Group, stretch: Vec2| of.twigs.iter().map(|t| (Vec2::new((t.1 - t.0).dot(of.axis), t.1.y - t.0.y) * stretch).length() * 100.).sum::<f32>() as usize;
@@ -399,6 +402,7 @@ mod tests {
             uv: m.uv[c.clone()].to_vec(),
             aux: m.aux[c].to_vec(),
             below: vec![],
+            flutter: vec![],
             idx: vec![0, 1, 3, 0, 3, 2],
         }
     }

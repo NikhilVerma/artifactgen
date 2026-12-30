@@ -6,7 +6,7 @@ import bevy_pbr::{
 @if(SUN_SHADOW)
 import bevy_artifactgen::crown::VIEWS;
 import bevy_artifactgen::turn::{turn, give_at, find, is_leaf, normal_at, surface_at, shape};
-import bevy_artifactgen::wind::{bend, wind};
+import bevy_artifactgen::wind::{tree_at, wind};
 
 @if(MOTION_VECTOR_PREPASS)
 import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
@@ -74,7 +74,7 @@ fn vertex(v: Vertex) -> Out {
     let world_from_local = mesh_functions::get_world_from_local(v.instance_index);
     let c = turn(vertex.uv, world_from_local);
     let rest = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(c.at + vec3<f32>(0.0, shape.x, 0.0), 1.0));
-    out.world_position = vec4<f32>(bend(rest.xyz, give_at(c.at.y), 0.0), 1.0);
+    out.world_position = vec4<f32>(tree_at(rest.xyz, give_at(c.at.y), 0.0, shape.z, world_from_local), 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
     out.position.z = min(out.position.z, 1.0);
@@ -83,9 +83,12 @@ fn vertex(v: Vertex) -> Out {
 @if(VISIBILITY_RANGE_DITHER && SUN_SHADOW)
     out.eye.w = scatter_at(v.instance_index, world_from_local[3].xyz);
     out.instance_index = v.instance_index;
-@if(MOTION_VECTOR_PREPASS)
+@if(MOTION_VECTOR_PREPASS) {
     // The card turns with the camera, the tree does not. So only wind and moving the tree itself count as motion.
-    out.previous_world_position = vec4<f32>(bend(mesh_functions::mesh_position_local_to_world(mesh_functions::get_previous_world_from_local(v.instance_index), vec4<f32>(c.at + vec3<f32>(0.0, shape.x, 0.0), 1.0)).xyz, give_at(c.at.y), 1.0), 1.0);
+    let before = mesh_functions::get_previous_world_from_local(v.instance_index);
+    let was = mesh_functions::mesh_position_local_to_world(before, vec4<f32>(c.at + vec3<f32>(0.0, shape.x, 0.0), 1.0));
+    out.previous_world_position = vec4<f32>(tree_at(was.xyz, give_at(c.at.y), 1.0, shape.z, before), 1.0);
+}
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = fading(v.instance_index, world_from_local[3]);
     return out;

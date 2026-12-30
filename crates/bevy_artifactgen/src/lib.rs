@@ -34,10 +34,14 @@ pub fn to_mesh(m: &MeshData, sway: bool) -> Mesh {
     out.enable_raytracing = !m.idx.is_empty();
     out
 }
-/// For our own shaders. A tree without wind still shades itself, so it sends its shares, but no way to move.
-fn to_grown_mesh(m: &MeshData, moves: bool) -> Mesh {
+/// For our own shaders. A tree without wind still shades itself, so it sends its shares, but no way to move. `tree`: the whole part of the wind's number
+/// says how many millimetres the leaves flutter, as `tree_at` in `wind.wesl` reads it. A tree has only one stem to name.
+fn to_grown_mesh(m: &MeshData, moves: bool, tree: bool) -> Mesh {
     let mut out = to_mesh(m, moves);
     if !moves && !m.below.is_empty() { add_shares(&mut out, m, false) }
+    if moves && tree && !m.flutter.is_empty() && let Some(bevy::mesh::VertexAttributeValues::Float32x2(v)) = out.attribute_mut(Mesh::ATTRIBUTE_UV_1) {
+        for (v, f) in v.iter_mut().zip(&m.flutter) { v[0] = v[0].fract() + (f.clamp(0.0, 0.2) * 1000.0).round() }
+    }
     out
 }
 /// How far each place moves in wind, and its two shares of the sky. What a mesh does not say stands still in the open.
@@ -156,7 +160,7 @@ pub fn upload_cover(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Assets
 /// This gives the leaf a real second side, each with its own normal.
 pub fn two_sided(m: &MeshData) -> MeshData {
     let n = m.pos.len() as u32;
-    let mut o = MeshData { aux: vec![], below: vec![], ..m.clone() };
+    let mut o = MeshData { aux: vec![], below: vec![], flutter: vec![], ..m.clone() };
     o.pos.extend(m.pos.iter().zip(&m.nrm).map(|(p, d)| *p - *d * 0.00005));
     o.nrm.extend(m.nrm.iter().map(|d| -*d));
     o.uv.extend_from_slice(&m.uv);
@@ -340,6 +344,12 @@ pub fn upload_thing(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<Cove
 pub fn upload_leaves(b: &Baked, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, far_mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> ThingHandles {
     upload_parts(b, true, meshes, mats, far_mats, images)
 }
+/// Half the height of a tree by its meshes, for the wind of one without a turning picture. 0 if it is no tree: only trees have a part named "wood"
+/// or "twigs", and only their leaves flutter. Any part or level may be missing.
+fn half_tall(b: &Baked) -> f32 {
+    if !b.parts.iter().any(|p| p.name == "wood" || p.name == "twigs" || p.levels.iter().any(|l| !l.mesh.flutter.is_empty())) { return 0.0 }
+    b.parts.iter().flat_map(|p| p.levels.iter().flat_map(|l| l.mesh.pos.iter().map(|v| v.y + p.at.y))).fold(0.0, f32::max) * 0.5
+}
 fn upload_parts(b: &Baked, only_leaves: bool, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, far_mats: &mut Assets<FarMaterial>, images: &mut Assets<Image>) -> ThingHandles {
     let shown = |p: &&artifactgen::thing::Part| (b.turning.is_none() || p.name != "far") && (p.leafy || !only_leaves);
     let mut made: Vec<((usize, bool, bool, u32), Handle<CoverMaterial>)> = vec![];
@@ -348,7 +358,8 @@ fn upload_parts(b: &Baked, only_leaves: bool, meshes: &mut Assets<Mesh>, mats: &
         let (mesh, mat) = upload_far(t, b.parts.iter().map(|p| p.swings).fold(0.0, f32::max), spread, meshes, far_mats, images);
         (mesh, mat, t.from)
     });
-    let own = far.as_ref().and_then(|f: &(_, Handle<FarMaterial>, _)| far_mats.get(&f.1)).map(|m| (m.extension.shape, m.base.metallic_roughness_texture.clone())).unwrap_or_default();
+    let mut own = far.as_ref().and_then(|f: &(_, Handle<FarMaterial>, _)| far_mats.get(&f.1)).map(|m| (m.extension.shape, m.base.metallic_roughness_texture.clone())).unwrap_or_default();
+    if own.0.z <= 0.0 { own.0.z = half_tall(b) }
     // All parts of a tree must change at one distance, so they need one origin. A part that stands to the side brings its place in its mesh.
     let one_place = |p: &artifactgen::thing::Part, m: &MeshData| if far.is_some() { MeshData { pos: m.pos.iter().map(|v| *v + p.at).collect(), ..m.clone() } } else { m.clone() };
     // The turning picture replaces the crossed ones, which are there for engines without it.
@@ -371,7 +382,7 @@ fn upload_parts(b: &Baked, only_leaves: bool, meshes: &mut Assets<Mesh>, mats: &
                 made.push((key, m.clone()));
                 m
             });
-            ((!l.mesh.idx.is_empty()).then(|| meshes.add(to_grown_mesh(&one_place(p, &l.mesh), p.swings > 0.0))), mat, l.until)
+            ((!l.mesh.idx.is_empty()).then(|| meshes.add(to_grown_mesh(&one_place(p, &l.mesh), p.swings > 0.0, own.0.z > 0.0))), mat, l.until)
         }).collect();
         (if far.is_some() { Vec3::ZERO } else { p.at }, p.leafy, levels)
     }).collect();
@@ -380,7 +391,7 @@ fn upload_parts(b: &Baked, only_leaves: bool, meshes: &mut Assets<Mesh>, mats: &
     let bare = b.parts.iter().any(|p| p.name == "twigs");
     let wide = b.parts.iter().filter(shown).map(|p| {
         let l = p.levels.get(2).filter(|l| p.leafy && !bare && far.is_some() && !l.mesh.idx.is_empty())?;
-        Some(meshes.add(to_grown_mesh(&wider(&one_place(p, &l.mesh), WIDER), p.swings > 0.0)))
+        Some(meshes.add(to_grown_mesh(&wider(&one_place(p, &l.mesh), WIDER), p.swings > 0.0, own.0.z > 0.0)))
     }).collect();
     ThingHandles { parts, wide, bare, far, leaves_cast_to }
 }
@@ -625,13 +636,13 @@ mod tests {
         let has = |m: Mesh| m.attributes().map(|a| a.0.id).collect::<Vec<_>>();
         let four = [Mesh::ATTRIBUTE_POSITION.id, Mesh::ATTRIBUTE_NORMAL.id, Mesh::ATTRIBUTE_UV_0.id, Mesh::ATTRIBUTE_TANGENT.id];
         assert_eq!(has(to_mesh(wood, false)), four);
-        assert!(has(to_grown_mesh(wood, false)).contains(&Mesh::ATTRIBUTE_UV_1.id), "a still tree lost its shares");
+        assert!(has(to_grown_mesh(wood, false, true)).contains(&Mesh::ATTRIBUTE_UV_1.id), "a still tree lost its shares");
     }
     /// Wood and stone go to the rays with a plain material, leaves and empty first levels do not.
     #[test]
     fn rays_get_the_solid_parts_of_a_thing() {
         use crate::artifactgen::{Tex, TexKind, thing::{Level, Part}};
-        let one = MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y], nrm: vec![Vec3::Z; 3], uv: vec![Default::default(); 3], tan: vec![Default::default(); 3], aux: vec![Default::default(); 3], below: vec![0.5; 3], idx: vec![0, 1, 2] };
+        let one = MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y], nrm: vec![Vec3::Z; 3], uv: vec![Default::default(); 3], tan: vec![Default::default(); 3], aux: vec![Default::default(); 3], below: vec![0.5; 3], flutter: vec![], idx: vec![0, 1, 2] };
         let flat = |k| Tex::new(4, 4, k, vec![255; 64]);
         let tex = PbrTextures { albedo: flat(TexKind::Color), normal: flat(TexKind::Normal), orm: flat(TexKind::Linear) };
         let part = |name: &str, leafy, first: MeshData| Part { name: name.into(), at: Vec3::X, levels: vec![Level { mesh: first, tex: 0, until: 9.0 }, Level { mesh: one.clone(), tex: 0, until: 44.0 }], leafy, swings: 0.0 };
@@ -656,7 +667,7 @@ mod tests {
             assert!(!to_mesh(&MeshData::default(), sway).enable_raytracing, "rays look for an empty mesh, sway {sway}");
             assert!(to_mesh(&full, sway).enable_raytracing, "rays miss a real mesh, sway {sway}");
         }
-        assert!(!to_grown_mesh(&MeshData::default(), true).enable_raytracing);
+        assert!(!to_grown_mesh(&MeshData::default(), true, true).enable_raytracing);
     }
     #[test]
     fn a_shift_that_is_no_number_does_nothing() {
@@ -676,7 +687,7 @@ mod tests {
     #[test]
     fn a_tree_without_wind_keeps_its_shares() {
         use bevy::mesh::VertexAttributeValues::Float32x2;
-        let sent = |m: &MeshData, sway| match to_grown_mesh(m, sway).attribute(Mesh::ATTRIBUTE_UV_1) { Some(Float32x2(v)) => Some(v.clone()), _ => None };
+        let sent = |m: &MeshData, sway| match to_grown_mesh(m, sway, false).attribute(Mesh::ATTRIBUTE_UV_1) { Some(Float32x2(v)) => Some(v.clone()), _ => None };
         let three = |aux: &[[f32; 2]], below: &[f32]| MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y], nrm: vec![Vec3::Z; 3], aux: aux.iter().map(|a| (*a).into()).collect(), below: below.into(), idx: vec![0, 1, 2], ..Default::default() };
         let v = sent(&three(&[[0.3, 0.2]; 3], &[0.6; 3]), false).expect("a still tree lost its shares");
         assert!(v.iter().all(|v| v[0] == 0.0 && ((v[1].floor() - 2.0) / 254.0 - 0.6).abs() < 0.002 && (v[1].fract() / 0.999 - 0.2).abs() < 1e-4), "{v:?}");
@@ -685,6 +696,29 @@ mod tests {
         assert_eq!((v.len(), v[1], v[2]), (3, [0.0, 1.0], [0.0, 1.0]));
         assert_eq!(sent(&three(&[], &[0.6; 3]), true).unwrap().len(), 3);
         assert!(sent(&three(&[[0.3, 0.2]; 3], &[]), false).is_none() && sent(&three(&[], &[]), true).is_none());
+    }
+    /// A tree that lacks its turning picture, its nearest wood or all of it keeps the long wave.
+    #[test]
+    fn a_tree_with_missing_parts_keeps_its_height() {
+        use crate::artifactgen::{glam::Vec3, thing::{Level, Part}};
+        let up = |y: f32, flutter: Vec<f32>| MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y * y], flutter, ..Default::default() };
+        let part = |name: &str, meshes: Vec<MeshData>| Part { name: name.into(), at: Vec3::ZERO, levels: meshes.into_iter().map(|mesh| Level { mesh, tex: 0, until: 1.0 }).collect(), leafy: name != "wood", swings: 0.35 };
+        let of = |parts| half_tall(&Baked { parts, tex: vec![], turning: None, ms: 0.0 });
+        assert_eq!(of(vec![part("wood", vec![MeshData::default(), up(12.0, vec![])])]), 6.0);
+        assert_eq!(of(vec![part("wood", vec![MeshData::default()]), part("leaves", vec![up(12.0, vec![0.0, 0.0, 0.03])])]), 6.0);
+        assert_eq!(of(vec![part("leaves", vec![up(12.0, vec![0.0, 0.0, 0.03])])]), 6.0);
+        assert_eq!(of(vec![part("twigs", vec![up(12.0, vec![])])]), 6.0);
+        assert_eq!(of(vec![part("hedge", vec![up(2.0, vec![])])]), 0.0);
+    }
+    /// Only our own upload of a tree joins the wind and the flutter in one number.
+    #[test]
+    fn flutter_is_sent_for_trees_alone() {
+        use bevy::mesh::VertexAttributeValues::Float32x2;
+        let m = MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::Y], nrm: vec![Vec3::Z; 3], aux: vec![(0.25, 1.0).into(); 3], flutter: vec![0.0, 0.0302, 9.0], idx: vec![0, 1, 2], ..Default::default() };
+        let sent = |g: Mesh| match g.attribute(Mesh::ATTRIBUTE_UV_1) { Some(Float32x2(v)) => v.iter().map(|v| v[0]).collect::<Vec<_>>(), _ => vec![] };
+        assert_eq!(sent(to_grown_mesh(&m, true, true)), [0.25, 30.25, 200.25]);
+        for g in [to_mesh(&m, true), to_grown_mesh(&m, true, false)] { assert_eq!(sent(g), [0.25; 3]) }
+        assert_eq!(sent(to_grown_mesh(&MeshData { flutter: vec![], ..m.clone() }, true, true)), [0.25; 3]);
     }
     #[test]
     fn leaves_that_share_a_direction_get_rougher() {

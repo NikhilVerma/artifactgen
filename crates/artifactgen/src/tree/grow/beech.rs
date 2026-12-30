@@ -203,6 +203,11 @@ fn shaped(p: &TreeParams, today: bool) -> (Vec<Node>, Vec<u32>) {
     (tree.nodes, tree.names)
 }
 
+/// The last card, of two triangles, hangs on wood by its foot.
+fn held(m: &mut HungCards, at: Vec3) {
+    let to = m.idx.len();
+    m.hang(to - 6..to, at, None)
+}
 // At the end of each flat fan the short shoots alternate along the
 // extension. The pointed winter forks share the copper twig atlas.
 pub(super) fn winter(
@@ -211,8 +216,8 @@ pub(super) fn winter(
     names: &[u32],
     stem: usize,
     give: &dyn Fn(Vec3) -> f32,
-) -> ([MeshData; 3], Fans) {
-    let mut levels = Default::default();
+) -> ([HungCards; 3], Fans) {
+    let mut levels: [HungCards; 3] = Default::default();
     // Limbs from afar are silver grey, as the bark is.
     let fans = birch::fans(nodes, stem, &mut levels, give, Some(hex(0x6c7473)));
     for (i, &name) in names.iter().enumerate() {
@@ -241,6 +246,7 @@ pub(super) fn winter(
             let mut r = Rng::new((p.seed as u64) << 32 | (name + 32) as u64);
             let wind = give(at);
             birch::winter::twig_card(&mut levels[1], at, (tip - at).normalize_or(axis), Vec3::Y + r.dir() * 0.86, Vec2::new(reach * 0.74, reach), r.int(4), [wind, wind + reach * 0.05], 0.83);
+            held(&mut levels[1], at);
         }
         // A side branch goes on, so its twigs only stand beside it.
         for j in if side_branch { 1..3 } else { 0..forks } {
@@ -271,6 +277,7 @@ pub(super) fn winter(
                 [wind, wind + size * 0.04],
                 0.83,
             );
+            held(&mut levels[0], at);
             // The outer fan continues the lateral at level one. Keep
             // its terminal buds and widen them to cover the short forks.
             if name & 0xff00 == 4 << 8 && matches!(j, 0 | 1 | 2 | 5) || end && matches!(j, 0 | 5) {
@@ -295,6 +302,7 @@ pub(super) fn winter(
                     [wind, wind + size * 0.05],
                     0.83,
                 );
+                held(&mut levels[1], at);
             }
         }
     }
@@ -407,13 +415,13 @@ pub(super) fn summer(
     give: &dyn Fn(Vec3) -> f32,
     scaffold: &MeshData,
     wide: f32,
-) -> MeshData {
+) -> HungCards {
     let mut buds: Vec<_> = names
         .iter()
         .enumerate()
         .filter_map(|(i, &name)| ((name & 255 == 2 && name & 0xff00 != 0 || leafy_end(name)) && !gone[i]).then_some(i))
         .collect();
-    let mut mesh = MeshData::default();
+    let mut mesh = HungCards::default();
     if buds.is_empty() {
         return mesh;
     }
@@ -445,6 +453,8 @@ pub(super) fn summer(
     }
     let mut next = vec![0; buds.len()];
     let mut ends = vec![Vec3::ZERO; buds.len() * per_fan];
+    // The card that ends there.
+    let mut last = vec![0..0; ends.len()];
     let edges: Vec<_> = if level > 0 {
         scaffold
             .idx
@@ -632,7 +642,7 @@ pub(super) fn summer(
         let (direction, normal) = (turn * direction, turn * normal);
         let wind = give(at);
         let away = (at / p.height - Vec3::Y * 0.55).normalize_or(Vec3::Y);
-        let start = mesh.pos.len();
+        let (start, from) = (mesh.pos.len(), mesh.idx.len());
         let wind = [wind, wind + size.y * 0.045];
         // The outer part yields to its own weight, low in the crown most of all, and both sides hang a little.
         let low = smoothstep(0.59, 0.25, at.y / p.height);
@@ -647,6 +657,9 @@ pub(super) fn summer(
                 mesh.pos[start + k] += fold * up;
             }
         }
+        let faces = from..mesh.idx.len();
+        let before = std::mem::replace(&mut last[joint], faces.clone());
+        mesh.hang(faces, at, (piece != 0).then_some(before));
         let end = mesh.pos.len();
         let middle = |n: usize| (mesh.pos[n] + mesh.pos[n + 1]) * 0.5;
         if level > 0 {

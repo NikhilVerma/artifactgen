@@ -9,7 +9,7 @@ import bevy_pbr::render::{
 };
 import bevy_artifactgen::turn::{turn, give_at, find, is_leaf, color_at, normal_at, surface_at, shape};
 import bevy_artifactgen::crown::{past_shadow_maps, right_of};
-import bevy_artifactgen::wind::{bend, wind};
+import bevy_artifactgen::wind::{tree_at, wind};
 
 import bevy_artifactgen::leaf::{light_crown, rougher};
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::render::mesh_view_bindings::{view, screen_space_ambient_occlusion_texture};
@@ -38,7 +38,7 @@ fn vertex(v: Vertex) -> Out {
     let world_from_local = mesh_functions::get_world_from_local(v.instance_index);
     let c = turn(vertex.uv, world_from_local);
     let rest = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(c.at + vec3<f32>(0.0, shape.x, 0.0), 1.0));
-    out.world_position = vec4<f32>(bend(rest.xyz, give_at(c.at.y), 0.0), 1.0);
+    out.world_position = vec4<f32>(tree_at(rest.xyz, give_at(c.at.y), 0.0, shape.z, world_from_local), 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
     out.card = c.flat_at;
     out.eye = vec4<f32>(c.eye, 0.0);

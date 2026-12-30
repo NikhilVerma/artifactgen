@@ -376,8 +376,8 @@ pub(super) fn curtain(
     limbs: &[Vec<usize>],
     gone: &[bool],
     winter: Option<&winter::Plan>,
-) -> ([MeshData; 3], Fans, Drawn) {
-    let mut levels = std::array::from_fn(|_| MeshData::default());
+) -> ([HungCards; 3], Fans, Drawn) {
+    let mut levels: [HungCards; 3] = Default::default();
     let mut drawn = Held::new(p, nodes, limbs, load, gone);
     if young.is_empty() {
         return (levels, vec![], drawn.lines());
@@ -584,17 +584,18 @@ pub(super) fn curtain(
             }
         }
         // At level 1 no tuft hangs in the air: its limb is drawn, or it grows from the nearest one that is.
-        let (mut held, mut picked) = (vec![], vec![]);
+        let (mut held, mut picked, mut by) = (vec![], vec![], vec![]);
         if level == 1 {
             held = buds.clone();
             // A spray keeps its picture when it moves.
             picked = buds.iter().enumerate().map(|(j, b)| pick(level, j, b)).collect::<Vec<_>>();
             let wide: Vec<f32> = buds.iter().zip(&picked).map(|(b, k)| Leafage::Birch.span().x * b.size * birch_size(k.0) * 0.5).collect();
-            drawn.hold(tall, grown, &mut held, &keep, &edge, &wide)
+            by = drawn.hold(tall, grown, &mut held, &keep, &edge, &wide)
         }
         let buds = if level == 1 { &held } else { &buds };
         #[cfg(test)]
         let mut shown = vec![None; count];
+        let mut cards = vec![None; count];
         for (j, b) in buds.iter().enumerate() {
             if level == 0 && j >= target || level > 0 && !keep[j] {
                 continue;
@@ -611,8 +612,10 @@ pub(super) fn curtain(
             let size = Leafage::Birch.span() * b.size * birch_size(slot);
             let sky = 0.78 + 0.20 * away.y;
             let sway = [wind, wind + 0.04 * size.y];
+            let from = m.idx.len();
             if bare {
                 winter::twig_card(m, at, b.along, b.front, size, slot, sway, sky);
+                cards[j] = Some(from..m.idx.len());
                 continue;
             }
             card(
@@ -628,6 +631,25 @@ pub(super) fn curtain(
                 sway,
                 sky,
             );
+            cards[j] = Some(from..m.idx.len());
+        }
+        for (j, b) in buds.iter().enumerate() {
+            let Some(faces) = cards[j].clone() else { continue };
+            // At level 1 `hold` chose what holds each spray. On the others it is the one before it in its strand, or wood.
+            let on = match by.get(j) {
+                Some(on) => *on,
+                None => Some(b.parent.map_or(On::Wood, |k| On::Spray(k, b.at))),
+            };
+            let on = match on {
+                Some(On::Wood) => Some((None, b.at)),
+                Some(On::Spray(k, q)) => cards[k].clone().map(|f| (Some(f), q)),
+                None => None,
+            };
+            match on {
+                Some((on, q)) => m.hang(faces, q, on),
+                // The far level leaves out most sprays, sometimes the one this hangs on.
+                None => m.loose(faces, b.at),
+            }
         }
     }
     let fans = match winter {
@@ -639,6 +661,14 @@ pub(super) fn curtain(
 
 /// The middle line of each limb as a level draws it, if it does.
 pub(super) type Drawn = Vec<Option<Vec<(Vec3, f32)>>>;
+/// What holds a spray: drawn wood, or another spray, and there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum On {
+    Wood,
+    Spray(usize, Vec3),
+}
+/// For each spray what holds it. That is written down when it gets its link, and what holds it had its own link before. So every spray leads to wood.
+type By = Vec<Option<On>>;
 /// The point of a line nearest to `q`.
 fn on_line(q: Vec3, a: Vec3, b: Vec3) -> Vec3 {
     a + (b - a) * ((q - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0., 1.)
@@ -710,12 +740,14 @@ impl<'a> Held<'a> {
         best.1
     }
     /// How many links lie between each spray and drawn wood: 1 hangs on wood, 2 on a spray that does. 0 hangs in the air, or needs more than `LINKS`.
-    fn links(&self, buds: &[Bud], keep: &[bool], below: &[Vec<usize>], wide: &[f32]) -> Vec<usize> {
+    /// And what gave each its link.
+    fn links(&self, buds: &[Bud], keep: &[bool], below: &[Vec<usize>], wide: &[f32]) -> (Vec<usize>, By) {
         const CELL: f32 = 0.7;
         let cell = |p: Vec3| (p / CELL).floor().as_ivec3();
         let mut near = std::collections::HashMap::<_, Vec<usize>>::new();
         for j in (0..buds.len()).filter(|&j| keep[j]) { near.entry(cell(buds[j].at)).or_default().push(j) }
         let mut links: Vec<usize> = buds.iter().zip(keep).map(|(b, k)| (*k && self.nearest(b.at).distance(b.at) < NEAR) as usize).collect();
+        let mut by: By = links.iter().map(|l| (*l > 0).then_some(On::Wood)).collect();
         let mut row: Vec<usize> = (0..buds.len()).filter(|&j| links[j] > 0).collect();
         for link in 1..=LINKS {
             // A strand hangs on its first spray, near by as well as here. It is one link, however long.
@@ -724,6 +756,7 @@ impl<'a> Held<'a> {
                 for &k in &below[row[i]] {
                     if links[k] == 0 {
                         links[k] = link;
+                        by[k] = Some(On::Spray(row[i], buds[k].at));
                         row.push(k)
                     }
                 }
@@ -738,7 +771,9 @@ impl<'a> Held<'a> {
                     for &k in near.get(&(at + glam::IVec3::new(x, y, z))).into_iter().flatten() {
                         if links[k] > 0 { continue }
                         let (c, d) = buds[k].twig();
-                        if [0., 0.5, 1.].iter().any(|t| on_line(c.lerp(d, *t), a, b).distance(c.lerp(d, *t)) < self.among * wide[j]) {
+                        let touch = [0., 0.5, 1.].map(|t| { let q = c.lerp(d, t); (on_line(q, a, b).distance(q), q) }).into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+                        if touch.0 < self.among * wide[j] {
+                            by[k] = Some(On::Spray(j, touch.1));
                             links[k] = link + 1;
                             next.push(k)
                         }
@@ -747,16 +782,17 @@ impl<'a> Held<'a> {
             }
             row = next
         }
-        links
+        (links, by)
     }
     /// Draws the limbs whose sprays would hang in the air, those on the outline first, as many as the level can pay for.
     /// The sprays that are left start on the nearest wood, or on a spray that hangs there, and point to their old tip. So the leaves stay about where they were.
-    fn hold(&mut self, tall: f32, grown: f32, buds: &mut [Bud], keep: &[bool], edge: &[bool], wide: &[f32]) {
+    /// Says what holds each spray then.
+    fn hold(&mut self, tall: f32, grown: f32, buds: &mut [Bud], keep: &[bool], edge: &[bool], wide: &[f32]) -> By {
         let mut below = vec![vec![]; buds.len()];
         for j in (0..buds.len()).filter(|&j| keep[j]) {
             if let Some(k) = buds[j].parent { below[k].push(j) }
         }
-        let links = self.links(buds, keep, &below, wide);
+        let links = self.links(buds, keep, &below, wide).0;
         // For each limb how far its sprays reach.
         let mut wants = vec![0; self.limbs.len()];
         // Each spray that hangs in the air: how much it counts, and how far drawn wood is.
@@ -816,37 +852,51 @@ impl<'a> Held<'a> {
             }
         }
         self.to = to;
-        let mut links = self.links(buds, keep, &below, wide);
+        let (mut links, mut by) = self.links(buds, keep, &below, wide);
         let mut loose: Vec<(f32, usize)> = (0..buds.len()).filter(|&j| keep[j] && links[j] == 0 && buds[j].parent.is_none_or(|k| !keep[k])).map(|j| (self.nearest(buds[j].at).distance(buds[j].at), j)).collect();
         // The nearest ones first, so others can hang on them.
         loose.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (far, j) in loose {
             let was = buds[j].twig().1;
-            let mut best = (far, self.nearest(buds[j].at), 1);
+            let mut best = (far, self.nearest(buds[j].at), 1, None);
             for k in (0..buds.len()).filter(|&k| (1..LINKS).contains(&links[k])) {
                 let (a, b) = buds[k].twig();
                 let q = on_line(buds[j].at, a, b);
                 // Among the leaves of the other one is near enough.
                 let far = q.distance(buds[j].at);
                 let d = (far - self.among * wide[k]).max(0.);
-                if d < best.0 { best = (d, q + (buds[j].at - q) * ((self.among * wide[k]) / far.max(1e-6)).min(1.), links[k] + 1) }
+                if d < best.0 { best = (d, q + (buds[j].at - q) * ((self.among * wide[k]) / far.max(1e-6)).min(1.), links[k] + 1, Some(k)) }
             }
             let b = &mut buds[j];
             let tip = b.at + b.along * (b.size * 0.34);
             b.along = (tip - best.1).normalize_or(b.along);
             b.at = best.1;
             links[j] = best.2;
+            by[j] = Some(best.3.map_or(On::Wood, |k| On::Spray(k, best.1)));
             // What hangs in the air below it comes along. A spray that is held never moves, for others may hang on it. So no support is ever lost, and the links need no second look.
             let shift = b.twig().1 - was;
-            let mut row = below[j].clone();
-            while let Some(k) = row.pop() {
+            let mut row: Vec<_> = below[j].iter().map(|k| (j, *k)).collect();
+            while let Some((up, k)) = row.pop() {
                 if links[k] > 0 { continue }
                 buds[k].at += shift;
                 links[k] = best.2;
-                row.extend(&below[k])
+                by[k] = Some(On::Spray(up, buds[k].at));
+                row.extend(below[k].iter().map(|n| (k, *n)))
             }
         }
+        by
     }
+}
+/// The lower one of a strand touches wood, and the tip of the upper one reaches it. So the upper one hangs on the lower one, not each on the other.
+#[test]
+fn no_two_sprays_hold_each_other() {
+    let node = |p: Vec3, up: usize| Node { p, up, r: 0.05, torn: false, dead: 0. };
+    let nodes = [node(Vec3::ZERO, usize::MAX), node(Vec3::X * 3., 0)];
+    let limbs = [vec![0, 1]];
+    let mut drawn = Held { nodes: &nodes, limbs: &limbs, home: vec![(0, 0), (0, 1)], to: vec![1], main: vec![true], among: AMONG[1] };
+    let mut buds: Vec<Bud> = (0..2).map(|j| Bud { at: Vec3::Y * 0.278 * (1 - j) as f32, along: -Vec3::Y, front: Vec3::Z, size: 1.26, id: 0, node: 1, parent: (j > 0).then(|| j - 1) }).collect();
+    let by = drawn.hold(0., 1., &mut buds, &[true; 2], &[false; 2], &[Leafage::Birch.span().x * 1.26 * 0.5; 2]);
+    assert!(by[1] == Some(On::Wood) && matches!(by[0], Some(On::Spray(1, _))), "{by:?}");
 }
 /// Four sprays hang on one another down a strand, and only the last one touches wood. The first is one link too far away and moves. It must not take the others along, on which it hangs itself.
 #[test]
@@ -859,14 +909,18 @@ fn a_spray_never_pulls_away_what_it_hangs_on() {
     let mut buds: Vec<Bud> = (0..4).map(|j| Bud { at: Vec3::Y * 0.278 * (3 - j) as f32, along: -Vec3::Y, front: Vec3::Z, size: 1.26, id: 0, node: 1, parent: (j > 0).then(|| j - 1) }).collect();
     let (keep, wide) = ([true; 4], [Leafage::Birch.span().x * 1.26 * 0.5; 4]);
     let below = [vec![1], vec![2], vec![3], vec![]];
-    assert_eq!(drawn.links(&buds, &keep, &below, &wide), [0, 3, 2, 1]);
+    assert_eq!(drawn.links(&buds, &keep, &below, &wide).0, [0, 3, 2, 1]);
     let was = buds.clone();
-    drawn.hold(0., 1., &mut buds, &keep, &[false; 4], &wide);
+    let by = drawn.hold(0., 1., &mut buds, &keep, &[false; 4], &wide);
+    for mut j in 0..4 {
+        for _ in 0..4 { if let Some(On::Spray(k, _)) = by[j] { j = k } }
+        assert_eq!(by[j], Some(On::Wood), "a spray that leads to no wood: {by:?}");
+    }
     assert!(buds[0].at.distance(was[0].at) > 0.1 && (1..4).all(|j| buds[j].at == was[j].at), "the wrong ones moved");
     // Its strand must not count here: each one has to be held where it is now.
     let alone = [vec![], vec![], vec![], vec![]];
     let reach = |j: usize, k: usize| { let (a, b) = buds[k].twig(); on_line(buds[j].at, a, b).distance(buds[j].at) };
-    let links = drawn.links(&buds, &keep, &alone, &wide);
+    let links = drawn.links(&buds, &keep, &alone, &wide).0;
     assert!(links[1..] == [3, 2, 1] && (2..4).any(|k| reach(0, k) < wide[k]), "{links:?}");
 }
 #[cfg(test)]
@@ -932,7 +986,7 @@ fn a_few_leaves_stay_on_every_level() {
 pub(super) fn fans(
     nodes: &[Node],
     stem: usize,
-    levels: &mut [MeshData; 3],
+    levels: &mut [HungCards; 3],
     give: &dyn Fn(Vec3) -> f32,
     bare: Option<Vec3>,
 ) -> Fans {

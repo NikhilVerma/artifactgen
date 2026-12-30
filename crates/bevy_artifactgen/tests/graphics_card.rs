@@ -10,6 +10,8 @@ use bevy::render::settings::{WgpuFeatures, WgpuSettings};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy_artifactgen::artifactgen::{cover::*, rock::*, skin::*, thing::Thing, tree::*};
 use bevy_artifactgen::*;
+// Another `Spot` lives in `skin`.
+use bevy_artifactgen::artifactgen::tree::hang::{HangsOn, Spot, tree_and_hangs};
 
 const THINGS: [&str; 5] = ["settled rock", "grass", "near tree", "far tree", "laid wall"];
 #[derive(Resource)]
@@ -1555,6 +1557,7 @@ fn the_upper_rim_of_a_twig_takes_the_light_from_above() {
             uv: m.uv[..4].to_vec(),
             aux: m.aux[..4].to_vec(),
             below: vec![],
+            flutter: vec![],
             idx: vec![0, 1, 3, 0, 3, 2],
         };
         let part = Part { name: "twigs".into(), at: glam::Vec3::ZERO, levels: vec![Level { mesh, tex: 0, until: 1e5 }], leafy: true, swings: 0.0 };
@@ -1664,4 +1667,213 @@ fn the_upper_rim_of_a_needle_takes_the_light_from_above() {
         if more < 1.1 { wrong.push(format!("{what}: {more:.3}")) }
     }
     assert!(wrong.is_empty(), "the light is on the wrong rim: {wrong:#?}");
+}
+
+/// Runs `tree_at` of the real `wind.wesl` on the card for every point: place in the mesh, and the wind's number. Out come places in the world, one list for each moment.
+/// `waves` takes the place of the shader's own number, for a tree of any size.
+struct Blower { app: App, waves: Option<f32> }
+impl Blower {
+    fn new() -> Blower {
+        let mut app = app(16);
+        while app.plugins_state() != bevy::app::PluginsState::Ready { std::thread::sleep(std::time::Duration::from_millis(5)) }
+        app.finish();
+        app.cleanup();
+        Blower { app, waves: None }
+    }
+    fn blow(&self, points: &[Vec4], tall: f32, at: &Transform, moments: &[(Vec2, f32, f32)]) -> Vec<Vec<Vec3>> {
+        use bevy::render::{RenderApp, renderer::{RenderDevice, RenderQueue}, render_resource::*};
+        let world = self.app.sub_app(RenderApp).world();
+        let (device, queue) = (world.resource::<RenderDevice>(), world.resource::<RenderQueue>());
+        let own = "@group(constants::MATERIAL_BIND_GROUP) @binding(100)";
+        let mut text = include_str!("../src/wind.wesl").to_string();
+        assert_eq!(text.matches(own).count(), 1);
+        text = text.replace(own, "@group(0) @binding(0)");
+        if let Some(w) = self.waves {
+            for (own, new) in [("const WAVES = 0.8;", format!("const WAVES = {w:?};")), ("const SHORTEST = 12.0;", "const SHORTEST = 0.0;".into())] {
+                assert_eq!(text.matches(own).count(), 1);
+                text = text.replace(own, &new);
+            }
+        }
+        text += "
+struct Tree { world_from_local: mat4x4<f32>, tall: vec4<f32> }
+@group(0) @binding(1) var<uniform> tree: Tree;
+@group(0) @binding(2) var<storage, read> points: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> places: array<vec4<f32>>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= arrayLength(&points) { return; }
+    let v = points[id.x];
+    places[id.x] = vec4<f32>(tree_at((tree.world_from_local * vec4<f32>(v.xyz, 1.0)).xyz, v.w, 0.0, tree.tall.x, tree.world_from_local), 1.0);
+}
+";
+        let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        let module = device.create_and_validate_shader_module(ShaderModuleDescriptor { label: None, source: ShaderSource::Wgsl(text.into()) });
+        let pipeline = device.create_compute_pipeline(&RawComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("main"), compilation_options: PipelineCompilationOptions::default(), cache: None });
+        let layout: BindGroupLayout = pipeline.get_bind_group_layout(0).into();
+        let filled = |what: &[f32], usage| device.create_buffer_with_data(&BufferInitDescriptor { label: None, contents: &bytes(what), usage });
+        let mut tree = at.to_matrix().to_cols_array().to_vec();
+        tree.extend([tall, 0.0, 0.0, 0.0]);
+        let tree = filled(&tree, BufferUsages::UNIFORM);
+        let given = filled(&points.iter().flat_map(|v| v.to_array()).collect::<Vec<_>>(), BufferUsages::STORAGE);
+        let size = points.len() as u64 * 16;
+        let empty = |usage| device.create_buffer(&BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
+        moments.iter().map(|(dir, strength, time)| {
+            let wind = filled(&[dir.x, dir.y, *strength, *time, *time, TreeAsset::SWINGS, 0.0, 0.0], BufferUsages::UNIFORM);
+            let (places, back) = (empty(BufferUsages::STORAGE | BufferUsages::COPY_SRC), empty(BufferUsages::MAP_READ | BufferUsages::COPY_DST));
+            let entries: Vec<BindGroupEntry> = [&wind, &tree, &given, &places].into_iter().enumerate().map(|(i, b)| BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
+            let group = device.create_bind_group("wind", &layout, &entries);
+            let mut todo = device.create_command_encoder(&CommandEncoderDescriptor { label: None });
+            {
+                let mut pass = todo.begin_compute_pass(&ComputePassDescriptor::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups((points.len() as u32).div_ceil(64), 1, 1);
+            }
+            todo.copy_buffer_to_buffer(&places, 0, &back, 0, size);
+            queue.submit([todo.finish()]);
+            back.slice(..).map_async(MapMode::Read, |r| r.expect("the card gave nothing back"));
+            device.poll(PollType::wait_indefinitely()).expect("the card stopped answering");
+            let got = back.slice(..).get_mapped_range().expect("no range");
+            got.chunks_exact(16).map(|c| Vec3::from_array(std::array::from_fn(|k| f32::from_le_bytes(c[k * 4..k * 4 + 4].try_into().unwrap())))).collect()
+        }).collect()
+    }
+}
+/// Which trees lose something in full wind, leaves fluttering: a twig slips off its branch, or a spray off the one it hangs on. The bend is that of the
+/// shader, and where each card hangs is what the code that grew it wrote down. Also says if a tall tree breaks the bar in the wind of grass, or this sees nothing.
+///
+/// The bar was set before the first run: no foot slips more than a pixel, seen from one tree height away on 1080 lines.
+#[allow(clippy::type_complexity)]
+fn off_in_the_wind(trees: &[(TreeKind, f32, f32, u32, Transform)]) -> (Vec<(TreeKind, f32, f32, u32, usize, f32)>, bool) {
+    let mut b = Blower::new();
+    let moments: Vec<(Vec2, f32, f32)> = [Vec2::new(0.8, 0.6), Vec2::new(-0.28, 0.96)].into_iter().flat_map(|d| (0..30).map(move |i| (d, 1.0, i as f32 * 0.83))).collect();
+    let (mut bad, mut seen) = (vec![], false);
+    for &(kind, leaves, h, seed, at) in trees {
+        let p = TreeParams { leaves, bark_size: Some(256), texture_size: 512, ..TreeParams::fit(kind, h, seed) };
+        let ((grown, record), t) = (tree_and_hangs(&p), Thing::Tree(p).bake());
+        // The meshes that our upload makes, wind and flutter in one number, as the shader gets them.
+        let mut sent = Assets::<Mesh>::default();
+        upload_thing(&t, &mut sent, &mut Assets::default(), &mut Assets::default(), &mut Assets::default());
+        let tall = t.turning.as_ref().unwrap().tall;
+        // The same size on the screen for a tree that is scaled up and seen from as many of its heights.
+        let pixel = 2.0 * h * at.scale.y * 22.5f32.to_radians().tan() / 1080.0;
+        for level in [0, 1] {
+            let [wood, cards] = [0, 1].map(|p| &t.parts[p].levels[level].mesh);
+            let points: Vec<Vec4> = [wood, cards].iter().flat_map(|m| {
+                use bevy::mesh::VertexAttributeValues::{Float32x2, Float32x3};
+                let same = |g: &Mesh| matches!(g.attribute(Mesh::ATTRIBUTE_POSITION), Some(Float32x3(v)) if v.len() == m.pos.len() && v.iter().zip(&m.pos).all(|(a, b)| *a == b.to_array()));
+                let wind = sent.iter().filter(|g| same(g.1)).find_map(|g| match g.1.attribute(Mesh::ATTRIBUTE_UV_1) { Some(Float32x2(v)) => Some(v), _ => None }).expect("the upload lost a mesh or its wind");
+                m.pos.iter().zip(wind).map(|(p, w)| Vec4::new(p.x, p.y, p.z, w[0])).collect::<Vec<_>>()
+            }).collect();
+            let first = wood.pos.len();
+            assert!(grown.lods[level].leaves.pos == cards.pos && grown.lods[level].leaves.idx == cards.idx, "the record is of another tree");
+            let hangs = &record[level];
+            // Every spray that hangs on another one, and every one on wood. Near by all wood is drawn. The middle level leaves out thin twigs, and what
+            // hangs on one of those can't come off it: more than 10 cm of air was there before the wind.
+            let tasks = bevy::tasks::ComputeTaskPool::get();
+            let joins: Vec<(Spot, Option<Spot>, f32)> = tasks.scope(|scope| {
+                for part in hangs.chunks(hangs.len().div_ceil(16).max(1)) {
+                    scope.spawn(async move {
+                        part.iter().map(|h| {
+                            let q = h.by.at(&cards.pos);
+                            let on_card = |s: Spot| Spot { corners: s.corners.map(|i| i + first as u32), ..s };
+                            let (on, far) = match h.on {
+                                HangsOn::Spray(s) => (Some(on_card(s)), s.at(&cards.pos).distance(q)),
+                                HangsOn::Wood => { let s = Spot::nearest(&wood.pos, wood.idx.chunks_exact(3), q); (s, s.map_or(f32::MAX, |s| s.at(&wood.pos).distance(q))) }
+                                HangsOn::Nothing => (None, f32::MAX),
+                            };
+                            (on_card(h.by), on, far)
+                        }).collect::<Vec<_>>()
+                    });
+                }
+            }).into_iter().flatten().collect();
+            let sprays = hangs.iter().filter(|h| matches!(h.on, HangsOn::Spray(_))).count();
+            let all: Vec<(Spot, Spot)> = joins.iter().zip(hangs).filter(|(j, h)| level == 0 || matches!(h.on, HangsOn::Spray(_)) || j.2 < 0.1).filter_map(|(j, _)| Some((j.0, j.1?))).collect();
+            let slip = |b: &Blower| -> (f32, f32) {
+                let still = b.blow(&points, tall, &at, &[(Vec2::X, 0.0, 0.0)]).remove(0);
+                let place = |p: &[Vec3], s: &Spot| (0..3).map(|k| p[s.corners[k] as usize] * s.shares[k]).sum::<Vec3>();
+                let mut most = vec![0f32; all.len()];
+                for p in b.blow(&points, tall, &at, &moments) {
+                    for (m, (foot, on)) in most.iter_mut().zip(&all) { *m = m.max(((place(&p, foot) - place(&still, foot)) - (place(&p, on) - place(&still, on))).length()) }
+                }
+                (most.iter().copied().fold(0.0, f32::max) / pixel, most.iter().sum::<f32>() / most.len().max(1) as f32 / pixel)
+            };
+            let mut each = vec![];
+            for waves in [Some(1000.0), Some(2.0), Some(0.5), None] { b.waves = waves; each.push(slip(&b)) }
+            let moving = points[first..].iter().filter(|p| p.w >= 1.0).count();
+            println!("{kind:?}{} {h} m, level {level}: slip in pixels, most and mean, with the wave of grass {:.2?}, 2 waves {:.2?}, half a wave {:.2?}, ours {:.2?}; {} of {} joins, {sprays} of them on a spray, {moving} of {} corners flutter; seed {seed}", if leaves > 0.0 { "" } else { " bare" }, each[0], each[1], each[2], each[3], all.len(), hangs.len(), cards.pos.len());
+            assert!(!all.is_empty() && (level > 0 || all.len() == hangs.len()), "{kind:?} {h} m, level {level}: only {} of {} joins", all.len(), hangs.len());
+            assert!(leaves == 0.0 || moving > 0, "{kind:?} {h} m, level {level}: no leaf flutters");
+            seen |= h == 20.0 && each[0].0 > 1.0;
+            if each[3].0 > 1.0 { bad.push((kind, leaves, h, seed, level, each[3].0)) }
+        }
+    }
+    (bad, seen)
+}
+/// Where the trees stand: at the origin, turned and moved, and moved and scaled.
+fn stands() -> [(f32, u32, Transform); 3] {
+    [(6.0f32, 41, Transform::IDENTITY), (12.0, 57, Transform::from_xyz(37.0, 1.0, -12.0).with_rotation(Quat::from_rotation_y(0.7))), (20.0, 73, Transform::from_xyz(-61.0, 0.0, 8.0).with_scale(Vec3::splat(1.2)))]
+}
+#[test]
+#[ignore = "needs a graphics card"]
+fn nothing_comes_off_a_tree_in_the_wind() {
+    let kinds = [(TreeKind::Beech, 0.0), (TreeKind::Birch, 0.0), (TreeKind::Beech, 1.0), (TreeKind::Birch, 1.0), (TreeKind::Oak, 1.0), (TreeKind::Pine, 1.0)];
+    let trees: Vec<_> = kinds.into_iter().flat_map(|(kind, leaves)| stands().map(|(h, seed, at)| (kind, leaves, h, seed, at))).collect();
+    let (bad, seen) = off_in_the_wind(&trees);
+    assert!(seen, "the wind of grass passes too, so this test sees nothing");
+    assert!(bad.is_empty(), "kind, leaves, height, seed, level, pixels: {bad:.2?}");
+}
+/// The two kinds that came nearest to the bar, on more seeds. These were chosen before anybody saw a number of them. With no wave shorter than 10 m
+/// the birch of seed 103 slipped by 1.10 pixels, so it became 12 m, and the birch got three more seeds.
+#[test]
+#[ignore = "needs a graphics card"]
+fn the_two_closest_trees_hold_on_other_seeds() {
+    let [small, _, tall] = stands();
+    let birches = (101..=108).map(|seed| (TreeKind::Birch, 1.0, small.0, seed, small.2));
+    let trees: Vec<_> = birches.chain((101..=105).map(|seed| (TreeKind::Beech, 1.0, tall.0, seed, tall.2))).collect();
+    let (bad, seen) = off_in_the_wind(&trees);
+    assert!(seen, "the wind of grass passes too, so this test sees nothing");
+    assert!(bad.is_empty(), "kind, leaves, height, seed, level, pixels: {bad:.2?}");
+}
+/// Near and far trees have a shader for each pass that Bevy asks for: plain depth, depth with motion, the sun's shadow, and none of these.
+#[test]
+#[ignore = "needs a graphics card"]
+fn trees_have_a_shader_for_every_pass() {
+    use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
+    use bevy::render::{RenderApp, render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor}};
+    let mut bad = vec![];
+    for (what, turning, prepass, shadows) in [("no prepass, sun", true, 0, true), ("depth", true, 1, false), ("depth, sun", true, 1, true), ("depth and motion, sun", true, 2, true), ("normals, sun", true, 3, true), ("no turning picture, depth and motion, sun", false, 2, true)] {
+        let mut app = app(16);
+        app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>| {
+            let mut oak = Thing::Tree(TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Oak, 6.0, 1) }).bake();
+            if !turning { oak.turning = None }
+            let h = upload_thing(&oak, &mut meshes, &mut leaves, &mut far, &mut images);
+            // One that shows its leaves, one that casts by its card already, and one that is a card.
+            for (x, quality) in [(-6.0, 1000.0), (0.0, 0.7), (6.0, 0.01)] { spawn_thing(&mut cmd, &h, Transform::from_xyz(x, 0.0, 0.0), quality); }
+            let mut picture = Image::new_target_texture(300, 100, TextureFormat::Rgba8UnormSrgb, None);
+            picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+            let mut eye = cmd.spawn((Camera3d::default(), Msaa::Off, RenderTarget::Image(images.add(picture).into()), Transform::from_xyz(0.0, 3.0, 14.0).looking_at(Vec3::Y * 3.0, Vec3::Y)));
+            if prepass > 0 { eye.insert(DepthPrepass); }
+            if prepass == 2 { eye.insert(MotionVectorPrepass); }
+            if prepass == 3 { eye.insert(NormalPrepass); }
+            cmd.spawn((DirectionalLight { shadow_maps_enabled: shadows, ..default() }, Transform::from_xyz(1.0, 2.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y)));
+        });
+        while app.plugins_state() != bevy::app::PluginsState::Ready { std::thread::sleep(std::time::Duration::from_millis(5)) }
+        app.finish();
+        app.cleanup();
+        for _ in 0..60 { app.update(); std::thread::sleep(std::time::Duration::from_millis(5)) }
+        let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
+        let (mut ready, mut wrong) = (0, 0);
+        let mut ours = std::collections::BTreeSet::new();
+        for p in cache.pipelines() {
+            if let (CachedPipelineState::Ok(_), PipelineDescriptor::RenderPipelineDescriptor(d)) = (&p.state, &p.descriptor) {
+                if let Some(name) = d.vertex.shader.path().and_then(|p| p.path().file_name()) { ours.insert(name.to_string_lossy().into_owned()); }
+            }
+            match &p.state { CachedPipelineState::Ok(_) => ready += 1, CachedPipelineState::Err(e) => { wrong += 1; bad.push(format!("{what}: {}", e.to_string().chars().take(600).collect::<String>())) } _ => {} }
+        }
+        println!("{what}: {ready} shaders ready, {wrong} wrong, for {ours:?}");
+        for (name, asked) in [("sway.wesl", true), ("far.wesl", turning), ("sway_prepass.wesl", prepass > 0 || shadows), ("far_prepass.wesl", turning && (prepass > 0 || shadows))] {
+            if asked && !ours.contains(name) { bad.push(format!("{what}: {name} was never ready")) }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }

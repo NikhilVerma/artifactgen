@@ -11,7 +11,7 @@ import bevy_pbr::render::{
     pbr_types::STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT,
 };
 import bevy_artifactgen::crown::past_shadow_maps;
-import bevy_artifactgen::wind::{bend, wind};
+import bevy_artifactgen::wind::{tree_at, wind};
 
 import bevy_artifactgen::leaf::{card_normal, leaned, light_crown, light_leaf, rougher, unpushed};
 
@@ -51,7 +51,7 @@ fn vertex(v: Vertex) -> Placed {
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, v.instance_index);
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
 @if(VERTEX_UVS_B)
-    out.world_position = vec4<f32>(bend(out.world_position.xyz, vertex.uv_b.x, 0.0), 1.0);
+    out.world_position = vec4<f32>(tree_at(out.world_position.xyz, vertex.uv_b.x, 0.0, shape.z, world_from_local), 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
     out.uv = vertex.uv;
 @if(VERTEX_UVS_B)

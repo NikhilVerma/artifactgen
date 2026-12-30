@@ -14,6 +14,9 @@ pub struct MeshData {
     pub aux: Vec<Vec2>,
     /// How much of the ground's light reaches each vertex, 0..1: past the plant's own leaves, from ground that the plant itself keeps darker. Only trees have it. `aux.y` is then the upper half.
     pub below: Vec<f32>,
+    /// How far each vertex flutters in full wind on top of `aux.x`, in metres. Only the leaves of trees have it. It is 0 where a spray hangs and
+    /// where another one hangs on it, see `tree::hang`. Leave it out and the leaves only sway.
+    pub flutter: Vec<f32>,
     pub idx: Vec<u32>,
 }
 impl MeshData {
@@ -71,6 +74,10 @@ impl MeshData {
                 if let Some(p) = part { self.below.extend(p.iter().take(n)) }
                 self.below.extend(self.aux[self.below.len().max(from)..from + n].iter().map(|a| a.y));
             }
+        }
+        if !(self.flutter.is_empty() && o.flutter.is_empty()) {
+            self.flutter.resize(have, 0.0);
+            self.flutter.extend(o.flutter.iter().copied().chain(std::iter::repeat(0.0)).take(more));
         }
         self.idx.extend(o.idx.iter().map(|i| i + base));
     }
@@ -169,6 +176,15 @@ pub struct PbrTextures {
 mod tests {
     use super::*;
 
+    #[test]
+    fn joined_meshes_flutter_where_they_did() {
+        let three = |n: usize| MeshData { pos: vec![Vec3::ZERO; 3], flutter: vec![0.03; n], ..Default::default() };
+        for (a, b, want) in [(0, 0, vec![]), (3, 0, vec![0.03, 0.03, 0.03, 0.0, 0.0, 0.0]), (0, 3, vec![0.0, 0.0, 0.0, 0.03, 0.03, 0.03]), (3, 3, vec![0.03; 6])] {
+            let mut m = three(a);
+            m.append(&three(b), |p| p, |d| d);
+            assert_eq!(m.flutter, want, "{a} and {b}");
+        }
+    }
     #[test]
     fn joined_meshes_have_shares_for_every_place() {
         let three = |aux: usize, below: usize| MeshData { pos: vec![Vec3::ZERO; 3], nrm: vec![Vec3::Y; 3], aux: vec![Vec2::new(0.1, 0.2); aux], below: vec![0.6; below], idx: vec![0, 1, 2], ..Default::default() };

@@ -1,6 +1,6 @@
 mod beech;
 mod birch;
-use super::{far::*, foliage::*, foot::*, shade::Shade, *};
+use super::{far::*, foliage::*, foot::*, hang::{Hang, HungCards}, shade::Shade, *};
 use crate::skin::{Bark, Growth, Material, Sheet, SheetParams, TreeKind, generate_sheet};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -1226,7 +1226,9 @@ fn sprays_of(young: &[usize], much: &dyn Fn(usize) -> f32, names: &[u32], want: 
         (0..n).map(move |j| (i, j, Rng::new((seed as u64) << 32 | hash_u32(names[i] ^ (j + 1).wrapping_mul(0x9e37_79b9)) as u64)))
     }).collect()
 }
-fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
+fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset { grow_tree(p, carve_detail, None) }
+/// `record` takes how the cards of each level hang. Else that is dropped as soon as the flutter is set.
+pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut [Vec<Hang>; 3]>) -> TreeAsset {
     p.validate().expect("invalid tree parameters");
     let clock = Clock::start();
     let mut rng = Rng::new(p.seed as u64 ^ 0x7ee5);
@@ -1622,7 +1624,7 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     let wide = std::cell::Cell::new(1f32);
     let mut leaves = |level: usize, scaffold: &MeshData| {
         if silver || winter_beech { return std::mem::take(&mut curtain[level]) }
-        let mut m = MeshData::default();
+        let mut m = HungCards::default();
         if !full || young.is_empty() { return m }
         let mut span = leafage.span();
         if p.kind == TreeKind::Pine && level == 1 { span.x *= 1.13 }
@@ -1675,6 +1677,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 _ => s,
             };
             // The bigger sprays of a far level start further in, by as much as they are longer. So the tree keeps its outline from level to level.
+            // It hangs here, wherever its card starts.
+            let (twig, from) = (at, m.idx.len());
             let at = if p.kind == TreeKind::Oak && level > 0 {
                 let old = smoothstep(0.45, 0.85, life::age(p));
                 let longer = (s - s / (big * [1.10, 0.86, 0.97][level]) * natural * 1.10) * span.y;
@@ -1694,8 +1698,12 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 // Cross two planes through each bud for the price of one bent card.
                 let across = along.cross(front).normalize_or(basis(along).0);
                 for face in [front, across] {
+                    let from = m.idx.len();
                     card(&mut m, at, along, face, span * s, r.int(NEAR), 0.08, 1, soft, wind, 1.0);
+                    let to = m.idx.len();
+                    m.hang(from..to, twig, None);
                 }
+                continue
             } else {
                 // Close by, two crossed cards stand on each bud. Further away one of the two stays, so the light falls the same way.
                 let front = if p.kind == TreeKind::Pine && r.chance(0.5) { along.cross(front).normalize_or(basis(along).0) } else { front };
@@ -1709,6 +1717,8 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
                 let slot = if p.kind == TreeKind::Pine { NEAR + r.int(SLOTS - NEAR) } else { r.int(SLOTS) };
                 card(&mut m, at, along, front, span * s, slot, bend, if level == 0 { 2 } else { 1 }, soft, wind, 1.0);
             }
+            let to = m.idx.len();
+            m.hang(from..to, twig, None);
         }
         m
     };
@@ -1735,14 +1745,21 @@ fn generate_tree_inner(p: &TreeParams, carve_detail: bool) -> TreeAsset {
     } else { generate_sheet(&bark_params) };
     let (mut bark, tex) = rayon::join(bark_sheet, || (full || silver || winter_beech).then(|| paint_sprays(if winter_beech { Leafage::Birch } else { leafage }, p.seed, p.texture_size.min(if full {4096} else if h > 8. {1024} else {512}), p.tint, if beech { beech::reach(h) } else { oak_scale }, (silver || winter_beech).then_some(((!full).then_some(if beech { BEECH_TWIG } else { TWIG }),&fans)))));
     for brow in brows { brow.paint(&mut bark.tex.albedo,p.tint); }
-    let mut lods: Vec<TreeLod> = (0..3).map(|l| { let wood = wood(l, Some(&bark), &gone, lines.as_ref()); TreeLod { leaves: leaves(l, &wood), wood, until: h * [1.6, 4.0, 9.0][l] } }).collect();
+    let mut hangs: [Vec<Hang>; 3] = Default::default();
+    let mut lods: Vec<TreeLod> = (0..3).map(|l| { let wood = wood(l, Some(&bark), &gone, lines.as_ref()); let c = leaves(l, &wood); hangs[l] = c.hangs; TreeLod { leaves: c.mesh, wood, until: h * [1.6, 4.0, 9.0][l] } }).collect();
     // With so few leaves the factor is always one.
     if beech && full && p.leaves > 0.2 && let Some(t) = &tex {
         wide.set(beech::wider(p, &lods[0].leaves, &lods[1].leaves, t));
-        lods[1].leaves = leaves(1, &lods[1].wood);
+        let c = leaves(1, &lods[1].wood);
+        (lods[1].leaves, hangs[1]) = (c.mesh, c.hangs);
     }
+    for (l, h) in lods.iter_mut().zip(&mut hangs) { hang::settle(&mut l.leaves, h, &give) }
     // The finest leaves say how much sky each place sees, for every level alike, and for the wood under them.
     if let Some(s) = tex.as_ref().and_then(|t| Shade::of(&lods[0].leaves, shade::solid(&t.albedo))) { lods.iter_mut().for_each(|l| { s.cast(&mut l.leaves); s.cast(&mut l.wood) }) }
+    // How far a leaf flutters on top of the tree's sway. Those of a birch hang on thin stalks and move most, needles hardly do. Bare twigs only sway.
+    let much = if p.dead || !full { 0.0 } else { match p.kind { TreeKind::Birch => 0.05, TreeKind::Beech => 0.035, TreeKind::Oak => 0.03, TreeKind::Pine => 0.012 } };
+    if much > 0.0 { lods.iter_mut().zip(&hangs).for_each(|(l, h)| hang::flutter(&mut l.leaves, h, much)) }
+    match record { Some(r) => *r = hangs, None => drop(hangs) }
     // Show only the buried wood a 20 degree slope can expose.
     let mut above = lods[1].wood.clone();
     above.pos.iter_mut().for_each(|p| p.y = p.y.max(-0.04 - 0.38 * p.x.hypot(p.z)));

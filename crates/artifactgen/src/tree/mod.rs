@@ -6,6 +6,7 @@ mod far;
 mod foliage;
 mod foot;
 mod grow;
+pub mod hang;
 mod life;
 mod limbs;
 mod low;

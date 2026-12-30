@@ -2,13 +2,16 @@ import bevy_pbr::{
     prepass::{bindings as prepass_bindings, io::{Vertex, decompress_vertex}},
     render::{mesh_functions, view_transformations::position_world_to_clip},
 };
-import bevy_artifactgen::wind::bend;
+import bevy_artifactgen::wind::tree_at;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_artifactgen::range::fading;
 @if(CUT_AND_FADE)
 import bevy_pbr::{prepass::io::VertexOutput, render::pbr_prepass_functions::prepass_sample_color_and_alpha_discard};
+
+// As in `sway.wesl`. Both must bend alike.
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> shape: vec4<f32>;
 
 // Bevy's `VertexOutput`, with a position that comes out the same to the last bit in both passes.
 struct Placed {
@@ -42,7 +45,7 @@ fn vertex(v: Vertex) -> Placed {
     let rest = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.world_position = rest;
 @if(VERTEX_UVS_B)
-    out.world_position = vec4<f32>(bend(rest.xyz, vertex.uv_b.x, 0.0), 1.0);
+    out.world_position = vec4<f32>(tree_at(rest.xyz, vertex.uv_b.x, 0.0, shape.z, world_from_local), 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
     out.unclipped_depth = out.position.z;
@@ -59,9 +62,11 @@ fn vertex(v: Vertex) -> Placed {
     out.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, vertex.tangent, v.instance_index);
 }
 @if(MOTION_VECTOR_PREPASS) {
-    out.previous_world_position = mesh_functions::mesh_position_local_to_world(mesh_functions::get_previous_world_from_local(v.instance_index), vec4<f32>(vertex.position, 1.0));
+    let before = mesh_functions::get_previous_world_from_local(v.instance_index);
+    let was = mesh_functions::mesh_position_local_to_world(before, vec4<f32>(vertex.position, 1.0));
+    out.previous_world_position = was;
 @if(VERTEX_UVS_B)
-    out.previous_world_position = vec4<f32>(bend(out.previous_world_position.xyz, vertex.uv_b.x, 1.0), 1.0);
+    out.previous_world_position = vec4<f32>(tree_at(was.xyz, vertex.uv_b.x, 1.0, shape.z, before), 1.0);
 }
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = v.instance_index;
