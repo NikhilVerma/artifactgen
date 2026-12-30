@@ -5,6 +5,7 @@ import bevy_pbr::render::{
     pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT},
 };
 
+// The way a slanting twig runs is only near: the picture is not stretched alike both ways, and in the middle of a twig, where the map says nothing, it counts as upright.
 // The normal to light this pixel with. Everything that is no bare twig keeps its own.
 fn twig_normal(pbr: PbrInput, card_normal: vec3<f32>, tangent: vec3<f32>, is_front: bool) -> vec3<f32> {
     // Only bare twigs are drawn from both sides and let no light through at all.

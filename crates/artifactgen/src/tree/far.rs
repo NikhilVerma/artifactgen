@@ -19,6 +19,7 @@ fn bare_twigs(t: &PbrTextures) -> bool {
     t.orm.mips[0].iter().skip(3).step_by(4).all(|a| *a == 0)
 }
 /// The normal of a round twig on a flat card, as `twig.wesl` has it. `across` is what the normal map says beside the normal `n` of the card.
+/// The way a slanting twig runs is only near, for the picture is not stretched alike both ways.
 fn twig_normal(across: Vec3, n: Vec3, tangent: Vec3, eye: Vec3) -> Vec3 {
     let s = (across.length() / 0.9).min(0.98);
     let along = n.cross(if s > 0.1 { across } else { tangent }).normalize_or(Vec3::Y);

@@ -1029,7 +1029,7 @@ fn a_packed_corner_comes_back_whole() {
     }
 }
 /// Twigs are painted on flat cards and shine like round wood. Red light comes from above and blue light from below: the upper rim of every twig has to be the redder one,
-/// on both faces of the card, upright and lying on its side.
+/// on both faces of the card, upright, lying on its side, and on its corner while it leans away from the eye.
 #[test]
 #[ignore = "needs a graphics card"]
 fn the_upper_rim_of_a_twig_takes_the_light_from_above() {
@@ -1055,14 +1055,19 @@ fn the_upper_rim_of_a_twig_takes_the_light_from_above() {
         };
         let part = Part { name: "twigs".into(), at: glam::Vec3::ZERO, levels: vec![Level { mesh, tex: 0, until: 1e5 }], leafy: true, swings: 0.0 };
         let h = upload_thing(&Baked { parts: vec![part], tex: vec![t.leaves.unwrap()], turning: None, ms: 0.0 }, &mut meshes, &mut leaves, &mut far, &mut images);
-        for i in 0..4 {
-            let way = Quat::from_rotation_y((i % 2) as f32 * std::f32::consts::PI) * Quat::from_rotation_z((i / 2) as f32 * std::f32::consts::FRAC_PI_2);
-            spawn_thing(&mut cmd, &h, Transform::from_xyz((i % 2) as f32 * 1.2 - 0.6, 0.6 - (i / 2) as f32 * 1.2, 0.0).with_rotation(way), 1.0);
+        for i in 0..6 {
+            let turned = Quat::from_rotation_y((i % 2) as f32 * std::f32::consts::PI);
+            let way = match i / 2 {
+                0 => turned,
+                1 => turned * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+                _ => Quat::from_rotation_x(-1.0) * turned * Quat::from_rotation_z(std::f32::consts::FRAC_PI_4),
+            };
+            spawn_thing(&mut cmd, &h, Transform::from_xyz((i % 2) as f32 * 1.2 - 0.6, 1.2 - (i / 2) as f32 * 1.2, 0.0).with_rotation(way), 1.0);
         }
-        let mut picture = Image::new_target_texture(SIDE as u32, SIDE as u32, TextureFormat::Rgba8UnormSrgb, None);
+        let mut picture = Image::new_target_texture(SIDE as u32, SIDE as u32 * 3 / 2, TextureFormat::Rgba8UnormSrgb, None);
         picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         let picture = images.add(picture);
-        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::linear_rgb(0.0, 1.0, 0.0).into(), ..default() }, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(OrthographicProjection { scaling_mode: bevy::camera::ScalingMode::Fixed { width: 2.4, height: 2.4 }, ..OrthographicProjection::default_3d() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y)));
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::linear_rgb(0.0, 1.0, 0.0).into(), ..default() }, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(OrthographicProjection { scaling_mode: bevy::camera::ScalingMode::Fixed { width: 2.4, height: 3.6 }, ..OrthographicProjection::default_3d() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y)));
         for (from, color) in [(Vec3::Y, Color::linear_rgb(1.0, 0.0, 0.0)), (Vec3::NEG_Y, Color::linear_rgb(0.0, 0.0, 1.0))] {
             cmd.spawn((DirectionalLight { illuminance: 20000.0, color, ..default() }, Transform::from_translation(from).looking_at(Vec3::ZERO, Vec3::X)));
         }
@@ -1070,7 +1075,7 @@ fn the_upper_rim_of_a_twig_takes_the_light_from_above() {
     });
     let p = photo(app).expect("the device refused").0;
     let on = |i: usize| p[i][1] < 128;
-    for (i, what) in ["front", "back", "front, lying", "back, lying"].into_iter().enumerate() {
+    for (i, what) in ["front", "back", "front, lying", "back, lying", "front, at a slant", "back, at a slant"].into_iter().enumerate() {
         // Red and blue on the upper rims, then on the lower ones.
         let mut rim = [[0.0f32; 2]; 2];
         let mut count = [0; 2];

@@ -806,16 +806,38 @@ impl<'a> Held<'a> {
             b.along = (tip - best.1).normalize_or(b.along);
             b.at = best.1;
             links[j] = best.2;
-            // Its strand comes along.
+            // What hangs in the air below it comes along. A spray that is held never moves, for others may hang on it. So no support is ever lost, and the links need no second look.
             let shift = b.twig().1 - was;
             let mut row = below[j].clone();
             while let Some(k) = row.pop() {
+                if links[k] > 0 { continue }
                 buds[k].at += shift;
                 links[k] = best.2;
                 row.extend(&below[k])
             }
         }
     }
+}
+/// Four sprays hang on one another down a strand, and only the last one touches wood. The first is one link too far away and moves. It must not take the others along, on which it hangs itself.
+#[test]
+fn a_spray_never_pulls_away_what_it_hangs_on() {
+    let node = |p: Vec3, up: usize| Node { p, up, r: 0.05, torn: false, dead: 0. };
+    // The wood runs off to the side.
+    let nodes = [node(Vec3::ZERO, usize::MAX), node(Vec3::X * 3., 0)];
+    let limbs = [vec![0, 1]];
+    let mut drawn = Held { nodes: &nodes, limbs: &limbs, home: vec![(0, 0), (0, 1)], to: vec![1], main: vec![true] };
+    let mut buds: Vec<Bud> = (0..4).map(|j| Bud { at: Vec3::Y * 0.278 * (3 - j) as f32, along: -Vec3::Y, front: Vec3::Z, size: 1.26, id: 0, node: 1, parent: (j > 0).then(|| j - 1) }).collect();
+    let (keep, wide) = ([true; 4], [Leafage::Birch.span().x * 1.26 * 0.5; 4]);
+    let below = [vec![1], vec![2], vec![3], vec![]];
+    assert_eq!(drawn.links(&buds, &keep, &below, &wide), [0, 3, 2, 1]);
+    let was = buds.clone();
+    drawn.hold(0., &mut buds, &keep, &[false; 4], &wide);
+    assert!(buds[0].at.distance(was[0].at) > 0.1 && (1..4).all(|j| buds[j].at == was[j].at), "the wrong ones moved");
+    // Its strand must not count here: each one has to be held where it is now.
+    let alone = [vec![], vec![], vec![], vec![]];
+    let reach = |j: usize, k: usize| { let (a, b) = buds[k].twig(); on_line(buds[j].at, a, b).distance(buds[j].at) };
+    let links = drawn.links(&buds, &keep, &alone, &wide);
+    assert!(links[1..] == [3, 2, 1] && (2..4).any(|k| reach(0, k) < wide[k]), "{links:?}");
 }
 #[cfg(test)]
 thread_local! {
@@ -831,6 +853,7 @@ fn no_tuft_hangs_in_the_air() {
         let t = generate_tree(&TreeParams { bark_size: Some(256), texture_size: 256, ..TreeParams::fit(TreeKind::Birch, h, seed) });
         let (l, above) = (&t.lods[1], HUNG.take());
         assert_eq!(above.len() * 4, l.leaves.pos.len());
+        assert!(above.len() > 100, "{h} m, seed {seed}: hardly a leaf");
         let off = |q: Vec3, a: Vec3, b: Vec3| on_line(q, a, b).distance(q);
         // The twig in the middle of each card, as far up as the next spray of a chain hangs.
         let twigs: Vec<[Vec3; 2]> = l.leaves.pos.chunks_exact(4).map(|c| {
@@ -862,9 +885,13 @@ fn no_tuft_hangs_in_the_air() {
 fn a_few_leaves_stay_on_every_level() {
     for (h, leaves) in [(30., 0.00023), (12., 0.0005), (6., 0.001)] {
         let t = generate_tree(&TreeParams { spread: 2., leaves, bark_size: Some(256), texture_size: 256, ..TreeParams::fit(TreeKind::Birch, h, 1) });
-        let n: Vec<usize> = t.lods.iter().map(|l| l.leaves.tris()).collect();
-        println!("sparse {h} m: {n:?} triangles of leaves");
-        assert!(n[0] == 0 || n.iter().all(|n| *n > 0), "{h} m: {n:?}");
+        // Four pictures in a row. Those from the ninth on show limbs, no leaves.
+        let n: Vec<usize> = t.lods.iter().map(|l| l.leaves.uv.chunks_exact(4).filter(|c| {
+            let q = (c[0] + c[3]) * 2.;
+            q.y as usize * 4 + (q.x as usize) < 8
+        }).count()).collect();
+        println!("sparse {h} m: {n:?} sprays");
+        assert!(n.iter().all(|n| *n > 0), "{h} m: {n:?}");
     }
 }
 

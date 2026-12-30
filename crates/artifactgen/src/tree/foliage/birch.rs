@@ -237,3 +237,38 @@ fn winter_forks_stay_connected_to_the_base() {
         }
     }
 }
+/// One diagonal twig on a card, seen from all round its own length, also at a slant and from behind: both sides lean outwards, as on round wood.
+/// Without the turn to the eye the whole twig would lean to one side.
+#[test]
+fn a_slanting_twig_is_round_from_every_side() {
+    let blank = |kind| Tex::new(512, 512, kind, vec![0; 512 * 512 * 4]);
+    let span = Leafage::Birch.span();
+    for tilt in [-1f32, 1.] {
+        let ends = [Vec2::new(-0.07 * tilt, 0.08), Vec2::new(0.07 * tilt, 0.26)];
+        let mut map = PbrTextures { albedo: blank(TexKind::Color), normal: blank(TexKind::Normal), orm: blank(TexKind::Linear) };
+        winter_mips(&mut map, 1, Vec3::ONE, &vec![vec![(ends[0], ends[1], 0.012, hex(TWIG))]]);
+        let mut m = MeshData::default();
+        super::super::card(&mut m, Vec3::ZERO, Vec3::Y, Vec3::Z, span, 4, 0., 1, Vec3::ZERO, [0.; 2], 1.);
+        // Flat, as the cards of a bare birch are.
+        for (n, t) in m.nrm.iter_mut().zip(&mut m.tan) { (*n, *t) = (Vec3::Z, Vec3::X.extend(-1.)) }
+        let along = (ends[1] - ends[0]).normalize().extend(0.);
+        let mid = ((ends[0] + ends[1]) * 0.5).extend(0.);
+        m.pos.iter_mut().for_each(|p| *p -= mid);
+        for turn in [0f32, 0.5, 0.9, -0.9, 2.3, 3.14, 3.9] {
+            let eye = Vec3::Z * turn.cos() + along.cross(Vec3::Z) * turn.sin();
+            const N: usize = 300;
+            let d = super::super::far::look(&[(&m, &map)], (along.cross(eye), along, eye), Vec2::ZERO, Vec2::splat(0.15), N);
+            let mut rim = [(0f32, 0); 2];
+            for i in N..N * (N - 1) {
+                let on = |i: usize| d[i].0[3] > 0;
+                if i % N == 0 || i % N == N - 1 || !on(i) { continue }
+                let lean = d[i].1[0] as f32 / 127.5 - 1.;
+                if !on(i + 1) && on(i - 1) { rim[0] = (rim[0].0 + lean, rim[0].1 + 1) }
+                if !on(i - 1) && on(i + 1) { rim[1] = (rim[1].0 - lean, rim[1].1 + 1) }
+            }
+            let rim = rim.map(|(v, n)| { assert!(n > 50, "no twig in the picture"); v / n as f32 });
+            println!("slanting twig {tilt}, turned by {turn}: its sides lean {rim:.2?} outwards");
+            assert!(rim.iter().all(|v| *v > 0.3) && (rim[0] - rim[1]).abs() < 0.3, "{tilt}, {turn}: {rim:.2?}");
+        }
+    }
+}
