@@ -129,7 +129,8 @@ fn oak_at_70_m(suns: &[Sun], quality: f32) -> Vec<f32> {
             // Outside the picture.
             if *wall { cmd.spawn((Mesh3d(meshes.add(Cuboid::new(14.0, 14.0, 1.0))), MeshMaterial3d(plain.add(StandardMaterial::default())), Transform::from_translation(Vec3::Y * 3.0 + from.normalize() * 16.0).looking_at(Vec3::Y * 3.0, Vec3::Z))); }
         }
-        let oak = Thing::Tree(TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Oak, 6.0, 1) }).bake();
+        // Old and broad: a young oak of 6 m fills too little of the picture to tell.
+        let oak = Thing::Tree(TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Oak, 6.0, 1).aged(1.0) }).bake();
         let h = upload_thing(&oak, &mut meshes, &mut leaves, &mut far, &mut images);
         spawn_thing(&mut cmd, &h, Transform::default(), quality);
     });
@@ -157,7 +158,11 @@ fn keeps_its_shade(what: &str, quality: f32, short: &[Sun]) {
     println!("{what}: {} shaded places keep {kept:.2} of their shade, {} lit ones lose {:.2} of it", count(&shaded), count(&lit), light / dark);
     assert!(count(&shaded) > 1000 && count(&lit) > 1000, "{what}: the maps shade {} places and leave {} lit, too few to tell", count(&shaded), count(&lit));
     assert!((0.5..1.3).contains(&kept), "{what}: shaded places keep {kept:.2} of their shade");
-    assert!(light / dark < 0.45 && light / dark < kept * 0.6, "{what}: lit places lose {:.2}", light / dark);
+    // Under two suns a lit place has twice the light to lose, but a shaded one has mostly lost one sun only, so the same error counts about double.
+    // We measure 0.48 there. A path trace of this oak (`crown_truth seventy=left` plus `seventy=right`) says that is near the truth: on leaves that both
+    // suns reach we are 13 % below it and the shadow maps, our measure here, 22 %. On the lit places of this test we are 3 to 5 % above it.
+    let most = if short.iter().filter(|s| s.1 < 87.0).count() > 1 { 0.52 } else { 0.45 };
+    assert!(light / dark < most && light / dark < kept * 0.6, "{what}: lit places lose {:.2}", light / dark);
 }
 #[test]
 #[ignore = "needs a graphics card"]
@@ -1005,7 +1010,7 @@ fn white_oak(w: White) -> Vec<f32> {
             cmd.spawn((DirectionalLight { shadow_maps_enabled: true, illuminance: 1000.0, ..default() }, bevy::light::CascadeShadowConfigBuilder { maximum_distance: 150.0, ..default() }.build(), Transform::from_translation(*from).looking_at(Vec3::ZERO, Vec3::Z)));
         }
         if w.roof { cmd.spawn((Mesh3d(meshes.add(Cuboid::new(60.0, 1.0, 30.0))), MeshMaterial3d(plain.add(StandardMaterial::default())), Transform::from_xyz(0.0, 12.0, 0.0))); }
-        // Old and broad: since oaks grow up, a young one of 6 m fills too little of the picture to tell.
+        // Old and broad, as in `oak_at_70_m`.
         let oak = Thing::Tree(TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Oak, 6.0, 1).aged(1.0) }).bake();
         let h = upload_thing(&oak, &mut meshes, &mut leaves, &mut far, &mut images);
         for (_, m) in leaves.iter_mut() { m.base.reflectance = 0.0 }

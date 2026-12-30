@@ -5,6 +5,8 @@
 //! `thirty` takes that view of `treelight`, one oak 30 m away, and counts its leaves in place of the near tree's.
 //! `walk=21.5` takes that walk of `treelight` to the first oak of the row, `lens=0.55` its lens, and counts that oak's leaves.
 //! `level=1` takes that tree on its second mesh level: the engine shows an 11 m oak so from 17.6 m on.
+//! `seventy=left` and `seventy=right` take the oak 70 m away of `tests/graphics_card.rs`, alone under a black sky without ground, with that one of its suns.
+//! Light adds up, so both pictures together are the oak in both suns. Use `size=300x300`.
 //! `canopy` looks up from under the near tree, as `treelight` does.
 //! `gloss` adds the sheen of leaves and wood, with the engine's own numbers: 4 % seen from the front (GGX and Schlick), roughness and normals
 //! from the textures. What it does not mirror goes on as before.
@@ -129,19 +131,23 @@ fn main() {
     let find = |height: f32, cloud: f32, side: Vec3| (0..360).map(|d| Sky { sun_height: height, sun_turn: d as f32, cloud, ..Default::default() }).max_by(|a, b| a.sun_dir().dot(side).total_cmp(&b.sun_dir().dot(side))).unwrap();
     // As in `treelight`.
     let (sky, ev) = match a[1].as_str() { "cloud" => (find(50.0, 1.0, Vec3::new(-0.5, 0.0, 1.0)), 10.2f32), "low" => (find(14.0, 0.15, Vec3::new(1.0, 0.0, -0.45)), 12.6), _ => (find(58.0, 0.15, Vec3::new(-0.6, 0.0, 0.8)), 12.6) };
-    let (colour, lux) = sky.sun();
+    // As `oak_at_70_m` in the tests: Bevy's own sun and exposure.
+    let seventy = a.iter().find_map(|w| match w.strip_prefix("seventy=")? { "left" => Some(Vec3::new(-3.0, 2.0, 1.0)), "right" => Some(Vec3::new(3.0, 2.0, 1.0)), other => panic!("`seventy=` takes left or right, not {other}") });
+    let (colour, lux) = if seventy.is_some() { (bevy::color::Color::WHITE, 10_000.0) } else { sky.sun() };
     let c = colour.to_linear();
     let sun = Vec3::new(c.red, c.green, c.blue) * lux;
-    let to_sun = sky.sun_dir();
-    let show = 1.0 / (2f32.powf(ev) * 1.2);
+    let to_sun = seventy.map_or(sky.sun_dir(), |s| s.normalize());
+    let show = 1.0 / (2f32.powf(if seventy.is_some() { 9.7 } else { ev }) * 1.2);
     let g = bevy::color::Color::srgb(0.30, 0.31, 0.20).to_linear();
     let ground = Vec3::new(g.red, g.green, g.blue);
     // The sky once, on a fine map: its clouds are slow to work out.
     const MAP: usize = 512;
-    let map: Vec<Vec3> = (0..MAP * MAP / 2).into_par_iter().map(|i| { let (x, y) = ((i % MAP) as f32 + 0.5, (i / MAP) as f32 + 0.5); let (h, w) = (y / (MAP / 2) as f32, x / MAP as f32 * std::f32::consts::TAU); let r = (1.0 - h * h).sqrt(); sky.radiance(Vec3::new(r * w.cos(), h, r * w.sin())) * 1000.0 }).collect();
+    let map: Vec<Vec3> = (0..MAP * MAP / 2).into_par_iter().map(|i| { let (x, y) = ((i % MAP) as f32 + 0.5, (i / MAP) as f32 + 0.5); let (h, w) = (y / (MAP / 2) as f32, x / MAP as f32 * std::f32::consts::TAU); let r = (1.0 - h * h).sqrt(); if seventy.is_some() { Vec3::ZERO } else { sky.radiance(Vec3::new(r * w.cos(), h, r * w.sin())) * 1000.0 } }).collect();
     let over = |d: Vec3| map[((d.y.max(0.0) * (MAP / 2) as f32) as usize).min(MAP / 2 - 1) * MAP + ((d.z.atan2(d.x) / std::f32::consts::TAU).rem_euclid(1.0) * MAP as f32) as usize % MAP];
     let mut s = Scene { tris: vec![], nodes: vec![], skins: vec![], tint, mean: vec![], linear: std::array::from_fn(|i| { let v = i as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } }) };
-    let baked = [TreeKind::Oak, TreeKind::Pine].map(|k| Thing::Tree(TreeParams::fit(k, 11.0, number("seed=").unwrap_or(2.0) as u32)).bake());
+    let baked: Vec<_> = if seventy.is_some() { vec![Thing::Tree(TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Oak, 6.0, 1).aged(1.0) }).bake()] } else {
+        [TreeKind::Oak, TreeKind::Pine].map(|k| Thing::Tree(TreeParams::fit(k, 11.0, number("seed=").unwrap_or(2.0) as u32)).bake()).into()
+    };
     let mut first = vec![];
     for b in &baked {
         first.push(s.skins.len());
@@ -169,9 +175,10 @@ fn main() {
     let thirty = a.iter().any(|w| w == "thirty");
     let level = number("level=").unwrap_or(0.0) as usize;
     let walk = number("walk=").map(|n| 68.0 - 2.0 * n);
-    assert!(!(walk.is_some() && thirty), "`walk=` and `thirty` are two different views: name one");
+    assert!(walk.is_some() as u8 + thirty as u8 + seventy.is_some() as u8 <= 1, "`walk=`, `thirty` and `seventy=` are different views: name one");
     if walk.is_some() { let oak = stand.remove(4); stand.insert(0, oak) }
     if thirty { stand.insert(0, (stand[0].0, 60.0, -36.0)) }
+    if seventy.is_some() { stand = vec![(0, 0.0, 0.0)] }
     for (n, (kind, x, z)) in stand.into_iter().enumerate() {
         let turn = bevy::math::Quat::from_rotation_y(x * 1.7 + z);
         for p in baked[kind].parts.iter().filter(|p| p.name != "far") {
@@ -188,7 +195,7 @@ fn main() {
     build(&mut s.tris, 0, &mut nodes);
     s.nodes = nodes;
     println!("{} triangles, {paths} paths a pixel", s.tris.len());
-    let (eye, to, fov) = if let Some(far) = walk { (Vec3::new(-52.0, 1.7, far - 112.0), Vec3::new(-52.0, 5.5, -112.0), number("lens=").unwrap_or(0.26)) } else if thirty { (Vec3::new(78.0, 1.7, -12.0), Vec3::new(60.0, 5.2, -36.0), 0.45f32) } else if a.iter().any(|w| w == "canopy") { (Vec3::new(4.9, 1.5, -10.6), Vec3::new(6.9, 7.0, -13.4), 1.0) } else { (Vec3::new(0.0, 1.7, 1.0), Vec3::new(5.4, 5.4, -13.0), 0.85) };
+    let (eye, to, fov) = if seventy.is_some() { (Vec3::new(0.0, 3.0, 70.0), Vec3::new(0.0, 3.0, 0.0), 0.12) } else if let Some(far) = walk { (Vec3::new(-52.0, 1.7, far - 112.0), Vec3::new(-52.0, 5.5, -112.0), number("lens=").unwrap_or(0.26)) } else if thirty { (Vec3::new(78.0, 1.7, -12.0), Vec3::new(60.0, 5.2, -36.0), 0.45f32) } else if a.iter().any(|w| w == "canopy") { (Vec3::new(4.9, 1.5, -10.6), Vec3::new(6.9, 7.0, -13.4), 1.0) } else { (Vec3::new(0.0, 1.7, 1.0), Vec3::new(5.4, 5.4, -13.0), 0.85) };
     let front = (to - eye).normalize();
     let right = front.cross(Vec3::Y).normalize();
     let up = right.cross(front);
@@ -206,7 +213,7 @@ fn main() {
             let mut near = false;
             for step in 0..=BOUNCES {
                 let hit = s.hit(o, d, false);
-                let floor = if d.y < -1e-6 { -o.y / d.y } else { f32::MAX };
+                let floor = if d.y < -1e-6 && seventy.is_none() { -o.y / d.y } else { f32::MAX };
                 let (l, n, colour, through) = match hit {
                     Some((l, j, x)) if l < floor => {
                         let t = &s.tris[j as usize];
