@@ -383,6 +383,9 @@ fn blade_base(tex: &PbrTextures, images: &mut Assets<Image>) -> StandardMaterial
 impl MeadowHandles {
     /// Your ground with the meadow on it, for paths and bare spots: soil shows where the density is low, each tile lies where it stands, and
     /// the broad patches show. It only mixes materials; Bevy lights and shadows them. Where the meadow is full, `plain_ground` is cheaper.
+    ///
+    /// It always draws in the forward pass, also if your ground asks for the deferred one. So it is not in the G-buffer, and effects that read
+    /// materials there do not see it. `diffuse_transmission` of your ground does nothing here.
     pub fn turf(&self, ground: StandardMaterial) -> TurfMaterial {
         // Only the forward pass draws with our shader. Left to itself, Bevy may pick the deferred one and lay your bare ground alone.
         let ground = StandardMaterial { opaque_render_method: bevy::material::OpaqueRendererMethod::Forward, ..ground };

@@ -801,9 +801,9 @@ fn the_field_answers_every_light_alike() {
     println!("the field gives back {:.4}, a leaf leaves over {leaf:.4}", high / white);
     assert!((high / white).cmplt(leaf).all(), "{} is more than a leaf leaves over, {leaf}", high / white);
 }
-/// Mean light of a meadow's bare ground, seen from 40 m up and 75 to 150 m away. `ours`: `h.turf` over red soil. Otherwise `plain_ground`, where the
-/// card itself picks the small pictures that stand for a whole field.
-fn far_ground(ours: bool, sun: Option<Vec3>, sky: f32) -> Vec3 {
+/// The bare ground of a meadow in linear light, 400 x 200 dots, from so many metres up and with the eye on a place so far ahead. With a density it is
+/// `h.turf` over this soil. Without one it is `plain_ground`, where the card itself picks the small pictures that stand for a whole field.
+fn ground_seen(density: Option<f32>, soil: StandardMaterial, (up, ahead): (f32, f32), sun: Option<Vec3>, sky: f32) -> Vec<Vec3> {
     use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
     static M: std::sync::OnceLock<Meadow> = std::sync::OnceLock::new();
     let m = M.get_or_init(|| {
@@ -816,9 +816,9 @@ fn far_ground(ours: bool, sun: Option<Vec3>, sky: f32) -> Vec3 {
     app.insert_resource(bevy::light::GlobalAmbientLight { brightness: sky, ..default() });
     app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<BladeMaterial>>, mut turfs: ResMut<Assets<TurfMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
         let sheet = Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0).build().with_generated_tangents().unwrap()));
-        if ours {
-            let h = upload_meadow(m, &Density::full(), &mut meshes, &mut leaves, &mut images);
-            cmd.spawn((sheet, MeshMaterial3d(turfs.add(h.turf(StandardMaterial { base_color: Color::srgb(1.0, 0.0, 0.0), perceptual_roughness: 1.0, ..default() })))));
+        if let Some(density) = density {
+            let h = upload_meadow(m, &Density::new(Vec2::ZERO, Vec2::ONE, (1, 1), |_| density), &mut meshes, &mut leaves, &mut images);
+            cmd.spawn((sheet, MeshMaterial3d(turfs.add(h.turf(soil.clone())))));
         } else {
             let ground = plain_ground(m, 0, &mut images);
             cmd.spawn((sheet, MeshMaterial3d(plain.add(StandardMaterial { uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(200.0)), ..ground }))));
@@ -826,23 +826,61 @@ fn far_ground(ours: bool, sun: Option<Vec3>, sky: f32) -> Vec3 {
         let mut picture = Image::new_target_texture(400, 200, TextureFormat::Rgba8UnormSrgb, None);
         picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         let picture = images.add(picture);
-        cmd.spawn((Camera3d::default(), Msaa::Off, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(PerspectiveProjection { fov: 0.3, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 40.0, 0.0).looking_at(Vec3::new(0.0, 0.0, -90.0), Vec3::Y)));
+        cmd.spawn((Camera3d::default(), Msaa::Off, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(PerspectiveProjection { fov: 0.3, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, up, 0.0).looking_at(Vec3::new(0.0, 0.0, -ahead), Vec3::Y)));
         if let Some(from) = sun { cmd.spawn((DirectionalLight { illuminance: 8000.0, ..default() }, Transform::from_translation(from).looking_at(Vec3::ZERO, Vec3::Y))); }
         cmd.insert_resource(Target(picture));
     });
     let p = photo(app).expect("the device refused").0;
-    p.iter().map(|c| Vec3::from_array(c.map(|x| Color::srgb_u8(x, 0, 0).to_linear().red))).sum::<Vec3>() / p.len() as f32
+    p.iter().map(|c| Vec3::from_array(c.map(|x| Color::srgb_u8(x, 0, 0).to_linear().red))).collect()
+}
+fn mean_light(p: &[Vec3]) -> Vec3 {
+    p.iter().sum::<Vec3>() / p.len() as f32
 }
 /// Far off our ground is a closed field, not single leaves drawn large. One leaf is glossy and a field is not. And the shade between leaves is part
 /// of the layer's colour already, so taken off once more it costs a quarter of the sky's light. Either fault is a quarter off or more here.
 #[test]
 #[ignore = "needs a graphics card"]
 fn far_ground_is_lit_as_a_field_and_not_as_leaves() {
+    let soil = StandardMaterial { base_color: Color::srgb(1.0, 0.0, 0.0), perceptual_roughness: 1.0, ..default() };
+    // 75 to 150 m away.
+    let far = (40.0, 90.0);
     for (what, sun, sky) in [("sky alone", None, 2000.0), ("sun ahead", Some(Vec3::new(0.0, 1.0, -2.0)), 0.0), ("sun behind", Some(Vec3::new(0.0, 1.0, 2.0)), 0.0), ("high sun", Some(Vec3::new(1.0, 3.0, 0.5)), 0.0)] {
-        let (ours, plain) = (far_ground(true, sun, sky), far_ground(false, sun, sky));
+        let (ours, plain) = (mean_light(&ground_seen(Some(1.0), soil.clone(), far, sun, sky)), mean_light(&ground_seen(None, soil.clone(), far, sun, sky)));
         println!("{what}: {ours:.4}, and {plain:.4} without our shader: {:.3}", ours / plain);
         assert!(plain.min_element() > 0.002 && plain.max_element() < 0.9, "{what}: nothing to compare, {plain}");
         assert!((ours / plain - 1.0).abs().max_element() < 0.05, "{what}: {ours} and not {plain}");
+    }
+    // Close by the leaves must still be there, or the calm of the far field has come up to the eye.
+    let near = ground_seen(Some(1.0), soil, (4.0, 4.0), None, 2000.0);
+    let m = mean_light(&near).y;
+    let spread = (near.iter().map(|c| (c.y - m).powi(2)).sum::<f32>() / near.len() as f32).sqrt() / m;
+    println!("close by the green differs by {spread:.3} of its mean");
+    assert!(spread > 0.05, "no leaves close by: {spread}");
+}
+/// Where the meadow is half as thick, half the soil shows, and stays wet: before, in and behind the metres where leaves turn into a field.
+#[test]
+#[ignore = "needs a graphics card"]
+fn half_bare_wet_ground_stays_so_where_leaves_turn_into_a_field() {
+    let soil = StandardMaterial { base_color: Color::srgb(0.6, 0.2, 0.1), perceptual_roughness: 0.3, ..default() };
+    let (up, ahead) = (10.0f32, 33.5f32);
+    // How far away the middle of each row lies.
+    let metres = |row: usize| up / ((up / ahead).atan() + (((row as f32 + 0.5) / 100.0 - 1.0) * 0.15f32.tan()).atan()).sin();
+    for (what, sun, sky) in [("sky alone", None, 2000.0), ("sun ahead", Some(Vec3::new(0.0, 1.0, -ahead / up)), 0.0)] {
+        // Soil shows below 0.45 and is gone at 1.
+        let [bare, half, full] = [0.0, 0.725, 1.0].map(|d| ground_seen(Some(d), soil.clone(), (up, ahead), sun, sky));
+        for (from, to) in [(25.0, 30.0), (30.0, 36.0), (36.0, 42.0), (42.0, 50.0), (50.0, 65.0)] {
+            let band = |p: &[Vec3]| mean_light(&(0..200).filter(|&r| (from..to).contains(&metres(r))).flat_map(|r| p[r * 400..][..400].to_vec()).collect::<Vec<_>>());
+            let (b, h, f) = (band(&bare), band(&half), band(&full));
+            println!("{what}, {from} to {to} m: bare {b:.4}, half {h:.4}, full {f:.4}");
+            if sun.is_none() {
+                // Less than half of it far off, as wet soil by itself mirrors more of the sky the flatter one looks.
+                let share = (h.x - f.x) / (b.x - f.x);
+                assert!((0.3..0.6).contains(&share), "{what}, {from} to {to} m: {share} of the soil's red is left, and not about half");
+            } else {
+                // Against the sun wet ground shines, and leaves do not.
+                assert!(h.y > 1.7 * f.y, "{what}, {from} to {to} m: the wet half is dull, {h} beside {f}");
+            }
+        }
     }
 }
 /// A meadow from 1.5 m, to ask if a lamp without any light changes the picture. Near a lamp leaves are lit another way, so both ways must agree.
