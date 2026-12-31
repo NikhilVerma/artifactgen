@@ -1757,7 +1757,7 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
     // The finest leaves say how much sky each place sees, for every level alike, and for the wood under them.
     if let Some(s) = tex.as_ref().and_then(|t| Shade::of(&lods[0].leaves, shade::solid(&t.albedo))) { lods.iter_mut().for_each(|l| { s.cast(&mut l.leaves); s.cast(&mut l.wood) }) }
     // How far a leaf flutters on top of the tree's sway. Those of a birch hang on thin stalks and move most, needles hardly do. Bare twigs only sway.
-    let much = if p.dead || !full { 0.0 } else { match p.kind { TreeKind::Birch => 0.05, TreeKind::Beech => 0.035, TreeKind::Oak => 0.03, TreeKind::Pine => 0.012 } };
+    let much = if p.dead || !full { 0.0 } else { match p.kind { TreeKind::Birch => 0.017, TreeKind::Beech => 0.012, TreeKind::Oak => 0.01, TreeKind::Pine => 0.004 } };
     if much > 0.0 { lods.iter_mut().zip(&hangs).for_each(|(l, h)| hang::flutter(&mut l.leaves, h, much)) }
     match record { Some(r) => *r = hangs, None => drop(hangs) }
     // Show only the buried wood a 20 degree slope can expose.
