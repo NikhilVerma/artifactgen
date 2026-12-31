@@ -579,9 +579,17 @@ fn root_splits(
         since: usize,
     }
     let mut forks = Vec::<Fork>::new();
-    for row in &mut cross[..stretch.len()] {
-        row.clear();
-    }
+    // The first centimetre below the shoulder still carries the old
+    // banks. Hold each one until its own grain gives, then let the
+    // stretched ridge narrow it. New forks start in stretched bark.
+    let shoulder = (stretch.len() as f32).min(112.);
+    let release = |id: u32, y: usize| {
+        if id >= NEW {
+            return 1.;
+        }
+        let hold = shoulder * (0.03 + 0.22 * unit(hash_u32(id ^ seed ^ 0x3265)));
+        smoothstep(hold, hold + (shoulder * 0.3).min(14.), (stretch.len() - y) as f32)
+    };
     for y in (0..stretch.len()).rev() {
         let outline = &stretch[y];
         cuts[y].clear();
@@ -621,9 +629,10 @@ fn root_splits(
             let target = strength * (0.50 + 0.65 * smoothstep(-0.41, 0.28, weak));
             let depth = (0.62 * opened + 0.14 * cork).min(cork * 0.65);
             let width = (opened + 0.13 * cork).min(span * 0.38);
-            c.depth = lerp(c.depth, target * depth * (1. + noise * 0.54), 0.15);
-            c.width = lerp(c.width, target * width / scale, 0.16);
-            c.seam = lerp(c.seam, target * width * 0.091 / scale, 0.12);
+            let easing = release(b.id, y);
+            c.depth = lerp(c.depth, target * depth * (1. + noise * 0.54), 0.15 * easing);
+            c.width = lerp(c.width, target * width / scale, 0.16 * easing);
+            c.seam = lerp(c.seam, target * width * 0.091 / scale, 0.12 * easing);
             // Some splits die out before reaching the soil. Taper the
             // same split over five rows, independent of sampling order.
             let stop = hash_u32(seed ^ b.id ^ 0x625a);
@@ -682,7 +691,7 @@ fn root_splits(
         // to depth. Use the new spacing, after forks and tip movement.
         let row = &mut cuts[y];
         let arc: Vec<_> = row.iter().map(|(a, _)| a.u).collect();
-        for (j, (cut, _)) in row.iter_mut().enumerate() {
+        for (j, (cut, prev)) in row.iter_mut().enumerate() {
             let left = arc[(j + arc.len() - 1) % arc.len()];
             let right = arc[(j + 1) % arc.len()];
             let pitch = if arc.len() > 2 {
@@ -693,7 +702,19 @@ fn root_splits(
             let limit = 0.5 * 4.9 / (7. + 4.9) * pitch;
             let half = 0.61 * cut.width + 0.56 * cut.depth;
             if half > limit {
-                let f = limit / half;
+                let t = release(cut.id, y);
+                let f = lerp(1., limit / half, t * t);
+                // A new neighbour can halve the pitch in a single row.
+                // Let an inherited bank narrow over several centimetres
+                // even then. Leave the final, dying tips free to close.
+                let min_scale = if cut.id < NEW && y >= 29 {
+                    ((prev.depth - 3.5) / cut.depth.max(0.001))
+                        .max((prev.width - 5.) / cut.width.max(0.001))
+                        .min(1.)
+                } else {
+                    0.
+                };
+                let f = f.max(min_scale);
                 cut.width *= f;
                 cut.depth *= f;
                 cut.seam *= f;
@@ -776,18 +797,12 @@ fn oak_splits_follow_the_widening_foot() {
 }
 
 impl Trunk {
-    fn raster(
+    fn fractures(
         &self,
         year: usize,
-        w: usize,
-        samples: &[f32],
-        steps: &[f32],
-        limits: &[(usize, usize)],
         roots: Option<(&[Outline], u32)>,
-    ) -> Vec<Skin> {
-        let height = samples.len();
+    ) -> (Vec<Vec<(Break, Break)>>, Vec<Vec<CrossCrack>>) {
         let mut cuts = vec![vec![]; ROWS];
-        let mut layers = vec![vec![]; ROWS];
         let mut transverse = vec![vec![]; ROWS];
         // Reunite both arms at the point of rupture. Sideways tears can
         // run from a tip into the next weakened margin, across a ridge.
@@ -799,6 +814,11 @@ impl Trunk {
             for ab in arm.windows(2) {
                 cuts[ab[0].row].push((ab[0], ab[1]));
             }
+        }
+        // Let tears bridge the final neighbours, including the rows
+        // where the stem starts to fork over the flare.
+        if let Some((stretch, seed)) = roots {
+            root_splits(&mut cuts, &mut transverse, stretch, year, self.girth, seed);
         }
         // Older margins part crosswise only later. Follow adjacent pairs
         // for several rings. Reject any tear with another split in its way.
@@ -959,9 +979,23 @@ impl Trunk {
                 cuts[crack[j].0].push((at(j), at(j + 1)))
             }
         }
-        if let Some((stretch, seed)) = roots {
-            root_splits(&mut cuts, &mut transverse, stretch, year, self.girth, seed);
-        }
+        (cuts, transverse)
+    }
+
+    fn raster(
+        &self,
+        year: usize,
+        w: usize,
+        samples: &[f32],
+        steps: &[f32],
+        limits: &[(usize, usize)],
+        roots: Option<(&[Outline], u32)>,
+    ) -> Vec<Skin> {
+        let height = samples.len();
+        let mut layers = vec![vec![]; ROWS];
+        let wide = self.wide_oak();
+        let mature = if self.oak { 0. } else { smoothstep(50., 89., year as f32) };
+        let (cuts, transverse) = self.fractures(year, roots);
         for s in &self.shells {
             if s.shed + 20 < year {
                 continue;
@@ -984,6 +1018,11 @@ impl Trunk {
             };
             let basal_cork = mature * basal;
             let upper_skin = mature * smoothstep(450., 680., fy);
+            // Deepen the cleft without taking more surface from the
+            // ridge. Keep the existing width and width of the shoulder.
+            let deepening = roots.map_or(1., |(rings, _)| {
+                1. + 0.34 * wide * smoothstep(0., 0.80, 1. - fy / (rings.len().max(1) as f32))
+            });
             let thick = self.growth.thick(iy, year);
             let thin = if self.oak {
                 0.
@@ -1089,6 +1128,7 @@ impl Trunk {
                 } else {
                     0.
                 };
+                let depth = depth * deepening;
                 let r = ((reach + shoulder + 1.) * 2. / dx) as i32 + 6;
                 for j in cx as i32 - r..=cx as i32 + r {
                     let x = j.rem_euclid(w as i32) as usize;
@@ -3214,5 +3254,82 @@ impl Brow {
                 size = (size * 0.5).floor();
             }
         }
+    }
+}
+
+#[test]
+fn oak_shoulders_carry_the_deep_banks_into_the_flare() {
+    let foot = Foot::grow(crate::skin::TreeKind::Oak, 0.6, 0.56, &[], 1);
+    let lengths = foot.bark_lengths();
+    let n = (foot.bark_end(true) * 34.) as usize;
+    let stretch: Vec<_> = (0..n).map(|i| ring_stretch(&foot, &lengths, i)).collect();
+    let mut cuts = vec![vec![]; n + 1];
+    for id in 0..48 {
+        let b = Break {
+            id,
+            u: id as f32 / 48.,
+            row: n,
+            depth: 20.,
+            width: 30.,
+            seam: 2.4,
+            born: 21,
+            ..Default::default()
+        };
+        cuts[n].push((b,b));
+    }
+    root_splits(&mut cuts, &mut vec![vec![]; n], &stretch, 120, 3520., 1);
+    let mut ends = vec![];
+    for id in 0..48 {
+        let mut prev = 20.;
+        let mut end = None;
+        for j in 1..=55 {
+            let a = cuts[n-j].iter().find(|p| p.0.id == id).unwrap().0;
+            if j <= 4 {
+                assert!(a.depth > 18. && a.width > 27., "row {j}, cut {id}: {} by {}", a.width, a.depth);
+            }
+            if end.is_none() && a.depth < 14. { end = Some(j) }
+            assert!(prev - a.depth < 4., "abrupt end at row {j}, cut {id}");
+            prev = a.depth;
+        }
+        if let Some(j) = end { ends.push(j) }
+    }
+    ends.sort();
+    assert!(ends.len() > 24);
+    let spread = ends[ends.len()*3/4] - ends[ends.len()/4];
+    println!("middle half of inherited bank lengths spans {spread} cm");
+    assert!(spread >= 6);
+}
+
+#[test]
+fn oak_cross_tears_continue_below_the_shoulder() {
+    // Give both sides of the boundary the same old banks. Count each
+    // tear at its origin, not the margins it covers while filtering.
+    for (base, age) in [(0.16, 0.36), (0.56, 1.), (0.68, 1.)] {
+        let foot = Foot::grow(crate::skin::TreeKind::Oak, 0.6, base, &[], 1);
+        let lengths = foot.bark_lengths();
+        let n = (foot.bark_end(true) * 34.) as usize;
+        let stretch: Vec<_> = (0..n).map(|i| ring_stretch(&foot, &lengths, i)).collect();
+        let growth = GrowthProfile::new(true, age, &[1200.], &|_, _| base * 2000.);
+        let year = growth.years;
+        let mut trunk = Trunk::new(true, 1, &foot, growth);
+        let count = (trunk.girth / 55.) as u32;
+        for id in 0..count {
+            for row in 0..n+25 {
+                trunk.cuts.push(Break {
+                    id, row, u: id as f32 / count as f32,
+                    width: 17., depth: 11., born: 1, ..Default::default()
+                });
+            }
+        }
+        let (cuts, cross) = trunk.fractures(year, Some((&stretch, 1)));
+        let tears = |from: usize| (from..from+16).map(|y| {
+            cross[y].iter().filter(|t| t.2 == y as f32 && t.4 > 0.).count()
+        }).sum::<usize>();
+        let mean = |y: usize| cuts[y].iter().filter(|p| p.0.id < count)
+            .map(|p| p.0.width).sum::<f32>() / count as f32;
+        let (upper, lower) = (tears(n), tears(n - 16));
+        println!("radius {base}: cross tears {upper} to {lower}, width {} to {}", mean(n), mean(n-1));
+        assert!(upper > 0 && lower * 4 >= upper);
+        assert!(mean(n-1) >= 0.95 * mean(n));
     }
 }
