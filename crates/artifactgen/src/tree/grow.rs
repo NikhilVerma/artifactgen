@@ -1773,8 +1773,13 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
     // The same way from 52 and 68 m, as a player sees it: the crown comes nearer to its own leaves, but a birch moves away from them.
     // For a pine judges chose, without knowing which was which: the crown's soft direction won 10 to 5 (a draw at 46 m, 6 to 1 at 60 m). Leaf by leaf its tips looked dusty.
     let turning = Turning { nearer, every_way: matches!(p.kind, TreeKind::Oak | TreeKind::Beech), ..Turning::draw(&whole, p.texture_size.min(2048) * 2, give(Vec3::Y * h), h * 4.0) };
-    // A bare twig fills a sixteenth of its picture, and the graphics card tests all the air round it. The far pictures are drawn by now, from whole cards.
-    if winter_beech && let Some(t) = &tex { let cuts = beech::cuts(&t.albedo, beech::SMALLEST); lods.iter_mut().zip(&mut hangs).for_each(|(l, h)| beech::trim(&mut l.leaves, h, &cuts)) }
+    // A bare twig fills a sixteenth of its picture, and the graphics card tests all the air round it. So the middle level loses that air. Near by the cards stay
+    // whole, see `near_twigs_keep_their_whole_cards`, and the far pictures are drawn by now.
+    if winter_beech && let Some(t) = &tex {
+        #[cfg(test)]
+        beech::UNCUT.set(Some(lods[1].leaves.clone()));
+        beech::trim(&mut lods[1].leaves, &mut hangs[1], &beech::cuts(&t.albedo, beech::SMALLEST))
+    }
     if let Some(r) = record { *r = hangs }
     TreeAsset { params: p.clone(), bark, leaves: tex, lods, far, turning, trunk: base, foot, ms: clock.ms() }
 }
