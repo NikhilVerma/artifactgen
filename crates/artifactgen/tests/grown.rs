@@ -485,6 +485,21 @@ fn tree_guard_triangle_limits() {
     }
 }
 
+/// Tall birches have the most corners to round, and between 9 and 25 m nothing else watches them. Near by, in leaf and bare.
+#[test]
+fn tall_birches_stay_under_the_limit() {
+    for height in [12., 16., 20., 25.] {
+        for leaves in [1., 0.] {
+            // The last four are heavy ones: 167 bare at 12 and 16 m, the others in leaf.
+            for seed in [1, 4, 9, 111, 143, 167, 308] {
+                let t = generate_tree(&TreeParams { texture_size: 256, bark_size: Some(256), leaves, ..TreeParams::fit(TreeKind::Birch, height, seed) });
+                let count = t.lods[0].wood.tris() + t.lods[0].leaves.tris();
+                assert!(count <= 54000, "Birch {seed} at {height} m, leaves {leaves}, has {count} triangles near by, over the tested budget");
+            }
+        }
+    }
+}
+
 /// How much sky the leaves cover, seen from four sides. Gaps under 20 cm are closed.
 fn leaf_outline(m: &MeshData, tex: &artifactgen::PbrTextures, h: f32) -> f32 {
     const W: usize = 420;

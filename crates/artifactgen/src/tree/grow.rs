@@ -18,6 +18,9 @@ pub struct TreeParams {
     /// Bare, grey and broken.
     pub dead: bool,
     /// How many leaves: 0 is winter, 1 is a full crown.
+    ///
+    /// On a birch the corners of the limbs near by get rounder at exactly 0, where one sees them. No limb ends anywhere else, but at a corner its middle can move by about 3 cm on a tree of 12 m and about 5 cm on one of 25 m.
+    /// If your game fades the leaves out, change to the bare tree when the last ones go.
     pub leaves: f32,
     /// Crooked limbs.
     pub gnarl: f32,
@@ -1173,6 +1176,8 @@ fn snags(nodes: &mut [Node], tip: f32) {
         if node.dead > 0.0 { node.r = tip * node.dead }
     }
 }
+/// How thick a limb of thickness `own` starts on wood of thickness `on`.
+fn socket(own: f32, on: f32) -> f32 { (own * 1.25).min(on * 0.9) }
 /// The stem and all limbs. Each follows the way on for as long as there is one; every other child starts a limb.
 fn limbs_of(kids: &[Vec<usize>], next: &dyn Fn(usize) -> Option<usize>) -> Vec<Vec<usize>> {
     let mut limbs: Vec<Vec<usize>> = vec![];
@@ -1352,6 +1357,7 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
     let mut home = vec![0; nodes.len()];
     for (k, l) in limbs.iter().enumerate() { for i in &l[(k > 0) as usize..] { home[*i] = k } }
     let bends = if silver { birch::bends(&limbs,&nodes,&load,h) } else { vec![] };
+    let curves = if !silver { vec![] } else { birch::curves(&limbs, &nodes, h, p.leaves <= 0.) };
     let wood = |level: usize, bark: Option<&Sheet>, gone:&[bool], lines: Option<&[birch::Drawn; 2]>| {
         let face = Surface::new(&foot);
         let mut m = MeshData::default();
@@ -1378,7 +1384,9 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
             if far.is_some_and(|w| w.is_none()) { continue }
             let far = far.flatten();
             if !beech && radius < thin && !(grown && k == 0) && far.is_none() { continue }
-            let mut pts: Vec<(Vec3, f32)> = l.iter().enumerate().map(|(j, i)| (nodes[*i].p, if j == 0 && k > 0 { (r0 * 1.25).min(nodes[*i].r * 0.9) } else { nodes[*i].r })).collect();
+            let mut pts: Vec<(Vec3, f32)> = l.iter().enumerate().map(|(j, i)| (nodes[*i].p, if j == 0 && k > 0 { socket(r0, nodes[*i].r) } else { nodes[*i].r })).collect();
+            // A shoot stands on the curve of its wood, so what follows sees its true line.
+            if level == 0 && k > 0 && let Some(Some(b)) = curves.get(l[0]) { pts[0].0 = b.middle() }
             if silver && level == 0 && k > 0 && pts.len() == 3 && load[l[1]] == 1. {
                 // Save the middle ring only where it lies inside the
                 // straight branch. The bark still encloses its buds.
@@ -1388,7 +1396,7 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
                 if b.distance(a.lerp(c,t)) < 0.7*pts[1].1 { pts.remove(1); }
             }
             if silver && level == 0 && k > 0 {
-                pts=birch::round(&pts,l,&bends);
+                pts=birch::round(&pts,l,&curves);
             }
             if stub {
                 // Reshape only the dead wood, after growth. Keep the random
@@ -1467,7 +1475,7 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
             let sides = if beech && k > 0 {
                 if level > 0 || load[l[1]] < 3. {3} else if load[l[1]] < 20. {4} else {8}
             } else if beech && level == 2 {3} else if silver && k > 0 {
-                if level > 0 || load[l[1]] < 9. {3} else {5}
+                if level > 0 || load[l[1]] < 9. {3} else {birch::sides(r0)}
             } else if silver && level == 2 { 3 } else if silver && level == 1 { sides - 1 } else {sides};
             // Trade facets for the vertical wraps on long distant trunks.
             let sides = if stub && level == 1 { 3 }
@@ -1617,7 +1625,7 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
     let oak_scale = oak_scale(p);
     let winter = (silver && !full).then(|| birch::winter::plan(&nodes, stem, &limbs, &load, &gone, [1, 2].map(|l| wood(l, None, &gone, None).tris()), h));
     let winter_beech = beech && !full;
-    let (mut curtain, fans, held) = if winter_beech { let (levels, fans) = beech::winter(p,&nodes,&names,stem,&limbs,&load,&give); (levels, fans, vec![]) } else if silver { birch::curtain(p,&nodes,&young,&load,mid,demand,&give,stem,&bends,&limbs,&gone,winter.as_ref()) } else { Default::default() };
+    let (mut curtain, fans, held) = if winter_beech { let (levels, fans) = beech::winter(p,&nodes,&names,stem,&limbs,&load,&give); (levels, fans, vec![]) } else if silver { birch::curtain(p,&nodes,&young,&load,mid,demand,&give,stem,&bends,&curves,&limbs,&gone,winter.as_ref()) } else { Default::default() };
     // In leaf only the stem is wood at level 2.
     let lines = winter.map(|w| w.wood).or_else(|| silver.then(|| [held, vec![None; limbs.len()]]));
     // How much larger the sprays of a beech are on the middle level, see `beech::wider`.

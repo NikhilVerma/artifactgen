@@ -344,6 +344,8 @@ struct Bud {
     id: usize,
     node: usize,
     parent: Option<usize>,
+    /// How far along its shoot it, or the strand it belongs to, starts.
+    seat: f32,
 }
 impl Bud {
     /// The twig in the middle of its picture, as far up as the next spray of a strand hangs.
@@ -373,6 +375,8 @@ pub(super) fn curtain(
     give: &dyn Fn(Vec3) -> f32,
     stem: usize,
     bends: &[Option<Bend>],
+    // The curve of the near level. Its cards sit on it.
+    near_bends: &[Option<Bend>],
     limbs: &[Vec<usize>],
     gone: &[bool],
     winter: Option<&winter::Plan>,
@@ -465,7 +469,8 @@ pub(super) fn curtain(
         let a = nodes[nodes[i].up].p;
         let b = nodes[i].p;
         let d = (b - a).normalize_or(Vec3::Y);
-        let at = attached_point(nodes, bends, i, 1. - r.f().powf(1.38));
+        let seat = 1. - r.f().powf(1.38);
+        let at = attached_point(nodes, bends, i, seat);
         let along = (d * 0.65 + r.dir() * 0.91 - Vec3::Y * lerp(0.19, 0.89, age)).normalize_or(d);
         let front = r.dir();
         let size = if bare {
@@ -482,6 +487,7 @@ pub(super) fn curtain(
             id: r.int(4),
             node: i,
             parent: None,
+            seat,
         });
     }
     let attached = buds.len();
@@ -592,7 +598,18 @@ pub(super) fn curtain(
             let wide: Vec<f32> = buds.iter().zip(&picked).map(|(b, k)| Leafage::Birch.span().x * b.size * birch_size(k.0) * 0.5).collect();
             by = drawn.hold(tall, grown, &mut held, &keep, &edge, &wide)
         }
-        let buds = if level == 1 { &held } else { &buds };
+        if level == 0 {
+            // A strand moves as a whole.
+            held = buds.clone();
+            for j in 0..count {
+                let shift = match buds[j].parent {
+                    Some(k) => held[k].at - buds[k].at,
+                    None => attached_point(nodes, near_bends, buds[j].node, buds[j].seat) - attached_point(nodes, bends, buds[j].node, buds[j].seat),
+                };
+                held[j].at += shift
+            }
+        }
+        let buds = if level < 2 { &held } else { &buds };
         #[cfg(test)]
         let mut shown = vec![None; count];
         let mut cards = vec![None; count];
@@ -894,7 +911,7 @@ fn no_two_sprays_hold_each_other() {
     let nodes = [node(Vec3::ZERO, usize::MAX), node(Vec3::X * 3., 0)];
     let limbs = [vec![0, 1]];
     let mut drawn = Held { nodes: &nodes, limbs: &limbs, home: vec![(0, 0), (0, 1)], to: vec![1], main: vec![true], among: AMONG[1] };
-    let mut buds: Vec<Bud> = (0..2).map(|j| Bud { at: Vec3::Y * 0.278 * (1 - j) as f32, along: -Vec3::Y, front: Vec3::Z, size: 1.26, id: 0, node: 1, parent: (j > 0).then(|| j - 1) }).collect();
+    let mut buds: Vec<Bud> = (0..2).map(|j| Bud { at: Vec3::Y * 0.278 * (1 - j) as f32, along: -Vec3::Y, front: Vec3::Z, size: 1.26, id: 0, node: 1, parent: (j > 0).then(|| j - 1), seat: 0. }).collect();
     let by = drawn.hold(0., 1., &mut buds, &[true; 2], &[false; 2], &[Leafage::Birch.span().x * 1.26 * 0.5; 2]);
     assert!(by[1] == Some(On::Wood) && matches!(by[0], Some(On::Spray(1, _))), "{by:?}");
 }
@@ -906,7 +923,7 @@ fn a_spray_never_pulls_away_what_it_hangs_on() {
     let nodes = [node(Vec3::ZERO, usize::MAX), node(Vec3::X * 3., 0)];
     let limbs = [vec![0, 1]];
     let mut drawn = Held { nodes: &nodes, limbs: &limbs, home: vec![(0, 0), (0, 1)], to: vec![1], main: vec![true], among: AMONG[1] };
-    let mut buds: Vec<Bud> = (0..4).map(|j| Bud { at: Vec3::Y * 0.278 * (3 - j) as f32, along: -Vec3::Y, front: Vec3::Z, size: 1.26, id: 0, node: 1, parent: (j > 0).then(|| j - 1) }).collect();
+    let mut buds: Vec<Bud> = (0..4).map(|j| Bud { at: Vec3::Y * 0.278 * (3 - j) as f32, along: -Vec3::Y, front: Vec3::Z, size: 1.26, id: 0, node: 1, parent: (j > 0).then(|| j - 1), seat: 0. }).collect();
     let (keep, wide) = ([true; 4], [Leafage::Birch.span().x * 1.26 * 0.5; 4]);
     let below = [vec![1], vec![2], vec![3], vec![]];
     assert_eq!(drawn.links(&buds, &keep, &below, &wide).0, [0, 3, 2, 1]);
@@ -1244,7 +1261,8 @@ fn drape(
             .get(strand / bundle)
             .map_or((site, key), |&i| (i, hash_u32(strand as u32)));
         let mut r = Rng::new(((p.seed as u64) << 32) ^ key as u64 ^ 0x4649);
-        let mut at = attached_point(nodes, bends, i, r.range(0.42, 1.));
+        let seat = r.range(0.42, 1.);
+        let mut at = attached_point(nodes, bends, i, seat);
         let q = at - nodes[parent[i]].p;
         let outward = heading(q.z.atan2(q.x) + r.range(-1.14, 1.14));
         let drop = if strand < low.len() * bundle {
@@ -1272,6 +1290,7 @@ fn drape(
                 id,
                 node: i,
                 parent: previous,
+                seat,
             });
             previous = Some(buds.len() - 1);
             // The spine is drawn through these exact knots.
@@ -1289,20 +1308,42 @@ fn drape(
                     id: r.int(4),
                     node: i,
                     parent: previous,
+                    seat,
                 });
             }
         }
     }
 }
 
-// Spend the near mesh on the most visible changes of direction. Keep
-// the ends fixed and reseat the children on the curved parent.
-pub(super) fn bends(
-    limbs: &[Vec<usize>],
-    nodes: &[Node],
-    load: &[f32],
-    h: f32,
-) -> Vec<Option<Bend>> {
+/// Under this turn, 12 degrees, nobody sees a corner.
+const CORNER: f32 = 0.2095;
+/// What one sees of a corner is how thick the wood is there times how far it turns. Smaller ones than this, in metres, stay.
+/// Bare limbs show all their corners. In leaf most are hidden, and a tall tree has no triangles to spare: there the least that counts grows with the height, and each corner still decides alone.
+/// So the step from the last leaf to none rounds some corners more. Every limb still ends at the same place.
+fn least_seen(h: f32, bare: bool) -> f32 { if bare { 0.008 } else { (h * 0.0012).max(0.008) } }
+/// The near level rounds the corners one sees. Each turns into as many small ones as it needs, along the curve that touches the limb before and after the
+/// corner. The ends stay where they are, and what grows on the limb sits on the curve.
+/// Nothing appears at once: how round a corner is glides with its turn, its thickness and the room beside it.
+pub(super) fn curves(limbs: &[Vec<usize>], nodes: &[Node], h: f32, bare: bool) -> Vec<Option<Bend>> {
+    let seen = least_seen(h, bare);
+    let mut chosen: Vec<Option<Bend>> = vec![None; nodes.len()];
+    let mut corners: Vec<(usize, usize, bool)> = limbs[1..].iter().flat_map(|l| l.windows(3).enumerate().map(|(k, w)| (w[1], w[2], k == 0))).collect();
+    // A limb starts on the curve of the wood it stands on, so that one comes first.
+    corners.sort_unstable();
+    for (i, next, first) in corners {
+        let up = &nodes[nodes[i].up];
+        let a = if first { (chosen[nodes[i].up].map_or(up.p, |b| b.mid.0), socket(nodes[i].r, up.r)) } else { (up.p, up.r) };
+        let (b, c) = ((nodes[i].p, nodes[i].r), (nodes[next].p, nodes[next].r));
+        let (left, right) = (b.0 - a.0, c.0 - b.0);
+        let turn = left.normalize_or(Vec3::Y).angle_between(right.normalize_or(Vec3::Y));
+        let need = (turn / CORNER).min(2. * b.1 * turn / seen);
+        let need = 1. + (need - 1.) * smoothstep(2., 2.5, left.length().min(right.length()) / b.1.max(1e-6));
+        if need > 1. { chosen[i] = Some(Bend::new(a, b, c, next, need)) }
+    }
+    chosen
+}
+/// Where the twig cards of the middle and the far level sit: on the curve of the hardest corners.
+pub(super) fn bends(limbs: &[Vec<usize>], nodes: &[Node], load: &[f32], h: f32) -> Vec<Option<Bend>> {
     let mut order = vec![];
     for l in &limbs[1..] {
         let cost = if load[l[1]] >= 9. { 10 } else { 6 };
@@ -1324,62 +1365,101 @@ pub(super) fn bends(
             continue;
         }
         budget -= 2 * cost;
+        chosen[i] = Some(Bend::old(nodes, i, next));
+    }
+    chosen
+}
+
+/// Bark bands run round a limb. On five flat sides they break into a V, so thick limbs near by get more.
+pub(super) fn sides(r: f32) -> u32 {
+    // From 10 mm of radius on one side more for each 10 mm, up to ten sides.
+    5 + ((r * 1000. - 10.) / 10.).ceil().clamp(0., 5.) as u32
+}
+const RINGS: usize = 5;
+#[derive(Clone, Copy)]
+pub(super) struct Bend {
+    rings: [(Vec3, f32); RINGS],
+    n: usize,
+    /// The middle of the curve. Whatever grows at this place starts here.
+    mid: (Vec3, f32),
+    next: usize,
+}
+impl Bend {
+    fn ends(nodes: &[Node], i: usize, next: usize) -> [(Vec3, f32); 3] {
         let n = &nodes[i];
-        let left = &nodes[n.up];
-        let right = &nodes[next];
+        let (left, right) = (&nodes[n.up], &nodes[next]);
         let span = 0.46 * left.p.distance(n.p).min(right.p.distance(n.p));
         let shoulder = |p: &Node| {
             let t = span / p.p.distance(n.p).max(1e-6);
             (n.p.lerp(p.p, t), lerp(n.r, p.r, t))
         };
-        let (a, b) = (shoulder(left), shoulder(right));
-        let mid = ((a.0 + 2. * n.p + b.0) * 0.25, (a.1 + 2. * n.r + b.1) * 0.25);
-        chosen[i] = Some(Bend {
-            rings: [a, mid, b],
-            next,
-        });
+        [shoulder(left), (n.p, n.r), shoulder(right)]
     }
-    chosen
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Bend {
-    rings: [(Vec3, f32); 3],
-    next: usize,
+    /// Where a limb that stands here starts.
+    pub(super) fn middle(&self) -> Vec3 { self.mid.0 }
+    /// Each piece touches the curve in its middle, so all corners turn about the same. `need` is how many rings the corner needs. Between two whole numbers
+    /// the new ring first lies in the middle of a straight piece, where one does not see it. Then all of them slide to their new places.
+    fn new(a: (Vec3, f32), b: (Vec3, f32), c: (Vec3, f32), next: usize, need: f32) -> Bend {
+        let mix = |a: (Vec3, f32), b: (Vec3, f32), t: f32| (a.0.lerp(b.0, t), lerp(a.1, b.1, t));
+        let span = 0.46 * a.0.distance(b.0).min(c.0.distance(b.0));
+        let shoulder = |q: (Vec3, f32)| mix(b, q, span / q.0.distance(b.0).max(1e-6));
+        let (a, c) = (shoulder(a), shoulder(c));
+        let at = |s: f32, t: f32| mix(mix(a, b, s), mix(b, c, s), t);
+        let whole = |k: usize, n: usize| if n == 1 { b } else { at(k as f32 / n as f32, (k + 1) as f32 / n as f32) };
+        let n = (need.ceil() as usize).clamp(2, RINGS);
+        let (few, new) = (n - 1, n / 2);
+        let ease = smoothstep(0., 0.08, need - few as f32);
+        let mut rings = [c; RINGS];
+        for (k, ring) in rings[..n].iter_mut().enumerate() {
+            let before = match k.cmp(&new) {
+                std::cmp::Ordering::Less => whole(k, few),
+                std::cmp::Ordering::Equal => mix(whole(new - 1, few), if new < few { whole(new, few) } else { c }, 0.5),
+                std::cmp::Ordering::Greater => whole(k - 1, few),
+            };
+            *ring = mix(before, whole(k, n), ease)
+        }
+        let mid = if n % 2 == 1 { rings[n / 2] } else { mix(rings[n / 2 - 1], rings[n / 2], 0.5 * ease) };
+        Bend { rings, n, mid, next }
+    }
+    fn old(nodes: &[Node], i: usize, next: usize) -> Bend {
+        let [a, b, c] = Self::ends(nodes, i, next);
+        let mid = ((a.0 + 2. * b.0 + c.0) * 0.25, (a.1 + 2. * b.1 + c.1) * 0.25);
+        Bend { rings: [a, mid, c, c, c], n: 3, mid, next }
+    }
 }
 
 // Both a secondary branch and a spray start on the new arc. Only
 // the continuation uses its outgoing shoulder.
 fn attached_point(nodes: &[Node], bends: &[Option<Bend>], i: usize, t: f32) -> Vec3 {
     let j = nodes[i].up;
-    let a = bends[j].map_or(nodes[j].p, |b| b.rings[1].0);
-    let b = bends[i].map_or(nodes[i].p, |b| b.rings[1].0);
-    let from = bends[j].filter(|k| k.next == i).map_or(a, |k| k.rings[2].0);
-    let to = bends[i].map_or(b, |k| k.rings[0].0);
-    let start = from.distance(a);
-    let end = start + from.distance(to);
-    let d = t * (end + to.distance(b));
-    if d < start {
-        a.lerp(from, d / start)
-    } else if d > end {
-        to.lerp(b, (d - end) / to.distance(b).max(1e-8))
-    } else {
-        from.lerp(to, (d - start) / (end - start).max(1e-8))
-    }
+    let a = bends[j].map_or(nodes[j].p, |b| b.mid.0);
+    let b = bends[i].map_or(nodes[i].p, |b| b.mid.0);
+    // Along the drawn line: out of the curve at its foot, and into the one at its end.
+    let mut line = vec![a];
+    match bends[j].filter(|k| k.next == i) { Some(k) => line.extend(k.rings[k.n.div_ceil(2)..k.n].iter().map(|r| r.0)), None => line.push(a) }
+    match bends[i] { Some(k) => line.extend(k.rings[..k.n / 2].iter().map(|r| r.0)), None => line.push(b) }
+    line.push(b);
+    let mut far = vec![0.];
+    for w in line.windows(2) { far.push(far.last().unwrap() + w[0].distance(w[1])) }
+    let last = line.len() - 2;
+    let d = t * far[last + 1];
+    let k = (0..last).find(|&k| d < far[k + 1]).unwrap_or(last);
+    let long = if k == last { line[k].distance(line[k + 1]) } else { far[k + 1] - far[k] };
+    line[k].lerp(line[k + 1], (d - far[k]) / long.max(1e-8))
 }
 
 pub(super) fn round(pts: &[(Vec3, f32)], l: &[usize], bends: &[Option<Bend>]) -> Vec<(Vec3, f32)> {
     let mut out = vec![pts[0]];
     for j in 1..pts.len() - 1 {
         if let Some(bend) = bends[l[j]] {
-            out.extend(bend.rings)
+            out.extend(&bend.rings[..bend.n])
         } else {
             out.push(pts[j])
         }
     }
     out.push(*pts.last().unwrap());
     if let Some(bend) = bends[l[0]] {
-        out[0].0 = bend.rings[1].0
+        out[0].0 = bend.mid.0
     }
     out
 }
@@ -1410,6 +1490,29 @@ fn a_hanging_birch_shoot_keeps_its_buds_and_side_fork_on_the_arc() {
             let p = attached_point(&nodes, &selected, i, k as f32 / 20.);
             assert!(seat(&line, p).unwrap().0.distance(p) < 1e-6);
         }
+    }
+}
+
+/// A corner one sees becomes small ones of at most 12 degrees, and what grows there sits on the drawn line.
+#[test]
+fn a_corner_one_sees_is_round_and_carries_its_twigs() {
+    for (degrees, rings) in [(8f32, 1), (22., 2), (30., 3), (45., 4)] {
+        let mut nodes = vec![];
+        let turn = degrees.to_radians();
+        let on = Vec3::Y + Vec3::new(turn.sin(), turn.cos(), 0.);
+        for (up, p) in [(usize::MAX, Vec3::NEG_Y), (0, Vec3::ZERO), (1, Vec3::Y), (2, on), (2, Vec3::Y + Vec3::Z)] { add(&mut nodes, up, p); }
+        for node in &mut nodes { node.r = 0.03 }
+        let limbs = [vec![0, 1], vec![1, 2, 3], vec![2, 4]];
+        let curve = curves(&limbs, &nodes, 4., true);
+        let path = |l: &[usize]| round(&l.iter().map(|&i| (nodes[i].p, nodes[i].r)).collect::<Vec<_>>(), l, &curve);
+        let arm = path(&limbs[1]);
+        assert_eq!(arm.len(), 2 + rings, "{degrees}");
+        assert!(arm.windows(3).all(|w| (w[1].0 - w[0].0).angle_between(w[2].0 - w[1].0) < CORNER + 1e-3), "{degrees}");
+        for i in 2..=4 { for k in 0..=20 {
+            let p = attached_point(&nodes, &curve, i, k as f32 / 20.);
+            let line = if i == 4 { path(&limbs[2]) } else { arm.clone() };
+            assert!(seat(&line, p).unwrap().0.distance(p) < 1e-5, "{degrees}, shoot {i}")
+        } }
     }
 }
 
@@ -1523,5 +1626,63 @@ fn a_birch_in_leaf_has_hardly_a_lone_spot() {
         let mean = [0, 1].map(|l| all.iter().map(|n| n[l]).sum::<usize>() as f32 / 104.);
         println!("lone spots {h} m: {mean:.2?} for each view, near and level 1");
         assert!((0..2).all(|l| mean[l] <= most[l]), "{h} m: {mean:.2?}");
+    }
+}
+/// An arm of two pieces with one corner, on a thick stem, and a shoot on the corner. Gives the drawn arm, and places on arm and shoot where buds sit.
+#[cfg(test)]
+fn one_corner(turn: f32, r: f32, long: f32) -> (Vec<(Vec3, f32)>, Vec<Vec3>) {
+    let mut nodes = vec![];
+    let corner = Vec3::Y * long;
+    for (up, p) in [(usize::MAX, Vec3::NEG_Y), (0, Vec3::ZERO), (1, corner), (2, corner + Vec3::new(turn.sin(), turn.cos(), 0.) * long), (2, corner + Vec3::Z * long)] { add(&mut nodes, up, p); }
+    for (k, node) in nodes.iter_mut().enumerate() { node.r = if k < 2 { 0.12 } else { r } }
+    let limbs = [vec![0, 1], vec![1, 2, 3], vec![2, 4]];
+    let curve = curves(&limbs, &nodes, 6., true);
+    let start = |l: &[usize]| l.iter().enumerate().map(|(k, &i)| (nodes[i].p, if k == 0 { (r * 1.25).min(nodes[i].r * 0.9) } else { nodes[i].r })).collect::<Vec<_>>();
+    let mut buds = vec![round(&start(&limbs[2]), &limbs[2], &curve)[0].0];
+    for i in 2..=4 { for k in 0..=10 { buds.push(attached_point(&nodes, &curve, i, k as f32 / 10.)) } }
+    (round(&start(&limbs[1]), &limbs[1], &curve), buds)
+}
+/// A limb gets round while it grows, by thickness, by its turn and by its length. Nothing on it may jump on the way: not its line, not the shoot, not a bud.
+#[test]
+fn no_corner_gets_round_at_once() {
+    type Way = (&'static str, fn(f32) -> (f32, f32, f32));
+    let ways: [Way; 3] = [
+        ("thickness", |t| (0.5236, lerp(0.002, 0.06, t), 0.4)),
+        ("turn", |t| (lerp(0.07, 1.6, t), 0.03, 0.4)),
+        ("length", |t| (0.7, 0.03, lerp(0.03, 0.4, t))),
+    ];
+    let mut bad = vec![];
+    for (name, way) in ways {
+        let at = |k: usize| { let (turn, r, long) = way(k as f32 / 6000.); one_corner(turn, r, long) };
+        let mut last = at(0);
+        for k in 1..=6000 {
+            let now = at(k);
+            let off = |a: &[(Vec3, f32)], b: &[(Vec3, f32)]| a.iter().map(|q| seat(b, q.0).unwrap().0.distance(q.0)).fold(0., f32::max);
+            let gap = off(&last.0, &now.0).max(off(&now.0, &last.0)).max(last.1.iter().zip(&now.1).map(|(a, b)| a.distance(*b)).fold(0., f32::max));
+            if gap > 0.001 { bad.push((name, way(k as f32 / 6000.), gap)) }
+            last = now;
+        }
+    }
+    assert!(bad.is_empty(), "{} jumps, turn, thickness, length and how far: {:?}", bad.len(), bad);
+}
+/// The first corner of a thin limb reads the limb's own start, not the thick wood it stands on, and starts where the limb is drawn.
+#[test]
+fn a_thin_limb_does_not_swell_behind_its_foot() {
+    for degrees in [15f32, 22., 30., 45., 80.] {
+        let turn = degrees.to_radians();
+        let (arm, _) = one_corner(turn, 0.03, 0.4);
+        assert!(arm.len() > 3, "{degrees}");
+        assert!(arm.iter().all(|q| q.1 <= 0.0375 + 1e-6 && q.1 >= 0.03 - 1e-6), "{degrees}: {:.4?}", arm.iter().map(|q| q.1).collect::<Vec<_>>());
+        // The same on a thick arm that is round itself, so the foot is not at its old corner.
+        let mut nodes = vec![];
+        let (corner, side) = (Vec3::Y, Vec3::Y + Vec3::Z * 0.4);
+        for (up, p) in [(usize::MAX, Vec3::NEG_Y), (0, Vec3::ZERO), (1, corner), (2, corner + Vec3::new(1., 1., 0.)), (2, side), (4, side + Vec3::new(0., turn.sin(), turn.cos()) * 0.4)] { add(&mut nodes, up, p); }
+        for (k, node) in nodes.iter_mut().enumerate() { node.r = if k < 4 { 0.12 } else { 0.03 } }
+        let limbs = [vec![0, 1], vec![1, 2, 3], vec![2, 4, 5]];
+        let curve = curves(&limbs, &nodes, 6., true);
+        let arm = round(&[(corner, 0.0375), (side, 0.03), (nodes[5].p, 0.03)], &limbs[2], &curve);
+        assert!(arm[0].0.distance(corner) > 0.05, "the thick arm is not round");
+        assert!(seat(&[arm[0], (side, 0.03)], arm[1].0).unwrap().0.distance(arm[1].0) < 1e-5, "{degrees}: the limb does not leave its foot straight");
+        assert!(arm.iter().all(|q| q.1 <= 0.0375 + 1e-6), "{degrees}");
     }
 }
