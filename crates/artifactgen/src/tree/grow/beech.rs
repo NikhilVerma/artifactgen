@@ -1466,9 +1466,12 @@ mod veil {
         let across = Vec2::new(-dir.y, dir.x);
         let ground = Vec2::new(p.x, p.z) * stretch;
         let (q, c) = (ground.dot(dir), ground.dot(across));
-        let long = (q * 0.55 - t * 1.3 + 1.2 * (c * 0.4 + t * 0.17).sin()).sin();
-        let short = (q * 1.4 + c * 0.7 - t * 3.1).sin();
-        let g = 0.12 + 0.88 * smoothstep(-0.8, 1.5, 0.75 * long + 0.25 * short + 0.5 * (t * 0.29 + q * 0.05).sin());
+        // Gusts in trees are slower and lower than in grass, whose wave is not stretched.
+        let (pace, low, high) = if stretch < 1. { (0.4, 0.15, 0.6) } else { (1., 0.12, 0.88) };
+        let u = t * pace;
+        let long = (q * 0.55 - u * 1.3 + 1.2 * (c * 0.4 + u * 0.17).sin()).sin();
+        let short = (q * 1.4 + c * 0.7 - u * 3.1).sin();
+        let g = low + high * smoothstep(-0.8, 1.5, 0.75 * long + 0.25 * short + 0.5 * (u * 0.29 + q * 0.05).sin());
         let (w, at) = (6.2832 * swings * 0.8, ground.dot(SWING));
         let burst = 0.5 + 0.5 * (t * 0.7 + at * 3.1).sin();
         let push = g * 0.8 + (t * w + at).sin() * (0.02 + 0.13 * g * burst * burst);
@@ -1477,8 +1480,8 @@ mod veil {
         p + Vec3::new(d.x, -0.2 * d.length_squared(), d.y) * give
     }
     const SWING: Vec2 = Vec2::new(1.9, 1.3);
-    /// The wave of grass, stretched to 0.8 of a wave over the height, and to 12 m at least. `tall` is half the height.
-    fn stretch(t: &TreeAsset) -> f32 { (6.2832 / (SWING.length() * (2. * t.turning.tall / 0.8).max(12.))).min(1.) }
+    /// The wave of grass, stretched to 0.75 of a wave over the height, and to 12 m at least. `tall` is half the height.
+    fn stretch(t: &TreeAsset) -> f32 { (6.2832 / (SWING.length() * (2. * t.turning.tall / 0.75).max(12.))).min(1.) }
     /// The place on a triangle nearest to `q`, as shares of its corners.
     fn nearest(v: [Vec3; 3], q: Vec3) -> [f32; 3] {
         let (e, f, d) = (v[1] - v[0], v[2] - v[0], q - v[0]);
@@ -1570,7 +1573,7 @@ mod veil {
                 for f in &corners { own.entry(limb[f[0]]).or_default().push(*f) }
                 let inside = |v: [Vec3; 3], s: [f32; 3]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2];
                 let run = |stretch: f32| {
-                    let winds: Vec<(f32, (Vec2, f32, f32))> = [Vec2::new(0.8, 0.6), Vec2::new(-0.28, 0.96)].into_iter().flat_map(|dir| (0..40).map(move |i| (i as f32 * 0.83, (dir, 0.35, stretch)))).collect();
+                    let winds: Vec<(f32, (Vec2, f32, f32))> = [Vec2::new(0.8, 0.6), Vec2::new(-0.28, 0.96)].into_iter().flat_map(|dir| (0..60).map(move |i| (i as f32 * 1.04, (dir, 0.35, stretch)))).collect();
                     let blow = |m: &MeshData, c: usize, (time, wind): (f32, (Vec2, f32, f32))| [0, 1, 2, 3].map(|i| blown(m.pos[c + i], m.aux[c + i].x, time, wind));
                     // The most slip with a whole and with a cut card, how many views had a gap with the cut one, the most that a gap grew, and the worst that fails.
                     (0..m.pos.len()).step_by(4).collect::<Vec<_>>().into_par_iter().map(|c| {
