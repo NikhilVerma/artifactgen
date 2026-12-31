@@ -252,6 +252,16 @@ fn count_forgotten(cam: Query<&Pathtracer>, scene: Option<Res<bevy::solari::scen
     let ready = || shaders.pipelines().any(|p| matches!(&p.descriptor, PipelineDescriptor::ComputePipelineDescriptor(d) if d.label.as_deref() == Some("pathtracer_pipeline")) && matches!(p.state, CachedPipelineState::Ok(_)));
     if cam.iter().any(|p| p.reset) && scene.is_some_and(|s| s.bind_group.is_some()) && ready() { forgot.0.fetch_add(1, Ordering::Relaxed); }
 }
+/// Bevy's smoothing keeps up to 98.5 % of the picture before, so a crown carried the brightness of the last scene for some hundred frames. New things on
+/// screen start with a clean slate, for a few frames, as they do not all appear in the first. So does every picture for a file, also if only its light is
+/// another one. Whoever drags the sun by hand keeps the smoothing.
+const CLEAN: u32 = 4;
+fn forget_last_scene(mut cam: Query<&mut TemporalAntiAliasing, With<MainCam>>, new: Query<(), Added<Content>>, shots: Option<Res<Shots>>, mut left: Local<u32>) {
+    if !new.is_empty() || shots.is_some_and(|s| s.frame == 1) { *left = CLEAN }
+    if *left == 0 { return }
+    *left -= 1;
+    for mut t in &mut cam { t.reset = true }
+}
 /// Bevy's path tracer averages all its samples, and forgets them only when the camera moves. So a new scene showed the old one for hundreds of frames.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::type_complexity)]
@@ -400,7 +410,7 @@ impl Plugin for StagePlugin {
             .add_systems(Startup, setup)
             .init_resource::<HasRays>()
             .init_resource::<Renewing>()
-            .add_systems(Update, (drive_shots, only_with_rays, build, light, receive, drop_pieces, camera, without, reach).chain());
+            .add_systems(Update, (drive_shots, only_with_rays, build, light, receive, drop_pieces, camera, without, reach, forget_last_scene).chain());
         #[cfg(not(target_arch = "wasm32"))]
         {
             let forgot = Forgot::default();
@@ -1305,6 +1315,32 @@ mod tests {
         let has = |parts| on_cards(&Baked { parts, tex: vec![], turning: None, ms: 0.0 });
         assert!(!has(vec![part(false, &one), part(true, &default())]), "a dead tree's far card");
         assert!(has(vec![part(false, &one), part(true, &one)]));
+    }
+    #[test]
+    fn a_new_scene_forgets_the_picture_of_the_last_one() {
+        let mut app = App::new();
+        app.add_systems(Update, forget_last_scene);
+        let cam = app.world_mut().spawn((MainCam, TemporalAntiAliasing { reset: false })).id();
+        // Bevy takes the wish back once it has drawn a frame.
+        let next = |app: &mut App| { app.update(); std::mem::replace(&mut app.world_mut().get_mut::<TemporalAntiAliasing>(cam).unwrap().reset, false) };
+        assert!(!next(&mut app), "nothing is new");
+        for _ in 0..2 {
+            app.world_mut().spawn(Content);
+            for i in 0..4 { assert!(next(&mut app), "frame {i} still shows the last scene") }
+            for _ in 0..5 { assert!(!next(&mut app), "the smoothing never starts") }
+        }
+        // A picture with the same things in another light.
+        let mut shots = Shots::new(vec![], String::new(), false, false);
+        shots.frame = 1;
+        app.insert_resource(shots);
+        // Frame 1 stays while a scene bakes or the path tracer gets ready. The slate stays clean all that time, and for three more.
+        for _ in 0..20 { assert!(next(&mut app), "it began while the picture still waited") }
+        for f in 2..5 {
+            app.world_mut().resource_mut::<Shots>().frame = f;
+            assert!(next(&mut app), "frame {f}");
+        }
+        app.world_mut().resource_mut::<Shots>().frame = 5;
+        assert!(!next(&mut app), "a picture needs the smoothing in the end");
     }
     #[test]
     fn a_card_without_rays_draws_the_usual_way() {
