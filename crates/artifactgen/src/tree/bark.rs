@@ -517,23 +517,39 @@ fn bundle_slope(at: Vec2, pitch: Vec2, lean: f32, scale: Vec2, id: u32) -> Vec2 
 // Invert the same length table as leader_uv before measuring a ring.
 #[cfg(test)]
 const ROOT_ROWS: usize = 65;
-fn ring_stretch(foot: &Foot, lengths: &[f32; 65], row: usize) -> f32 {
+struct Outline([f32; N + 1]);
+impl Outline {
+    // Cumulative length in units of one unflared circumference.
+    fn arc(&self, u: f32) -> f32 {
+        let x = u.rem_euclid(1.) * N as f32;
+        let i = (x as usize).min(N - 1);
+        lerp(self.0[i], self.0[i + 1], x - i as f32) + u.floor() * self.0[N]
+    }
+    fn scale(&self, u: f32, gap: f32) -> f32 {
+        let span = gap.max(0.5 / N as f32);
+        ((self.arc(u + span) - self.arc(u)) / span).max(0.5)
+    }
+}
+
+fn ring_stretch(foot: &Foot, lengths: &[f32; 65], row: usize) -> Outline {
     let distance = lengths[64] * row as f32 / (foot.bark_end(true) * 100.).min(900.);
     let i = lengths.partition_point(|&d| d <= distance).clamp(1, 64);
     let fraction = (distance - lengths[i - 1]) / (lengths[i] - lengths[i - 1]);
     let y = (i as f32 - 1. + fraction) * (foot.bark_end(true) / 64.) / foot.base;
-    // Sum chords at equal angles, including the closing edge. The ratio
-    // to the plain stem keeps the same scale on saplings and mature oaks.
-    let delta = std::f32::consts::TAU / N as f32;
-    let chord = 2. * (delta * 0.5).sin();
-    let mut last = foot.outline(0., y);
-    let mut perimeter = 0.;
-    for j in 1..=N {
-        let r = foot.outline((j % N) as f32 * delta, y);
-        perimeter += ((r - last).powi(2) + last * r * chord * chord).sqrt();
-        last = r;
+    // Measure in the same mixed arc/angle coordinates as the mesh.
+    let surface = super::foot::Surface::new(foot);
+    let point = |i| {
+        let (a, r) = surface.at(i as f32 / N as f32, y);
+        Vec2::from_angle(a) * r
+    };
+    let mut last = point(0);
+    let mut arc = [0.; N + 1];
+    for i in 1..=N {
+        let p = point(i % N);
+        arc[i] = arc[i - 1] + p.distance(last) / std::f32::consts::TAU;
+        last = p;
     }
-    (perimeter / (N as f32 * chord)).max(1.)
+    Outline(arc)
 }
 
 type CrossCrack = (f32, f32, f32, f32, f32, u32);
@@ -544,11 +560,11 @@ type CrossCrack = (f32, f32, f32, f32, f32, u32);
 fn root_splits(
     cuts: &mut [Vec<(Break, Break)>],
     cross: &mut [Vec<CrossCrack>],
-    stretch: &[f32],
+    stretch: &[Outline],
+    year: usize,
     girth: f32,
     seed: u32,
 ) {
-    let wide = smoothstep(2200., 3300., girth);
     let mut above: Vec<_> = cuts[stretch.len()].iter().map(|pair| pair.0).collect();
     if above.len() < 2 {
         return;
@@ -556,36 +572,58 @@ fn root_splits(
     let mut rng = Rng::new(seed as u64 ^ 305);
     // Stem IDs count upwards and late hairlines count down from u32::MAX.
     const NEW: u32 = 1 << 31;
-    let mut id = NEW;
+    // A daughter is young, but the ridge on its far side is as old
+    // as the one on its near side. Keep its history when dividing it.
+    struct Fork {
+        across: f32,
+        since: usize,
+    }
+    let mut forks = Vec::<Fork>::new();
     for row in &mut cross[..stretch.len()] {
         row.clear();
     }
     for y in (0..stretch.len()).rev() {
-        let scale = stretch[y];
+        let outline = &stretch[y];
         cuts[y].clear();
         above.sort_by(|a, b| a.u.total_cmp(&b.u));
-        let mut below = Vec::with_capacity(above.len());
+        let mut survivors = 0;
         for (j, &b) in above.iter().enumerate() {
             let right = above[(j + 1) % above.len()];
             let left = above[(j + above.len() - 1) % above.len()];
             let gap = (right.u - b.u).rem_euclid(1.);
             let back = (b.u - left.u).rem_euclid(1.);
+            let scale = outline.scale(b.u, gap);
+            let span = gap * scale * girth;
+            let family = b.id.wrapping_sub(NEW) as usize;
+            let since = forks.get(family).map_or(b.born, |fork| fork.since).min(year);
+            // The flare lengthens this sector over and above the
+            // increase of the plain stem. Allocate that pull by arc
+            // length to both sides of a fork as it opens.
+            let gain = 1. - size(since) / (size(year) * scale.max(1.));
+            let cork = 1. + 0.29 * year as f32;
+            let extension = span * gain;
+            let opened = (extension * 0.24).min(cork * 0.38);
+            let load = extension - opened;
             let noise = grain(y as f32 * 0.105, 0., 512, b.id);
-            let step =
+            let mut step =
                 (noise * 0.003 + 0.0008 * rng.range(-1., 1.)) / scale * (2120. / girth).min(1.);
             let mut c = b;
-            c.row = y;
-            c.u = (b.u + step.clamp(-back * 0.16, gap * 0.16)).rem_euclid(1.);
-            let weak = grain(y as f32 * 0.052, b.share, 512, b.id ^ 487);
-            let mut target = (girth / 2120.).clamp(0.27, 1.34)
-                * (0.32 + 0.81 * unit(hash_u32(b.id ^ 43)))
-                * (0.15 + 0.85 * smoothstep(-0.57, 0.32, weak + 0.23));
-            if b.id >= NEW {
-                target *= 0.55;
+            // Open a Y gradually before returning to the grain.
+            if let Some(fork) = forks.get_mut(family) {
+                let drift = fork.across.min(5.1).min(span * 0.21);
+                step += drift / (scale * girth);
+                fork.across -= drift;
             }
-            c.depth = lerp(c.depth, 11. * target * (1. + noise * 0.54), 0.15);
-            c.width = lerp(c.width, 17. * target / scale, 0.16);
-            c.seam = lerp(c.seam, 1.6 * target / scale, 0.12);
+            c.row = y;
+            c.u = (b.u + step.clamp(-7. / (outline.0[N] * girth), 7. / (outline.0[N] * girth)).clamp(-back * 0.16, gap * 0.16)).rem_euclid(1.);
+            let weak = grain(y as f32 * 0.052, b.share, 512, b.id ^ 487);
+            let strength = 0.55 + 0.84 * unit(hash_u32(b.id ^ 43));
+            let target = strength * (0.50 + 0.65 * smoothstep(-0.41, 0.28, weak));
+            let depth = (0.62 * opened + 0.14 * cork).min(cork * 0.65);
+            let width = (opened + 0.13 * cork).min(span * 0.38);
+            c.depth = lerp(c.depth, target * depth * (1. + noise * 0.54), 0.15);
+            c.width = lerp(c.width, target * width / scale, 0.16);
+            c.seam = lerp(c.seam, target * width * 0.091 / scale, 0.12);
             // Some splits die out before reaching the soil. Taper the
             // same split over five rows, independent of sampling order.
             let stop = hash_u32(seed ^ b.id ^ 0x625a);
@@ -600,52 +638,69 @@ fn root_splits(
             }
             cuts[y].push((c, b));
             if c.depth > 0. {
-                below.push(c);
+                survivors += 1;
             }
-            // Wider gaps open a new split, sometimes from the edge of
-            // an old one. Stay inside the neighbouring margins.
-            if above.len() - j + below.len() < N
-                && gap * scale * girth > 79. + 34. * unit(hash_u32(b.id ^ 99))
-                && y + 4 < stretch.len()
-                && rng.chance(0.39)
+            let key = hash_u32(b.id ^ seed ^ 99);
+            let threshold = (42. + 43. * unit(key)) * (1. + 0.50 * weak);
+            let opening = |cut: Break| forks.get(cut.id.wrapping_sub(NEW) as usize)
+                .is_some_and(|fork| fork.across > 0.);
+            if above.len() - j + survivors < N && c.depth > 0. && !opening(c)
+                && !opening(right) && load > threshold && span > 67.
+                && y + 3 < stretch.len()
             {
-                let fork = c.depth > 0. && rng.chance(0.28);
-                let fraction = if fork { 0.22 } else { rng.range(0.37, 0.63) };
-                let mut child = Break {
+                let travel = span * (0.32 + 0.32 * unit(hash_u32(key)));
+                let first = (5. / (scale * girth)).min(0.18 * gap);
+                let id = NEW + forks.len() as u32;
+                let child = Break {
                     id,
-                    u: (b.u + gap * fraction).rem_euclid(1.),
+                    u: (c.u + first).rem_euclid(1.),
                     row: y,
-                    born: 76,
+                    born: (since..=year).find(|&a| {
+                        span * (size(a) / size(year) - size(since) / (size(year) * scale.max(1.)))
+                            >= threshold + opened
+                    }).unwrap_or(year),
                     share: b.share,
+
+                    depth: c.depth * 0.65,
+                    width: c.width * 0.65,
+                    seam: c.seam * 0.65,
                     ..Default::default()
                 };
-                if fork {
-                    child.depth = c.depth * 0.5;
-                    child.width = c.width * 0.5;
-                    cuts[y].push((child, Break { id, ..b }));
-                }
-                below.push(child);
-                id += 1;
-            } else if y > 1
-                && y + 4 < stretch.len()
-                && c.depth > 5.
-                && rng.chance(0.139 - 0.109 * wide)
-            {
-                let key = hash3(y as i32, b.id as i32, 0, seed ^ 387);
-                let crack = (
-                    b.u,
-                    gap * girth,
-                    y as f32,
-                    rng.range(-1.3, 1.3),
-                    rng.range(1.3, 5.5),
-                    key,
-                );
-                for row in &mut cross[y - 1..=y + 1] {
+                cuts[y].push((child, Break { id, ..b }));
+                survivors += 1;
+                forks.push(Fork { across: travel - first * scale * girth, since });
+            } else if y > 2 && y + 3 < stretch.len() && c.depth == 0. && b.depth > 0. {
+                let rise = if key & 1 == 0 { 2. } else { -2. };
+                let crack = (b.u, 0.65 * gap * girth, y as f32, rise, 3.6, key);
+                for row in &mut cross[y - 2..=y + 2] {
                     row.push(crack);
                 }
             }
         }
-        above = below;
+        // The two slopes share the gap with the ridge between them.
+        // Limit their nominal footprint, including the widening due
+        // to depth. Use the new spacing, after forks and tip movement.
+        let row = &mut cuts[y];
+        let arc: Vec<_> = row.iter().map(|(a, _)| a.u).collect();
+        for (j, (cut, _)) in row.iter_mut().enumerate() {
+            let left = arc[(j + arc.len() - 1) % arc.len()];
+            let right = arc[(j + 1) % arc.len()];
+            let pitch = if arc.len() > 2 {
+                (right - left).rem_euclid(1.) * 0.5 * girth
+            } else {
+                girth / arc.len() as f32
+            };
+            let limit = 0.5 * 4.9 / (7. + 4.9) * pitch;
+            let half = 0.61 * cut.width + 0.56 * cut.depth;
+            if half > limit {
+                let f = limit / half;
+                cut.width *= f;
+                cut.depth *= f;
+                cut.seam *= f;
+            }
+        }
+        above.clear();
+        above.extend(row.iter().map(|p| p.0).filter(|b| b.depth > 0.));
     }
 }
 
@@ -653,8 +708,8 @@ fn root_splits(
 fn oak_splits_follow_the_widening_foot() {
     let foot = Foot::grow(crate::skin::TreeKind::Oak, 0.6, 0.33, &[], 1);
     let lengths = foot.bark_lengths();
-    let stretch: [f32; ROOT_ROWS] = std::array::from_fn(|i| ring_stretch(&foot, &lengths, i));
-    assert!(stretch[0] > stretch[ROOT_ROWS - 1] && stretch[ROOT_ROWS - 1] > 1.);
+    let stretch: [Outline; ROOT_ROWS] = std::array::from_fn(|i| ring_stretch(&foot, &lengths, i));
+    assert!(stretch[0].0[N] > stretch[ROOT_ROWS - 1].0[N] && stretch[ROOT_ROWS - 1].0[N] > 1.);
     let trace = |seed| {
         let mut cuts = vec![vec![]; ROOT_ROWS + 1];
         // A ring of mature splits, including one at the wrap.
@@ -672,6 +727,7 @@ fn oak_splits_follow_the_widening_foot() {
             &mut cuts,
             &mut vec![vec![]; ROOT_ROWS],
             &stretch,
+            120,
             2120.,
             seed,
         );
@@ -682,10 +738,14 @@ fn oak_splits_follow_the_widening_foot() {
     let mut forks = 0;
     for (y, row) in paths[..ROOT_ROWS].iter().enumerate() {
         for &(a, b) in row {
-            if row.iter().any(|&(_, c)| c.id != b.id && c.u == b.u) {
+            let joined = row.iter().any(|&(_, c)| c.id != b.id && c.u == b.u);
+            if b.id >= 1 << 31 && !paths[y + 1].iter().any(|(parent, _)| parent.id == b.id) {
+                assert!(joined, "new split {} starts in mid-plate at row {y}", b.id);
+            }
+            if joined {
                 forks += 1;
             } else {
-                let across = ((a.u - b.u + 0.5).rem_euclid(1.) - 0.5).abs() * stretch[y] * 2120.;
+                let across = ((a.u - b.u + 0.5).rem_euclid(1.) - 0.5).abs() * stretch[y].0[N] * 2120.;
                 assert!(across < 9., "split moved {across} mm in one cm at row {y}");
             }
             if a.depth == 0. && b.depth > 0. {
@@ -693,6 +753,24 @@ fn oak_splits_follow_the_widening_foot() {
             }
         }
     }
+    // At a single late fork the new opening must not discard the
+    // remaining pull. A daughter can itself split on the same flare.
+    let mut again = 0;
+    for (y, row) in paths[..ROOT_ROWS].iter().enumerate() {
+        for &(a,b) in row {
+            if a.id >= 1 << 31 && !paths[y+1].iter().any(|(p,_)| p.id == a.id)
+                && row.iter().any(|&(_,c)| c.id != b.id && c.id >= 1 << 31 && c.u == b.u) {
+                again += 1;
+            }
+        }
+    }
+    println!("{} incoming, {} at soil, {again} later forks", paths[ROOT_ROWS].len(), paths[0].len());
+    // Sum of nominal valley widths in bark coordinates. A photo
+    // gives about 4.9 units of furrow per 7 of ridge.
+    let width = paths[0].iter().map(|(a,_)| 2. * (0.61*a.width + 0.56*a.depth)).sum::<f32>();
+    println!("nominal ground share {}", width / 2120.);
+    assert!(width <= 2120. * 4.9 / (7. + 4.9));
+    assert!(again > 0, "only the original furrows can fork");
     assert!(ends > 0 && forks > 0);
     assert_ne!(paths[0][0].0.u, trace(2)[0][0].0.u);
 }
@@ -705,7 +783,7 @@ impl Trunk {
         samples: &[f32],
         steps: &[f32],
         limits: &[(usize, usize)],
-        roots: Option<(&[f32], u32)>,
+        roots: Option<(&[Outline], u32)>,
     ) -> Vec<Skin> {
         let height = samples.len();
         let mut cuts = vec![vec![]; ROWS];
@@ -882,7 +960,7 @@ impl Trunk {
             }
         }
         if let Some((stretch, seed)) = roots {
-            root_splits(&mut cuts, &mut transverse, stretch, self.girth, seed);
+            root_splits(&mut cuts, &mut transverse, stretch, year, self.girth, seed);
         }
         for s in &self.shells {
             if s.shed + 20 < year {

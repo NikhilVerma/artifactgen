@@ -344,7 +344,7 @@ pub(super) struct Surface<'a> { foot: &'a Foot, rings: Kept<Ring>, lines: Kept<V
 type Kept<T> = std::cell::RefCell<std::collections::BTreeMap<u32, std::rc::Rc<T>>>;
 impl<'a> Surface<'a> {
     pub fn new(foot: &'a Foot) -> Self { Surface { foot, rings: Default::default(), lines: Default::default() } }
-    fn at(&self, u: f32, y: f32) -> (f32, f32) {
+    pub(super) fn at(&self, u: f32, y: f32) -> (f32, f32) {
         if y >= self.foot.top || self.foot.roots.is_empty() { return (u * TAU, 1.0) }
         let ring = self.rings.borrow_mut().entry(y.to_bits()).or_insert_with(|| self.foot.ring(y).into()).clone();
         let a = ring.angle(u);
