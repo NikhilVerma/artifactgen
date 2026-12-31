@@ -55,6 +55,10 @@ fn scattered(uv: vec2<f32>) -> f32 {
     return 0.98 + log(max(f32(h & 0xffffu) / 65536.0, 0.02));
 }
 
+@if(SUN_SHADOW)
+// How far behind its skin wood casts, by half the width of the tree: 0.2 m for an oak of 11 m.
+const BEHIND = 0.03;
+
 @if(VISIBILITY_RANGE_DITHER && SUN_SHADOW)
 // How much the depth is scattered and moved: in full as far as real leaves show, and less and less over the 16 m behind that, for an oak of
 // 11 m. Any sooner, and the last real leaves stand in too much sun. On the far picture its own smooth depth crosses the scattered one again and
@@ -110,14 +114,20 @@ fn fragment(in: Out) -> Drawn {
     out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
 @if(SUN_SHADOW) {
     // The shadow starts at the leaf, not at the card.
-    let deep = surface_at(spot).z;
+    let surface = surface_at(spot);
+    let deep = surface.z;
     // One step along the look, in the world: as long as the tree is large.
     let along = turned * in.eye.xyz;
     let y = in.world_position.y + along.y * deep - m[3].y;
     let nearer = select(wind.before.w, -1.0 - wind.before.w, wind.before.w < 0.0);
     // An eighth of half the width: 0.8 m for an oak of 11 m. There the patches of its crown at noon are as strong as under real leaves.
-    let more = max((scattered(spot.uv) * 0.125 + nearer) * shape.y * in.eye.w, -0.5 * max(y, 0.0) / max(along.y, 0.05 * length(along)));
-    out.depth = clamp(position_world_to_clip(in.world_position.xyz + along * (deep + more)).z, 0.0, 1.0);
+    let loose = (scattered(spot.uv) * 0.125 + nearer) * shape.y * in.eye.w;
+    // Wood lets no light through and has a skin of its own. Scattered like leaves, a trunk would shade itself in squares. It casts from a little
+    // behind that skin, as the picture nearest to the sun looks at it a few degrees askew. Needles let through a tenth, and they are leaves.
+    let aim = mix(-BEHIND * shape.y, loose, smoothstep(0.02, 0.08, surface.w));
+    // Neither goes more than half its height down, or a foot would cast from under the ground and lose its shadow there.
+    let place = max(aim, -0.5 * max(y, 0.0) / max(along.y, 0.05 * length(along)));
+    out.depth = clamp(position_world_to_clip(in.world_position.xyz + along * (deep + place)).z, 0.0, 1.0);
 }
     return out;
 }
