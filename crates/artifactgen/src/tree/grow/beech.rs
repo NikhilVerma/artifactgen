@@ -1677,6 +1677,43 @@ mod veil {
         assert!(seen > 0, "no foot comes off in the wind of grass either, so this test sees nothing");
         assert!(bad.is_empty(), "height, seed, level, feet that come off, widest gap in pixels with a whole and a cut card: {bad:.2?}");
     }
+    /// The near cards are not cut, so the test above has nothing to compare. Here no foot may slip further than a pixel from the bark it stands on, seen from one
+    /// tree height away. Then no gap grows by more than a pixel either, from any side. The two buds under the top of the trunk got their twigs last.
+    #[test]
+    fn near_twigs_stay_on_their_branch_in_the_wind() {
+        let (mut bad, mut seen) = (vec![], 0f32);
+        for (h, seed) in FRESH.into_iter().chain(TREES).chain(UNSEEN) {
+            let t = bare(h, seed);
+            let (wood, m) = (&t.lods[0].wood, &t.lods[0].leaves);
+            let corners: Vec<[usize; 3]> = wood.idx.chunks_exact(3).map(|f| [f[0], f[1], f[2]].map(|i| i as usize)).collect();
+            let inside = |v: [Vec3; 3], s: [f32; 3]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2];
+            let at_height = 2. * 22.5f32.to_radians().tan() / 1080.;
+            // For each foot: how high it is, how far it is from the bark in a calm, and the most it slips, in pixels.
+            let run = |stretch: f32| (0..m.pos.len()).step_by(4).collect::<Vec<_>>().into_par_iter().map(|c| {
+                let mid = (m.uv[c] + m.uv[c + 3]) * 0.5 * SIDE as f32;
+                let foot = foliage::slot(mid.y as usize * SIDE + mid.x as usize, 0., 0.);
+                let card = |place: &dyn Fn(usize) -> Vec3| on_card(&m.uv[c..c + 4], &[0, 1, 2, 3].map(|i| place(c + i)), foot);
+                let rest = card(&|i| m.pos[i]);
+                let (tri, at, off) = corners.iter().map(|f| { let v = f.map(|i| wood.pos[i]); let s = nearest(v, rest); (*f, s, inside(v, s).distance_squared(rest)) }).min_by(|a, b| a.2.total_cmp(&b.2)).unwrap();
+                let still = inside(tri.map(|i| wood.pos[i]), at);
+                let pixel = (h - rest.with_y(0.).length()) * at_height;
+                let most = [Vec2::new(0.8, 0.6), Vec2::new(-0.28, 0.96)].into_iter().flat_map(|dir| (0..60).map(move |i| (i as f32 * 1.04, (dir, 0.35, stretch)))).map(|(time, wind)| {
+                    let branch = inside(tri.map(|i| blown(wood.pos[i], wood.aux[i].x, time, wind)), at) - still;
+                    (card(&|i| blown(m.pos[i], m.aux[i].x, time, wind)) - rest - branch).length()
+                }).fold(0., f32::max);
+                (rest.y, off.sqrt(), most / pixel)
+            }).collect::<Vec<_>>();
+            let feet = run(stretch(&t));
+            let top = feet.iter().map(|f| f.0).fold(0., f32::max);
+            let high: Vec<_> = feet.iter().filter(|f| f.0 > top - 0.12 * h).collect();
+            let most = feet.iter().map(|f| f.2).fold(0., f32::max);
+            println!("near twigs, {h} m seed {seed}: {} feet, slip at most {most:.3} pixels; {} of them at the top, at most {:.3} pixels and {:.1} mm from the bark in a calm", feet.len(), high.len(), high.iter().map(|f| f.2).fold(0., f32::max), high.iter().map(|f| f.1).fold(0., f32::max) * 1e3);
+            if most > 1. { bad.push((h, seed, most)) }
+            if h == 20. && seen <= 1. { seen = run(1.).iter().map(|f| f.2).fold(seen, f32::max) }
+        }
+        assert!(seen > 1., "no foot slips a pixel in the wind of grass either, so this test sees nothing");
+        assert!(bad.is_empty(), "height, seed, most slip in pixels: {bad:.2?}");
+    }
     /// Level 1 had twigs on the outer fans only. It showed 0.67 to 0.82 of the near ones, and the side branches stood there like sticks.
     #[test]
     fn a_bare_crown_keeps_its_veil() {
