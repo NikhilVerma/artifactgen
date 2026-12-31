@@ -1583,9 +1583,17 @@ mod veil {
             let mut limb: Vec<usize> = (0..wood.pos.len()).collect();
             fn root(limb: &mut [usize], mut i: usize) -> usize { while limb[i] != i { limb[i] = limb[limb[i]]; i = limb[i] } i }
             for f in &corners { let a = root(&mut limb, f[0]); for i in [f[1], f[2]] { let b = root(&mut limb, i); limb[b] = a } }
+            // The bark has seams, and there two corners share one place. Without this a branch falls apart into strips, and a foot is measured against one side of it.
+            let mut places = std::collections::HashMap::<[u32; 3], usize>::new();
+            for (i, p) in wood.pos.iter().enumerate() { let first = *places.entry(p.to_array().map(f32::to_bits)).or_insert(i); let (a, b) = (root(&mut limb, i), root(&mut limb, first)); limb[b] = a }
             let limb: Vec<usize> = (0..limb.len()).map(|i| root(&mut limb, i)).collect();
             let mut own = std::collections::HashMap::<usize, Vec<[usize; 3]>>::new();
             for f in &corners { own.entry(limb[f[0]]).or_default().push(*f) }
+            for faces in own.values() {
+                let (mut sum, mut area) = (Vec3::ZERO, 0.);
+                for f in faces { let [a, b, c] = f.map(|i| wood.pos[i]); let n = (b - a).cross(c - a); sum += n; area += n.length() }
+                assert!(sum.length() < 0.5 * area, "{h} m seed {seed}: a strip of bark that looks one way is no branch");
+            }
             let inside = |v: [Vec3; 3], s: [f32; 3]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2];
             let run = |stretch: f32| {
                 let winds: Vec<(f32, (Vec2, f32, f32))> = [Vec2::new(0.8, 0.6), Vec2::new(-0.28, 0.96)].into_iter().flat_map(|dir| (0..60).map(move |i| (i as f32 * 1.04, (dir, 0.35, stretch)))).collect();

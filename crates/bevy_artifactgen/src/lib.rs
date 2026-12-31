@@ -156,15 +156,27 @@ pub fn upload_cover(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Assets
     let base = cover_base(c, images);
     CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect(), shadows: c.shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), far_shadows: c.far_shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), material: mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, c.params.species.give().1, 0.0, 0.0), ..default() }, ..default() } }) }
 }
+/// What the eye sees of thin sheets while rays meet `two_sided`: half the triangles, and no structure for rays, which would cost memory and time
+/// for nothing. The material has to show both sides, see `seen_from_both`.
+pub fn to_drawn_mesh(m: &MeshData) -> Mesh {
+    let mut m = MeshData { aux: vec![], below: vec![], ..m.clone() };
+    m.face_normals();
+    let mut out = to_mesh(&m, false);
+    out.enable_raytracing = false;
+    out
+}
+/// The material for `to_drawn_mesh`. Rays don't ask about sides, so it serves both.
+pub fn seen_from_both(m: &StandardMaterial) -> StandardMaterial { StandardMaterial { double_sided: true, cull_mode: None, ..m.clone() } }
 /// Bevy's ray tracers shade a surface from its stored normal only, so a single sheet goes black from behind.
-/// This gives the leaf a real second side, each with its own normal.
+/// This gives the leaf a real second side, each with its own normal. A bump on one side is a dent on the other, so the whole frame turns round, as
+/// Bevy does it when it draws the back of a double-sided material.
 pub fn two_sided(m: &MeshData) -> MeshData {
     let n = m.pos.len() as u32;
     let mut o = MeshData { aux: vec![], below: vec![], flutter: vec![], ..m.clone() };
     o.pos.extend(m.pos.iter().zip(&m.nrm).map(|(p, d)| *p - *d * 0.00005));
     o.nrm.extend(m.nrm.iter().map(|d| -*d));
     o.uv.extend_from_slice(&m.uv);
-    o.tan.extend(m.tan.iter().map(|t| artifactgen::glam::Vec4::new(t.x, t.y, t.z, -t.w)));
+    o.tan.extend(m.tan.iter().map(|t| -*t));
     o.idx.clear();
     for t in m.idx.chunks_exact(3) {
         let [a, b, c] = [t[0], t[1], t[2]];
@@ -637,6 +649,27 @@ mod tests {
         let four = [Mesh::ATTRIBUTE_POSITION.id, Mesh::ATTRIBUTE_NORMAL.id, Mesh::ATTRIBUTE_UV_0.id, Mesh::ATTRIBUTE_TANGENT.id];
         assert_eq!(has(to_mesh(wood, false)), four);
         assert!(has(to_grown_mesh(wood, false, true)).contains(&Mesh::ATTRIBUTE_UV_1.id), "a still tree lost its shares");
+    }
+    #[test]
+    fn both_sides_of_a_sheet_look_the_same_to_the_eye_and_to_rays() {
+        use artifactgen::glam::{Vec2, Vec3, Vec4};
+        // The second triangle is wound the wrong way round.
+        let m = MeshData { pos: vec![Vec3::ZERO, Vec3::X, Vec3::NEG_Z, Vec3::new(1.0, 0.0, -1.0)], nrm: vec![Vec3::Y; 4], uv: vec![Vec2::ZERO; 4], tan: vec![Vec4::new(0.6, 0.0, 0.8, 1.0); 4], idx: vec![0, 1, 2, 1, 2, 3], ..Default::default() };
+        let (eye, two) = (to_drawn_mesh(&m), two_sided(&m));
+        assert!(!eye.enable_raytracing && to_mesh(&two, false).enable_raytracing);
+        assert_eq!((eye.indices().unwrap().len(), two.tris()), (6, 4));
+        let up = |idx: &[u32]| idx.chunks_exact(3).map(|t| { let [a, b, c] = [t[0], t[1], t[2]].map(|i| two.pos[i as usize]); (b - a).cross(c - a).y > 0.0 }).collect::<Vec<_>>();
+        assert_eq!(up(&eye.indices().unwrap().iter().map(|i| i as u32).collect::<Vec<_>>()), [true, true]);
+        assert_eq!(up(&two.idx), [true, false, true, false]);
+        // A slope in the normal map, put into the world as Bevy does it.
+        let slope = Vec3::new(0.6, 0.3, 0.74);
+        let world = |n: Vec3, t: Vec4, s: Vec3| { let x = t.truncate(); x * s.x + n.cross(x) * t.w * s.y + n * s.z };
+        for i in 0..4 {
+            // The eye: Bevy turns the sample round on the back.
+            let (front, back) = (world(m.nrm[i], m.tan[i], slope), world(m.nrm[i], m.tan[i], -slope));
+            assert!(world(two.nrm[i], two.tan[i], slope).abs_diff_eq(front, 1e-6));
+            assert!(world(two.nrm[i + 4], two.tan[i + 4], slope).abs_diff_eq(back, 1e-6), "the back bends the other way for rays");
+        }
     }
     /// Wood and stone go to the rays with a plain material, leaves and empty first levels do not.
     #[test]
