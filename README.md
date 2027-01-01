@@ -72,7 +72,14 @@ bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen", tag = "
 - **Trees and climbers:** pine, oak, beech and birch, in leaf, bare or dead, with far versions. Crown and bark change with age: an old Scots pine has thick plates, a young one thin peeling skin. Hedges, reeds, and ivy that climbs the wall you give it.
 - **Surfaces that repeat:** cliffs, masonry, roofs, trodden roads, ice. And snow that settles on things.
 
-![A gate with ivy, a ruined wall, an oak, a snowed-in arch and more](docs/built_and_grown.jpg)
+![Oak, beech, birch and an old Scots pine in leaf, and oak, beech and birch without leaves](docs/trees.jpg)
+<sub>Oak, beech, birch and an old Scots pine. Below: oak, beech and birch without leaves.</sub>
+
+![The bark of an oak, an old Scots pine, a beech and a birch from close by](docs/bark.jpg)
+<sub>The bark of oak, old Scots pine, beech and birch. Oak and pine with the largest bark picture, 4096.</sub>
+
+![A gate with ivy, a ruined wall, a snowed-in arch, a wide meadow, a hedge, reeds and a broken beam](docs/built_and_grown.jpg)
+<sub>Trees, walls and plants here are drawn in Bevy. The skies and the trees in the distance are CC0 photos from Poly Haven.</sub>
 
 ## How it works
 
@@ -93,6 +100,7 @@ In late December 2026 we asked two AI models to score each asset against real ph
 What it does badly today:
 
 - **It is slow to make.** A plant takes under a second. On an M3 Pro laptop a detailed boulder takes 9 to 16 seconds, and a wall of 4 x 3 m takes 5 to 10. Bake when your game loads or builds, never while it runs.
+- **A bare oak has too few fine twigs.** Beech and birch have a full veil of them.
 - **Dense planting is slow to draw.** Our own close-up scenes run at 11 to 18 frames a second at 1920 x 1080 on an M3 Pro.
 - **Little has been tried outside a Mac.** Windows and Linux are built and tested by CI, not yet by many hands.
 

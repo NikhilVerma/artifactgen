@@ -27,4 +27,11 @@ Pictures that hold a CC BY-SA photo may be shared under that same licence. The p
 | `slate_and_lichen.jpg` | Jstuby | CC0 | [Limestone boulder B 20261022.jpg](https://commons.wikimedia.org/wiki/File:Limestone_boulder_B_20261022.jpg) |
 | `walk_vs_photo.jpg` | The project's author | MIT, with this project | taken for this project |
 
+The skies in our own pictures are CC0 photos from Poly Haven:
+
+| Picture | Sky | Photo by |
+|---|---|---|
+| `trees.jpg`, `bark.jpg`, `built_and_grown.jpg` | [Meadow 2](https://polyhaven.com/a/meadow_2) | Sergej Majboroda |
+| `built_and_grown.jpg`, the snowed-in arch | [Alps Field](https://polyhaven.com/a/alps_field) | Andreas Mischok |
+
 The skies in `skies/` come from [Poly Haven](https://polyhaven.com) under CC0. `skies/credits.json` names their authors.
