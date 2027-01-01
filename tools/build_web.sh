@@ -4,6 +4,13 @@ set -e
 cd "$(dirname "$0")/.."
 T=${CARGO_TARGET_DIR:-target}
 export RUSTFLAGS="-C target-feature=+simd128 --cfg getrandom_backend=\"wasm_js\""
+# No path of the machine that builds goes into the files. Panic messages then name a source as /cargo/..., /artifactgen/..., /target/... or /rust/...
+HERE=$(pwd -P)
+case "$T" in /*) OUT="$T" ;; *) OUT="$HERE/$T" ;; esac
+mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd -P)
+for pair in "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$(rustc --print sysroot)=/rust" "$(pwd)=/artifactgen" "$HERE=/artifactgen" "$OUT=/target"; do
+  RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$pair"
+done
 cargo build --profile web --target wasm32-unknown-unknown -p baker -p playground
 rm -rf dist/web && mkdir -p dist/web/skies
 # Only what browsers have had for years. --all-features picks ones that Chrome still refuses.
@@ -13,6 +20,10 @@ for n in baker playground; do
   if command -v wasm-opt > /dev/null && [ -z "$QUICK" ]; then
     wasm-opt -O2 $HAVE "dist/web/${n}_bg.wasm" -o "dist/web/$n.tmp" && mv "dist/web/$n.tmp" "dist/web/${n}_bg.wasm"
   fi
+done
+# The check for the lines above.
+for f in dist/web/baker_bg.wasm dist/web/playground_bg.wasm; do
+  if grep -a -q -e "$HOME/" -e "$HERE/" -e "$OUT/" "$f"; then echo "$f holds a path of this machine"; exit 1; fi
 done
 gzip -9 -n -c dist/web/playground_bg.wasm > dist/web/playground.pack && rm dist/web/playground_bg.wasm
 cp docs/blender.jpg dist/web/cover.jpg
