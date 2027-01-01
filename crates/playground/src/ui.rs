@@ -567,7 +567,7 @@ fn cover(ui: &mut egui::Ui, s: &mut Spec) {
     }
     let t = &mut s.site;
     seed(ui, &mut t.seed);
-    knob!(ui, t.radius, "radius", 0.5..=6.0, "Metres planted in full detail");
+    knob!(ui, t.radius, "radius", 0.0..=6.0, "Metres planted in full detail. 0 leaves only the lawn tiles");
     knob!(ui, t.moisture, "moisture", 0.0..=1.0, "Plants compete by what they like");
     knob!(ui, t.shade, "shade", 0.0..=1.0, "Plants compete by what they like");
     knob!(ui, t.trample, "footfall", 0.0..=1.0, "Wears a path bare");
