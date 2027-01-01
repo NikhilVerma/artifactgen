@@ -105,6 +105,8 @@ struct Trunk {
     weak: Vec<f32>,
     relief: Vec<f32>,
     cuts: Vec<Break>,
+    closed: Vec<u8>,
+    ends: Vec<(CrossCrack, usize)>,
     shells: Vec<Shell>,
     turn: Vec<f32>,
     scars: Vec<(f32, usize, f32)>,
@@ -173,6 +175,7 @@ impl Trunk {
         let weak = (0..N * ROWS)
             .map(|i| rng.range(0.67, 1.42) / pull[i])
             .collect();
+        let old = !oak && growth.years > 50;
         Self {
             leader_height: 0.,
             growth,
@@ -186,6 +189,8 @@ impl Trunk {
             strain: vec![0.; N * ROWS],
             relief: vec![0.; N * ROWS],
             cuts: vec![],
+            closed: if old {vec![0;ROWS*N]} else {vec![]},
+            ends: vec![],
             shells: vec![],
         }
     }
@@ -432,6 +437,148 @@ impl Trunk {
                     });
                 }
             }
+        }
+        if !self.closed.is_empty() && yr>50 && yr.is_multiple_of(6) {
+            self.close_plates(yr);
+        }
+    }
+    // Old outer cork also shrinks along the grain. Follow each piece
+    // between the same two open margins. A transverse tear completes
+    // one plate and becomes the start of the next. The neighbouring
+    // pair has its own load and does not inherit this tear.
+    fn close_plates(&mut self, year: usize) {
+        #[derive(Default)]
+        struct Run {
+            banks: Vec<(Break, Break)>,
+            load: f32,
+            joined: bool,
+        }
+        let mut rows = vec![Vec::new(); ROWS];
+        for b in &self.cuts {
+            if b.depth >= 2. && b.width > 1. {
+                rows[b.row].push(*b);
+            }
+        }
+        let mut previous = Vec::<Run>::new();
+        let mut next = Vec::new();
+
+        let distance = |a: f32, b: f32| ((a - b + 0.5).rem_euclid(1.) - 0.5).abs() * self.girth;
+        for (y, row) in rows.iter_mut().enumerate() {
+            let cork = self.growth.thick(y, year);
+            let ready = smoothstep(23.5, 29., cork) * smoothstep(50., 89., year as f32);
+            if ready <= 0. || row.len() < 2 {
+                previous.clear();
+                continue;
+            }
+            row.sort_unstable_by(|a, b| a.u.total_cmp(&b.u));
+            next.clear();
+            for (i, &left) in row.iter().enumerate() {
+                let right = row[(i + 1) % row.len()];
+                let key = hash3(left.id as i32, right.id as i32, 0, 0x154d);
+                if ready < unit(hash_u32(key)) {
+                    continue;
+                }
+                let du = (right.u - left.u).rem_euclid(1.);
+                let span = du * self.girth;
+                let centre = index(((left.u + du * 0.5) * N as f32) as i32, y);
+                if span < 10. || span > 170. || self.closed[centre] != 0 {
+                    continue;
+                }
+                // The margin can continue through a junction onto the
+                // next split. Hand on the strain once, to the closest pair.
+                let score = |p: &Run| {
+                    let &(a, b) = p.banks.last().unwrap();
+                    if a.id == left.id && b.id == right.id {
+                        return 0.;
+                    }
+                    let d = distance(a.u, left.u).max(distance(b.u, right.u));
+                    if a.id == left.id || b.id == right.id {
+                        d
+                    } else {
+                        d * 2.
+                    }
+                };
+                let mut best = (0, 16.);
+                for (j, p) in previous.iter().enumerate() {
+                    let d = score(p);
+                    if d < best.1 {
+                        best = (j, d);
+                    }
+                    if d == 0. {
+                        break;
+                    }
+                }
+                let mut run = if best.1 < 16. {
+                    previous.swap_remove(best.0)
+                } else {
+                    Run::default()
+                };
+                run.banks.push((left, right));
+                let from = run.banks[0].0.row;
+                let limit = 2.
+                    + 1.5
+                        * unit(hash_u32(
+                            run.banks[0].0.id ^ (from as u32).wrapping_mul(197),
+                        ));
+                let clear = span - (left.width + right.width) * 0.56;
+                run.load += 10. / clear.max(self.girth * 0.015);
+                let weak_tip = left.tip.min(right.tip);
+                if run.load >= limit.min(2. + 2. * weak_tip) && y >= from + 5 {
+                    let len = run.banks.len();
+                    let ends = [0, len - 1];
+                    for &j in &ends[run.joined as usize..] {
+                        let (a, b) = run.banks[j];
+                        let salt = hash_u32(key ^ a.row as u32);
+                        // A wide bridge has room to tear at a slight slant.
+                        // Start at the loaded end and turn into the plate.
+                        let span = (b.u - a.u).rem_euclid(1.) * self.girth;
+                        let dy = if span > 66. && unit(salt) < 0.68 {
+                            let rise = (span * 0.031).clamp(1., 4.)
+                                * (0.45 + 0.55 * unit(hash_u32(salt ^ 83)));
+                            if j == 0 { rise } else { -rise }
+                        } else {
+                            (unit(salt) - 0.5) * (span * 0.10).min(6.)
+                        };
+                        let to = (j as f32 + dy).round().clamp(0., (len - 1) as f32) as usize;
+                        let mut b = run.banks[to].1;
+                        if (b.u - a.u).rem_euclid(1.) > 0.35 {
+                            b = run.banks[j].1;
+                        }
+                        let length = (b.u - a.u).rem_euclid(1.) * self.girth;
+                        // A bridge flanked by tight margins can close a plate
+                        // without opening a deep cleft.
+                        let parting = smoothstep(2., 17., a.width.min(b.width));
+                        let opening = (0.39 * cork).min(13.)
+                            * (0.39 + 0.61 * parting)
+                            * (0.69 + 0.31 * unit(hash_u32(salt ^ 155)));
+                        self.ends.push((
+                            (
+                                a.u,
+                                length,
+                                a.row as f32,
+                                b.row as f32 - a.row as f32,
+                                opening,
+                                salt,
+                            ),
+                            year,
+                        ));
+                    }
+                    for &(a, b) in &run.banks[..len - 1] {
+                        let x = (a.u * N as f32) as i32;
+                        let n = ((b.u - a.u).rem_euclid(1.) * N as f32).round() as i32;
+                        for j in x..x + n {
+                            self.closed[index(j, a.row)] = year as u8;
+                        }
+                    }
+
+                    run.banks.clear();
+                    run.banks.push((left, right));
+                    run.load = 0.;
+                    run.joined = true;
+                }
+                next.push(run);
+            }
+            std::mem::swap(&mut previous, &mut next);
         }
     }
 }
@@ -812,7 +959,12 @@ impl Trunk {
             arm.sort_by_key(|b| b.row);
 
             for ab in arm.windows(2) {
-                cuts[ab[0].row].push((ab[0], ab[1]));
+                let b=ab[0];
+                if !self.closed.is_empty() {
+                    let relieved=self.closed[index((b.u*N as f32) as i32,b.row)] as usize;
+                    if relieved>0 && b.born>relieved {continue}
+                }
+                cuts[b.row].push((b, ab[1]));
             }
         }
         // Let tears bridge the final neighbours, including the rows
@@ -883,6 +1035,15 @@ impl Trunk {
             if (first..=first + len).any(|x| taken[index(x, row)]) {
                 continue;
             }
+            if !self.closed.is_empty() {
+                let thick = smoothstep(23.5,29.,self.growth.thick(row,year))*mature;
+                let discarded = unit(hash_u32(seed ^ 0x81fd)) <
+                    mature * (1. - smoothstep(245., 420., row as f32)) / 3.;
+                if (thick > 0. && discarded) || thick > unit(hash_u32(seed^0x767)) ||
+                    self.closed[index(first+len/2,row)]!=0 {
+                    continue;
+                }
+            }
             // Short oak blocks shrink across the grain. Leave an unbroken
             // length on each side before another cross crack can open.
             let free = if self.oak {
@@ -907,6 +1068,14 @@ impl Trunk {
                 transverse[r].push((u, span, row as f32, rise as f32, power, seed));
             }
         }
+        for &(mut tear,born) in &self.ends {
+            let y = tear.2 as usize;
+            let to = (tear.2+tear.3) as usize;
+            tear.4 *= 0.44 + 0.56*smoothstep(0.,22.,(year-born) as f32);
+            for r in y.min(to).saturating_sub(2)..=(y.max(to)+2).min(ROWS-1) {
+                transverse[r].push(tear);
+            }
+        }
         // New tears in the last few years can only start on wide, intact
         // faces. Grow into the least constrained neighbouring strip and stop
         // before meeting a margin or crossing a transverse tear.
@@ -921,6 +1090,7 @@ impl Trunk {
             let distance = |p: f32, a: f32| ((p - a + 0.5).rem_euclid(1.) - 0.5).abs() * self.girth;
             let pos = x as f32 / N as f32;
             let intact = |p: f32, y: usize, r: f32| {
+                if !self.closed.is_empty() && self.closed[index((p*N as f32) as i32,y)]!=0 {return false;}
                 let clear = cuts[y]
                     .iter()
                     .all(|(b, _)| distance(p, b.u) > r + 0.45 * b.width);
@@ -1024,6 +1194,7 @@ impl Trunk {
                 1. + 0.34 * wide * smoothstep(0., 0.80, 1. - fy / (rings.len().max(1) as f32))
             });
             let thick = self.growth.thick(iy, year);
+            let plated = basal_cork * smoothstep(23.5,29.,thick);
             let thin = if self.oak {
                 0.
             } else {
@@ -1114,6 +1285,8 @@ impl Trunk {
                     0.73 + 0.22 * weak,
                     wide,
                 );
+                let opening = opening * lerp(1., 0.64 + 0.43 * smoothstep(2., 20., width), plated);
+                let depth = depth * lerp(1., 0.44 + 0.56 * smoothstep(2., 20., width), plated);
                 let reach = (width * 0.61 + depth * 0.56)
                     * opening
                     * if self.oak {
@@ -1290,7 +1463,7 @@ impl Trunk {
                             detail[x] += lip * (0.48 * fresh * smoothstep(-0.24, 0.16, grain1[x]));
                             detail[x].z -= 0.05 * fresh * cover;
                         } else {
-                            detail[x] *= 1. - cover;
+                            detail[x] *= 1. - cover*(1.-0.30*plated);
                             let exposed = 0.6 + 0.4 * smoothstep(0., 5., age);
                             detail[x] += lip * exposed;
                             if upper_skin > 0. {
@@ -1355,7 +1528,9 @@ impl Trunk {
                                 let lip = lip * (0.16 + 0.84 * bonded) * (1. + 0.44 * basal_cork);
                                 detail[x].x += lip.x * foot * (2. + peel);
                                 detail[x].y += lip.y * foot * (2. + peel);
-                                flakes[x] *= 1. - 0.78 * cover;
+                                // A new sheet covers the lower one but its lifted
+                                // margin retains part of the step underneath.
+                                flakes[x] *= 1. - (0.78-0.26*plated) * cover;
                                 if cover > 0. {
                                     let offset = 0.68 * (hue - 0.5);
                                     let a = (u - offset) * 1.52;
@@ -1635,7 +1810,7 @@ impl Trunk {
                 // The densely sampled normal holds thin tears, fibres and
                 // steps. Keep only the slower change of depth on the mesh.
                 let z =
-                    z + rib + splinters[x] * weather * (1. - 0.76 * side) + flakes[x] * (1. - side);
+                    z + rib + splinters[x] * weather * (1. - 0.76 * side) + flakes[x] * (1. - side)*(1.+0.40*plated);
                 // The tips of blind splits are not boundaries in the pigment
                 // of an old pine.
                 let exposure = if mature > 0. {
@@ -1649,8 +1824,23 @@ impl Trunk {
                 } else {
                     c
                 };
+                // Weathered dead scales bleach almost neutral. The warm
+                // inner sheet is visible only where its predecessor shed.
+                let c = if plated>0. {
+                    let fresh = smoothstep(0.19,0.57,chip[x]);
+                    // Weathered faces and brown cork between scales. The
+                    // lower strip averages roughly 15% visible reflectance.
+                    let worn = smoothstep(-0.40, 0.04, birth[x] + 0.37 * cloud);
+                    let scale = hex(0x6b5b4e).lerp(hex(0x79746e), worn).lerp(hex(0x986944),fresh);
+                    let bank = hex(0x574538);
+                    // Old outer cork persists on the shoulder. Deep
+                    // cuts expose younger, dark inner layers.
+                    let cut=smoothstep(2.5,16.,furrow);
+                    let cork=scale.lerp(bank,cut);
+                    c.lerp(cork*0.85*(1.+0.44*cloud+0.37*birth[x]+0.07*remnants[x]),plated)
+                }else{c};
                 row[x] = Skin {
-                    detail: detail[x] * (1. - 0.88 * side) * relief.max(0.64 * paper),
+                    detail: detail[x] * (1.+0.55*plated) * (1. - 0.88 * side) * relief.max(0.64 * paper),
                     weathering: exposure * (1. - thin),
                     z: (z * (1. - 0.74 * plates) - 0.74 * plates * furrow) * relief
                         + paper * (0.12 * outer[x] + bright[x] * 0.16),
@@ -3332,4 +3522,42 @@ fn oak_cross_tears_continue_below_the_shoulder() {
         assert!(upper > 0 && lower * 4 >= upper);
         assert!(mean(n-1) >= 0.95 * mean(n));
     }
+}
+
+#[test]
+fn pine_plates_relieve_the_strip_until_the_next_open_bank() {
+    let foot = Foot::grow(crate::skin::TreeKind::Pine, 0.6, 0.3, &[], 1);
+    let growth = GrowthProfile::new(false, 1., &[1200.], &|_, _| 600.);
+    let mut tree = Trunk::new(false, 1, &foot, growth);
+    // An isolated 10 cm strip. Only thickness and the length of its
+    // banks should decide whether the plate can close.
+    for row in 0..90 {
+        for (id, u) in [(1, 0.25), (2, 0.25 + 100. / tree.girth)] {
+            tree.cuts.push(Break {
+                id,
+                row,
+                u,
+                width: 10.,
+                depth: 8.,
+                tip: 1.,
+                ..Default::default()
+            });
+        }
+    }
+    tree.close_plates(42);
+    assert!(tree.ends.is_empty());
+    tree.close_plates(114);
+    let count = tree.ends.len();
+    assert!(count >= 3);
+    let first = tree.ends[0].0.2 as usize;
+    let stop = tree.ends[1].0.2 as usize;
+    let x = ((0.25 + 50. / tree.girth) * N as f32) as i32;
+    assert!(stop > first + 10);
+    assert_eq!(tree.closed[index(x, (first + stop) / 2)], 114);
+    tree.close_plates(120);
+    assert!(
+        tree.ends[count..]
+            .iter()
+            .all(|(tear, _)| tear.2 as usize >= stop)
+    );
 }

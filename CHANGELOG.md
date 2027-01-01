@@ -4,6 +4,7 @@ The same settings and seed give the same asset in the same build and environment
 
 ## Unreleased
 
+- **Old Scots pines grow plates of bark.** With the same seed, the lower trunk now has long grey-brown plates, darker clefts and warm patches where thin scales have fallen away. Trunks over about 1 m thick show fewer and smaller plates for now. Rebuild the bark and wood together.
 - **Birch limbs bow.** Seen from near by, a limb was made of straight pieces with a corner between them. The corners one sees are round now, and thick limbs have more sides, so the bands of the bark no longer break into a V. Middle and far meshes keep their shape and wind. A birch in leaf rounds fewer corners the taller it is, a bare one rounds all that show. If your game fades the leaves out, change to the bare tree when the last ones go: no limb ends anywhere else, but at a corner its middle can move by about 5 cm on a tree of 25 m. Near by a tall birch has some 4,000 to 13,000 triangles more, within the tested budget of 54,000. Bake birches again to get it.
 - **The playground draws a frame faster.** Where soft shade in corners (SSAO) is on, it takes 18 samples a pixel instead of 54. In blind votes 19 of 20 saw no difference.
 - **The playground forgets the last scene.** When things on screen were built anew, leaves carried the brightness of the scene before for some hundred frames. In pictures made with `--shot` that came to 7 %, and 33 % with `--quick`, and also happened when only the light changed. Both start afresh now. Moving the sun or the camera by hand is as before.
