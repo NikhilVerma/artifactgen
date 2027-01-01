@@ -27,7 +27,7 @@ Pictures that hold a CC BY-SA photo may be shared under that same licence. The p
 | `slate_and_lichen.jpg` | Jstuby | CC0 | [Limestone boulder B 20261022.jpg](https://commons.wikimedia.org/wiki/File:Limestone_boulder_B_20261022.jpg) |
 | `walk_vs_photo.jpg` | The project's author | MIT, with this project | taken for this project |
 
-The skies in our own pictures are CC0 photos from Poly Haven:
+The skies in these three pictures are CC0 photos from Poly Haven:
 
 | Picture | Sky | Photo by |
 |---|---|---|
