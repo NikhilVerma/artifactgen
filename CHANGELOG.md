@@ -2,6 +2,15 @@
 
 The same settings and seed give the same asset in the same build and environment. A new version may change shapes. That is always listed here. Between Mac, Windows and Linux positions and mesh counts can change: [what that means for a game](https://github.com/NikhilVerma/artifactgen/blob/main/docs/USE_IN_A_GAME.md#the-same-asset-on-every-computer).
 
+## Unreleased
+
+- **A rock can be smashed.** `Struck::fall` and `fall_with` take a `Blow`: `Blow::From { at, speed }` drives the pieces apart from the point of the blow, light ones faster. At about 3 m/s they end in a heap, and a faster blow scatters them wider. A plain `Vec3` still works and gives the same fall as before. A push written as `Default::default()` now needs its type.
+  - `Struck::splinter(count, seed)` adds small stones from the cracks
+  - `Piece::loose` marks a remnant that has moved, so a later blow no longer treats it as planted
+  - `Struck::smashed` marks a heap that `Blow::From` made, so a later hammer or saw settles it gently. `Piece::smashed` marks a single piece, such as a chip from a rock beside the heap. A rock beside it that never moved stays in the ground
+  - **Playground:** shatter now throws the rock apart, with a slider for the force. Scenes saved before still only crack. Where a later hit struck a rock that had already moved, they can fall another way: it no longer counts as planted
+  - **Known flaw:** about one smashed heap in sixty never quite comes to rest. A block in it slides some millimetres a second, and goes on at the next hit
+
 ## 0.2.0
 
 **What is new since 0.1.0, in short**

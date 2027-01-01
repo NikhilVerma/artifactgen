@@ -27,7 +27,7 @@ pub use detail::{Detail, generate_detail};
 pub use family::{FamilyParams, Placed, RockFamily, Stone, generate_family, generate_together};
 pub use fit::RockError;
 pub use hull::Hull;
-pub use chop::{Chop, ChopFace, Fall, Piece, Struck};
+pub use chop::{Blow, Chop, ChopFace, Fall, Piece, Struck};
 pub use outline::{Carve, Footprint, How, Outline};
 pub use shade::{GroundShade, ground_shade, proud};
 pub use store::generate_cached;

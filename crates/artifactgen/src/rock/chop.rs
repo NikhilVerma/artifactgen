@@ -112,6 +112,9 @@ pub struct Piece {
     out: bool,
     // Only the remnant of a blow can still be planted in the soil.
     remnant: bool,
+    splinter: bool,
+    /// Part of a heap that [Blow::From] made.
+    smashed: bool,
 }
 /// What a blow does: the rock that is left, and everything that came off.
 pub struct Struck {
@@ -282,7 +285,7 @@ fn settle(before: &RockParams, rock: RockParams, wish: Vec<RockParams>) -> Resul
                 let middle = (m.pos.iter().sum::<Vec3>() / m.pos.len() as f32 - own) * k;
                 // The outermost point in each direction: enough corners to roll on.
                 let corners = (0..90).map(|i| { let y = 1.0 - (i as f32 + 0.5) / 45.0; let a = i as f32 * 2.399_963; let d = Vec3::new((1.0 - y * y).sqrt() * a.cos(), y, (1.0 - y * y).sqrt() * a.sin()); (*m.pos.iter().max_by(|a, b| a.dot(d).total_cmp(&b.dot(d))).unwrap() - own) * k }).collect();
-                Some(Piece { params: RockParams { part: i as u32, ..p.clone() }, at: (own - foot) * k, share, heft, middle, corners, out, remnant: false })
+                Some(Piece { params: RockParams { part: i as u32, ..p.clone() }, at: (own - foot) * k, share, heft, middle, corners, out, remnant: false, splinter: false, smashed: false })
             })
             .collect())
     };
@@ -321,21 +324,53 @@ fn within(m: &MeshData, old: &MeshData, f: &RockField) -> bool {
     }
     vote >= 0
 }
+impl Piece {
+    /// What is left of a rock may still be planted: beside later blows it then stands like the ground. Call this once its own fall has moved it.
+    pub fn loose(self) -> Piece {
+        Piece { remnant: false, ..self }
+    }
+    /// A piece of a heap that [Blow::From] made. Near such a neighbour each blow settles the heap the careful way it was made, also a
+    /// hammer or a saw. Use it for chips that a rock in the ground loses beside a heap. [Struck::smashed] marks all pieces of one hit.
+    pub fn smashed(self) -> Piece {
+        Piece { smashed: true, ..self }
+    }
+    pub fn is_smashed(&self) -> bool {
+        self.smashed
+    }
+    /// A small stone from [Struck::splinter]. Its levers describe it alone, not a part of the rock, and it is too small to break again.
+    pub fn is_splinter(&self) -> bool {
+        self.splinter
+    }
+}
 impl Struck {
-    /// Lets everything fall: first the rest of the rock, then each piece. `push` is how the blow throws the pieces, in
-    /// metres a second. `rot` and `shift` place the whole rock's frame in your world; `ground` is the height there.
+    /// Call this before the fall for a blow with [Blow::From], and for any hit on a piece that is smashed, or that has moved and lies in
+    /// such a heap. Nothing of it stays planted then, and all its pieces are marked as [Piece::smashed]. Without it one touch can send a
+    /// resting block sliding. Leave it out for a rock that still stands in the ground, or the ground pushes it out.
+    pub fn smashed(mut self) -> Struck {
+        for p in std::iter::once(&mut self.rest).chain(&mut self.pieces) {
+            p.smashed = true;
+        }
+        self
+    }
+    /// Lets everything fall: first the rest of the rock, then each piece. `blow` is how they are thrown: a plain push in
+    /// metres a second, or a [Blow] that drives them apart. `rot` and `shift` place the whole rock's frame in your world; `ground` is the height there.
     /// Pieces bounce off the ground, the rock that is left, and each other.
     /// The fall ends once the heap is supported and quiet, or after nine seconds.
-    pub fn fall(&self, push: Vec3, rot: Quat, shift: Vec3, ground: impl Fn(f32, f32) -> f32 + Sync, seed: u32) -> (Fall, Vec<Fall>) {
-        let (rest, falls, _) = self.fall_with(push, rot, shift, ground, seed, &[]);
+    /// It waits as [Self::fall_with] does, so give it a thread of its own.
+    pub fn fall(&self, blow: impl Into<Blow>, rot: Quat, shift: Vec3, ground: impl Fn(f32, f32) -> f32 + Sync, seed: u32) -> (Fall, Vec<Fall>) {
+        let (rest, falls, _) = self.fall_with(blow, rot, shift, ground, seed, &[]);
         (rest, falls)
     }
 
     /// A blow in a heap. Supply every other piece of the same rock, in stable order,
     /// with its current world foot position and rotation. Exclude the part being split.
     /// Keep the original [Piece] alongside its last pose between blows.
-    /// A remnant still standing on its foot acts as ground until hit again.
-    /// Run this off the frame thread. A large heap can take hundreds of milliseconds.
+    /// A remnant still standing on its foot acts as ground until hit again. If its path has
+    /// more than one pose, it has moved: keep it as [Piece::loose]. For a heap that was blown apart
+    /// see [Struck::smashed].
+    /// **This waits until the whole fall is worked out.** Call it on a thread of its own, or your
+    /// game stands still at the blow. Twelve blocks with 20 splinters took roughly a
+    /// tenth of a second on a busy Mac, now and then a quarter. A larger heap takes longer.
     ///
     /// As in [Self::fall], `rot` and `shift` place the original rock frame for the
     /// part being split. For a part at `pos` use `shift = pos - rot * part.at`.
@@ -343,7 +378,7 @@ impl Struck {
     /// pose means the neighbour slept through the blow. Play all paths together.
     pub fn fall_with(
         &self,
-        push: Vec3,
+        blow: impl Into<Blow>,
         rot: Quat,
         shift: Vec3,
         ground: impl Fn(f32, f32) -> f32 + Sync,
@@ -351,7 +386,15 @@ impl Struck {
         neighbours: &[(&Piece, Vec3, Quat)],
     ) -> (Fall, Vec<Fall>, Vec<Fall>) {
         let world = |v: Vec3| rot * v + shift;
-        let holds = self.rest.holds(rot, shift, &ground, false);
+        let (push, burst) = match blow.into() {
+            Blow::Along(push) => (push, None),
+            Blow::From { at, speed } => (Vec3::ZERO, (speed > 0.0 && speed.is_finite() && at.is_finite()).then_some((at, speed.min(blow::MOST)))),
+        };
+        let heap = self.rest.smashed || neighbours.iter().any(|n| n.0.smashed);
+        // Nothing of a rock that is blown apart stays planted. Nor does a block of
+        // such a heap: others lean on its body, and would drop onto its real surface.
+        // A rock beside the heap that never moved still stands in the ground.
+        let holds = burst.is_none() && !self.rest.smashed && self.rest.holds(rot, shift, &ground, false);
         let mut anchors = Vec::new();
         let mut bodies: Vec<Body> = vec![];
         if !holds {
@@ -364,13 +407,18 @@ impl Struck {
             let spin = if p.out { rng.dir() * push.length() * 3.0 } else { Vec3::ZERO };
             bodies.push(Body::new(p, v, spin, rot, shift, p.out && holds));
         }
+        if let Some((at, speed)) = burst {
+            // Splinters must not change how the blocks fly.
+            let stands = bodies.iter().filter(|b| !b.splinter).any(|b| b.corners.iter().map(|c| b.x + b.q * *c).any(|c| c.y < ground(c.x, c.z) + 0.03 * self.rock.size));
+            blow::burst(&mut bodies, at, speed, seed, stands);
+        }
         // The fixed remnant is absent from the moving bodies. Wake its
         // neighbours too, even for a cut that left no loose fragments.
         let fixed = (holds && !neighbours.is_empty()).then(|| Body::new(&self.rest, Vec3::ZERO, Vec3::ZERO, rot, shift, false));
         let fresh = bodies.len();
         for (slot, &(piece, pos, q)) in neighbours.iter().enumerate() {
             let origin = pos - q * piece.at;
-            if piece.remnant && piece.holds(q, origin, &ground, true) {
+            if piece.remnant && !piece.smashed && piece.holds(q, origin, &ground, true) {
                 // Use the original surface, including hollows. A convex body
                 // here would seal archways and climb out of the ground.
                 anchors.push(contacts::Anchor {
@@ -387,7 +435,7 @@ impl Struck {
             body.sleeping = !fixed.as_ref().is_some_and(|r| r.near(&body));
             bodies.push(body);
         }
-        let mut paths = tumble(bodies, rot, shift, &ground, self, fresh, &anchors);
+        let mut paths = tumble(bodies, rot, shift, &ground, self, fresh, &anchors, burst.is_some() || heap);
         let mut old = paths.split_off(fresh);
         for a in anchors {
             old.insert(a.slot, vec![(a.pos, a.rot)]);
@@ -397,6 +445,7 @@ impl Struck {
     }
 }
 /// A stiff body that touches things with its corners.
+#[derive(Clone)]
 struct Body {
     x: Vec3,
     q: Quat,
@@ -409,10 +458,12 @@ struct Body {
     wrap: [f32; WAYS],
     inv: Vec3,
     reach: f32,
+    splinter: bool,
     /// It bounces off the rock it came from.
     off_rock: bool,
     sleeping: bool,
-    calm: u32,
+    /// How long it has been quiet, in 240ths of a second.
+    calm: f32,
     path: Fall,
 }
 const WAYS: usize = 42;
@@ -432,7 +483,7 @@ impl Body {
         let inv = 1.0 / Vec3::new(e.y + e.z, e.x + e.z, e.x + e.y).max(Vec3::splat(reach * reach * 0.03));
         let wrap = std::array::from_fn(|i| corners.iter().map(|c| c.dot(way(i))).fold(f32::MIN, f32::max));
         let x = rot * (p.at + p.middle) + shift;
-        Body { x, q: rot, v, w, mass: p.heft.max(1e-6), middle: p.middle, corners, wrap, inv, reach, off_rock, sleeping: false, calm: 0, path: vec![(x - rot * p.middle, rot)] }
+        Body { x, q: rot, v, w, mass: p.heft.max(1e-6), middle: p.middle, corners, wrap, inv, reach, splinter: p.splinter, off_rock, sleeping: false, calm: 0.0, path: vec![(x - rot * p.middle, rot)] }
     }
     fn turn(&self, l: Vec3) -> Vec3 {
         self.q * ((self.q.inverse() * l) * self.inv)
@@ -468,7 +519,10 @@ impl Body {
         Some((best.0, self.q * dirs[best.1]))
     }
 }
+mod blow;
 mod contacts;
+mod crumbs;
+pub use blow::Blow;
 use contacts::tumble;
 impl Piece {
     fn holds(&self, rot: Quat, shift: Vec3, ground: &impl Fn(f32, f32) -> f32, neighbour: bool) -> bool {

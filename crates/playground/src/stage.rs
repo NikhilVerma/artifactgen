@@ -101,9 +101,10 @@ pub struct Made {
     lost: Option<String>,
     pub rock: Option<(RockParams, Arc<RockAsset>)>,
     debris: Option<(RockParams, Vec<Arc<RockAsset>>)>,
-    /// The rock after hammer and saw, and a bake of every part.
+    /// The rock after hammer and saw, and a bake of every part. A part that could not be baked keeps its place without one: hits name
+    /// parts by their number.
     broken: Option<Broken>,
-    pub bits: Vec<(RockParams, Arc<RockAsset>)>,
+    pub bits: Vec<(RockParams, Option<Arc<RockAsset>>)>,
     pub base: Vec3,
     /// What grows on each part of the rock.
     coat: Vec<Vec<Plant>>,
@@ -169,8 +170,14 @@ impl Forge {
             self.drafting = false;
             // The camera changes with the renderer at once, and the meshes of the one before don't suit it.
             if made.spec.light.renderer != now.light.renderer { return false }
+            // While a slider moves, a draft of a moment ago is a good look. After a hit, an undo or a new scene it shows the wrong thing.
+            if self.built.as_deref() == Some(&key(now)) || !same_scene(&made.spec, now) {
+                // The last draft may still be on screen, and the mouse aims at it.
+                if !self.rough { self.last_draft = made.clone() }
+                self.drafted = None;
+                return false;
+            }
             self.last_draft = made.clone();
-            if self.built.as_deref() == Some(&key(now)) { return false }
         } else {
             self.busy = false;
             // The sliders moved on while this baked.
@@ -188,12 +195,12 @@ impl Forge {
     pub fn made(&self) -> &Made {
         &self.last
     }
-    /// Every part of the rock that can be hit, where it rests.
-    pub fn targets(&self) -> Vec<(Transform, Arc<RockAsset>)> {
+    /// Every part of the rock, where it rests. One that can't be hit has no shape: a splinter, or a part that is not on screen.
+    pub fn targets(&self) -> Vec<(Transform, Option<Arc<RockAsset>>)> {
         let m = if self.rough { &self.last_draft } else { &self.last };
         match (&m.broken, &m.rock) {
-            (Some(b), _) => b.parts.iter().zip(&m.bits).map(|(p, a)| (Transform::from_translation(p.pos).with_rotation(p.rot), a.1.clone())).collect(),
-            (None, Some((_, r))) => vec![(Transform::from_translation(m.base), r.clone())],
+            (Some(b), _) => b.parts.iter().zip(&m.bits).map(|(p, a)| (Transform::from_translation(p.pos).with_rotation(p.rot), a.1.clone().filter(|_| !p.is_splinter()))).collect(),
+            (None, Some((_, r))) => vec![(Transform::from_translation(m.base), Some(r.clone()))],
             _ => vec![],
         }
     }
@@ -350,8 +357,25 @@ struct Loose(Part);
 /// The last hit that was shown, and when its pieces began to fall.
 #[derive(Resource, Default)]
 struct Falling {
-    hits: usize,
+    load: u32,
+    hits: Vec<Hit>,
     since: f32,
+}
+impl Falling {
+    /// A scene was opened whose bake is already there. Its pieces lie at rest, and the next hit makes them fall.
+    fn open(&mut self, s: &Spec) {
+        if self.load != s.load {
+            *self = Falling { load: s.load, hits: if s.show_rock { s.hits.clone() } else { vec![] }, since: -100.0 };
+        }
+    }
+    /// These hits are on screen now. Only a new one on top of the last ones sets pieces falling. After an undo, or in another scene, they
+    /// lie at rest.
+    fn now(&mut self, load: u32, hits: &[Hit], time: f32) {
+        if self.load != load || self.hits != hits {
+            let new = self.load == load && hits.len() > self.hits.len() && hits.starts_with(&self.hits);
+            *self = Falling { load, hits: hits.to_vec(), since: if new { time } else { -100.0 } };
+        }
+    }
 }
 #[derive(Component)]
 pub struct MainCam;
@@ -590,12 +614,15 @@ fn key(s: &Spec) -> String {
     let mut s = s.clone();
     s.light = Light { renderer: s.light.renderer, ..Light::default() };
     s.cam = Cam::default();
+    // Opening the same scene again bakes nothing new.
+    s.load = 0;
     format!("{s:?}")
 }
-fn build(cur: Option<Res<Current>>, mut forge: ResMut<Forge>, shots: Option<Res<Shots>>) {
+fn build(cur: Option<Res<Current>>, mut forge: ResMut<Forge>, mut falling: ResMut<Falling>, shots: Option<Res<Shots>>) {
     let Some(cur) = cur else { return };
     let k = key(&cur.0);
     if forge.built.as_ref() == Some(&k) {
+        falling.open(&cur.0);
         forge.seen = k;
         if (forge.rough || forge.lost.is_some()) && !forge.busy {
             // Back to settings that are already baked, while a draft of others is on screen, or word of others that did not work.
@@ -734,6 +761,10 @@ impl Made {
         true
     }
 }
+/// The same scene, or it with a slider somewhere else.
+fn same_scene(a: &Spec, b: &Spec) -> bool {
+    a.load == b.load && a.hits == b.hits || key(a) == key(b)
+}
 #[cfg(not(target_arch = "wasm32"))]
 fn start(f: &Forge, make_this: Spec, wanted: Spec, draft: bool) {
     let (tx, old) = (f.tx.clone(), [f.last.clone(), f.last_draft.clone(), f.spare.clone()]);
@@ -761,19 +792,22 @@ fn make(s: &Spec, old: &[Made], draft: bool, stop: &AtomicBool) -> Made {
         // A draft and the real thing break alike; only the sharpness differs.
         b.rock = s.rock.clone();
         for p in &mut b.parts {
-            p.params = RockParams { mesh_resolution: s.rock.mesh_resolution, texture_size: s.rock.texture_size, lods: s.rock.lods, ..p.params.clone() };
-            let kept = old.iter().flat_map(|o| &o.bits).find(|r| r.0 == p.params || draft && plain(&r.0) == plain(&p.params) && r.0.mesh_resolution >= p.params.mesh_resolution).cloned();
+            // Splinters bring their own small sizes, and many share one bake.
+            if !p.is_splinter() {
+                p.params = RockParams { mesh_resolution: s.rock.mesh_resolution, texture_size: s.rock.texture_size, lods: s.rock.lods, ..p.params.clone() };
+            }
+            let kept = old.iter().flat_map(|o| &o.bits).chain(&m.bits).filter_map(|r| Some((&r.0, r.1.as_ref()?))).find(|r| *r.0 == p.params || draft && plain(r.0) == plain(&p.params) && r.0.mesh_resolution >= p.params.mesh_resolution).map(|r| (r.0.clone(), r.1.clone()));
             if let Some(k) = &kept {
                 p.params = k.0.clone();
             }
             // Small pieces need no far levels.
             match kept.map(Ok).unwrap_or_else(|| generate_unless(&p.params, stop).map(|r| (p.params.clone(), Arc::new(r)))) {
-                Ok(r) => m.bits.push(r),
-                Err(e) => { m.fault = Some(e); }
+                Ok((p, r)) => m.bits.push((p, Some(r))),
+                Err(e) => {
+                    m.fault = Some(e);
+                    m.bits.push((p.params.clone(), None));
+                }
             }
-        }
-        if m.bits.len() != b.parts.len() {
-            b.parts.retain(|p| m.bits.iter().any(|r| r.0 == p.params));
         }
         m.broken = Some(b);
     }
@@ -823,7 +857,7 @@ fn make(s: &Spec, old: &[Made], draft: bool, stop: &AtomicBool) -> Made {
         .collect();
     if s.dress && s.show_rock && !bare {
         let grow = |r: &RockAsset| dress(&s.site, &s.cover, &r.spots(spot_area(&s.cover), s.site.seed));
-        m.coat = if m.bits.is_empty() { m.rock.iter().map(|r| grow(&r.1)).collect() } else { m.bits.iter().map(|r| grow(&r.1)).collect() };
+        m.coat = if m.bits.is_empty() { m.rock.iter().map(|r| grow(&r.1)).collect() } else { m.bits.iter().filter_map(|r| r.1.as_ref()).map(|r| grow(r)).collect() };
     }
     let covers: Vec<_> = m.cover.iter().map(|c| c.1.clone()).collect();
     m.field = sown(s).filter(|_| !draft).map(|w| old.iter().filter_map(|o| o.field.clone()).find(|f| f.0 == w).unwrap_or_else(|| { let f = meadow(&w.0, &w.1, &covers, &g.1); (w, Arc::new(f)) }));
@@ -886,26 +920,32 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
     let grain = made.grain.as_ref().map(|g| upload_detail(&g.1, &mut images));
     let mut hosts: Vec<(Entity, Transform)> = vec![];
     if let Some(b) = &made.broken {
+        let mut bake_ms = 0.0;
         let n = b.hits.len();
-        if falling.hits != n {
-            // Taking a hit back shows the older state at rest.
-            *falling = Falling { hits: n, since: if n > falling.hits { time.elapsed_secs() } else { -100.0 } };
-        }
+        // A bake of before may serve a scene that was opened again, so its own number may be an old one.
+        falling.now(cur.0.load, &b.hits, time.elapsed_secs());
+        // Many splinters share one bake, so they share its meshes and pictures too.
+        let mut sent: std::collections::HashMap<*const RockAsset, RockHandles> = Default::default();
         for (p, (_, r)) in b.parts.iter().zip(&made.bits) {
-            let h = upload_rock(r, &mut meshes, &mut mats, &mut images);
-            clay(s, &h, &mut mats);
+            let Some(r) = r else { continue };
+            let h = sent.entry(Arc::as_ptr(r)).or_insert_with(|| {
+                bake_ms += r.bake_ms;
+                let h = upload_rock(r, &mut meshes, &mut mats, &mut images);
+                clay(s, &h, &mut mats);
+                h
+            });
             let t = p.pose(if s.moment >= 0.0 && p.born == n { s.moment } else { 1e3 });
             tris += r.lods[0].mesh.tris();
-            let e = if rt { cmd.spawn((Mesh3d(h.lods[0].0.clone()), MeshMaterial3d(h.lods[0].1.clone()), t, RaytracingMesh3d(h.lods[0].0.clone()))).id() } else { spawn_rock(&mut cmd, &h, t, 1.0) };
+            let e = if rt { cmd.spawn((Mesh3d(h.lods[0].0.clone()), MeshMaterial3d(h.lods[0].1.clone()), t, RaytracingMesh3d(h.lods[0].0.clone()))).id() } else { spawn_rock(&mut cmd, h, t, 1.0) };
             cmd.entity(e).insert(Content);
             if s.moment < 0.0 && p.born == n {
                 cmd.entity(e).insert(Loose(p.clone()));
             }
             hosts.push((e, t));
         }
-        text += &format!("{} parts, {:.0} ms to bake; ", b.parts.len(), made.bits.iter().map(|b| b.1.bake_ms).sum::<f32>());
+        text += &format!("{} parts, {:.0} ms to bake; ", b.parts.len(), bake_ms);
     } else {
-        falling.hits = 0;
+        *falling = Falling { load: cur.0.load, ..default() };
     }
     let shown = made.rock.as_ref().filter(|_| made.broken.is_none()).map(|(p, r)| {
         if !s.packed && s.lod < 0 {
@@ -1377,11 +1417,13 @@ mod tests {
         let of = |renderer| Spec { show_rock: false, cover: vec![], ground: GroundParams { texture_size: 64, mesh_cells: 8, ..default() }, light: Light { renderer, ..default() }, ..default() };
         let (a, b) = (of(Renderer::Raster), of(Renderer::RayTraced));
         let mut app = App::new();
-        app.insert_resource(Forge::new()).insert_resource(Current(a.clone())).add_systems(Update, build);
+        app.insert_resource(Forge::new()).init_resource::<Falling>().insert_resource(Current(a.clone())).add_systems(Update, build);
         // Lets it bake until a full build comes back, and says whether it goes on screen while `now` is chosen.
         let next = |app: &mut App, ask: &Spec, now: &Spec| {
             app.world_mut().resource_mut::<Current>().0 = ask.clone();
-            for _ in 0..3000 {
+            // By the clock, for other tests may take all the cores of a small machine.
+            let start = std::time::Instant::now();
+            while start.elapsed().as_secs() < 600 {
                 app.update();
                 let got = app.world().resource::<Forge>().rx.lock().unwrap().try_recv();
                 if let Ok(made) = got {
@@ -1523,6 +1565,85 @@ mod tests {
         let full = make(&s, &[draft], false, &AtomicBool::default());
         assert!(full.field.is_some() && full.coat.iter().any(|c| !c.is_empty()), "nothing grows on the rock");
         assert!(stands(&full));
+    }
+    /// Hits name parts by their number. A part without a bake must keep its place, or the next hit strikes another one than after loading.
+    #[test]
+    fn a_part_that_fails_to_bake_keeps_its_number() {
+        let rock = RockParams { texture_size: 256, mesh_resolution: 40, sim_resolution: 64, lods: 1, ..presets().into_iter().find(|p| p.0 == "Limestone").unwrap().1 };
+        let mut s = Spec { rock, ground: GroundParams { texture_size: 128, mesh_cells: 32, ..default() }, ..default() };
+        // Stopped from the start, so no part gets a bake.
+        let bake = |s: &Spec, old: &[Made]| make(s, old, false, &AtomicBool::new(true));
+        let poses = |m: &Made| m.broken.as_ref().unwrap().parts.iter().map(|p| (p.pos, p.rot, p.born)).collect::<Vec<_>>();
+        let hit = |m: Option<&Made>, part: usize, seed| Hit { tool: Tool::Shatter, part, at: m.map_or(Vec3::new(0.0, 0.3, 0.3), |m| poses(m)[part].0), count: 4, speed: 3.0, seed, ..default() };
+        s.hits = vec![hit(None, 0, 1)];
+        let one = bake(&s, &[]);
+        assert!(one.bits.len() == poses(&one).len() && one.bits.iter().all(|b| b.1.is_none()));
+        s.hits.push(hit(Some(&one), 1, 2));
+        let two = bake(&s, &[one.clone()]);
+        // A block that only the second hit made.
+        let parts = &two.broken.as_ref().unwrap().parts;
+        let fresh = (poses(&one).len()..parts.len()).find(|i| !parts[*i].is_splinter()).unwrap();
+        s.hits.push(hit(Some(&two), fresh, 3));
+        let three = bake(&s, &[two.clone()]);
+        assert!(poses(&three).len() > poses(&two).len(), "the third hit broke nothing");
+        assert_eq!(poses(&three), poses(&bake(&s, &[])), "after loading the scene lies another way");
+        s.hits.pop();
+        assert_eq!(poses(&two), poses(&bake(&s, &[three])), "undo gives another state");
+        // Nothing to aim at where nothing shows.
+        let f = Forge { last: two, ..Forge::new() };
+        assert!(!f.targets().is_empty() && f.targets().iter().all(|t| t.1.is_none()));
+        // The mouse goes past the hole and names the part behind it by its own number.
+        let small = Arc::new(generate(&RockParams { texture_size: 64, ..s.rock.clone() }).unwrap());
+        let mid = Vec3::Y * s.rock.extent().y * 0.5;
+        let ray = Ray3d::new(mid + Vec3::Z * 5.0, Dir3::NEG_Z);
+        assert_eq!(aim(ray, &[(Transform::IDENTITY, None), (Transform::IDENTITY, Some(small))]).map(|a| a.0), Some(1));
+    }
+    #[test]
+    fn a_late_draft_shows_only_the_same_scene() {
+        let hit = |seed| Hit { seed, ..default() };
+        let a = Spec { hits: vec![hit(1), hit(2)], ..default() };
+        let slid = Spec { sink: a.sink + 0.1, ..a.clone() };
+        let undone = Spec { hits: vec![hit(1)], ..a.clone() };
+        // Another scene with the same rock and hits, only on other ground.
+        let other = Spec { load: a.load + 1, ground: GroundParams { seed: a.ground.seed + 1, ..a.ground.clone() }, ..a.clone() };
+        let again = Spec { load: a.load + 1, ..a.clone() };
+        assert!(same_scene(&a, &slid) && !same_scene(&a, &undone) && !same_scene(&a, &other) && same_scene(&a, &again));
+
+        let mut f = Falling::default();
+        f.now(0, &a.hits[..1], 5.0);
+        assert_eq!(f.since, 5.0);
+        f.now(0, &a.hits, 9.0);
+        f.now(0, &a.hits, 11.0);
+        assert_eq!(f.since, 9.0, "the full bake starts the fall again");
+        f.now(1, &a.hits, 12.0);
+        assert!(f.since < 0.0, "another scene falls on the clock of this one");
+        f.now(1, &a.hits[..1], 13.0);
+        assert!(f.since < 0.0, "an undo sets pieces falling");
+        f.now(1, &a.hits, 14.0);
+        assert_eq!(f.since, 14.0);
+    }
+    /// The bake is there already, so nothing new arrives to tell the clock.
+    #[test]
+    fn a_hit_in_a_scene_opened_again_falls() {
+        let hit = |seed| Hit { seed, ..default() };
+        for old in [vec![], vec![hit(1)]] {
+            let first = Spec { hits: old.clone(), ..default() };
+            let again = Spec { load: first.load + 1, ..first.clone() };
+            let mut app = App::new();
+            app.insert_resource(Forge { built: Some(key(&first)), seen: key(&first), ..Forge::new() })
+                .insert_resource(Falling { load: first.load, hits: old.clone(), since: 3.0 })
+                .insert_resource(Current(first))
+                .add_systems(Update, build);
+            app.update();
+            assert_eq!(app.world().resource::<Falling>().since, 3.0, "nothing happened, and yet the fall stops");
+            app.insert_resource(Current(again.clone()));
+            app.update();
+            let mut f = app.world_mut().resource_mut::<Falling>();
+            assert!(f.load == again.load && f.hits == old && f.since < 0.0);
+            let hits: Vec<Hit> = old.into_iter().chain([hit(2)]).collect();
+            f.now(again.load, &hits, 7.0);
+            assert_eq!(f.since, 7.0, "the blocks appear settled");
+        }
     }
     #[test]
     fn a_scene_that_failed_gets_a_new_try_when_one_comes_back_to_it() {

@@ -121,9 +121,12 @@ pub struct Spec {
     pub off: Vec<String>,
     /// For films: where the camera ends. It moves there evenly.
     pub to: Option<Cam>,
+    /// Counts up with every scene that is opened. Two states with the same number differ only by sliders and hits.
+    #[serde(skip)]
+    pub load: u32,
 }
 impl Default for Spec {
     fn default() -> Self {
-        Spec { show_rock: true, rock: RockParams::default(), hits: vec![], moment: -1.0, clay: false, dress: false, sink: 0.05, debris: 0, rubble: 0, settle: false, foot: 0.35, top: 0.15, grain: true, tufts: true, packed: false, lod: -1, ground: GroundParams::default(), site: Site::default(), cover: vec![], field: Field::None, light: Light::default(), cam: Cam::default(), thing: None, among: vec![], copies: 0, off: vec![], to: None }
+        Spec { show_rock: true, rock: RockParams::default(), hits: vec![], moment: -1.0, clay: false, dress: false, sink: 0.05, debris: 0, rubble: 0, settle: false, foot: 0.35, top: 0.15, grain: true, tufts: true, packed: false, lod: -1, ground: GroundParams::default(), site: Site::default(), cover: vec![], field: Field::None, light: Light::default(), cam: Cam::default(), thing: None, among: vec![], copies: 0, off: vec![], to: None, load: 0 }
     }
 }

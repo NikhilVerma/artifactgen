@@ -29,6 +29,8 @@ pub struct Panel {
     /// Width of a hammer piece, as a share of the rock.
     blow: f32,
     count: usize,
+    /// How hard a blow throws the pieces apart. 1 makes a heap of a rock of any size, 0 only cracks it.
+    force: f32,
     /// How far the mouse went since the button went down. A click hardly moves.
     moved: f32,
 }
@@ -37,7 +39,7 @@ impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         let v: Vec<serde_json::Value> = serde_json::from_str(include_str!("../scenes.json")).expect("built-in scenes");
         app.add_plugins(EguiPlugin::default())
-            .insert_resource(Panel { open: true, name: "my scene".into(), note: String::new(), scenes: v.into_iter().map(read_shot).collect(), saved: saved(), mouse: false, keys: false, tool: None, blow: 0.25, count: 9, moved: 0.0 })
+            .insert_resource(Panel { open: true, name: "my scene".into(), note: String::new(), scenes: v.into_iter().map(read_shot).collect(), saved: saved(), mouse: false, keys: false, tool: None, blow: 0.25, count: 9, force: 1.0, moved: 0.0 })
             .add_systems(EguiPrimaryContextPass, panel)
             .add_systems(Update, (drop_file, hammer).run_if(not(resource_exists::<Shots>)))
             .add_systems(Update, orbit.run_if(not(resource_exists::<Shots>)));
@@ -97,7 +99,7 @@ fn panel(mut ctx: EguiContexts, mut p: ResMut<Panel>, cur: Option<ResMut<Current
             ui.label("Scenes");
             for (n, v) in &p.scenes {
                 if ui.button(n).clicked() {
-                    s = v.clone();
+                    s = Spec { load: s.load + 1, ..v.clone() };
                 }
             }
         });
@@ -189,7 +191,7 @@ fn panel(mut ctx: EguiContexts, mut p: ResMut<Panel>, cur: Option<ResMut<Current
                 let n = f.file_stem().unwrap_or_default().to_string_lossy().to_string();
                 if ui.button(&n).clicked() {
                     match std::fs::read_to_string(f).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
-                        Ok(v) => (s, p.name) = (v, n),
+                        Ok(v) => (s, p.name) = (Spec { load: s.load + 1, ..v }, n),
                         Err(e) => p.note = format!("{n}: {e}"),
                     }
                 }
@@ -411,6 +413,7 @@ fn smash(ui: &mut egui::Ui, p: &mut Panel, s: &mut Spec) {
     }
     if p.tool == Some(Tool::Shatter) {
         knob!(ui, p.count, "pieces", 2..=30, "About how many");
+        knob!(ui, p.force, "force", 0.0..=2.5, "How hard the blow throws them apart. 0 only cracks the rock");
     }
     ui.horizontal(|ui| {
         if ui.add_enabled(!s.hits.is_empty(), egui::Button::new("Undo")).clicked() {
@@ -748,7 +751,9 @@ fn hammer(mut p: ResMut<Panel>, cur: Option<ResMut<Current>>, forge: Res<Forge>,
     if (mouse.just_released(MouseButton::Left) || fake.is_some()) && p.moved < 6.0 && shown {
         let seed = cur.0.hits.len() as u32 * 31 + 7;
         let dir = if tool == Tool::Saw { side } else { *ray.direction };
-        cur.0.hits.push(Hit { tool, part, at, dir, size, count: p.count, seed });
+        // A rock four times the size needs twice the speed to fall as wide.
+        let speed = 3.0 * p.force * cur.0.rock.size.sqrt();
+        cur.0.hits.push(Hit { tool, part, at, dir, size, count: p.count, speed, seed });
         if let Some(r) = &mut robot {
             r.asked = Some(bevy::platform::time::Instant::now());
         }
