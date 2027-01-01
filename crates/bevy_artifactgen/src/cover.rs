@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, ShaderType, Debug, Default)]
 pub struct WindUniform {
+    /// Direction in `xy`, strength in `z`. `CoverPlugin` and `MeadowPlugin` keep it in step with `Wind`. Time is no longer here: since
+    /// the shaders read Bevy's clock (`globals.time`), `w` and `before.x` stay as they are and nothing reads them.
     pub now: Vec4,
     /// `y` holds how many times a second this kind of plant swings, `z` how far its leaves spread round their soft direction,
     /// `w` on a far picture `Turning::nearer`, or -1 less that
@@ -168,7 +170,7 @@ impl Plugin for CoverPlugin {
         embedded_asset!(app, "far_prepass.wesl");
         embedded_asset!(app, "sway.wesl");
         embedded_asset!(app, "sway_prepass.wesl");
-        app.add_plugins((MaterialPlugin::<CoverMaterial>::default(), MaterialPlugin::<FarMaterial>::default())).init_resource::<Wind>().add_systems(PostUpdate, (blow, show_stand_ins.before(bevy::camera::visibility::VisibilitySystems::CheckVisibility)));
+        app.add_plugins((MaterialPlugin::<CoverMaterial>::default(), MaterialPlugin::<FarMaterial>::default())).init_resource::<Wind>().add_systems(PostUpdate, (blow.before(bevy::asset::AssetEventSystems), show_stand_ins.before(bevy::camera::visibility::VisibilitySystems::CheckVisibility)));
     }
     fn finish(&self, app: &mut App) {
         let bc = app.world().get_resource::<RenderDevice>().is_none_or(|d| d.features().contains(WgpuFeatures::TEXTURE_COMPRESSION_BC));
@@ -178,15 +180,24 @@ impl Plugin for CoverPlugin {
 /// Whether this GPU reads packed textures. Some phones and tablets do not. One answer for the whole program: the last app that starts
 /// decides. Before that, nothing is packed.
 pub(crate) static READS_BC: AtomicBool = AtomicBool::new(false);
-fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>) {
-    if wind.strength <= 0.0 && !wind.is_changed() {
-        return;
-    }
+/// What every shader hears of the wind: direction and strength. Time is not in it, the shaders read Bevy's own clock.
+pub(crate) fn heard(wind: &Wind) -> Vec4 {
     let d = wind.direction.normalize_or(Vec2::X);
-    let t = time.elapsed_secs_wrapped();
-    for w in mats.iter_mut().map(|m| &mut m.1.extension.wind).chain(far.iter_mut().map(|m| &mut m.1.extension.wind)) {
-        *w = WindUniform { now: Vec4::new(d.x, d.y, wind.strength, t), before: Vec4::new(t - time.delta_secs(), w.before.y, w.before.z, w.before.w) };
+    Vec4::new(d.x, d.y, wind.strength.max(0.0), 0.0)
+}
+/// Gives the wind to the materials that do not have it yet, and says how many. It touches no other: Bevy takes a touched material for a new
+/// one and picks the pipeline of every mesh that wears it again. That was every plant in the scene, every frame.
+pub(crate) fn tell<M: Asset>(mats: &mut impl std::ops::DerefMut<Target = Assets<M>>, now: Vec4, has: fn(&M) -> Vec4, set: fn(&mut M, Vec4)) -> usize {
+    let stale: Vec<bevy::asset::AssetId<M>> = mats.iter().filter(|m| has(m.1) != now).map(|m| m.0).collect();
+    for id in &stale {
+        if let Some(mut m) = mats.get_mut(*id) { set(&mut *m, now) }
     }
+    stale.len()
+}
+fn blow(wind: Res<Wind>, mut mats: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>) {
+    let now = heard(&wind);
+    tell(&mut mats, now, |m| m.extension.wind.now, |m, now| m.extension.wind.now = now);
+    tell(&mut far, now, |m| m.extension.wind.now, |m, now| m.extension.wind.now = now);
 }
 /// Every light must see the shadow stand-ins, or near plants would cast no shadow.
 fn show_stand_ins(mut cmd: Commands, lights: Query<(Entity, Option<&RenderLayers>), Or<(Added<DirectionalLight>, Added<PointLight>, Added<SpotLight>, (Changed<RenderLayers>, Or<(With<DirectionalLight>, With<PointLight>, With<SpotLight>)>))>>) {
@@ -194,6 +205,41 @@ fn show_stand_ins(mut cmd: Commands, lights: Query<(Entity, Option<&RenderLayers
         let l = layers.cloned().unwrap_or_default();
         if !l.intersects(&RenderLayers::layer(crate::SHADOW_ONLY)) {
             cmd.entity(e).insert(l.with(crate::SHADOW_ONLY));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A material that is touched counts as changed, and Bevy then picks the pipeline of every mesh with it anew.
+    #[test]
+    fn still_air_and_steady_wind_touch_no_material() {
+        let mut world = World::new();
+        world.insert_resource(Assets::<CoverMaterial>::default());
+        let has = |m: &CoverMaterial| m.extension.wind.now;
+        let set = |m: &mut CoverMaterial, now: Vec4| m.extension.wind.now = now;
+        let leaf = || CoverMaterial { base: StandardMaterial::default(), extension: Sway { wind: WindUniform { before: Vec4::new(0.0, 1.5, 0.2, 0.0), ..default() }, ..default() } };
+        let mut mats = world.resource_mut::<Assets<CoverMaterial>>();
+        let (a, _b) = (mats.add(leaf()), mats.add(leaf()));
+        let breeze = heard(&Wind::default());
+        assert_eq!(tell(&mut mats, breeze, has, set), 2);
+        for _ in 0..3 { assert_eq!(tell(&mut mats, breeze, has, set), 0, "a steady wind touched a material") }
+        // One that comes later hears the wind in its first frame.
+        let c = mats.add(leaf());
+        assert_eq!(tell(&mut mats, breeze, has, set), 1);
+        assert_eq!(mats.get(&c).unwrap().extension.wind.now, breeze);
+        // What a kind of plant says of itself stays.
+        assert_eq!(mats.get(&a).unwrap().extension.wind.before, Vec4::new(0.0, 1.5, 0.2, 0.0));
+        let gale = heard(&Wind { strength: 1.0, ..default() });
+        assert_eq!(tell(&mut mats, gale, has, set), 3);
+        assert_eq!(tell(&mut mats, gale, has, set), 0);
+    }
+    #[test]
+    fn a_wind_that_is_no_number_is_still_air() {
+        for w in [Wind { strength: f32::NAN, ..default() }, Wind { strength: -2.0, ..default() }, Wind { direction: Vec2::NAN, strength: 0.0 }, Wind { direction: Vec2::ZERO, strength: 0.0 }] {
+            let h = heard(&w);
+            assert!(h.is_finite() && h.z == 0.0 && h == heard(&w), "{h}: this would touch every material in every frame");
         }
     }
 }

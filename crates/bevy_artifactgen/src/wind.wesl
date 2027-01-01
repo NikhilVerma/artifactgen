@@ -1,11 +1,23 @@
+// Time comes from Bevy's own clock, which every pass of a frame shares: the picture, the depth pass and each shadow map. So a material only
+// changes when the wind does. The depth and shadow passes bind the clock but Bevy's shader module for them does not name it.
+@if(PREPASS_PIPELINE)
+import bevy_render::globals::Globals;
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::mesh_view_bindings::globals;
+
+@if(PREPASS_PIPELINE)
+@group(0) @binding(1) var<uniform> globals: Globals;
+
 struct Wind {
-    // xy: direction, z: strength, w: time in seconds.
+    // xy: direction, z: strength. w is free: it held the time.
     now: vec4<f32>,
-    // x: time one frame ago, y: swings per second of this kind of plant, z: how far leaves spread round their soft direction, for gloss,
-    // w: on a far picture how far it casts nearer to the sun, or -1 less that where its leaves keep the soft direction.
+    // x is free: it held the time one frame ago. y: swings per second of this kind of plant, z: how far leaves spread round their soft
+    // direction, for gloss, w: on a far picture how far it casts nearer to the sun, or -1 less that where its leaves keep the soft direction.
     before: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wind: Wind;
+// Seconds, wrapped after an hour as Bevy does it. `back` = 1 gives last frame's, for motion vectors.
+fn clock(back: f32) -> f32 { return globals.time - back * globals.delta_time; }
 
 // Gusts are metres long and travel with the wind, so a whole patch leans together, then the next. Between them it is nearly calm.
 // 0 in a lull and 1 in the middle of a gust.
@@ -28,7 +40,7 @@ fn bend_at(p: vec3<f32>, part: f32, back: f32, swings: f32) -> vec3<f32> {
     let strand = floor(part);
     let give = part - strand;
     if give <= 0.0 || wind.now.z <= 0.0 { return p; }
-    return p + moved(leaning(p.xz, strand, mix(wind.now.w, wind.before.x, back), GRASS, swings).d, give);
+    return p + moved(leaning(p.xz, strand, clock(back), GRASS, swings).d, give);
 }
 const SWING = vec2<f32>(1.9, 1.3);
 const GRASS = vec3<f32>(1.0, 0.12, 0.88);
@@ -70,7 +82,7 @@ fn tree_at(p: vec3<f32>, part: f32, back: f32, half_tall: f32, world_from_local:
     if part <= 0.0 || wind.now.z <= 0.0 { return p; }
     let much = floor(part);
     let foot = world_from_local[3].xz;
-    let t = mix(wind.now.w, wind.before.x, back);
+    let t = clock(back);
     let wave = max(2.0 * half_tall * length(world_from_local[1].xyz) / WAVES, SHORTEST);
     // The wave of grass, stretched to that length.
     let l = leaning(foot + (p.xz - foot) * min(6.2832 / (length(SWING) * max(wave, 1e-3)), 1.0), 0.0, t, CROWN, wind.before.y);

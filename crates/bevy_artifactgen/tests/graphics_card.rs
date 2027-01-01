@@ -1777,6 +1777,11 @@ impl Blower {
         let mut text = include_str!("../src/wind.wesl").to_string();
         assert_eq!(text.matches(own).count(), 1);
         text = text.replace(own, "@group(0) @binding(0)");
+        // No Bevy clock here: the time of each moment comes in the free fourth number of the wind.
+        let clock = "fn clock(back: f32) -> f32 { return globals.time - back * globals.delta_time; }";
+        let (head, rest) = text.split_once("struct Wind {").expect("wind.wesl lost its wind");
+        assert!(head.contains("globals") && rest.matches(clock).count() == 1, "wind.wesl reads its clock another way");
+        text = format!("struct Wind {{{}", rest.replace(clock, "fn clock(back: f32) -> f32 { return wind.now.w; }"));
         if let Some(w) = self.waves {
             for (own, new) in [("const WAVES = 0.75;", format!("const WAVES = {w:?};")), ("const SHORTEST = 12.0;", "const SHORTEST = 0.0;".into())] {
                 assert_eq!(text.matches(own).count(), 1);
@@ -1924,6 +1929,69 @@ fn the_two_closest_trees_hold_on_other_seeds() {
     let (bad, seen) = off_in_the_wind(&trees);
     assert!(seen, "the wind of grass passes too, so this test sees nothing");
     assert!(bad.is_empty(), "kind, leaves, height, seed, level, pixels: {bad:.2?}");
+}
+/// One moment of strong wind on Bevy's own clock, which steps evenly here. Left a near tree, right the same tree as a far picture, blades in front,
+/// and between the trees a white board that takes the near tree's shadow. With the depth pass or without.
+fn in_wind(step: f64, depth: bool, name: &str) -> Photo {
+    use bevy_artifactgen::artifactgen::cover::{ecology::Layer, meadow::*};
+    static OAK: std::sync::OnceLock<bevy_artifactgen::artifactgen::thing::Baked> = std::sync::OnceLock::new();
+    static M: std::sync::OnceLock<std::sync::Arc<Meadow>> = std::sync::OnceLock::new();
+    let oak = OAK.get_or_init(|| Thing::Tree(TreeParams { texture_size: 256, ..TreeParams::fit(TreeKind::Oak, 6.0, 1) }).bake());
+    let m = M.get_or_init(|| {
+        let layers = [Layer { amount: 1.0, plant: CoverParams { species: Species::Meadow, texture_size: 256, variants: 2, ..default() } }];
+        let covers = [std::sync::Arc::new(generate_cover(&layers[0].plant))];
+        std::sync::Arc::new(meadow(&MeadowParams { variants: 2, ..default() }, &layers, &covers, &generate_ground(&GroundParams { texture_size: 256, mesh_cells: 32, ..default() })))
+    }).clone();
+    let mut app = app(20);
+    app.insert_resource(Wind { strength: 1.0, ..default() }).insert_resource(bevy::light::GlobalAmbientLight { brightness: 600.0, ..default() });
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(step)));
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut plain: ResMut<Assets<StandardMaterial>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut blades: ResMut<Assets<BladeMaterial>>, mut turfs: ResMut<Assets<TurfMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let h = upload_meadow(&m, &Density::full(), &mut meshes, &mut blades, &mut images);
+        let sheet = Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0).build().with_generated_tangents().unwrap()));
+        cmd.spawn((sheet, MeshMaterial3d(turfs.add(h.turf(StandardMaterial { perceptual_roughness: 1.0, ..default() })))));
+        cmd.insert_resource(MeadowField { meadow: m.clone(), handles: h, covers: vec![], density: Density::full(), ground: Box::new(|_| 0.0) });
+        let h = upload_thing(oak, &mut meshes, &mut leaves, &mut far, &mut images);
+        spawn_thing(&mut cmd, &h, Transform::from_xyz(-3.5, 0.0, -8.0).with_scale(Vec3::splat(0.5)), 1000.0);
+        spawn_thing(&mut cmd, &h, Transform::from_xyz(3.5, 0.0, -8.0).with_scale(Vec3::splat(0.5)), 0.01);
+        // The board looks half at the sun and half at the eye.
+        cmd.spawn((Mesh3d(meshes.add(Cuboid::new(3.0, 3.0, 0.1))), MeshMaterial3d(plain.add(StandardMaterial { perceptual_roughness: 1.0, ..default() })), Transform::from_xyz(0.0, 2.0, -9.0).with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_4))));
+        // A low sun from the left, so the near tree's shadow lies on the board.
+        cmd.spawn((DirectionalLight { illuminance: 8000.0, shadow_maps_enabled: true, ..default() }, Transform::default().looking_to(Vec3::new(1.0, -0.1, -0.1), Vec3::Y)));
+        let mut picture = Image::new_target_texture(800, 400, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        let mut eye = cmd.spawn((Camera3d::default(), Camera { clear_color: Color::srgb(1.0, 0.0, 1.0).into(), ..default() }, Walker, Msaa::Off, RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 1.8, 0.0).looking_at(Vec3::new(0.0, 1.8, -9.0), Vec3::Y)));
+        if depth { eye.insert(bevy::core_pipeline::prepass::DepthPrepass); }
+        cmd.insert_resource(Target(picture));
+    });
+    let picture = shot(app).expect("the device refused").try_into_dynamic().unwrap();
+    // To look at them: CARD_TEST_PICTURES=/some/folder
+    if let Ok(dir) = std::env::var("CARD_TEST_PICTURES") { picture.save(format!("{dir}/in_wind_{name}.png")).unwrap() }
+    let rgb = picture.to_rgb8();
+    Photo(rgb.pixels().map(|p| p.0).collect(), rgb.width() as usize)
+}
+/// The wind reads Bevy's clock, and every pass reads the same one. This draws real wind, so a wrong clock shows: two moments must differ in the
+/// near tree, the far tree, the blades and the shadow, so the clock runs in the picture and in the shadow maps. And one moment must look the same
+/// with the depth pass as without: if the depth pass stood at another time, it would cut holes into what moves.
+/// Not seen here: where things were one frame ago, for the smoothing over time.
+#[test]
+#[ignore = "needs a graphics card"]
+fn every_pass_blows_at_the_same_time() {
+    // Moments after 61 frames: 2.03 s and 3.05 s.
+    let [early, early_with_depth, late] = [(1.0 / 30.0, false, "early"), (1.0 / 30.0, true, "early_with_depth"), (1.0 / 20.0, false, "late")].map(|(step, depth, name)| in_wind(step, depth, name));
+    // Columns and rows of the picture. The board's part holds nothing but board and shadow.
+    let parts = [("near tree", 80..300, 100..200), ("far tree", 500..720, 100..200), ("shadow on the board", 370..430, 120..230), ("blades", 0..800, 300..400)];
+    let mut bad = vec![];
+    for (what, columns, rows) in parts {
+        let part = |p: &Photo| -> Vec<[u8; 3]> { rows.clone().flat_map(|y| columns.clone().map(move |x| (x, y))).map(|(x, y)| p.0[y * p.1 + x]).collect() };
+        let apart = |a: &Photo, b: &Photo| part(a).iter().zip(part(b)).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 3)).count();
+        let pink = part(&early).iter().filter(|c| c[0] > 150 && c[2] > 150 && c[1] < 90).count();
+        let (moved, holes, all) = (apart(&early, &late), apart(&early, &early_with_depth), part(&early).len());
+        println!("{what}: {moved} of {all} pixels differ between two moments, {holes} between with and without the depth pass, {pink} show nothing");
+        if moved < all / 100 { bad.push(format!("{what} stands still in the wind: {moved} of {all} pixels moved")) }
+        if holes * 20 > moved { bad.push(format!("{what} is not the same with the depth pass: {holes} pixels, where two moments differ by {moved}")) }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 /// Near and far trees have a shader for each pass that Bevy asks for: plain depth, depth with motion, the sun's shadow, and none of these.
 #[test]

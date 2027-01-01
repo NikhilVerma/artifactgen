@@ -1026,16 +1026,11 @@ impl Plugin for MeadowPlugin {
         embedded_asset!(app, "meadow.wesl");
         embedded_asset!(app, "meadow_prepass.wesl");
         embedded_asset!(app, "turf.wesl");
-        app.add_plugins((MaterialPlugin::<BladeMaterial>::default(), MaterialPlugin::<TurfMaterial>::default())).init_resource::<Heights>().init_resource::<BedTime>().init_resource::<FlowerRoom>().init_resource::<Room>().add_systems(PostUpdate, ((stand_up, stand_flowers).chain().before(bevy::transform::TransformSystems::Propagate).before(AssetEventSystems), (follow_size, pick_levels).chain().after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::CalculateBounds).before(VisibilitySystems::VisibilityPropagate))).add_systems(PostUpdate, blow);
+        app.add_plugins((MaterialPlugin::<BladeMaterial>::default(), MaterialPlugin::<TurfMaterial>::default())).init_resource::<Heights>().init_resource::<BedTime>().init_resource::<FlowerRoom>().init_resource::<Room>().add_systems(PostUpdate, ((stand_up, stand_flowers).chain().before(bevy::transform::TransformSystems::Propagate).before(AssetEventSystems), (follow_size, pick_levels).chain().after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::CalculateBounds).before(VisibilitySystems::VisibilityPropagate))).add_systems(PostUpdate, blow.before(AssetEventSystems));
     }
 }
-fn blow(time: Res<Time>, wind: Res<Wind>, mut mats: ResMut<Assets<BladeMaterial>>) {
-    if wind.strength <= 0.0 && !wind.is_changed() { return }
-    let d = wind.direction.normalize_or(Vec2::X);
-    let t = time.elapsed_secs_wrapped();
-    for (_, m) in mats.iter_mut() {
-        m.extension.wind = WindUniform { now: Vec4::new(d.x, d.y, wind.strength, t), before: Vec4::new(t - time.delta_secs(), 0.0, 0.0, 0.0) };
-    }
+fn blow(wind: Res<Wind>, mut mats: ResMut<Assets<BladeMaterial>>) {
+    crate::cover::tell(&mut mats, crate::cover::heard(&wind), |m| m.extension.wind.now, |m, now| m.extension.wind.now = now);
 }
 
 #[cfg(test)]
