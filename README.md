@@ -26,7 +26,7 @@ Ready-made programs for Mac (Apple chips), Windows and Linux are on the [release
 ### The playground
 
 ```
-git clone --branch v0.2.0 https://github.com/NikhilVerma/artifactgen && cd artifactgen
+git clone --branch v0.2.1 https://github.com/NikhilVerma/artifactgen && cd artifactgen
 cargo run --release -p playground
 ```
 
@@ -44,7 +44,7 @@ Drag to orbit, right-drag to move, scroll to zoom. Pick a scene, move the slider
 ### Any other tool
 
 ```
-cargo install --git https://github.com/NikhilVerma/artifactgen --tag v0.2.0 artifactgen-cli
+cargo install --git https://github.com/NikhilVerma/artifactgen --tag v0.2.1 artifactgen-cli
 
 artifactgen rock granite --size 1.2,0.8,1 --seed 7 --set moss=0.6 --out boulder.glb
 artifactgen plant clover --variants 4 --lods
@@ -61,7 +61,7 @@ artifactgen knobs rock       # every setting
 ### Bevy
 
 ```toml
-bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen", tag = "v0.2.0" }
+bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen", tag = "v0.2.1" }
 ```
 
 ## What it makes

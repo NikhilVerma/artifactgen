@@ -2,7 +2,7 @@
 
 The same settings and seed give the same asset in the same build and environment. A new version may change shapes. That is always listed here. Between Mac, Windows and Linux positions and mesh counts can change: [what that means for a game](https://github.com/NikhilVerma/artifactgen/blob/main/docs/USE_IN_A_GAME.md#the-same-asset-on-every-computer).
 
-## Unreleased
+## 0.2.1
 
 - **The browser build holds no path of the machine that built it.** `tools/build_web.sh` now shortens the paths in panic messages to `/cargo`, `/artifactgen`, `/target` and `/rust`, and stops if a wasm file still holds a full one. The website of 0.2.0 was already built this way.
 - **Wind no longer changes every plant material every frame.** The wind's time now comes from Bevy's own clock in the shader (`globals.time`), so leaf, far-tree and blade materials change only when `Wind` changes. Before, every such material changed every frame, and Bevy picked the pipeline of every plant again each frame. Plants move as before. For your game: nothing to do if you use `CoverPlugin` and `MeadowPlugin`. If your game changes `Wind` a little every frame, for weather or gusts, every material changes every frame as before: change it in steps, or only when it really changes. `WindUniform::now.w` and `before.x` no longer hold the time; if a shader of your own reads them, read `globals.time` and `globals.time - globals.delta_time` instead, as `clock` in `wind.wesl` does. If you copied `wind.wesl` into another engine, feed `clock` from your own frame time and last frame's time, the same in the picture, the depth pass and the shadow maps.

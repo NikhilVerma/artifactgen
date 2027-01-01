@@ -15,6 +15,6 @@ name = "artifactgen"
 path = "src/main.rs"
 
 [dependencies]
-artifactgen = { path = "../artifactgen", version = "0.2.0" }
+artifactgen = { path = "../artifactgen", version = "0.2.1" }
 serde.workspace = true
 serde_json.workspace = true
