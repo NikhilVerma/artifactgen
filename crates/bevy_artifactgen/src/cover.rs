@@ -27,6 +27,7 @@ pub struct Sway {
     /// For trees, as in `Turn`: what they need to shade themselves past the range of the sun's shadow maps. Without a turning picture only `z` is set,
     /// half the tree's height: the wind runs over a tree in one long wave. `w` is for its wood alone, and 0 for leaves and twig pictures: how many metres above
     /// a flat face it looks for the sun, so that a face which turns away does not cut off the light its smooth neighbours still have.
+    /// For what is no tree (`y` is 0), an `x` of 1 says that it stands in soil.
     #[uniform(101)]
     pub shape: Vec4,
     /// See `ThingHandles::cut_once`.

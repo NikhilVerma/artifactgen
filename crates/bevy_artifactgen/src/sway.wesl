@@ -20,7 +20,7 @@ import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_artifactgen::range::fading;
 
-// Only trees have this: their size as in `turn.wesl`. A width of 0 means it is none. Their depth pictures sit in Bevy's own slot for
+// A tree's size as in `turn.wesl`. A width of 0 means it is none, and then an `x` of 1 says that the plant stands in soil. Their depth pictures sit in Bevy's own slot for
 // a depth map, because some devices allow only 16 textures and Bevy already uses most.
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> shape: vec4<f32>;
 
@@ -122,6 +122,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr.diffuse_occlusion *= in.uv_b.y;
         pbr.specular_occlusion *= in.uv_b.y;
 }
+        // Only what stands in soil has soil at its foot, see `off_the_soil`. Ivy, hedges and moss on rocks keep Bevy's own push.
+        pbr.world_normal = unpushed(pbr.world_normal, leaf && shape.x > 0.0);
         color = light_leaf(pbr);
     }
     var out: FragmentOutput;

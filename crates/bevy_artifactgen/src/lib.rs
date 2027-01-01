@@ -154,7 +154,7 @@ pub fn cover_base(c: &CoverAsset, images: &mut Assets<Image>) -> StandardMateria
 /// Raster path: wind and canopy shade.
 pub fn upload_cover(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Assets<CoverMaterial>, images: &mut Assets<Image>) -> CoverHandles<CoverMaterial> {
     let base = cover_base(c, images);
-    CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect(), shadows: c.shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), far_shadows: c.far_shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), material: mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, c.params.species.give().1, 0.0, 0.0), ..default() }, ..default() } }) }
+    CoverHandles { variants: c.variants.iter().map(|v| v.each_ref().map(|m| meshes.add(to_mesh(m, true)))).collect(), shadows: c.shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), far_shadows: c.far_shadows.iter().map(|m| meshes.add(to_mesh(m, true))).collect(), material: mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, c.params.species.give().1, 0.0, 0.0), ..default() }, shape: Vec4::X, ..default() } }) }
 }
 /// What the eye sees of thin sheets while rays meet `two_sided`: half the triangles, and no structure for rays, which would cost memory and time
 /// for nothing. The material has to show both sides, see `seen_from_both`.

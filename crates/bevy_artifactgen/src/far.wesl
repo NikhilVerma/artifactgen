@@ -89,6 +89,9 @@ fn fragment(in: Out) -> FragmentOutput {
     v.position = in.position;
     // Where the leaf really is, so shadows fall on the crown and not on a flat card.
     v.world_position = in.world_position + vec4<f32>(turned * (in.eye.xyz * surface.z), 0.0);
+    // From above the picture also shows the roots that lie in the soil, and the soil would shade them black. So they look for the sun from a little over it.
+    let high = shape.x + cross(in.eye.xyz, right_of(in.eye.xyz)).y * in.card.y + in.eye.y * surface.z;
+    v.world_position += vec4<f32>(turned * vec3<f32>(0.0, max(0.05 * shape.z - high, 0.0), 0.0), 0.0);
     let facing = normal_at(spot);
     v.world_normal = normalize(turned * facing.xyz);
     v.instance_index = in.instance_index;

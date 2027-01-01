@@ -4,8 +4,8 @@
 import bevy_pbr::render::{
     clustered_forward as clustering,
     mesh_types::{MESH_FLAGS_SHADOW_RECEIVER_BIT, MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT},
-    mesh_view_bindings::{view, lights},
-    mesh_view_types::{DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT},
+    mesh_view_bindings::{view, lights, clustered_lights},
+    mesh_view_types::{POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, POINT_LIGHT_FLAGS_SPOT_LIGHT_BIT, POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE, DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT},
     pbr_ambient::ambient_light,
     pbr_functions::{apply_pbr_lighting, calculate_F0_dielectric},
     pbr_lighting::{LightingInput, LAYER_BASE, F_AB, directional_light, perceptualRoughnessToRoughness},
@@ -80,9 +80,11 @@ fn light_leaf(leaf: PbrInput) -> vec4<f32> {
     // The dear way near lamps, which may stand on any side and have shadows of their own, and for what mirrors in its own colour or is glass:
     // there the colour does more than give back light.
     var dear = lamp_near(pbr, z) || pbr.material.metallic > 0.0 || pbr.material.specular_transmission > 0.0;
+    var soil = all(leaf.world_normal == vec3(0.0));
 @if(LIGHTMAP) {
     // Some suns are in the light map already.
     dear = true;
+    soil = false;
 }
     var more = vec3(0.0);
     if dear { more = -hidden_sky_through_leaf(pbr); }
@@ -94,6 +96,19 @@ fn light_leaf(leaf: PbrInput) -> vec4<f32> {
         var flags = pbr.flags;
         more = sun_through_leaf(leaf, z, seen, &flags) * view.exposure;
         pbr.flags = flags;
+    }
+    if soil {
+        // Bevy takes one push for all suns, so the strongest one counts, of those over the ground that cast shadows.
+        var best = 0.0;
+        for (var i = 0u; i < lights.n_directional_lights; i++) {
+            let casts = (lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u && lights.directional_lights[i].direction_to_light.y > 0.0;
+            let s = dot(lights.directional_lights[i].color.rgb, vec3<f32>(1.0));
+            if casts && s > best { best = s; pbr.world_normal = off_the_soil(i); }
+        }
+        if dear {
+            pbr.world_normal *= share_of_sun(pbr, z, best);
+            if through > 0.0 { more += sun_put_right(pbr, z) * view.exposure; }
+        }
     }
     // In one place only: it is large, and each call is a copy of it.
     let color = apply_pbr_lighting(pbr);
@@ -132,12 +147,58 @@ fn sun_through_leaf(leaf: PbrInput, z: f32, seen: f32, flags: ptr<function, u32>
 }
         if front { before = before || casts || contact; continue; }
         var open = 1.0;
-        if shaded && casts { open = fetch_directional_shadow(i, back, -leaf.world_normal, z, leaf.frag_coord.xy); }
+        if shaded && casts {
+            let push = select(-leaf.world_normal, off_the_soil(i), all(leaf.world_normal == vec3(0.0)));
+            open = fetch_directional_shadow(i, back, push, z, leaf.frag_coord.xy);
+        }
         sun += directional_light(i, &l, true) * (open - seen);
     }
     if shaded {
         *flags &= ~MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT;
         if !before { *flags &= ~MESH_FLAGS_SHADOW_RECEIVER_BIT; }
+    }
+    return sun;
+}
+
+// Bevy takes the same push for lamps, and there it is wrong: it moves their shadows. So it gets weaker as lamps with shadows outshine the sun, and
+// is gone where only they count. `sun`: how strong the sun is.
+fn share_of_sun(pbr: PbrInput, z: f32, sun: f32) -> f32 {
+    let near = clustering::unpack_clusterable_object_index_ranges(
+        clustering::view_fragment_cluster_index(pbr.frag_coord.xy, z, pbr.is_orthographic));
+    var lamps = 0.0;
+    for (var i = near.first_point_light_index_offset; i < near.first_rect_light_index_offset; i++) {
+        let id = clustering::get_clusterable_object_id(i);
+        if (clustered_lights.data[id].flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u { continue; }
+        let light = clustered_lights.data[id].color_inverse_square_range;
+        let way = clustered_lights.data[id].position_radius.xyz - pbr.world_position.xyz;
+        let far = dot(way, way);
+        let end = saturate(1.0 - far * light.w * far * light.w);
+        // A spot gives nothing beside its cone. Bevy keeps it out of some boxes there and not of others, so without this one would see the boxes.
+        var cone = 1.0;
+        let flags = clustered_lights.data[id].flags;
+        if (flags & POINT_LIGHT_FLAGS_SPOT_LIGHT_BIT) != 0u {
+            let c = clustered_lights.data[id].light_custom_data;
+            let up = sqrt(max(0.0, 1.0 - c.x * c.x - c.y * c.y));
+            let ahead = vec3<f32>(c.x, select(up, -up, (flags & POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u), c.y);
+            cone = saturate(dot(-ahead, way / max(sqrt(far), 1e-4)) * c.z + c.w);
+        }
+        lamps += dot(light.rgb, vec3<f32>(1.0)) * end * end * cone * cone / max(far, 1e-4);
+    }
+    return sun / max(sun + lamps, 1e-20);
+}
+// For light that passes a leaf Bevy turns the push round, so `off_the_soil` would look down into the soil. Takes that sunlight away and adds the right one.
+fn sun_put_right(leaf: PbrInput, z: f32) -> vec3<f32> {
+    const BOTH = MESH_FLAGS_SHADOW_RECEIVER_BIT | MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT;
+    if (leaf.flags & BOTH) != BOTH { return vec3(0.0); }
+    let back = leaf.world_position - vec4(leaf.world_normal * leaf.material.thickness, 0.0);
+    var l = far_side(leaf, leaf.world_position.xyz, leaf.N);
+    var sun = vec3(0.0);
+    for (var i = 0u; i < lights.n_directional_lights; i++) {
+        let casts = (lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
+        if !casts || dot(leaf.N, lights.directional_lights[i].direction_to_light) > 0.0 { continue; }
+        let right = fetch_directional_shadow(i, leaf.world_position, off_the_soil(i), z, leaf.frag_coord.xy);
+        let wrong = fetch_directional_shadow(i, back, -leaf.world_normal, z, leaf.frag_coord.xy);
+        sun += directional_light(i, &l, true) * (right - wrong);
     }
     return sun;
 }
@@ -296,4 +357,20 @@ fn rougher(own: f32, spread: f32) -> f32 {
 // where it is. Everything solid keeps the push, or it would shade itself in stripes.
 fn unpushed(world_normal: vec3<f32>, leaf: bool) -> vec3<f32> {
     return select(world_normal, vec3<f32>(0.0), leaf);
+}
+
+// A blade stands in the soil, and a shadow map has soft pixels: a look from the blade's own place also meets the soil around it, which lies nearer
+// to a slanting sun. So near and far grass got darker the coarser its map was. The blade looks from a little nearer to the sun instead, as far as
+// flat soil rises towards it within the reach of Bevy's filter. On the map that is the same spot, so the shadows of other things stay where they are.
+// But what stands between the blade and that place no longer shades it: right behind a thin wall, a strip of grass may be lit. Seen from 30 m
+// with the sun at 6 degrees, the first 20 cm behind a wall of 15 cm got 19 % lighter, where full sun is four times as bright. Behind 35 cm, or with
+// the sun at 30 degrees, nothing changed. Bevy multiplies this by the size of a map's pixel, for each map its own.
+fn off_the_soil(i: u32) -> vec3<f32> {
+    // In pixels: one for the filter's own width, one and a half for how far its samples lie apart.
+    const REACH = 2.5;
+    let to_sun = lights.directional_lights[i].direction_to_light;
+    if to_sun.y <= 0.0 { return vec3(0.0); }
+    let high = max(to_sun.y, 0.1);
+    // Bevy multiplies this by the sun's own bias. Lamps get it too, with theirs, so it has an end where the sun's is next to nothing.
+    return to_sun * min(REACH * sqrt(max(1.0 - high * high, 0.0)) / high / max(lights.directional_lights[i].shadow_normal_bias, 1e-6), 50.0);
 }

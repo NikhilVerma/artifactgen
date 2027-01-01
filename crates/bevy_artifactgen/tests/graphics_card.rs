@@ -943,6 +943,10 @@ struct Still {
     ssao: bool,
     /// A lamp that gives no light: where, and how far it would reach.
     dark: Option<(Vec3, f32)>,
+    /// A bright lamp with shadows, and every sun so faint that nobody sees it.
+    lamp: Option<Vec3>,
+    /// A bright spot with shadows that shines along here, over the grass.
+    spot: Option<Vec3>,
     /// A bright rectangle behind the grass.
     window: bool,
     /// Changes the material of the blades.
@@ -974,8 +978,10 @@ fn still(p: Still) -> Vec<[u8; 3]> {
         if p.sky { eye.insert(GeneratedEnvironmentMapLight { environment_map: images.add(sky::Sky { sun_height: 40.0, sun_turn: 0.0, cloud: 0.3, haze: 0.3, horizon: 0.6, seed: 1 }.cubemap(64)), intensity: 1000.0, ..default() }); }
         if p.ssao { eye.insert(ScreenSpaceAmbientOcclusion::default()); }
         if p.contact { eye.insert(ContactShadows::default()); }
-        for from in p.suns { cmd.spawn((DirectionalLight { illuminance: 5000.0, shadow_maps_enabled: p.maps, contact_shadows_enabled: p.contact, ..default() }, Transform::from_translation(*from).looking_at(Vec3::ZERO, Vec3::Y))); }
+        for from in p.suns { cmd.spawn((DirectionalLight { illuminance: if p.lamp.is_some() { 1e-3 } else { 5000.0 }, shadow_maps_enabled: p.maps, contact_shadows_enabled: p.contact, ..default() }, Transform::from_translation(*from).looking_at(Vec3::ZERO, Vec3::Y))); }
         if let Some((at, range)) = p.dark { cmd.spawn((PointLight { intensity: 0.0, range, ..default() }, Transform::from_translation(at))); }
+        if let Some(at) = p.lamp { cmd.spawn((PointLight { intensity: 1_000_000.0, range: 30.0, shadow_maps_enabled: true, ..default() }, Transform::from_translation(at))); }
+        if let Some(along) = p.spot { cmd.spawn((SpotLight { intensity: 1_000_000.0, range: 30.0, outer_angle: 0.1, inner_angle: 0.05, shadow_maps_enabled: true, ..default() }, Transform::from_xyz(-1.0, 1.5, -5.0).looking_to(along, Vec3::Y))); }
         // Its light goes along -Z of its own, so towards the eye.
         if p.window { cmd.spawn((RectLight { intensity: 3_000_000.0, range: 60.0, width: 8.0, height: 3.0, ..default() }, Transform::from_xyz(0.0, 2.5, -12.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y))); }
         cmd.insert_resource(Target(picture));
@@ -1005,6 +1011,39 @@ fn blades_keep_contact_shadows() {
         assert!(differ(&format!("contact shadows, maps {maps}"), &with, &still(Still { dark: ALL_ROUND, ..p })) < 20, "contact shadows are lost");
     }
 }
+/// Mean light of a lawn on black soil in a slanting sun, from 2 m. Only the soil casts a shadow. `maps`: one shadow map for 200 m, so a coarse one.
+/// `soil`: the blades know that they stand in soil.
+fn lawn_in_the_sun(maps: bool, soil: bool) -> f32 {
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() }).insert_resource(bevy::light::GlobalAmbientLight::NONE);
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut plain: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let lawn = upload_cover(&generate_cover(&CoverParams { species: Species::Lawn, texture_size: 256, variants: 1, ..default() }), &mut meshes, &mut leaves, &mut images);
+        if !soil { leaves.get_mut(&lawn.material).unwrap().extension.shape = Vec4::ZERO }
+        let black = plain.add(StandardMaterial { base_color: Color::BLACK, unlit: true, ..default() });
+        cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0))), MeshMaterial3d(black)));
+        for (x, z) in (-4..=4).flat_map(|x| (-4..=4).map(move |z| (x, z))) {
+            cmd.spawn((Mesh3d(lawn.variants[0][0].clone()), MeshMaterial3d(lawn.material.clone()), Transform::from_xyz(x as f32 * 0.4, 0.0, z as f32 * 0.4), bevy::light::NotShadowCaster));
+        }
+        let mut picture = Image::new_target_texture(400, 400, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::BLACK.into(), ..default() }, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 1.5, 1.5).looking_at(Vec3::ZERO, Vec3::Y)));
+        cmd.spawn((DirectionalLight { illuminance: 5000.0, shadow_maps_enabled: maps, ..default() }, bevy::light::CascadeShadowConfigBuilder { num_cascades: 1, maximum_distance: 200.0, ..default() }.build(), Transform::from_xyz(3.0, 1.5, 1.0).looking_at(Vec3::ZERO, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+    });
+    let p = photo(app).expect("the device refused").0;
+    p.iter().map(|c| c.iter().map(|x| (*x as f32 / 255.0).powf(2.2)).sum::<f32>()).sum::<f32>() / p.len() as f32
+}
+/// Flat soil never stands between its own grass and the sun, however coarse the shadow map is.
+#[test]
+#[ignore = "needs a graphics card"]
+fn soil_does_not_shade_the_grass_on_it() {
+    let (open, lifted, plain) = (lawn_in_the_sun(false, true), lawn_in_the_sun(true, true), lawn_in_the_sun(true, false));
+    println!("light of the lawn: {open:.4} without shadow maps, {lifted:.4} with a coarse one, {plain:.4} if it does not know of the soil");
+    assert!(open > 0.005, "no lawn to see");
+    assert!(plain < open * 0.9, "the map is not coarse enough to tell");
+    assert!((lifted / open - 1.0).abs() < 0.05, "the soil takes {:.2} of the light", 1.0 - lifted / open);
+}
 /// Bevy keeps lamps in a grid of boxes before the eye. A lamp without light that walks over their borders changes nothing.
 #[test]
 #[ignore = "needs a graphics card"]
@@ -1021,6 +1060,26 @@ fn a_lamp_without_light_changes_nothing() {
             assert!(n < 20, "{what}: a lamp without light at {at} changes {n} pixels");
         }
     }
+}
+/// Grass looks for the sun from a little above its soil. Where a lamp outshines the sun, that must not move the shadows of the lamp.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_faint_sun_leaves_the_shadows_of_a_lamp_alone() {
+    const LOW: &[Vec3] = &[Vec3::new(3.0, 0.5, 1.0)];
+    let p = Still { maps: true, lamp: Some(Vec3::new(-1.0, 1.5, -5.0)), ..default() };
+    let n = differ("a lamp, with and without a faint low sun", &still(p.clone()), &still(Still { suns: LOW, ..p }));
+    assert!(n < 20, "a faint sun moves the shadows of a lamp: {n} pixels");
+}
+/// Nor does a spot that shines past the grass, or a sun below the ground, whichever comes first.
+#[test]
+#[ignore = "needs a graphics card"]
+fn light_that_misses_the_grass_leaves_its_sun_alone() {
+    const SUN: Vec3 = Vec3::new(3.0, 1.2, 1.0);
+    const UNDER: Vec3 = Vec3::new(-3.0, -0.6, 1.0);
+    let p = Still { suns: &[SUN], maps: true, ..default() };
+    let spot = differ("a spot over the grass", &still(p.clone()), &still(Still { spot: Some(Vec3::new(1.0, 0.3, 0.0)), ..p.clone() }));
+    let under = differ("a sun below the ground, second and first", &still(Still { suns: &[SUN, UNDER], ..p.clone() }), &still(Still { suns: &[UNDER, SUN], ..p }));
+    assert!(spot < 20 && under < 20, "light that misses the grass changes it: spot {spot} pixels, sun below the ground {under}");
 }
 /// Blades of metal or glass, as a game may want them, mirror in their own colour. No lamp without light changes that.
 #[test]
@@ -1435,6 +1494,36 @@ fn far_oak_from(eye: Vec3) -> Vec<f32> {
     let v: Vec<f32> = image.data.as_ref().unwrap().chunks_exact(2).map(|b| half::f16::from_le_bytes([b[0], b[1]]).to_f32()).collect();
     assert!(v.iter().all(|v| v.is_finite()), "a pixel is no number, seen from {eye}");
     v.chunks_exact(4).filter(|p| p[2] < 0.9).map(|p| p[1]).collect()
+}
+/// The foot of a far oak on black ground, from 22 degrees above with the sun behind the eye. `soil`: does the ground cast a shadow?
+fn far_foot(soil: bool) -> Vec<f32> {
+    let mut app = app(16);
+    app.insert_resource(Wind { strength: 0.0, ..default() });
+    app.add_systems(Startup, move |mut cmd: Commands, mut meshes: ResMut<Assets<Mesh>>, mut plain: ResMut<Assets<StandardMaterial>>, mut leaves: ResMut<Assets<CoverMaterial>>, mut far: ResMut<Assets<FarMaterial>>, mut images: ResMut<Assets<Image>>| {
+        let mut picture = Image::new_target_texture(300, 300, TextureFormat::Rgba8UnormSrgb, None);
+        picture.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let picture = images.add(picture);
+        cmd.spawn((Camera3d::default(), Camera { clear_color: Color::BLACK.into(), ..default() }, Msaa::Off, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::tonemapping::Tonemapping::None, Projection::from(PerspectiveProjection { fov: 0.06, ..default() }), RenderTarget::Image(picture.clone().into()), Transform::from_xyz(0.0, 24.0, 60.0).looking_at(Vec3::Y * 0.8, Vec3::Y)));
+        cmd.insert_resource(Target(picture));
+        cmd.spawn((DirectionalLight { illuminance: 5000.0, shadow_maps_enabled: true, ..default() }, bevy::light::CascadeShadowConfigBuilder { maximum_distance: 150.0, ..default() }.build(), Transform::from_xyz(-1.0, 1.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y)));
+        let mut ground = cmd.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0))), MeshMaterial3d(plain.add(StandardMaterial { base_color: Color::BLACK, unlit: true, ..default() }))));
+        if !soil { ground.insert(bevy::light::NotShadowCaster); }
+        let oak = Thing::Tree(TreeParams { texture_size: 256, leaves: 0.0, ..TreeParams::fit(TreeKind::Oak, 8.0, 1).aged(0.6) }).bake();
+        let h = upload_thing(&oak, &mut meshes, &mut leaves, &mut far, &mut images);
+        spawn_thing(&mut cmd, &h, Transform::default(), 1.0);
+    });
+    photo(app).expect("the device refused").0.iter().map(|c| c.iter().map(|v| *v as f32).sum()).collect()
+}
+/// The far picture shows the roots that lie in the soil too. The soil must not shade them.
+#[test]
+#[ignore = "needs a graphics card"]
+fn soil_does_not_shade_the_foot_of_a_far_tree() {
+    let (with, without) = (far_foot(true), far_foot(false));
+    let lit = without.iter().filter(|v| **v > 60.0).count();
+    let dark = without.iter().zip(&with).filter(|(o, w)| **o > 60.0 && **w < **o * 0.7).count();
+    println!("far foot: {dark} of {lit} places get dark");
+    assert!(lit > 2000, "no foot to see");
+    assert!(dark * 100 < lit, "soil shades the foot of a far tree: {dark} of {lit} places");
 }
 /// Straight above or below a tree no side is right or left. Nothing may turn black or into no number there, as on a map.
 #[test]

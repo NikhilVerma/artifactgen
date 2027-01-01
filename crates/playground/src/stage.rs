@@ -485,10 +485,11 @@ fn soil_sheet(size: f32) -> Mesh {
     m.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0, 0.0, 0.0, -1.0]; m.count_vertices()]);
     m
 }
-/// How far the sun's shadow maps reach, in metres. Bevy ends them without a fade. Over a wide meadow one sees that line from a hill, so there
+/// How far the sun's shadow maps reach, in metres. Bevy ends them without a fade: at 40 m that cut the shadow of an oak 27 m away in a straight
+/// line. Over a wide meadow one sees the line from a hill, so there
 /// they reach further. They get coarser by that from 2.5 m on, and there are no more than four of them, so rocks and trees keep the sharp ones.
 /// In our wide meadow 120 m cost 1.0 ms a frame more than 40 for an eye in the grass, and 0.8 from 15 m up (M3 Pro, 1920 x 1080).
-const REACH: f32 = 40.0;
+const REACH: f32 = 80.0;
 const WIDE_REACH: f32 = 120.0;
 fn shadows_to(metres: f32) -> CascadeShadowConfig {
     let metres = std::env::var("SHADOWS").ok().and_then(|m| m.parse().ok()).unwrap_or(metres);
@@ -941,6 +942,8 @@ fn receive(mut cmd: Commands, mut forge: ResMut<Forge>, old: Query<Entity, With<
         tris += r.lods[0].mesh.tris();
         if let Some((_, moss)) = &made.moss {
             let mh = upload_cover(moss, &mut meshes, &mut leaf, &mut images);
+            // It stands on the rock, not in soil.
+            leaf.get_mut(&mh.material).unwrap().extension.shape.x = 0.0;
             let mr = rt.then(|| {
                 let m = upload_cover_rt(moss, &mut meshes, &mut mats, &mut images);
                 let both = seen_from_both(mats.get(&m.material).unwrap());

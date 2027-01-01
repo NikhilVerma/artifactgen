@@ -2,6 +2,12 @@
 
 The same settings and seed give the same asset in the same build and environment. A new version may change shapes. That is always listed here. Between Mac, Windows and Linux positions and mesh counts can change: [what that means for a game](https://github.com/NikhilVerma/artifactgen/blob/main/docs/USE_IN_A_GAME.md#the-same-asset-on-every-computer).
 
+## Unreleased
+
+- **The playground's sun casts shadows to 80 m.** They ended at 40 m, and that cut the shadow of an oak 27 m away in a straight line. The line is now 80 m from the eye: from a hill one can see a shadow end there in a straight cut. The wide meadow keeps its 120 m.
+- **A far tree's foot stays light.** Seen from above, soil shaded the roots of the far picture black where the sun's shadow maps reach that far.
+- **Grass keeps its light under coarse shadow maps.** In Bevy, near and middle grass and flowers got darker the coarser the sun's shadow map was, because the soft edge of the map also met the soil at their foot. Lawn, flowers, ferns and the meadow's blades now look for the sun from a little nearer to it. Right behind something thin, like a fence or a wall of 15 cm, a strip of grass may be lit by that when the sun is low. The strip is up to 25 pixels of the shadow map wide: we saw about 20 cm in our playground 30 m away, but far off with Bevy's default maps it can be up to 3 m. Sharper maps make it smaller. Ivy and hedges stay as they were. `upload_cover` takes every plant for one that stands in soil: for moss on a rock, set `shape.x` of its `Sway` to 0, as the playground does.
+
 ## 0.2.0
 
 **What is new since 0.1.0, in short**
