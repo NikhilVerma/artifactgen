@@ -24,6 +24,11 @@ fungi = make(what="plant", species="Mushroom", fungus="FlyAgaric", variants=3, s
 gate = make(what="build", thing="Castle gate", texture="512", seed=2)
 assert {"wall", "ivy_leaves"} <= {o.name.split(".")[0] for o in gate}, [o.name for o in gate]
 oak = make(what="build", thing="Oak", own_size=True, size=(5, 5, 6))
+for m in {m for o in oak + plants["Clover"] for m in o.data.materials}:
+    # Where light shines through a leaf, the empty part of its picture must stay clear.
+    skin = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    for x in (n for n in m.node_tree.nodes if n.type == "MIX_SHADER"):
+        assert not skin.inputs["Alpha"].is_linked or x.inputs[0].is_linked, f"{m.name} shows its cards"
 top = max((o.matrix_world @ v.co).z for o in oak for v in o.data.vertices)
 assert 5 < top < 7, f"the oak is {top} high"
 bpy.ops.mesh.primitive_cube_add(size=1, location=(3, 4, 1)); mine = bpy.context.active_object; mine.scale = (2, 1, 3); mine.rotation_euler = (0, 0, 0.4); bpy.context.view_layer.update()

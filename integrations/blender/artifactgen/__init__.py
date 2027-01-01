@@ -116,6 +116,13 @@ def let_light_through(mat):
     t.links.new(skin.inputs["Base Color"].links[0].from_socket, glow.inputs["Color"])
     t.links.new(skin.outputs[0], mix.inputs[1])
     t.links.new(glow.outputs[0], mix.inputs[2])
+    if skin.inputs["Alpha"].is_linked:
+        # Only the leaf glows. Without this the empty part of its picture shows as a grey square.
+        part = t.nodes.new("ShaderNodeMath")
+        part.operation = "MULTIPLY"
+        part.inputs[1].default_value = 0.35
+        t.links.new(skin.inputs["Alpha"].links[0].from_socket, part.inputs[0])
+        t.links.new(part.outputs[0], mix.inputs[0])
     t.links.new(mix.outputs[0], out.inputs["Surface"])
 
 
