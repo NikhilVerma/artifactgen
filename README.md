@@ -58,7 +58,7 @@ artifactgen knobs rock       # every setting
 ### Bevy
 
 ```toml
-bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen" }
+bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen", tag = "v0.2.0" }
 ```
 
 ## What it makes

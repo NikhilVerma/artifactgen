@@ -18,7 +18,7 @@ You are an agent working on a Bevy game. This file is all you need. Please make 
 
 ```toml
 [dependencies]
-bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen" }
+bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen", tag = "v0.2.0" }
 
 # Baking is heavy maths. Without this, debug builds are very slow.
 [profile.dev.package."*"]
