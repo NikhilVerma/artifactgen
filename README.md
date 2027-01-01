@@ -92,7 +92,7 @@ In late December 2026 we asked two AI models to score each asset against real ph
 
 What it does badly today:
 
-- **It is slow to make.** A plant takes under a second. A detailed boulder takes 9 to 16 seconds on an M3 Pro laptop. Bake when your game loads or builds, never while it runs.
+- **It is slow to make.** A plant takes under a second. On an M3 Pro laptop a detailed boulder takes 9 to 16 seconds, and a wall of 4 x 3 m takes 5 to 10. Bake when your game loads or builds, never while it runs.
 - **Dense planting is slow to draw.** Our own close-up scenes run at 11 to 18 frames a second at 1920 x 1080 on an M3 Pro.
 - **Little has been tried outside a Mac.** Windows and Linux are built and tested by CI, not yet by many hands.
 

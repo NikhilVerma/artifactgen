@@ -18,12 +18,18 @@ The same settings and seed give the same asset in the same build and environment
 - **Rocks and plants: the same seed gives another one.** Take mesh and maps from the same version, never one alone. GLB files you have exported already keep working as they are
 - **Files and jobs saved with `serde` can't be read any more.** `MeshData` has two new fields, `below` and `flutter`. Bake them anew, and update a web page and its worker together
 - **Maps you painted over our rocks need new painting**, because the UVs changed
-- **If your Rust code writes out every field or matches every case**, the compiler names what is missing: `below` and `flutter` in `MeshData`, `texture_size` in `CoverParams`, `far_shadows` in `CoverAsset`, `NoRoom` in `RockError`, `Thing` and `Meadow` in `Job` and `Done`
+- **If your Rust code writes out every field or matches every case**, add what is new. These values keep the old way where there is one:
+  - `MeshData`: `below` and `flutter`, both `vec![]`
+  - `RockParams`: `slant`, how far whole faces lean away from the box. 0.0 gives upright blocks
+  - `Carve`: `soften`, how many metres the outline is rounded first, 0.0 for none. `within`, how far the surface may stray from the outline, `None` for no limit
+  - `FamilyParams`: `skip`, how many of the finest levels to leave out, and `fresh`, from river stones at 0.0 to sharp scree at 1.0. `new` takes 1 and 0.6
+  - `CoverParams`: `texture_size`, 2048. `CoverAsset` and, in Bevy, `CoverHandles`: `far_shadows`, `vec![]`
+  - New cases: `RockError::NoRoom`, `TexFormat::Bc1` and `Bc4`, `Thing` and `Meadow` in `Job` and `Done`
+  - Bevy, only if you build these materials by hand: `Sway` has `shape` and `cut_once`. In `Stone` one picture of two layers, `detail`, takes the place of `detail_color` and `detail_normal`. Its `mask` and `ground` moved into the `StandardMaterial`, as `depth_map` and `emissive_texture`
 
 If you followed `main` between the two versions, read the list below: trees, walls and meadows changed on the way too, and it says which ones to bake again.
 
 **Everything, one by one**
-
 
 - **Sunlight on wood no longer stops on a straight line.** In Bevy, near and middle trees of all kinds: where a flat face of a limb turned away from the sun, it shaded itself and cut the light off along its edge. The light now runs on round the limb. In your own shader for the wood, look for the sun's shadow from up to 5 mm above the surface, as `sway.wesl` does. A tree baked without its turning far picture stays as it was.
 - **No pale rings on oak limbs.** On the inside of a hard bend the light on a thick limb jumped from one ring of the mesh to the next, and a piece of bark was missing there. Light and bark go on now. Where two strips of bark meet in such a bend one can still see a line, as before.
