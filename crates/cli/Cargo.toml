@@ -8,7 +8,7 @@ readme = "../../README.md"
 keywords = ["procedural", "blender", "gltf", "gamedev", "foliage"]
 categories = ["command-line-utilities", "graphics"]
 rust-version.workspace = true
-description = "Make rocks, soil and ground plants from the command line, as GLB files for Blender and any game engine"
+description = "Make rocks, walls, trees, soil and ground plants from the command line, as GLB files for Blender and any game engine"
 
 [[bin]]
 name = "artifactgen"

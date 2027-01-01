@@ -8,7 +8,7 @@ readme = "../../README.md"
 keywords = ["bevy", "procedural", "rocks", "foliage", "gamedev"]
 categories = ["game-development", "graphics"]
 rust-version.workspace = true
-description = "Spawn artifactgen rocks and ground cover in Bevy 0.20"
+description = "Spawn artifactgen rocks, walls, trees, meadows and ground plants in Bevy 0.20"
 
 [dependencies]
 artifactgen = { path = "../artifactgen", version = "0.2.0" }
