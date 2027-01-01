@@ -157,9 +157,13 @@ pub(super) fn winter_mips(tex: &mut PbrTextures, seed: u32, tint: Vec3, twig: u3
     let on = |p: Vec2| Vec2::new(0.5 + p.x / span.x * 0.94, 0.985 - p.y / span.y * 0.97);
     let fans: Vec<(f32, Vec<Line>)> = fans.iter().map(|(metres, f)| (*metres, f.iter().map(|&(a, b, r, c)| (on(a), on(b), r / span.x * 0.94, c)).collect())).collect();
     let mut cell = tex.albedo.size as usize / SIDE;
+    // An oak's pictures keep the share they cover at full size. Else a small copy, as the sun's shadow reads it, fills up like a leaf.
+    let even = twig == crate::tree::grow::OAK_TWIG;
+    let mut full = vec![0f32; fans.len()];
     for (pixels, normal) in tex.albedo.mips.iter_mut().zip(&mut tex.normal.mips) {
         if cell < 4 { break }
-        for id in 0..4 {
+        // The first four show hanging birch twigs. An oak leaves them empty.
+        for id in 0..if even { 0 } else { 4 } {
             let lines: Vec<Line> = sprig(seed, id, twig).into_iter().filter(|l| cell >= l.1).map(|l| l.0).collect();
             draw(pixels, normal, cell, id, &lines, hex(twig), tint)
         }
@@ -168,7 +172,15 @@ pub(super) fn winter_mips(tex: &mut PbrTextures, seed: u32, tint: Vec3, twig: u3
             // What counts is how many pixels a metre gets: a large picture is shown larger from the same place.
             // It has to: no line gets thinner than a pixel and a half, so all of them together would look too dense.
             let count = (lines.len() as f32 * (cell as f32 / metres / PIXELS).min(1.).powf(0.8)).ceil() as usize;
-            draw(pixels, normal, cell, 4 + k, &lines[..count.max(lines.len().min(3))], hex(twig), tint)
+            let mut count = count.max(lines.len().min(3));
+            draw(pixels, normal, cell, 4 + k, &lines[..count], hex(twig), tint);
+            if !even { continue }
+            let share = |pixels: &[u8]| (0..cell * cell).filter(|i| pixels[4 * (((4 + k) / SIDE * cell + i / cell) * cell * SIDE + (4 + k) % SIDE * cell + i % cell) + 3] >= 128).count() as f32 / (cell * cell) as f32;
+            if full[k] == 0. { full[k] = share(pixels); continue }
+            while count > 3 && share(pixels) > full[k] {
+                count = ((count as f32 * 0.85) as usize).max(3);
+                draw(pixels, normal, cell, 4 + k, &lines[..count], hex(twig), tint);
+            }
         }
         cell /= 2;
     }

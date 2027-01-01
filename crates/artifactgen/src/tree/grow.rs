@@ -1,5 +1,7 @@
 mod beech;
 mod birch;
+mod oak;
+pub(super) use oak::TWIG as OAK_TWIG;
 use super::{far::*, foliage::*, foot::*, hang::{Hang, HungCards}, shade::Shade, *};
 use crate::skin::{Bark, Growth, Material, Sheet, SheetParams, TreeKind, generate_sheet};
 use rayon::prelude::*;
@@ -1632,11 +1634,19 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
         let stem: Vec<_> = limbs[0].iter().map(|&i| nodes[i].p).collect();
         Leader::new(&stem,h,whorl,p.seed,&lengths,foot.bark_end(oak))
     });
+    let bare_oak = p.kind == TreeKind::Oak && !p.dead && p.leaves <= 0.;
+    // A bare oak shows the wood between its limbs and its twigs.
+    let old_limbs = limbs.len();
+    let (mut names, mut leaf, mut limbs, mut load, mut gone) = (names, leaf, limbs, load.clone(), gone);
+    if bare_oak { oak::soft(&mut nodes, &limbs, &gone) }
+    if bare_oak { oak::boughs(p, &mut nodes, &mut names, &mut leaf, &mut limbs, &mut load, &mut gone) }
+    let (names, leaf, limbs, load, mut gone) = (names, leaf, limbs, load, gone);
     // Which limb each node belongs to, not counting where it only starts.
     let mut home = vec![0; nodes.len()];
     for (k, l) in limbs.iter().enumerate() { for i in &l[(k > 0) as usize..] { home[*i] = k } }
     let bends = if silver { birch::bends(&limbs,&nodes,&load,h) } else { vec![] };
     let curves = if !silver { vec![] } else { birch::curves(&limbs, &nodes, h, p.leaves <= 0.) };
+    let wires = if bare_oak { oak::wires(h, &nodes, &names, &limbs, &home, &gone, tip, old_limbs) } else { vec![] };
     let wood = |level: usize, bark: Option<&Sheet>, gone:&[bool], lines: Option<&[birch::Drawn; 2]>| {
         let face = Surface::new(&foot);
         let mut m = MeshData::default();
@@ -1648,6 +1658,7 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
         for (k, l) in limbs.iter().enumerate() {
             if k != 0 && bark.is_none() {break}
             if paper && k != 0 && gone[l[1]] {continue}
+            if bare_oak && level == 0 && wires[k] { continue }
             let r0 = nodes[l[if k == 0 { 0 } else { 1 }]].r;
             // A very small tree is thinner than the limit for twigs, but its leader always stays.
             let thin = if k == 0 { thin.min(r0 * 0.5) } else { thin };
@@ -1706,9 +1717,12 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
                 if let Some((at, r)) = seat(parent, pts[0].0) {
                     pts[0] = (at, pts[0].1.min(r * 0.85 * (std::f32::consts::PI / *sides as f32).cos()));
                 }
-                pts = rounded(&pts);
-                fewer(&mut pts, (n - 1).div_ceil([1, 2, 4][level]) + 1, if limbs[0].contains(&l[0]) && level == 0 { from + 0.45 } else { 0.0 });
+                if bare_oak && level == 0 { pts = oak::round(&pts, h) } else {
+                    pts = rounded(&pts);
+                    fewer(&mut pts, (n - 1).div_ceil([1, 2, 4][level]) + 1, if limbs[0].contains(&l[0]) && level == 0 { from + 0.45 } else { 0.0 });
+                }
                 if level == 0 && home[l[0]] > 0 && pts[0].1 > 0.045 { collared(&mut pts, &drawn[home[l[0]]].0) }
+                if bare_oak && level == 0 { oak::taper(&mut pts, h) }
             } else if let Some(w) = far {
                 pts = w.clone();
             } else if far_arm {
@@ -1920,13 +1934,16 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
     let oak_scale = oak_scale(p);
     let winter = (silver && !full).then(|| birch::winter::plan(&nodes, stem, &limbs, &load, &gone, [1, 2].map(|l| wood(l, None, &gone, None).tris()), h));
     let winter_beech = beech && !full;
-    let (mut curtain, fans, held) = if winter_beech { let (levels, fans) = beech::winter(p,&nodes,&names,stem,&limbs,&load,&give); (levels, fans, vec![]) } else if silver { birch::curtain(p,&nodes,&young,&load,mid,demand,&give,stem,&bends,&curves,&limbs,&gone,winter.as_ref()) } else { Default::default() };
+    let (mut curtain, fans, held) = if winter_beech { let (levels, fans) = beech::winter(p,&nodes,&names,stem,&limbs,&load,&give); (levels, fans, vec![]) } else if silver { birch::curtain(p,&nodes,&young,&load,mid,demand,&give,stem,&bends,&curves,&limbs,&gone,winter.as_ref()) } else if bare_oak {
+        let (near, fans) = oak::winter(p, &nodes, &names, &limbs, &home, &gone, &wires, old_limbs, &young, &much, mid, rim, &give);
+        ([near, Default::default(), Default::default()], fans, vec![])
+    } else { Default::default() };
     // In leaf only the stem is wood at level 2.
     let lines = winter.map(|w| w.wood).or_else(|| silver.then(|| [held, vec![None; limbs.len()]]));
     // How much larger the sprays of a beech are on the middle level, see `beech::wider`.
     let wide = std::cell::Cell::new(1f32);
     let mut leaves = |level: usize, scaffold: &MeshData| {
-        if silver || winter_beech { return std::mem::take(&mut curtain[level]) }
+        if silver || winter_beech || bare_oak { return std::mem::take(&mut curtain[level]) }
         let mut m = HungCards::default();
         if !full || young.is_empty() { return m }
         let mut span = leafage.span();
@@ -2046,7 +2063,7 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
     let bark_sheet = || if grown {
         bark::bake(&bark_params, &foot, paired, p.tint, &lengths, h, &diameter, paper.then_some((p.kind == TreeKind::Birch,years,scars.as_slice())))
     } else { generate_sheet(&bark_params) };
-    let (mut bark, tex) = rayon::join(bark_sheet, || (full || silver || winter_beech).then(|| paint_sprays(if winter_beech { Leafage::Birch } else { leafage }, p.seed, p.texture_size.min(if full {4096} else if h > 8. {1024} else {512}), p.tint, if beech { beech::reach(h) } else { oak_scale }, (silver || winter_beech).then_some(((!full).then_some(if beech { BEECH_TWIG } else { TWIG }),&fans)))));
+    let (mut bark, tex) = rayon::join(bark_sheet, || (full || silver || winter_beech || bare_oak).then(|| paint_sprays(if winter_beech || bare_oak { Leafage::Birch } else { leafage }, p.seed, p.texture_size.min(if full {4096} else if h > 8. {1024} else {512}), p.tint, if beech { beech::reach(h) } else { oak_scale }, (silver || winter_beech || bare_oak).then_some(((!full).then_some(if beech { BEECH_TWIG } else if bare_oak { OAK_TWIG } else { TWIG }),&fans)))));
     if silver { bark::finish(&mut bark, leader.as_ref().unwrap().bands.len()/2, brows, p.tint); }
     let mut hangs: [Vec<Hang>; 3] = Default::default();
     let mut lods: Vec<TreeLod> = (0..3).map(|l| { let wood = wood(l, Some(&bark), &gone, lines.as_ref()); let c = leaves(l, &wood); hangs[l] = c.hangs; TreeLod { leaves: c.mesh, wood, until: h * [1.6, 4.0, 9.0][l] } }).collect();
