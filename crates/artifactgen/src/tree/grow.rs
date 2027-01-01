@@ -1005,6 +1005,88 @@ fn leader_uv(m: &mut MeshData, ys: &[f32], sides: usize, joins: &[Join], oak: bo
     m.uv[cap] = m.uv[cap - row + sides / 2];
 }
 
+#[cfg(test)]
+thread_local! {
+    static LOST_BUDS: std::cell::RefCell<Vec<(usize, Vec2)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The finished skeleton of the last birch: where each place is, and all limbs.
+    static SHAPED: std::cell::RefCell<(Vec<Vec3>, Vec<Vec<usize>>)> = const { std::cell::RefCell::new((vec![], vec![])) };
+    /// How thick each place of it is, and how many pairs of strips its trunk has.
+    static THICK: std::cell::RefCell<(Vec<f32>, usize)> = const { std::cell::RefCell::new((vec![], 0)) };
+}
+
+#[test]
+fn thick_and_thin_birch_arms_wear_their_marks_on_the_tree() {
+    // Dark above and below the exit: thin arms, thick arms that tear, and thick ones that stay whole.
+    let mut seen = [(0, [0f32; 2]); 3];
+    for (height, seed) in [(20., 5241), (20., 4807), (20., 7926), (20., 527), (12., 1), (12., 2), (12., 3), (12., 23)] {
+        let tree = generate_tree(&TreeParams { leaves: 0., ..TreeParams::fit(TreeKind::Birch, height, seed) });
+        let ((nodes, limbs), (thick, pairs)) = (SHAPED.take(), THICK.take());
+        for l in limbs[1..].iter().filter(|l| limbs[0].contains(&l[0])) {
+            let r = thick[l[1]];
+            let kind = if r < 0.04 { 0 } else if r > 0.06 { 1 + !bark::parts(seed, l[0], r).iter().any(|p| p.fork) as usize } else { continue };
+            // One pixel round the trunk is about 15 mm. Thinner arms have too few to count.
+            if r < 0.02 { continue }
+            let Some(ink) = l.windows(2).find_map(|w| bark::exit_ink(&tree.lods[0].wood, nodes[w[0]], nodes[w[1]], thick[l[0]], r, pairs, &tree.bark.tex.albedo)) else { continue };
+            seen[kind].0 += 1;
+            for i in 0..2 { seen[kind].1[i] += ink[i] }
+        }
+    }
+    let [thin, torn, whole] = seen.map(|(n, ink)| (n, ink.map(|v| v / n.max(1) as f32)));
+    println!("arms and dark above, below: thin {thin:?}, thick and torn {torn:?}, thick and whole {whole:?}");
+    assert!(thin.0 >= 3 && torn.0 >= 6 && whole.0 >= 3, "{seen:?}");
+    assert!(thin.1[1] > 2. * thin.1[0] && thin.1[1] > 0.15, "{thin:?}");
+    assert!(torn.1[0] > 2. * torn.1[1] && torn.1[0] > 0.15, "{torn:?}");
+    assert!(whole.1[0] < 0.1 && whole.1[1] < 0.1, "{whole:?}");
+}
+
+#[test]
+fn lost_birch_shoots_leave_scars_at_their_exits() {
+    let mut lost = 0;
+    let mut living = 0;
+    // At 12 m these low exits are all vacant. At 9 m some arms still live.
+    for (height,seed) in [(12.,1), (12.,2), (12.,3), (12.,23), (9.,1), (9.,2), (9.,3), (9.,23)] {
+        let p = TreeParams { leaves: 0., ..TreeParams::fit(TreeKind::Birch, height, seed) };
+        let young = birch::grow(&TreeParams { age: Some(0.), ..p.clone() });
+        LOST_BUDS.take();
+        let tree = generate_tree(&p);
+        let marks = LOST_BUDS.take();
+        let bark = &tree.bark.tex.albedo;
+        let (nodes, limbs) = SHAPED.take();
+        let heading = |d: Vec3| d.with_y(0.).normalize_or_zero();
+        for (id, bud) in young[stem_of(&young)..].iter().enumerate() {
+            let i = bud.up;
+            if i >= stem_of(&young) || nodes[i].y >= 2.4 { continue }
+            let dir = heading(bud.p - young[i].p);
+            let mark = marks.iter().find(|m| m.0 == id);
+            if limbs[1..].iter().any(|l| l[0] == i && heading(nodes[l[1]] - nodes[i]).dot(dir) > 0.80) {
+                assert!(mark.is_none(), "seed {seed}, live arm at {i} has a second scar");
+                living += 1;
+                continue;
+            }
+            // The 9 m controls have wood across some exits. Check the
+            // pigment on the exposed sockets of the 12 m trunks.
+            if height == 9. { continue }
+            let Some(&(_, uv)) = mark else { continue };
+            // Test the height and heading against the finished wood and
+            // require actual dark pigment around the recorded exit.
+            let at = nodes[i];
+            let hit = bark::branch_exit(&tree.lods[0].wood, at, at + dir * tree.trunk * 5.).expect("leader exit");
+            assert!(uv.distance(hit) < 0.01, "seed {seed} bud {i}: {uv:?} vs {hit:?}");
+            let x = (uv.x * bark.size as f32) as i32;
+            let y = (uv.y * bark.height as f32) as i32;
+            let ink = (y-6..=y+6).any(|row| (x-8..=x+8).any(|col| {
+                let j = row * bark.size as i32 + col.rem_euclid(bark.size as i32);
+                bark.mips[0][4*j as usize + 1] < 100
+            }));
+            assert!(ink, "seed {seed}, empty exit at {i}");
+            lost += 1
+        }
+    }
+    println!("{lost} lost shoots on 12 m trees with pigment, {living} occupied exits");
+    // 12 were found on 31 December 2026. Half of them, so a change in the growth may move a few but not lose them all.
+    assert!(lost >= 6 && living > 0, "{lost} lost shoots, {living} living");
+}
+
 // Broadleaf growth uses a fixed fraction of tree height for each step.
 // Replay the first crown at sapling scale below today's living limbs. Its
 // branch angles and spacings come from this tree, including empty sectors.
@@ -1031,6 +1113,30 @@ fn sapling_sites(
     let ceiling = sites.first().map_or(0., |l| nodes[l[0]].p.y).min(border);
     let mut used: Vec<(f32, f32)> = Vec::new();
     let beech = p.kind == TreeKind::Beech;
+    if !beech {
+        // The first leader extensions keep their indices. Recover low
+        // buds that have since died, before replaying the smaller crown.
+        let young = birch::grow(&TreeParams { age: Some(0.), ..p.clone() });
+        let count = stem_of(&young);
+        for (id, shoot) in young[count..].iter().enumerate() {
+            let at = shoot.up;
+            if at >= count || !leader.contains(&at) || nodes[at].p.y >= border { continue }
+            let dir = |v: Vec3| Vec3::new(v.x, 0., v.z).normalize_or_zero();
+            let ray = dir(shoot.p - young[at].p);
+            if limbs[1..].iter().any(|arm| arm[0] == at &&
+                dir(nodes[arm[1]].p - nodes[at].p).dot(ray) > 0.80) { continue }
+            let start = nodes[at].p;
+            let Some(uv) = bark::branch_exit(skin, start, start + ray * base * 5.) else { continue };
+            let radius = (nodes[at].r * 0.085).min(0.017);
+            let id = 0x40000000 | id as u32;
+            if let Some(scar) = bark::Scar::at(uv, radius, id, age, border) {
+                #[cfg(test)]
+                LOST_BUDS.with_borrow_mut(|v| v.push(((id & 0x3fff_ffff) as usize, uv)));
+                used.push((start.y, uv.x));
+                scars.push(scar);
+            }
+        }
+    }
     let limit = if beech { (age / 21).clamp(1, 5) as usize } else { 9 };
     for l in sites {
         let y = nodes[l[0]].p.y * scale;
@@ -1301,6 +1407,8 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
     // The beech writes each entire axis before its side shoots.
     // Keep the fourth fan on the end of its parent even on a tie.
     let limbs = limbs_of(&kids, &|at| if beech && at >= stem { kids[at].first().copied() } else { next(at) });
+    #[cfg(test)]
+    if silver { SHAPED.set((nodes.iter().map(|n| n.p).collect(), limbs.clone())); THICK.set((nodes.iter().map(|n| n.r).collect(), 0)) }
     let h = p.height;
     let sway = (h * 0.030).min(0.75);
     // Everything at one place moves alike, so limbs never leave the trunk.
@@ -1532,7 +1640,7 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
                     leader_uv(&mut m, &distances, sides as usize, &joins, paired, &lengths, silver);
                 } else {
                     let stem = if limbs[0].contains(&l[0]) { stem_indices } else { 0 };
-                    bark::limb(&mut m, stem, start, indices, sides as usize, &pts, paired, base, foot.bark_end(oak), whorl, if silver {bark::socket_key(p.seed,l[0])} else {p.seed ^ if beech { names[l[1]] } else { l[1] as u32 }}, silver);
+                    bark::limb(&mut m, stem, start, indices, sides as usize, &pts, paired, base, foot.bark_end(oak), whorl, if silver {bark::socket_key(p.seed,l[0])} else {p.seed ^ if beech { names[l[1]] } else { l[1] as u32 }}, silver, &if silver { bark::parts(p.seed, l[0], nodes[l[1]].r) } else { vec![] });
                 }
             }
             if k == 0 && low > 0 && level < 2 {
@@ -1584,23 +1692,23 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
         sapling_sites(&skin,p,&limbs,&nodes,years,foot.bark_end(false),&mut scars);
         if silver {
             let pairs=leader.as_ref().unwrap().bands.len()/2;
+            #[cfg(test)]
+            THICK.with_borrow_mut(|t| t.1 = pairs);
             for l in &limbs[1..] {
                 let root=l[0];
                 if root>=stem || gone[l[1]] {continue}
-                let key=bark::socket_key(p.seed,root);
-                if !bark::split_skin(key) {continue}
-                if let Some(brow)=l.windows(2).find_map(|w|bark::brow(&skin,nodes[w[0]].p,nodes[w[1]].p,nodes[root].r,nodes[l[1]].r,key,pairs)) {
-                    brows.push(brow);
+                for part in bark::parts(p.seed, root, nodes[l[1]].r) {
+                    brows.extend(l.windows(2).find_map(|w| bark::brow(&skin, nodes[w[0]].p, nodes[w[1]].p, nodes[root].r, nodes[l[1]].r, pairs, part)));
                 }
             }
         }
         if p.kind == TreeKind::Beech || silver {
-            for l in limbs[1..].iter().filter(|l| !gone[l[1]] && limbs[0].contains(&l[0]) && nodes[l[0]].p.y < foot.bark_end(false)).take(24) {
-                if silver && !bark::split_skin(bark::socket_key(p.seed,l[0])) {continue}
+            for l in limbs[1..].iter().filter(|l| !gone[l[1]] && limbs[0].contains(&l[0]) && nodes[l[0]].p.y < foot.bark_end(false)).take(if silver {usize::MAX} else {24}) {
                 if let Some(uv) = l.windows(2).find_map(|ab| bark::branch_exit(&skin,nodes[ab[0]].p,nodes[ab[1]].p)) {
-                    if let Some(site) = bark::Scar::live(uv,nodes[l[1]].r,l[1] as u32,foot.bark_end(false)) {
-                        scars.push(site);
-                    }
+                    let live = |lip| bark::Scar::live(uv, nodes[l[1]].r, l[1] as u32, foot.bark_end(false), lip);
+                    if silver {
+                        scars.extend(bark::parts(p.seed, l[0], nodes[l[1]].r).into_iter().filter_map(|part| Some(live(!part.fork)?.part(part))));
+                    } else { scars.extend(live(false)) }
                 }
             }
         }
@@ -1752,7 +1860,7 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
         bark::bake(&bark_params, &foot, paired, p.tint, &lengths, h, &diameter, paper.then_some((p.kind == TreeKind::Birch,years,scars.as_slice())))
     } else { generate_sheet(&bark_params) };
     let (mut bark, tex) = rayon::join(bark_sheet, || (full || silver || winter_beech).then(|| paint_sprays(if winter_beech { Leafage::Birch } else { leafage }, p.seed, p.texture_size.min(if full {4096} else if h > 8. {1024} else {512}), p.tint, if beech { beech::reach(h) } else { oak_scale }, (silver || winter_beech).then_some(((!full).then_some(if beech { BEECH_TWIG } else { TWIG }),&fans)))));
-    for brow in brows { brow.paint(&mut bark.tex.albedo,p.tint); }
+    if silver { bark::finish(&mut bark, leader.as_ref().unwrap().bands.len()/2, brows, p.tint); }
     let mut hangs: [Vec<Hang>; 3] = Default::default();
     let mut lods: Vec<TreeLod> = (0..3).map(|l| { let wood = wood(l, Some(&bark), &gone, lines.as_ref()); let c = leaves(l, &wood); hangs[l] = c.hangs; TreeLod { leaves: c.mesh, wood, until: h * [1.6, 4.0, 9.0][l] } }).collect();
     // With so few leaves the factor is always one.

@@ -42,9 +42,29 @@ pub(in crate::tree) struct Scar {
     radius: f32,
     id: u32,
     drop: Option<u32>,
+    fork: bool,
+    gone: f32,
 }
 impl Scar {
-    pub(in crate::tree) fn live(uv: Vec2, radius: f32, id: u32, border: f32) -> Option<Self> {
+    pub(in crate::tree) fn live(
+        uv: Vec2,
+        radius: f32,
+        id: u32,
+        border: f32,
+        silver: bool,
+    ) -> Option<Self> {
+        if silver {
+            // A lip can run up to the edge. Surface clips it there.
+            let y = 400. * border * foot_height(true, (1. - uv.y) * ROWS_IN_MAP as f32 - 1.);
+            return Some(Self {
+                at: Site { u: uv.x.rem_euclid(1.), y },
+                radius: radius.min(0.095) * 1000.,
+                id,
+                drop: None,
+                fork: false,
+                gone: 0.,
+            });
+        }
         let mut s = Self::at(uv, radius.min(0.095), id, u32::MAX, border)?;
         s.drop = None;
         Some(s)
@@ -71,8 +91,11 @@ impl Scar {
             radius,
             id,
             drop: Some(drop),
+            fork: false,
+            gone: 0.,
         })
     }
+    pub(in crate::tree) fn part(self, part: super::Part) -> Self { Self { fork: part.fork, gone: part.gone, ..self } }
 }
 fn wrap(u: f32) -> f32 {
     (u + 0.5).rem_euclid(1.) - 0.5
@@ -144,6 +167,9 @@ enum Mark {
     Collar {
         radius: f32,
         drop: Option<u32>,
+        /// The dark crotch of a thick living birch arm, and how far the mark is gone, see `super::Part`.
+        fork: bool,
+        gone: f32,
     },
     Split {
         down: f32,
@@ -158,6 +184,7 @@ struct Event {
     id: u32,
     mark: Mark,
 }
+
 pub(super) struct Stem<'a> {
     birch: bool,
     seed: u32,
@@ -168,6 +195,11 @@ pub(super) struct Stem<'a> {
     events: Vec<Event>,
     path: [f32; 65],
 }
+fn ring(end: f32, maturity: u32, year: u32) -> f32 {
+    let gain = |y: u32| 1. - (-(y as f32) / 74.).exp();
+    80. + (end - 80.) * gain(year) / gain(maturity)
+}
+
 impl<'a> Stem<'a> {
     fn new(
         birch: bool,
@@ -196,6 +228,8 @@ impl<'a> Stem<'a> {
                         s.radius
                     },
                     drop: s.drop,
+                    fork: s.fork,
+                    gone: s.gone,
                 },
             })
             .collect();
@@ -225,6 +259,7 @@ impl<'a> Stem<'a> {
             return;
         }
         let girth = surface_girth(self.foot);
+        let mature = self.maturity;
         let mut tears = Vec::new();
         let mut opened = Vec::<f32>::new();
         for e in &mut self.events {
@@ -246,9 +281,8 @@ impl<'a> Stem<'a> {
             // A strip over a root comes under tension first. The tear
             // relieves its neighbours, leaving unbroken paper between.
             let y = elevation(self.foot, &self.path, e.at.y);
-            if self.year >= 35
-                && (18.0..235.).contains(&y)
-                && *half > 6.
+            let strain = smoothstep(29., 37., self.year as f32) * smoothstep(6., 15., *half);
+            if strain > 0. && (18.0..235.).contains(&y)
                 && opened.iter().all(|&u| wrap(e.at.u - u).abs() * girth > 62.)
             {
                 let (_, r) = self.foot.at(e.at.u, y / (1000. * self.foot.base));
@@ -261,22 +295,28 @@ impl<'a> Stem<'a> {
                         mark: Mark::Split {
                             down: 20. + 53. * draw(64),
                             up: 34. + 58. * draw(33),
-                            open: middle * (12. + 14. * draw(65)),
+                            open: strain * middle * (12. + 14. * draw(65)),
                             drift: draw(91) * 0.40 - 0.20,
                         },
                     });
                 }
             }
             if strong > 0.58 && draw(120) < 0.46 * middle {
+                // Two slits born together. The intervening paper narrows
+                // as their lips lengthen. Some ends now touch.
+                let sibling = 4. + 9. * draw(23);
+                let born = ring(girth, mature, e.born);
+                let across = (*half + sibling) * (1.1 + 1.7 * draw(13));
+                let step = across * (girth / born).powf(0.32);
                 tears.push(Event {
                     at: Site {
-                        u: (e.at.u + (*half + 13. + 47. * draw(13)) / girth).rem_euclid(1.),
-                        y: e.at.y + 8. * (draw(46) - 0.5),
+                        u: (e.at.u + step / girth).rem_euclid(1.),
+                        y: e.at.y + 1.6 * (draw(46) - 0.5),
                     },
                     id: e.id ^ 806,
                     born: e.born,
                     mark: Mark::Pore {
-                        half: 4. + 9. * draw(23),
+                        half: sibling,
                         thick: 1. + 1.7 * draw(107),
                     },
                 });
@@ -295,8 +335,7 @@ impl<'a> Stem<'a> {
     }
     fn girth(&self, year: u32) -> f32 {
         // Fit the growth curve to the actual final circumference.
-        let gain = |y: u32| 1. - (-(y as f32) / 74.).exp();
-        80. + (surface_girth(self.foot) - 80.) * gain(year) / gain(self.maturity)
+        ring(surface_girth(self.foot), self.maturity, year)
     }
     fn grow(&mut self) {
         self.year += 1;
@@ -451,8 +490,32 @@ impl Stem<'_> {
                 continue;
             }
             let age = self.year - e.born;
-            let stretch = (self.girth(self.year) / self.girth(e.born)).powf(0.62);
+            // The socket stops growing at loss. Only its torn wings
+            // stretch with subsequent rings, up to the next socket.
+            let since = match e.mark {
+                Mark::Collar { drop, .. } if self.birch => drop.unwrap_or(self.year),
+                _ => e.born,
+            };
+            let stretch = (self.girth(self.year) / self.girth(since)).powf(0.62);
             let (rx, ry) = match e.mark {
+                Mark::Collar { radius, drop, fork: false, .. } if self.birch => {
+                    let size = radius.max(9.);
+                    // Limit the angular reach on a slender stem. The
+                    // visible part of each wing occupies about 70% of rx.
+                    let reach = if drop.is_some() {
+                        (3.6 * size.max(11.) * stretch).min(girth * 0.098)
+                    } else {
+                        (5.2 * size).min(girth * 0.18)
+                    };
+                    let limit = self.events.iter().filter_map(|other| {
+                        if !matches!(other.mark, Mark::Collar {..}) || other.id == e.id
+                            || (other.at.y - e.at.y).abs() > size * 2. {
+                            return None;
+                        }
+                        Some(wrap(other.at.u - e.at.u).abs() * girth * 0.5)
+                    }).fold(reach, f32::min);
+                    (limit.max(size * 1.2), size.max(0.25 * limit) * 3.4)
+                }
                 Mark::Collar { radius, .. } => {
                     ((radius + middle * 9.) * 4.8, (radius + middle * 9.) * 3.4)
                 }
@@ -498,7 +561,7 @@ impl Stem<'_> {
             let crust = if self.birch { Vec::new() } else { crust_row(w, y, girth, sheltered, self.seed) };
             if !self.birch {
                 for &(e, _, _) in &rows[j] {
-                    let Mark::Collar { radius: r, drop } = e.mark else {
+                    let Mark::Collar { radius: r, drop, .. } = e.mark else {
                         continue;
                     };
                     let sign = if drop.is_some() { 1. } else { -1. };
@@ -709,14 +772,21 @@ impl Stem<'_> {
                             );
                             p.rough -= 0.09 * peeled;
                         }
-                        Mark::Collar { radius, drop } => {
+                        Mark::Collar { radius, drop, fork, gone } => {
                             if self.birch {
-                                let scale=radius.max(15.);
-                                let wing=d.abs()/scale;
-                                let line=(dy+2.5*rag)/scale + 0.64*wing - if drop.is_none(){1.38}else{0.63};
-                                let mark=(1.-smoothstep(0.12,0.60,line.abs()))*(1.-smoothstep(1.55,3.52,wing));
-                                p.colour *= 1.-0.95*mark;
-                                p.z -= mark*1.45;
+                                let depth = if drop.is_some() { (0.25 * rx).max(radius) } else { radius };
+                                let v = Vec2::new(3.6 * d / rx, dy / depth.max(9.));
+                                if fork {
+                                    let wing = d.abs() / radius;
+                                    let line = (dy + 2.5 * rag) / radius + 0.64 * wing - 1.38;
+                                    let mark = (1. - smoothstep(0.12, 0.60, line.abs() + 0.7 * gone)) * (1. - smoothstep(1.55, 3.52, wing));
+                                    p.colour *= 1. - 0.95 * mark;
+                                    p.z -= mark * 1.45;
+                                } else {
+                                    let (mark, tone) = super::silver_tear(v, e.id, drop.is_some(), gone);
+                                    p.colour = p.colour.lerp(hex(0x2b2724) * tone, mark);
+                                    p.z -= mark * 1.45;
+                                }
                             }
                             let Some(drop) = drop else { continue };
                             let closed = smoothstep(
@@ -1050,7 +1120,7 @@ mod tests {
     fn a_living_beech_limb_gathers_skin_but_has_no_wound() {
         let foot = Foot::grow(TreeKind::Beech, 0., 0.33, &[], 7);
         let uv = super::super::uv(true, 0, 0.5, 0.4);
-        let live = Scar::live(uv, 0.065, 2, 2.5).unwrap();
+        let live = Scar::live(uv, 0.065, 2, 2.5, false).unwrap();
         let plain = Stem::new(false, 7, &foot, &[], 110, paper_lengths(&foot));
         let socket = Stem::new(false, 7, &foot, &[live], 110, paper_lengths(&foot));
         let row = |s: &Stem<'_>| s.surface(512, &[92.], &[2.], true);
@@ -1063,5 +1133,86 @@ mod tests {
                 .iter()
                 .all(|e| !matches!(e.mark, Mark::Collar { drop: Some(_), .. }))
         );
+    }
+}
+
+#[test]
+fn silver_lip_widens_with_the_rings_since_loss() {
+    let foot = Foot::grow(crate::skin::TreeKind::Birch, 0., 0.16, &[], 7);
+    let width = |drop| {
+        let scar = Scar {
+            at: Site { u: 0.5, y: 1350. },
+            radius: 18.,
+            id: 4,
+            drop: Some(drop),
+            fork: false,
+            gone: 0.,
+        };
+        let mut s = Stem::new(true, 7, &foot, &[scar], 65, paper_lengths(&foot));
+        s.events.retain(|e| matches!(e.mark, Mark::Collar { .. }));
+        let rows: Vec<_> = (1300..1400).step_by(3).map(|y| y as f32 / 10.).collect();
+        let lip = s.surface(512, &rows, &vec![2.; rows.len()], true);
+        s.events.clear();
+        let plain = s.surface(512, &rows, &vec![2.; rows.len()], true);
+        (0..512).filter(|&x| (x..lip.len()).step_by(512).any(|i|
+            lip[i].colour.y < 0.65 * plain[i].colour.y
+        )).count()
+    };
+    let (early, late) = (width(12), width(41));
+    assert!(late > 0 && early * 4 > late * 5, "{early} vs {late}");
+}
+
+#[test]
+fn silver_lip_stretched_slits_meet_before_cork() {
+    let (mut joins, mut pairs, mut splits) = (0, 0, 0);
+    for seed in 1..=12 {
+        let foot = Foot::grow(crate::skin::TreeKind::Birch, 0., 0.115, &[], seed);
+        let s = Stem::new(true, seed, &foot, &[], 33, paper_lengths(&foot));
+        for a in &s.events {
+            let Mark::Pore { half, .. } = a.mark else { continue };
+            let Some(b) = s.events.iter().find(|b| b.id == a.id ^ 806 && b.born == a.born) else { continue };
+            let Mark::Pore { half: other, .. } = b.mark else { continue };
+            pairs += 1;
+            let stretch = (s.girth(s.year) / s.girth(a.born)).powf(0.62);
+            let across = (half * stretch).min(60.) + (other * stretch).min(60.);
+            if (a.at.y - b.at.y).abs() < 1. && wrap(a.at.u - b.at.u).abs() * s.girth(s.year) < across {
+                joins += 1;
+            }
+        }
+        splits += s.events.iter().filter(|e| matches!(e.mark, Mark::Split { .. })).count();
+    }
+    println!("{joins} of {pairs} pairs of slits meet");
+    // Set by measurement on 1 January 2027: 184 of 2808 meet, 136 at the distance of before. The bar is halfway.
+    assert!(joins >= 160, "{joins} of {pairs}");
+    assert!(splits > 0);
+}
+
+#[test]
+fn an_arm_in_the_foot_grows_into_a_fork_without_a_jump() {
+    let foot = Foot::grow(crate::skin::TreeKind::Birch, 0., 0.19, &[], 7);
+    let at = super::uv(true, 0, 0.5, 0.5);
+    for root in [5, 6, 7] {
+        let look = |mm: f32| {
+            // No radius: the same foot without the arm.
+            let scars: Vec<_> = super::parts(4807, root, mm / 1000.).into_iter().filter(|_| mm > 0.)
+                .filter_map(|part| Some(Scar::live(at, mm / 1000., 4, 2.5, !part.fork)?.part(part))).collect();
+            let y = 400. * 2.5 * foot_height(true, (1. - at.y) * ROWS_IN_MAP as f32 - 1.);
+            let mut s = Stem::new(true, 7, &foot, &scars, 65, paper_lengths(&foot));
+            s.events.retain(|e| matches!(e.mark, Mark::Collar { .. }));
+            let rows: Vec<_> = (-60..60).map(|i| y / 10. + i as f32 * 0.4).collect();
+            s.surface(512, &rows, &vec![2.; rows.len()], true).iter().map(|p| p.colour.y).collect::<Vec<_>>()
+        };
+        let apart = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f32>();
+        let bare = look(0.);
+        let (mut before, mut most) = (look(35.), 0f32);
+        let (thin, thick) = (apart(&before, &bare), apart(&look(65.), &bare));
+        let whole = thin.max(thick);
+        for i in 1..=60 {
+            let now = look(35. + 0.5 * i as f32);
+            most = most.max(apart(&before, &now) / whole);
+            before = now;
+        }
+        println!("foot, root {root}: half a millimetre changes at most {most:.3} of the mark (thin {thin:.1}, thick {thick:.1})");
+        assert!(most < 0.20, "root {root}: {most}");
     }
 }
