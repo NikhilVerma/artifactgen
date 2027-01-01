@@ -66,10 +66,10 @@ bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen" }
 - **Rocks:** granite, sandstone, limestone, basalt, slate and quartzite, from pebbles to cliffs, in the exact size you ask for. Cracks, lichen, moss, water stains, lava bubbles, glacier scratches. You can saw or break them into any shape, and the inside is real.
 - **Ground cover:** lawn, meadow, dry grass, rough winter grass, fescue, clover, daisy, dandelion, plantain, cranesbill, oxtongue, two mosses, fern, heather, leaf litter, twigs, gravel, pine needles, six mushrooms and three cones.
 - **Soil** that tiles, and planting where species compete for light and water.
-
+- **A meadow to the horizon**, with flowers in drifts, that moves in the wind.
 - **Your own meshes, dressed:** stone blocks, brick, plaster, metal or bark on a shape you already have, worn at the edges and dirty in the corners. The shape stays as it is.
 - **Walls and timber:** arches, battlements, broken ends with the fallen blocks beside them, beams with splinters, roof edges.
-- **Trees and climbers:** pine, oak, beech and birch, in leaf or dead, with far versions. Hedges, reeds, and ivy that climbs the wall you give it.
+- **Trees and climbers:** pine, oak, beech and birch, in leaf, bare or dead, with far versions. Crown and bark change with age: an old Scots pine has thick plates, a young one thin peeling skin. Hedges, reeds, and ivy that climbs the wall you give it.
 - **Surfaces that repeat:** cliffs, masonry, roofs, trodden roads, ice. And snow that settles on things.
 
 ![A gate with ivy, a ruined wall, an oak, a snowed-in arch and more](docs/built_and_grown.jpg)
@@ -78,7 +78,7 @@ bevy_artifactgen = { git = "https://github.com/NikhilVerma/artifactgen" }
 
 **Rock.** Joints cut a block out of bedrock. Flaws grow into cracks under stress, bend towards each other and stop where they meet. Blocks fall from edges, chips break off, and weather rounds what sticks out. Rain finds paths down the surface. Lichen spreads from spores, and moss settles where water stays.
 
-**Plants.** Leaf colour comes from a model of light in a leaf: chlorophyll, water and dry matter, not picked greens. Blades die from the tip down. Ground plants are real geometry, with no flat picture cards. Tree, hedge and ivy leaves are cards, cut from leaves that the code paints.
+**Plants.** Leaf colour comes from a model of light in a leaf: chlorophyll, water and dry matter, not picked greens. Blades die from the tip down. Ground plants are real geometry, with no flat picture cards. Tree, hedge and ivy leaves are cards, cut from leaves that the code paints. Far away a whole tree is one picture that turns towards you, and moss on a cliff uses small cards.
 
 **Light.** Far cliff ledges, moss cushions and lava pits get their lighting from the scene. Use the normal map to see the fine relief. The red channel of the ORM map gives optional sky visibility. A pit smaller than a triangle can show up in the maps but cannot cast a mesh shadow.
 
@@ -88,11 +88,11 @@ Not yet. Here is a phone photo of a winter field (left) and our copy of it (righ
 
 ![Phone photo of winter grass next to our version](docs/walk_vs_photo.jpg)
 
-We ask two AI models to score each asset against real photos and to ignore the light. Real photos get about 9.5 out of 10. Our slate, limestone and lichen rocks get about 7.4, lava 6.7, mushrooms and cones 5.8. More pairs: [rocks and plants](docs/render_vs_photo.jpg), [mushrooms and cones](docs/mushrooms_and_cones.jpg).
+In late December 2026 we asked two AI models to score each asset against real photos and to ignore the light. Real photos got about 9.5 out of 10. Our slate, limestone and lichen rocks got about 7.4, lava 6.7, mushrooms and cones 5.8. Some have changed since, and we have not scored the trees this way. More pairs: [rocks and plants](docs/render_vs_photo.jpg), [mushrooms and cones](docs/mushrooms_and_cones.jpg).
 
 What it does badly today:
 
-- **It is slow to make.** A plant takes under a second. A detailed boulder takes about 10 seconds on a fast laptop. Bake when your game loads or builds, never while it runs.
+- **It is slow to make.** A plant takes under a second. A detailed boulder takes 9 to 16 seconds on an M3 Pro laptop. Bake when your game loads or builds, never while it runs.
 - **Dense planting is slow to draw.** Our own close-up scenes run at 11 to 18 frames a second at 1920 x 1080 on an M3 Pro.
 - **Little has been tried outside a Mac.** Windows and Linux are built and tested by CI, not yet by many hands.
 
