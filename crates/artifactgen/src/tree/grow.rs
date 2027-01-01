@@ -251,6 +251,177 @@ fn bough(nodes: &mut Vec<Node>, from: usize, first: Vec3, goal: Vec3, step: f32,
     }
     path
 }
+/// On the inside of a sharp bend the rings of a thick limb cross, and its skin would fold over itself. Draw the corners that cross together into one
+/// place, so the skin gets a crease there, like a bent arm. The limb itself stays where it is.
+fn crease(pos: &mut [Vec3], pts: &[(Vec3, f32)], sides: usize) {
+    let (n, row) = (pts.len(), sides + 1);
+    let old = pos[..n * row].to_vec();
+    // For each line along the limb its groups of corners.
+    let mut lines: Vec<Vec<Group>> = vec![];
+    for j in 0..sides {
+        let mut line: Vec<Group> = vec![];
+        for i in 0..n {
+            line.push(Group { at: old[i * row + j], mid: pts[i].0, first: i, last: i });
+            // Two groups are compared along the line between their own pieces of the limb. Rings more than two radii apart cannot cross, so a corner
+            // never slides far, not even where a limb turns back.
+            while let [.., a, b] = line[..] {
+                if (b.at - a.at).dot(b.mid - a.mid) >= 0. { break }
+                line.truncate(line.len() - 2);
+                line.push(a.with(b));
+            }
+        }
+        lines.push(line);
+    }
+    let lay = |line: &[Group], j: usize, pos: &mut [Vec3]| for g in line.iter().filter(|g| g.first < g.last) { for i in g.first..=g.last { pos[i * row + j] = g.at } };
+    for (j, line) in lines.iter().enumerate() { lay(line, j, pos) }
+    // Two lines side by side can be drawn in by different amounts. A face between them that still looks inwards closes too.
+    for _ in 0..n {
+        let mut again = false;
+        for i in 0..n - 1 {
+            let inward: Vec<usize> = (0..sides).filter(|&j| {
+                let k = (j + 1) % sides;
+                let at = |ring: usize, j: usize| (pos[ring * row + j], pts[ring].0);
+                [[at(i, j), at(i, k), at(i + 1, k)], [at(i, j), at(i + 1, k), at(i + 1, j)]].iter().any(|t| {
+                    let face = (t[1].0 - t[0].0).cross(t[2].0 - t[0].0);
+                    face.length() > 1e-8 && face.dot(t.iter().map(|q| q.0 - q.1).sum()) < 0.
+                })
+            }).collect();
+            // Where more than half of a ring looks inwards, the limb itself turns back. That is no crease.
+            if inward.len() * 2 > sides { continue }
+            for j in inward.into_iter().flat_map(|j| [j, (j + 1) % sides]) {
+                let line = &mut lines[j];
+                let g = line.iter().position(|g| g.last >= i).unwrap();
+                // Only what lies close together. All else stays as it is.
+                if line[g].last > i || line[g].mid.distance(line[g + 1].mid) > pts[i].1 { continue }
+                let b = line.remove(g + 1);
+                line[g] = line[g].with(b);
+                lay(&line[g..=g], j, pos);
+                again = true;
+            }
+        }
+        if !again { break }
+    }
+    for i in 0..n { pos[i * row + sides] = pos[i * row] }
+}
+/// On the inside of a hard bend many rings share a short piece of skin, or none. Their light would jump there, which one sees as a pale ring, and the bark
+/// would leave out what lies between them. Tie such corners together, the shorter the skin between them the tighter: where they touch they get one light
+/// direction and one place along the bark. Where the skin is at least half as long as the limb nothing changes. Returns how far the bark of each corner moved
+/// along the limb.
+fn tie(m: &mut MeshData, start: usize, pts: &[(Vec3, f32)], sides: usize) -> Vec<f32> {
+    let (n, row) = (pts.len(), sides + 1);
+    let mut moved = vec![0.; n * row];
+    let long: Vec<f32> = pts.windows(2).map(|w| w[0].0.distance(w[1].0)).collect();
+    let mut far = vec![0f64];
+    for l in &long { far.push(far.last().unwrap() + *l as f64) }
+    for j in 0..sides {
+        let at = |i: usize| start + i * row + j;
+        let tight: Vec<f64> = (0..n - 1).map(|i| {
+            let t = 1. - smoothstep(0.1, 0.5, m.pos[at(i)].distance(m.pos[at(i + 1)]) / long[i].max(1e-6)) as f64;
+            t / (1.001 - t)
+        }).collect();
+        if tight.iter().all(|t| *t == 0.) { continue }
+        // Each corner wants to keep what it has, and each tie wants its two ends alike. One pass up and one down solve that.
+        let mut up: Vec<(f64, glam::DVec4)> = Vec::with_capacity(n);
+        for i in 0..n {
+            let (below, above) = (if i > 0 { tight[i - 1] } else { 0. }, tight.get(i).copied().unwrap_or(0.));
+            let (c, had) = if i > 0 { up[i - 1] } else { (0., glam::DVec4::ZERO) };
+            let rest = 1. + below + above - below * c;
+            up.push((above / rest, (m.nrm[at(i)].as_dvec3().extend(far[i]) + had * below) / rest));
+        }
+        let mut next = up[n - 1].1;
+        for i in (0..n).rev() {
+            if i + 1 < n { next = up[i].1 + next * up[i].0 }
+            if (i > 0 && tight[i - 1] > 0.) || tight.get(i).is_some_and(|t| *t > 0.) {
+                let c = at(i);
+                let light = next.truncate().as_vec3().normalize_or(m.nrm[c]);
+                let along = m.tan[c].truncate();
+                (m.nrm[c], m.tan[c]) = (light, (along - light * along.dot(light)).normalize_or(basis(light).0).extend(m.tan[c].w));
+                moved[i * row + j] = (next.w - far[i]) as f32;
+            }
+        }
+    }
+    for i in 0..n {
+        let (a, b) = (start + i * row, start + i * row + sides);
+        (m.nrm[b], m.tan[b]) = (m.nrm[a], m.tan[a]);
+        moved[i * row + sides] = moved[i * row];
+    }
+    moved
+}
+/// Corners of one line along a limb that share one place: where they are, the middle of their piece of the limb, and their first and last ring.
+#[derive(Clone, Copy)]
+struct Group { at: Vec3, mid: Vec3, first: usize, last: usize }
+impl Group {
+    /// Both as one, each corner with the same weight.
+    fn with(self, b: Group) -> Group {
+        let (x, y) = ((self.last - self.first + 1) as f32, (b.last - b.first + 1) as f32);
+        let mix = |p: Vec3, q: Vec3| (p * x + q * y) / (x + y);
+        Group { at: mix(self.at, b.at), mid: mix(self.mid, b.mid), first: self.first, last: b.last }
+    }
+}
+/// What a test wants to know about the skin of a limb, from 10 cm thick on.
+#[cfg(test)]
+#[derive(Clone, Debug, Default)]
+struct Skinned {
+    level: usize, limb: usize, name: u32, radius: f32,
+    /// Faces that look at the middle line of their own limb, and their area in cm2, but not those inside the parent. Where more than half of a ring
+    /// does so the limb itself turns back, and they are counted in `back`.
+    inward: usize, area: f32, back: usize,
+    /// The farthest a corner went from its ring, in mm and against the radius of the limb there.
+    slid: f32, over: f32,
+    /// How far the light turns between two corners that touch, in degrees, and how much of the bark is left out there, in mm. And how much farther than the
+    /// limb itself the light turns anywhere else.
+    jump: f32, skip: f32, more: f32,
+}
+#[cfg(test)]
+fn light_jumps(s: &mut Skinned, pos: &[Vec3], nrm: &[Vec3], moved: &[f32], pts: &[(Vec3, f32)], sides: usize) {
+    let (n, row) = (pts.len(), sides + 1);
+    let long = |i: usize| pts[i].0.distance(pts[i + 1].0).max(1e-6);
+    let around = |i: usize| { let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)]); ((b.0 - a.0).normalize_or(Vec3::Y), ((b.1 - a.1) / b.0.distance(a.0).max(1e-4)).atan()) };
+    // How far the limb turns from one ring to the next, and how much faster it gets thin.
+    let turn: Vec<f32> = (0..n - 1).map(|i| { let (a, b) = (around(i), around(i + 1)); (a.0.angle_between(b.0) + (a.1 - b.1).abs()).to_degrees() }).collect();
+    for j in 0..sides {
+        let short = |i: usize| pos[i * row + j].distance(pos[(i + 1) * row + j]) / long(i);
+        for i in (0..n - 1).take_while(|i| pts[*i].1 >= 0.05) {
+            let (a, b) = (i * row + j, (i + 1) * row + j);
+            let light = nrm[a].angle_between(nrm[b]).to_degrees();
+            if short(i) < 0.1 {
+                let bark = long(i) + moved.get(b).copied().unwrap_or(0.) - moved.get(a).copied().unwrap_or(0.);
+                (s.jump, s.skip) = (s.jump.max(light), s.skip.max(bark.abs() * 1000.));
+            } else {
+                // What the short pieces beside it lost comes back here. So the light may turn as far as the limb does over all of them.
+                let (mut lo, mut hi) = (i, i);
+                while lo > 0 && short(lo - 1) < 0.5 { lo -= 1 }
+                while hi + 2 < n && short(hi + 1) < 0.5 { hi += 1 }
+                s.more = s.more.max(light - turn[lo..=hi].iter().sum::<f32>());
+            }
+        }
+    }
+}
+#[cfg(test)]
+thread_local! {
+    static SKINS: std::cell::RefCell<Option<Vec<Skinned>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn skinned(pos: &[Vec3], rings: &[Vec3], idx: &[u32], start: usize, pts: &[(Vec3, f32)], sides: usize, buried: impl Fn(Vec3) -> bool) -> Option<Skinned> {
+    const THICK: f32 = 0.05;
+    let row = sides + 1;
+    if !pts[..pts.len() - 1].iter().any(|p| p.1 >= THICK) { return None }
+    let mut s = Skinned { radius: pts[1].1, ..Default::default() };
+    for (c, old) in rings.iter().enumerate().filter(|c| pts[c.0 / row].1 >= THICK) {
+        let far = pos[c].distance(*old);
+        (s.slid, s.over) = (s.slid.max(far * 1000.), s.over.max(far / pts[c / row].1));
+    }
+    for (_, faces) in idx.chunks(sides * 6).enumerate().take(pts.len() - 1).filter(|r| pts[r.0].1 >= THICK) {
+        let inward: Vec<f32> = faces.chunks_exact(3).filter_map(|t| {
+            let t = [0, 1, 2].map(|j| t[j] as usize - start);
+            let out: Vec3 = t.iter().map(|&c| pos[c] - pts[c / row].0).sum();
+            let face = (pos[t[1]] - pos[t[0]]).cross(pos[t[2]] - pos[t[0]]);
+            (face.length() > 1e-8 && face.dot(out) < 0. && !buried(t.iter().map(|&c| pos[c]).sum::<Vec3>() / 3.)).then_some(face.length() * 0.5e4)
+        }).collect();
+        if inward.len() > sides { s.back += inward.len() } else { s.inward += inward.len(); s.area += inward.iter().sum::<f32>() }
+    }
+    Some(s)
+}
 /// The place on a drawn limb that is nearest to `q`, and how thick the limb is there.
 fn seat(pts: &[(Vec3, f32)], q: Vec3) -> Option<(Vec3, f32)> {
     pts.windows(2).map(|w| {
@@ -1606,6 +1777,22 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
             let tip = tube(&mut m, &Tube { pts: &pts, sides, tile, round, swell: &|_, _| 1.0, give: &give, torn: end.then_some(p.seed ^ k as u32 * 31) });
             // From afar the ends of a birch in full leaf lie among its leaves. They stay open, and that pays for more limbs.
             if far.is_some() && p.leaves >= 0.5 { m.idx.truncate(tip) }
+            #[cfg(test)] let rings = m.pos[start..start + pts.len() * (sides as usize + 1)].to_vec();
+            // Only a living oak has such thick limbs with such hard bends.
+            let slid = if oak && !p.dead && k > 0 {
+                let corners = start..start + pts.len() * (sides as usize + 1);
+                crease(&mut m.pos[corners.clone()], &pts, sides as usize);
+                for c in corners { m.aux[c].x = give(m.pos[c]) }
+                tie(&mut m, start, &pts, sides as usize)
+            } else { vec![] };
+            #[cfg(test)] if k > 0 && !drawn[k].0.is_empty() { SKINS.with_borrow_mut(|all| if let Some(all) = all {
+                let (parent, n) = &drawn[home[l[0]]];
+                let buried = |c: Vec3| seat(parent, c).is_some_and(|(at, r)| at.distance(c) < r * (std::f32::consts::PI / *n as f32).cos());
+                if let Some(mut skin) = skinned(&m.pos[start..], &rings, &m.idx[indices..], start, &pts, sides as usize, buried) {
+                    light_jumps(&mut skin, &m.pos[start..], &m.nrm[start..], &slid, &pts, sides as usize);
+                    all.push(Skinned { level, limb: k, name: names[l[1]], ..skin });
+                }
+            }) }
             if far_arm {
                 // Extend the cap to the tenth and final bud of the bow.
                 let tip = nodes[l[10]].p;
@@ -1640,7 +1827,7 @@ pub(super) fn grow_tree(p: &TreeParams, carve_detail: bool, record: Option<&mut 
                     leader_uv(&mut m, &distances, sides as usize, &joins, paired, &lengths, silver);
                 } else {
                     let stem = if limbs[0].contains(&l[0]) { stem_indices } else { 0 };
-                    bark::limb(&mut m, stem, start, indices, sides as usize, &pts, paired, base, foot.bark_end(oak), whorl, if silver {bark::socket_key(p.seed,l[0])} else {p.seed ^ if beech { names[l[1]] } else { l[1] as u32 }}, silver, &if silver { bark::parts(p.seed, l[0], nodes[l[1]].r) } else { vec![] });
+                    bark::limb(&mut m, stem, start, indices, sides as usize, &pts, &slid, paired, base, foot.bark_end(oak), whorl, if silver {bark::socket_key(p.seed,l[0])} else {p.seed ^ if beech { names[l[1]] } else { l[1] as u32 }}, silver, &if silver { bark::parts(p.seed, l[0], nodes[l[1]].r) } else { vec![] });
                 }
             }
             if k == 0 && low > 0 && level < 2 {
@@ -2192,6 +2379,42 @@ mod tests {
     }
     /// Where the sprays of an oak stand on their wood. Each has a name of its own.
     type Sprigs = std::collections::BTreeMap<(u32, u32), Vec3>;
+    /// The thick limbs of a tree on all levels, as they are drawn.
+    fn skins(p: &TreeParams) -> Vec<Skinned> {
+        SKINS.set(Some(vec![]));
+        generate_tree(p);
+        SKINS.take().unwrap()
+    }
+    /// On the inside of a bend the skin of a thick limb creases. It does not fold over itself, and no corner goes farther than the limb is thick there.
+    #[test]
+    fn the_skin_of_an_oak_creases_and_does_not_fold() {
+        let (mut bad, mut coarse) = (vec![], 0);
+        for (h, seed) in [(8., 1), (12., 1), (12., 9), (16., 1), (16., 18), (20., 2), (20., 18)] {
+            for leaves in [0., 1.] {
+                let all = skins(&TreeParams { leaves, bark_size: Some(256), texture_size: 256, ..TreeParams::fit(TreeKind::Oak, h, seed) });
+                assert!((0..3).all(|l| all.iter().filter(|s| s.level == l).count() > 1), "{h} m, seed {seed}: the thick limbs are missing");
+                coarse += all.iter().filter(|s| s.level > 0 && s.inward + s.back > 0).count();
+                bad.extend(all.into_iter().filter(|s| s.level == 0 && s.inward + s.back > 0 || s.over > 1.).map(|s| (h, seed, leaves, s)));
+            }
+        }
+        assert!(bad.is_empty(), "{} limbs, the first: {:.2?}", bad.len(), &bad[..bad.len().min(3)]);
+        // With few rings a hard bend can still turn a face: one limb of 20 m, seed 2, on the middle and the far level.
+        assert!(coarse <= 4, "{coarse} limbs on the middle and far levels");
+    }
+    /// Where the skin has no length its light does not jump, and along one strip no bark is left out. Where two strips meet it still can be: this does not
+    /// see that. Everywhere else the light turns as far as the limb, and a little for the way
+    /// it gets thin.
+    #[test]
+    fn the_light_of_an_oak_limb_does_not_jump_in_a_bend() {
+        let (mut bad, mut bent) = (vec![], 0);
+        for (h, seed) in [(12., 1), (12., 9), (16., 1), (16., 18), (20., 18)] {
+            let all = skins(&TreeParams { leaves: 0., bark_size: Some(256), texture_size: 256, ..TreeParams::fit(TreeKind::Oak, h, seed) });
+            bent += all.iter().filter(|s| s.slid > 1.).count();
+            bad.extend(all.into_iter().filter(|s| s.jump > 1. || s.skip > 2. || s.more > 6.).map(|s| (h, seed, s)));
+        }
+        assert!(bent > 20, "only {bent} limbs have a hard bend");
+        assert!(bad.is_empty(), "{} limbs, the first: {:.2?}", bad.len(), &bad[..bad.len().min(3)]);
+    }
     /// A live oak as `generate_tree` builds it: its wood with the thickness and the places it gets, the names of the pieces, and its sprays. Only the arcs that round the kinks are missing.
     fn real_oak(p: &TreeParams) -> (Vec<Node>, Vec<u32>, Sprigs) {
         let (mut nodes, names, leaf, _) = life::oak(p, life::age(p));

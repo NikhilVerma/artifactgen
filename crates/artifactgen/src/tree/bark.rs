@@ -2107,6 +2107,8 @@ pub(super) fn limb(
     indices: usize,
     sides: usize,
     pts: &[(Vec3, f32)],
+    // How far the bark of each corner moved along the limb, or nothing.
+    slid: &[f32],
     oak: bool,
     base: f32,
     border: f32,
@@ -2176,6 +2178,9 @@ pub(super) fn limb(
                 b += 1
             }
         }
+        // A strip ends where the bark kept its place. In a hard bend it would leave a piece out.
+        let kept = |b: usize| slid.get(b * row..(b + 1) * row).is_none_or(|r| r.iter().all(|s| s.abs() < 0.005));
+        if let Some(c) = (b..last).take_while(|&c| dist[c] < target + 0.35 * span(band)).find(|&c| kept(c)) { b = c }
         let start = from.min(dist[a]);
         let length = if b == last {
             (dist[b] + 2. * pts[b].1 - start).max(span(band))
@@ -2200,6 +2205,9 @@ pub(super) fn limb(
                 } else {
                     0.
                 };
+            // Where one strip ends and the next begins, both keep the length of the limb.
+            let edge = cap || ring == 0 || ring == a || ring == b;
+            let s = s + if edge { 0. } else { slid.get(i - first).copied().unwrap_or(0.) };
             let t = ((s - start) / length).clamp(0., 1.);
             // Borrow a narrow piece of the strip for thinner wood. Turn
             // back on the opposite side to close it without a vertical seam.
@@ -3194,6 +3202,7 @@ fn long_limbs_repeat_by_distance_and_leave_the_parent_skin_gradually() {
             3,
             sides as usize,
             &pts,
+            &[],
             oak,
             1.,
             2.5,

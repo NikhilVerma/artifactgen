@@ -88,7 +88,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.diffuse_transmission *= packed.a;
     if (pbr.material.flags & STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT) != 0u { sky = vec2<f32>(packed.r); }
 }
-    var card = card_normal(in.world_position.xyz, pbr.V);
+    // Where the triangle itself looks, without the bumps of its picture.
+    let face = card_normal(in.world_position.xyz, pbr.V);
+    var card = face;
 @if(LIGHTMAP)
     // There Bevy's own sun through the leaf stays, and it goes by the soft direction.
     card = pbr.N;
@@ -103,6 +105,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr.world_normal = unpushed(pbr.world_normal, leaf);
 @if(VERTEX_UVS_B)
         sky *= in.uv_b;
+        // A flat face of the wood can turn away from the sun and shade itself while its smooth light still sees some of it. Then the light would stop along
+        // the straight edge of that face. So look for the sun from a little above it, and not at all where the two directions agree: from
+        // 10 degrees between them on it is the whole way. All that follows asks there.
+        if !leaf {
+            let up = normalize(pbr.world_normal);
+            let scale = length(mesh_functions::get_world_from_local(in.instance_index)[0].xyz);
+            pbr.world_position = vec4<f32>(pbr.world_position.xyz + up * shape.w * scale * min(6.0 * length(cross(face, up)), 1.0), pbr.world_position.w);
+        }
         let past = past_shadow_maps(pbr, card, shine, false, depth_map_texture, base_color_sampler, shape, mesh_functions::get_world_from_local(in.instance_index));
         let lit = light_crown(pbr, sky, leaf, card, shine, false);
         color = vec4<f32>(max(lit.rgb + past, vec3<f32>(0.0)), lit.a);

@@ -38,7 +38,8 @@ fn thick_limb_sides_have_area() {
             for quad in m.idx[face * 3..].chunks_exact(6).take(32) {
                 let start = quad[0] as usize;
                 let last = quad[1] as usize;
-                if quad[0] != quad[3] || quad[2] != quad[4]
+                // The next ring begins with the next number. In the crease of a hard bend its corners can lie on those of this one.
+                if quad[0] != quad[3] || quad[2] != quad[4] || (prev != first && start == prev + 1)
                     || m.pos[start].distance(m.pos[prev]) > 1e-5
                 {
                     break;

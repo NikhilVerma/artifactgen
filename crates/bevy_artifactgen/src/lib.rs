@@ -262,6 +262,9 @@ pub fn upload_cover_rt(c: &CoverAsset, meshes: &mut Assets<Mesh>, mats: &mut Ass
 }
 
 use artifactgen::{thing::Baked, tree::Turning};
+/// How far above a flat face of a tree's wood its shader looks for the sun, in metres at the size it was made. This brings back about half of the light that such
+/// faces cut off. More hardly helps, and from 10 mm on real shadows get lost.
+const LIFT: f32 = 0.005;
 /// Handles for a wall, a tree or anything else from `artifactgen::thing`.
 #[derive(Clone)]
 pub struct ThingHandles {
@@ -390,6 +393,7 @@ fn upload_parts(b: &Baked, only_leaves: bool, meshes: &mut Assets<Mesh>, mats: &
                     StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), diffuse_transmission: through, double_sided: true, cull_mode: None, occlusion_texture: None, ..base }
                 } else { base };
                 let spread = if p.leafy { hidden_spread(&l.mesh) } else { 0.0 };
+                own.0.w = if p.leafy { 0.0 } else { LIFT };
                 let m = mats.add(CoverMaterial { base, extension: Sway { wind: WindUniform { before: Vec4::new(0.0, p.swings, spread, 0.0), ..default() }, shape: own.0, ..default() } });
                 made.push((key, m.clone()));
                 m
