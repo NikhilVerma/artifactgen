@@ -1,8 +1,29 @@
 # Changes
 
-The same settings and seed give the same asset in the same build and environment. A new version may change shapes. That is always listed here. Between Mac, Windows and Linux positions and mesh counts can change: [what that means for a game](docs/USE_IN_A_GAME.md#the-same-asset-on-every-computer).
+The same settings and seed give the same asset in the same build and environment. A new version may change shapes. That is always listed here. Between Mac, Windows and Linux positions and mesh counts can change: [what that means for a game](https://github.com/NikhilVerma/artifactgen/blob/main/docs/USE_IN_A_GAME.md#the-same-asset-on-every-computer).
 
-## Unreleased
+## 0.2.0
+
+**What is new since 0.1.0, in short**
+
+- **Trees:** oak, pine, beech and birch, in leaf, bare or dead. Crown, roots and bark change with age. From afar one picture that turns towards you takes over
+- **Meadows to the horizon**, with flowers in drifts and wind, and single plants as light blades
+- **Walls, timber, roof edges, hedges, reeds and ivy**, surfaces that repeat, snow, and stone or bark on a mesh of your own
+- **Broken rocks settle better.** Falling pieces lean on each other at several points until the heap lies still, and a second blow wakes the stones that rest around the part you hit
+- **Moss with plants you can see**, and cliffs that grow over with moss and ferns
+- **Better plants:** twelve kinds have a new shape close by, and most are lighter from afar
+
+**What you must bake again if you used 0.1.0**
+
+- **Rocks and plants: the same seed gives another one.** Take mesh and maps from the same version, never one alone. GLB files you have exported already keep working as they are
+- **Files and jobs saved with `serde` can't be read any more.** `MeshData` has two new fields, `below` and `flutter`. Bake them anew, and update a web page and its worker together
+- **Maps you painted over our rocks need new painting**, because the UVs changed
+- **If your Rust code writes out every field or matches every case**, the compiler names what is missing: `below` and `flutter` in `MeshData`, `texture_size` in `CoverParams`, `far_shadows` in `CoverAsset`, `NoRoom` in `RockError`, `Thing` and `Meadow` in `Job` and `Done`
+
+If you followed `main` between the two versions, read the list below: trees, walls and meadows changed on the way too, and it says which ones to bake again.
+
+**Everything, one by one**
+
 
 - **Sunlight on wood no longer stops on a straight line.** In Bevy, near and middle trees of all kinds: where a flat face of a limb turned away from the sun, it shaded itself and cut the light off along its edge. The light now runs on round the limb. In your own shader for the wood, look for the sun's shadow from up to 5 mm above the surface, as `sway.wesl` does. A tree baked without its turning far picture stays as it was.
 - **No pale rings on oak limbs.** On the inside of a hard bend the light on a thick limb jumped from one ring of the mesh to the next, and a piece of bark was missing there. Light and bark go on now. Where two strips of bark meet in such a bend one can still see a line, as before.

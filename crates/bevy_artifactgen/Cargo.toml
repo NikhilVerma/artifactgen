@@ -11,7 +11,7 @@ rust-version.workspace = true
 description = "Spawn artifactgen rocks and ground cover in Bevy 0.20"
 
 [dependencies]
-artifactgen = { path = "../artifactgen", version = "0.1.0" }
+artifactgen = { path = "../artifactgen", version = "0.2.0" }
 bevy = { version = "0.20.0", default-features = false, features = ["bevy_pbr", "bevy_asset", "bevy_render"] }
 half = "2"
 rayon.workspace = true

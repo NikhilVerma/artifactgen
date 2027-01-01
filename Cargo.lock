@@ -286,7 +286,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "artifactgen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "glam",
  "miniz_oxide 0.9.1",
@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "artifactgen-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "artifactgen",
  "serde",
@@ -445,7 +445,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "baker"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "artifactgen",
  "serde_json",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_artifactgen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "artifactgen",
  "bevy",
@@ -4730,7 +4730,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "playground"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "artifactgen",
  "bevy",
